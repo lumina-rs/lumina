@@ -170,9 +170,7 @@ impl Compositor {
                 step,
                 ctx,
                 step_damage,
-                width,
-                height,
-                scale,
+                super::Viewport { width, height, scale },
                 #[cfg(feature = "text")]
                 &mut text_range_idx,
                 #[cfg(feature = "text")]
@@ -356,12 +354,11 @@ impl Compositor {
         step: &RenderStep,
         ctx: &ExecutionContext,
         damage: Option<DamageRegion>,
-        width: u32,
-        height: u32,
-        scale: f32,
+        viewport: super::Viewport,
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
+        let scale = viewport.scale;
         // =====================================================================
         // Occlusion culling: skip entire blur/composite steps for occluded regions
         // =====================================================================
@@ -426,9 +423,7 @@ impl Compositor {
                 selector,
                 step.load_op,
                 damage,
-                width,
-                height,
-                scale,
+                viewport,
                 #[cfg(feature = "text")]
                 text_range_idx,
                 #[cfg(feature = "text")]
@@ -449,8 +444,7 @@ impl Compositor {
                 ctx,
                 step.load_op,
                 damage,
-                width,
-                height,
+                viewport,
             )?;
         }
 
@@ -529,12 +523,11 @@ impl Compositor {
         selector: &super::ContentSelector,
         load_op: LoadOp,
         damage: Option<DamageRegion>,
-        width: u32,
-        height: u32,
-        scale: f32,
+        viewport: super::Viewport,
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
+        let super::Viewport { width, height, scale } = viewport;
         // Handle SolidRegions special case - renders from solid_region_buffer
         if let super::ContentSelector::SolidRegions { count } = selector {
             if *count > 0 {
@@ -626,7 +619,7 @@ impl Compositor {
                         feedback::render_quad_batch_to_feedback_target(
                             resources,
                             encoder,
-                            current_buffer,
+                            super::FeedbackTarget { current_buffer },
                             *start,
                             *count,
                             ctx.frame_uniforms_offset,
@@ -650,9 +643,7 @@ impl Compositor {
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
                             damage,
-                            scale,
-                            width,
-                            height,
+                            super::Viewport { width, height, scale },
                         )?;
                     }
                     is_first = false;
@@ -671,12 +662,10 @@ impl Compositor {
                                     &stored_queue,
                                     device,
                                     encoder,
-                                    current_buffer,
-                                    start,
-                                    count,
+                                    super::FeedbackTarget { current_buffer },
+                                    super::InstanceRange { start, count },
                                     self.state.text_buffer_capacity as u32,
-                                    width,
-                                    height,
+                                    super::Viewport { width, height, scale },
                                 )?;
                             } else {
                                 self.render_text_instance_range(
@@ -707,12 +696,10 @@ impl Compositor {
                                     &stored_queue,
                                     device,
                                     encoder,
-                                    current_buffer,
-                                    start,
-                                    count,
+                                    super::FeedbackTarget { current_buffer },
+                                    super::InstanceRange { start, count },
                                     self.state.text_buffer_capacity as u32,
-                                    width,
-                                    height,
+                                    super::Viewport { width, height, scale },
                                 )?;
                             } else {
                                 self.render_styled_text_instance_range(
@@ -755,13 +742,11 @@ impl Compositor {
                                     &stored_queue,
                                     device,
                                     encoder,
-                                    current_buffer,
-                                    start,
-                                    count,
+                                    super::FeedbackTarget { current_buffer },
+                                    super::InstanceRange { start, count },
                                     &config,
                                     self.state.text_buffer_capacity as u32,
-                                    width,
-                                    height,
+                                    super::Viewport { width, height, scale },
                                 )?;
                             } else {
                                 // Blit output to scene for backdrop sampling
@@ -880,7 +865,6 @@ impl Compositor {
     }
 
     /// Applies an effect to a target.
-    #[allow(clippy::too_many_arguments)]
     fn apply_effect(
         &mut self,
         device: &wgpu::Device,
@@ -893,9 +877,9 @@ impl Compositor {
         ctx: &ExecutionContext,
         load_op: LoadOp,
         damage: Option<DamageRegion>,
-        width: u32,
-        height: u32,
+        viewport: super::Viewport,
     ) -> Result<(), CompositorError> {
+        let super::Viewport { width, height, .. } = viewport;
         match effect {
             Effect::FeedbackTransform { source, config } => {
                 let source_view = self.resolve_target(source, output)?;
@@ -1143,10 +1127,12 @@ impl Compositor {
                         blur_result_in_a,
                         config,
                         adaptive_config,
-                        effective_source_rect,
-                        effective_scissor_rect,
-                        effective_physical_rect,
-                        effective_corner_radii,
+                        super::CompositeGeometry {
+                            source_rect: effective_source_rect,
+                            scissor_rect: effective_scissor_rect,
+                            physical_rect: effective_physical_rect,
+                            corner_radii: effective_corner_radii,
+                        },
                     )?;
                 } else {
                     // Standard path: single-sample vibrancy
@@ -1161,10 +1147,12 @@ impl Compositor {
                         validated_index,
                         blur_result_in_a,
                         config,
-                        effective_source_rect,
-                        effective_scissor_rect,
-                        effective_physical_rect,
-                        effective_corner_radii,
+                        super::CompositeGeometry {
+                            source_rect: effective_source_rect,
+                            scissor_rect: effective_scissor_rect,
+                            physical_rect: effective_physical_rect,
+                            corner_radii: effective_corner_radii,
+                        },
                     )?;
                 }
             }

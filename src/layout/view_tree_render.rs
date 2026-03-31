@@ -7,7 +7,7 @@
 use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
+use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect, TraversalContext, TraversalPosition};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -80,22 +80,25 @@ pub struct ForeignViewport {
 pub fn collect_foreign_viewports(tree: &ViewTree) -> Vec<ForeignViewport> {
     let mut viewports = Vec::new();
     if tree.has_root_node() {
-        collect_foreign_viewports_recursive(tree, tree.root(), 0.0, 0.0, 0.0, 1.0, 1.0, &mut viewports);
+        collect_foreign_viewports_recursive(
+            tree,
+            tree.root(),
+            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+            1.0,
+            &mut viewports,
+        );
     }
     viewports
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_foreign_viewports_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
+    pos: TraversalPosition,
     parent_opacity: f32,
-    accumulated_scale: f32,
     viewports: &mut Vec<ForeignViewport>,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -146,7 +149,16 @@ fn collect_foreign_viewports_recursive(
 
     for child in &view.children {
         collect_foreign_viewports_recursive(
-            tree, child, child_x, child_y, effective_z, opacity, child_scale, viewports,
+            tree,
+            child,
+            TraversalPosition {
+                parent_x: child_x,
+                parent_y: child_y,
+                parent_z: effective_z,
+                accumulated_scale: child_scale,
+            },
+            opacity,
+            viewports,
         );
     }
 }
@@ -165,12 +177,9 @@ pub fn generate_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
         generate_quads_recursive(
             tree,
             tree.root(),
-            0.0,
-            0.0,
-            0.0,
+            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
             &mut quads_with_z,
             apply_transform,
-            1.0,
         );
     }
     // Sort by z_index using stable sort to maintain tree order for equal z values
@@ -186,13 +195,11 @@ pub fn generate_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
 fn generate_quads_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
+    pos: TraversalPosition,
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
-    accumulated_scale: f32,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -281,7 +288,18 @@ fn generate_quads_recursive(
 
     // Recurse into children with accumulated z (using base coordinates for layout)
     for child in &view.children {
-        generate_quads_recursive(tree, child, child_x, child_y, effective_z, quads, apply_transform, child_scale);
+        generate_quads_recursive(
+            tree,
+            child,
+            TraversalPosition {
+                parent_x: child_x,
+                parent_y: child_y,
+                parent_z: effective_z,
+                accumulated_scale: child_scale,
+            },
+            quads,
+            apply_transform,
+        );
     }
 }
 
@@ -338,7 +356,15 @@ pub fn generate_clipped_quads(tree: &ViewTree) -> Vec<ClippedQuadGroup> {
     let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
 
     if tree.has_root_node() {
-        generate_clipped_quads_recursive(tree, tree.root(), 0.0, 0.0, 0.0, None, &[], None, &mut quads_with_z, 1.0);
+        generate_clipped_quads_recursive(
+            tree,
+            tree.root(),
+            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+            None,
+            &[],
+            None,
+            &mut quads_with_z,
+        );
     }
 
     // Sort by z_index (stable sort maintains tree order for equal z values)
@@ -355,19 +381,16 @@ pub fn generate_clipped_quads(tree: &ViewTree) -> Vec<ClippedQuadGroup> {
 }
 
 /// Recursively generates quads with clip rect, clip shape, and alpha mask tracking.
-#[allow(clippy::too_many_arguments)]
 fn generate_clipped_quads_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
+    pos: TraversalPosition,
     current_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
     quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
-    accumulated_scale: f32,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -511,7 +534,20 @@ fn generate_clipped_quads_recursive(
         if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
             continue;
         }
-        generate_clipped_quads_recursive(tree, child, child_x, child_y, effective_z, child_clip, child_clip_shapes_ref, child_alpha_mask, quads, child_scale);
+        generate_clipped_quads_recursive(
+            tree,
+            child,
+            TraversalPosition {
+                parent_x: child_x,
+                parent_y: child_y,
+                parent_z: effective_z,
+                accumulated_scale: child_scale,
+            },
+            child_clip,
+            child_clip_shapes_ref,
+            child_alpha_mask,
+            quads,
+        );
     }
 }
 
@@ -581,12 +617,9 @@ pub fn generate_animated_quads(
             tree,
             state,
             tree.root(),
-            0.0,
-            0.0,
-            0.0,
+            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
             &mut quads_with_z,
             apply_transform,
-            1.0,
         );
     }
     // Sort by z_index using stable sort to maintain tree order for equal z values
@@ -596,18 +629,15 @@ pub fn generate_animated_quads(
 }
 
 /// Recursively generates animated quads using external state.
-#[allow(clippy::too_many_arguments)]
 fn generate_animated_quads_recursive(
     tree: &ViewTree,
     state: &InteractionContext,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
+    pos: TraversalPosition,
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
-    accumulated_scale: f32,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -730,7 +760,17 @@ fn generate_animated_quads_recursive(
     // Recurse into children with accumulated z (using base coordinates for layout)
     for child in &view.children {
         generate_animated_quads_recursive(
-            tree, state, child, child_x, child_y, effective_z, quads, apply_transform, child_scale,
+            tree,
+            state,
+            child,
+            TraversalPosition {
+                parent_x: child_x,
+                parent_y: child_y,
+                parent_z: effective_z,
+                accumulated_scale: child_scale,
+            },
+            quads,
+            apply_transform,
         );
     }
 }
@@ -756,16 +796,17 @@ pub fn generate_animated_clipped_quads(
             tree,
             state,
             tree.root(),
-            0.0,
-            0.0,
-            0.0,
-            None,
-            &[],
-            None,
+            TraversalContext {
+                pos: TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+                clip: None,
+                clip_shapes: &[],
+                alpha_mask: None,
+                inherited_text_color: None,
+                scroll_key: None,
+                apply_transform: true,
+                alpha,
+            },
             &mut quads_with_z,
-            true,
-            alpha,
-            1.0,
         );
     }
 
@@ -783,22 +824,19 @@ pub fn generate_animated_clipped_quads(
 }
 
 /// Recursively generates animated clipped quads using external state.
-#[allow(clippy::too_many_arguments)]
 fn generate_animated_clipped_quads_recursive(
     tree: &ViewTree,
     state: &InteractionContext,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
-    current_clip: Option<[f32; 4]>,
-    current_clip_shapes: &[ClipRegion],
-    current_alpha_mask: Option<&AlphaMaskRegion>,
+    ctx: TraversalContext<'_>,
     quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
-    apply_transform: bool,
-    alpha: f32,
-    accumulated_scale: f32,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = ctx.pos;
+    let current_clip = ctx.clip;
+    let current_clip_shapes = ctx.clip_shapes;
+    let current_alpha_mask = ctx.alpha_mask;
+    let apply_transform = ctx.apply_transform;
+    let alpha = ctx.alpha;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -1007,16 +1045,22 @@ fn generate_animated_clipped_quads_recursive(
             tree,
             state,
             child,
-            child_x,
-            child_y,
-            effective_z,
-            child_clip,
-            child_clip_shapes_ref,
-            child_alpha_mask,
+            TraversalContext {
+                pos: TraversalPosition {
+                    parent_x: child_x,
+                    parent_y: child_y,
+                    parent_z: effective_z,
+                    accumulated_scale: child_scale,
+                },
+                clip: child_clip,
+                clip_shapes: child_clip_shapes_ref,
+                alpha_mask: child_alpha_mask,
+                inherited_text_color: None,
+                scroll_key: None,
+                apply_transform,
+                alpha,
+            },
             quads,
-            apply_transform,
-            alpha,
-            child_scale,
         );
     }
 }

@@ -17,8 +17,10 @@ mod simple;
 mod feedback;
 mod plans;
 mod executor;
+mod params;
 
 pub(crate) use executor::ExecutionContext;
+pub(crate) use params::{CompositeGeometry, FeedbackTarget, InstanceRange, Viewport};
 
 pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
 #[cfg(feature = "text")]

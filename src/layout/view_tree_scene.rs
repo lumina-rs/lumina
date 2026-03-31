@@ -13,6 +13,7 @@ use crate::api::Overflow;
 
 use super::types::{
     AlphaMaskRegion, ClipRegion, PositionedText, Rect, SceneOutput, ScrollContainerInfo,
+    TraversalContext, TraversalPosition,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
@@ -52,21 +53,25 @@ pub fn generate_clipped_scene(
         tree,
         state,
         &tree.root,
-        0.0,
-        0.0,
-        0.0,
-        None,
-        &[],
-        None,
-        None, // inherited text color
-        None, // no scroll container at root
+        TraversalContext {
+            pos: TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+            },
+            clip: None,
+            clip_shapes: &[],
+            alpha_mask: None,
+            inherited_text_color: None,
+            scroll_key: None,
+            apply_transform,
+            alpha,
+        },
         cached_scroll_keys,
         &mut raw_quads,
         &mut text_items,
         &mut scroll_containers,
-        apply_transform,
-        alpha,
-        1.0,
         scene_cache,
     );
 
@@ -91,28 +96,25 @@ pub fn generate_clipped_scene(
 /// For keyed views, checks the scene fragment cache before doing any work.
 /// If the view's key is not dirty (no style, interaction, or descendant changes),
 /// the cached quads/text are emitted directly and the entire subtree is skipped.
-#[allow(clippy::too_many_arguments)]
 fn generate_clipped_scene_recursive(
     tree: &ViewTree,
     state: &InteractionContext,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
-    current_clip: Option<[f32; 4]>,
-    current_clip_shapes: &[ClipRegion],
-    current_alpha_mask: Option<&AlphaMaskRegion>,
-    inherited_text_color: Option<Color>,
-    current_scroll_key: Option<&str>,
+    ctx: TraversalContext,
     cached_scroll_keys: &std::collections::HashSet<String>,
     quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
-    apply_transform: bool,
-    alpha: f32,
-    accumulated_scale: f32,
     scene_cache: &mut super::scene_cache::SceneCache,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = ctx.pos;
+    let current_clip = ctx.clip;
+    let current_clip_shapes = ctx.clip_shapes;
+    let current_alpha_mask = ctx.alpha_mask;
+    let inherited_text_color = ctx.inherited_text_color;
+    let current_scroll_key = ctx.scroll_key;
+    let apply_transform = ctx.apply_transform;
+    let alpha = ctx.alpha;
     // --- Layout lookup (ONCE, was 2x) ---
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -587,21 +589,25 @@ fn generate_clipped_scene_recursive(
             tree,
             state,
             child,
-            child_x,
-            child_y,
-            effective_z,
-            child_clip,
-            child_clip_shapes_ref,
-            child_alpha_mask,
-            child_text_color,
-            child_scroll_key,
+            TraversalContext {
+                pos: TraversalPosition {
+                    parent_x: child_x,
+                    parent_y: child_y,
+                    parent_z: effective_z,
+                    accumulated_scale: child_scale,
+                },
+                clip: child_clip,
+                clip_shapes: child_clip_shapes_ref,
+                alpha_mask: child_alpha_mask,
+                inherited_text_color: child_text_color,
+                scroll_key: child_scroll_key,
+                apply_transform,
+                alpha,
+            },
             cached_scroll_keys,
             quads,
             text_items,
             scroll_containers,
-            apply_transform,
-            alpha,
-            child_scale,
             scene_cache,
         );
     }

@@ -11,6 +11,8 @@ use crate::compositor::resources::CompositorResources;
 use crate::compositor::texture_batching;
 use crate::engine::DamageRegion;
 
+use super::Viewport;
+
 /// Renders a batch of quads for the simple render path.
 ///
 /// This is a standalone function that can be called from render_simple to render
@@ -34,9 +36,7 @@ pub(super) fn render_quad_batch(
     textures: Option<&TextureManager>,
     instances: &[QuadInstance],
     damage: Option<DamageRegion>,
-    scale: f32,
-    width: u32,
-    height: u32,
+    viewport: Viewport,
 ) -> Result<(), CompositorError> {
     let load_op = if is_first_batch {
         wgpu::LoadOp::Clear(clear_color)
@@ -65,11 +65,11 @@ pub(super) fn render_quad_batch(
     if is_first_batch
         && let Some(damage) = damage
     {
-        let physical_damage = damage.to_physical(scale);
-        if !physical_damage.is_full_viewport(width, height) {
+        let physical_damage = damage.to_physical(viewport.scale);
+        if !physical_damage.is_full_viewport(viewport.width, viewport.height) {
             let (x, y, w, h) = physical_damage.as_scissor_rect();
             if let Some((cx, cy, cw, ch)) =
-                crate::compositor::clamp_scissor_rect(x, y, w, h, width, height)
+                crate::compositor::clamp_scissor_rect(x, y, w, h, viewport.width, viewport.height)
             {
                 render_pass.set_scissor_rect(cx, cy, cw, ch);
             }

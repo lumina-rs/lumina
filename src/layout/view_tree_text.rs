@@ -8,7 +8,7 @@ use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign}
 use crate::api::{Color, Overflow, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{PositionedText, Rect};
+use super::types::{PositionedText, Rect, TraversalContext, TraversalPosition};
 use super::view_tree::ViewTree;
 use super::view_tree_render;
 
@@ -85,14 +85,16 @@ pub fn generate_positioned_text(
         generate_text_recursive(
             tree,
             tree.root(),
-            0.0,
-            0.0,
-            0.0,
+            TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+            },
             None,
             &mut text_items,
             apply_transform,
             state,
-            1.0,
         );
     }
     text_items
@@ -100,26 +102,23 @@ pub fn generate_positioned_text(
 
 /// Recursively generates positioned text for views with text content.
 ///
-/// The `parent_z` parameter accumulates z-indices from ancestor views,
+/// The `pos.parent_z` field accumulates z-indices from ancestor views,
 /// ensuring text from high-z containers renders above lower layers.
 /// `inherited_text_color` propagates the nearest ancestor's text color
 /// to descendants that don't set an explicit color.
 ///
 /// When `apply_transform` is false, the render transform is ignored,
 /// generating text at 100% scale for render-to-texture.
-#[allow(clippy::too_many_arguments)]
 fn generate_text_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
+    pos: TraversalPosition,
     inherited_text_color: Option<Color>,
     text_items: &mut Vec<PositionedText>,
     apply_transform: bool,
     state: Option<&InteractionContext>,
-    accumulated_scale: f32,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -312,7 +311,20 @@ fn generate_text_recursive(
 
     // Recurse with base coordinates for layout traversal
     for child in &view.children {
-        generate_text_recursive(tree, child, child_x, child_y, effective_z, child_inherited, text_items, apply_transform, state, child_scale);
+        generate_text_recursive(
+            tree,
+            child,
+            TraversalPosition {
+                parent_x: child_x,
+                parent_y: child_y,
+                parent_z: effective_z,
+                accumulated_scale: child_scale,
+            },
+            child_inherited,
+            text_items,
+            apply_transform,
+            state,
+        );
     }
 }
 
@@ -343,39 +355,42 @@ pub fn generate_clipped_positioned_text(
         generate_clipped_text_recursive(
             tree,
             tree.root(),
-            0.0,
-            0.0,
-            0.0,
-            None,
-            None,
+            TraversalContext {
+                pos: TraversalPosition {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_z: 0.0,
+                    accumulated_scale: 1.0,
+                },
+                clip: None,
+                clip_shapes: &[],
+                alpha_mask: None,
+                inherited_text_color: None,
+                scroll_key: None,
+                apply_transform: true,
+                alpha,
+            },
             &mut text_items,
-            true,
-            alpha,
             state,
-            1.0,
-            None,
         );
     }
     text_items
 }
 
 /// Recursively generates positioned text with inherited clip bounds and text color.
-#[allow(clippy::too_many_arguments)]
 fn generate_clipped_text_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    parent_z: f32,
-    inherited_clip: Option<[f32; 4]>,
-    inherited_text_color: Option<Color>,
+    ctx: TraversalContext,
     text_items: &mut Vec<PositionedText>,
-    apply_transform: bool,
-    alpha: f32,
     state: Option<&InteractionContext>,
-    accumulated_scale: f32,
-    current_scroll_key: Option<&str>,
 ) {
+    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = ctx.pos;
+    let inherited_clip = ctx.clip;
+    let inherited_text_color = ctx.inherited_text_color;
+    let apply_transform = ctx.apply_transform;
+    let alpha = ctx.alpha;
+    let current_scroll_key = ctx.scroll_key;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -621,17 +636,23 @@ fn generate_clipped_text_recursive(
         generate_clipped_text_recursive(
             tree,
             child,
-            child_x,
-            child_y,
-            effective_z,
-            child_clip,
-            child_inherited,
+            TraversalContext {
+                pos: TraversalPosition {
+                    parent_x: child_x,
+                    parent_y: child_y,
+                    parent_z: effective_z,
+                    accumulated_scale: child_scale,
+                },
+                clip: child_clip,
+                clip_shapes: &[],
+                alpha_mask: None,
+                inherited_text_color: child_inherited,
+                scroll_key: child_scroll_key,
+                apply_transform,
+                alpha,
+            },
             text_items,
-            apply_transform,
-            alpha,
             state,
-            child_scale,
-            child_scroll_key,
         );
     }
 }
