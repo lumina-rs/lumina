@@ -453,6 +453,10 @@ name = "foreign_texture_demo"
 path = "examples/integration/foreign_texture_demo.rs"
 
 [[example]]
+name = "breakout_game"
+path = "examples/integration/breakout_game.rs"
+
+[[example]]
 name = "desktop_compositor"
 path = "examples/integration/desktop_compositor.rs"
 
