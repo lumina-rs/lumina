@@ -3256,6 +3256,18 @@ impl Compositor {
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
 
+        // Generate edit decoration quads (caret, selection) from text with edit_info.
+        // These are added as an unclipped quad group so they render with the main content.
+        {
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = crate::compositor::render::text_helpers::generate_edit_decoration_quads(
+                &mut self.state, resources, &all_text,
+            );
+            if !edit_quads.is_empty() {
+                converted_groups.push((None, Vec::new(), None, None, edit_quads, None));
+            }
+        }
+
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
         let (main_text_all, overlay_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
