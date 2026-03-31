@@ -1873,9 +1873,22 @@ impl Compositor {
             // Include ALL text (vibrant and non-vibrant) in z-sorted batches
             let all_text = std::mem::take(&mut self.state.queued_text);
 
+            // Generate edit decoration quads (caret, selection) before sorting
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = crate::compositor::render::text_helpers::generate_edit_decoration_quads(
+                &mut self.state, resources, &all_text,
+            );
+            let merged_quads;
+            let all_quads: &[QuadInstance] = if edit_quads.is_empty() {
+                quads
+            } else {
+                merged_quads = quads.iter().copied().chain(edit_quads).collect::<Vec<_>>();
+                &merged_quads
+            };
+
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let mut render_data = SortedRenderData::from_items(quads, all_text);
+            let mut render_data = SortedRenderData::from_items(all_quads, all_text);
 
             // Inject any pending RTT composites (from render_to_view_with_rtt)
             for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
@@ -3170,6 +3183,46 @@ impl Compositor {
             });
         }
 
+        // Generate edit decoration quads (caret, selection) from queued text.
+        // These must render AFTER text (so the caret appears on top), so they
+        // are appended to scaled_quad_buffer but tracked separately from
+        // group_ranges. They'll be drawn in a dedicated pass after the text phase.
+        let edit_quad_start: u32;
+        let edit_quad_count: u32;
+        #[cfg(feature = "text")]
+        {
+            let text_items = std::mem::take(&mut self.state.queued_text);
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let edit_quads = crate::compositor::render::text_helpers::generate_edit_decoration_quads(
+                &mut self.state, resources, &text_items,
+            );
+            self.state.queued_text = text_items;
+            // Update max_z to include edit decoration z-values so normalization
+            // keeps them within [0, 1] NDC range. Edit quads use text.z + epsilon
+            // which may exceed the max_z computed from converted_groups alone.
+            let max_z = edit_quads.iter()
+                .map(|q| q.position[2])
+                .fold(max_z, f32::max);
+            self.state.current_max_z = Some(max_z);
+
+            edit_quad_start = self.state.scaled_quad_buffer.len() as u32;
+            for q in &edit_quads {
+                let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
+                scaled.position[2] = if max_z > 0.0 {
+                    (q.position[2] / max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
+                self.state.scaled_quad_buffer.push(scaled);
+            }
+            edit_quad_count = self.state.scaled_quad_buffer.len() as u32 - edit_quad_start;
+        }
+        #[cfg(not(feature = "text"))]
+        {
+            edit_quad_start = 0;
+            edit_quad_count = 0;
+        }
+
         // Convert QuadInstances to CompactInstances + populate style buffer
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
@@ -3255,18 +3308,6 @@ impl Compositor {
 
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
-
-        // Generate edit decoration quads (caret, selection) from text with edit_info.
-        // These are added as an unclipped quad group so they render with the main content.
-        {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let edit_quads = crate::compositor::render::text_helpers::generate_edit_decoration_quads(
-                &mut self.state, resources, &all_text,
-            );
-            if !edit_quads.is_empty() {
-                converted_groups.push((None, Vec::new(), None, None, edit_quads, None));
-            }
-        }
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
         let (main_text_all, overlay_text): (Vec<_>, Vec<_>) = all_text
@@ -3689,6 +3730,48 @@ impl Compositor {
             &phase_vibrant_groups[0],
             width, height, scale,
         )?;
+
+        // Edit decoration quads (caret, selection) render AFTER text so the caret
+        // appears on top of text glyphs. The non-clipped path handles this via
+        // z-sorted interleaving, but the clipped path renders quads and text in
+        // separate phases — so edit decorations need their own post-text pass.
+        if edit_quad_count > 0 {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Edit Decoration Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_scissor_rect(0, 0, width, height);
+            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+            crate::compositor::texture_batching::draw_textured_instances(
+                &mut render_pass,
+                &self.state.scaled_quad_buffer,
+                edit_quad_start,
+                edit_quad_count,
+                &resources.materials,
+                textures,
+                None,
+                resources.sdf_pipeline.dummy_texture_bind_group(),
+            );
+        }
 
         // Phases 1..N: Per-overlay quads, then overlay text
         for overlay_idx in 0..num_overlays {

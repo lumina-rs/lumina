@@ -952,6 +952,50 @@ impl HeadlessContext {
     /// Unlike [`render_view_tree`](Self::render_view_tree) which uses the flat
     /// `render_to_view_with_rtt` / `render_with_auto_backdrop` path, this method
     /// uses [`Compositor::render_clipped_quads`] which processes
+    /// Renders pre-built [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s
+    /// through the clipped rendering pipeline.
+    ///
+    /// Unlike [`render`](Self::render) which uses the simple z-sorted path,
+    /// this exercises the phased quad → text → edit-decoration pipeline used
+    /// by lumina-ui. Text must be queued via `compositor_mut().queue_positioned_text()`
+    /// before calling this.
+    ///
+    /// Returns rendered pixels as RGBA bytes.
+    pub fn render_clipped_groups(
+        &mut self,
+        groups: &[crate::layout::ClippedQuadGroup],
+        clear_color: wgpu::Color,
+    ) -> Vec<u8> {
+        let clear = crate::api::Color::linear(
+            clear_color.r as f32,
+            clear_color.g as f32,
+            clear_color.b as f32,
+            clear_color.a as f32,
+        );
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Headless Clipped Groups Render Encoder"),
+        });
+
+        if let Err(e) = self.compositor.render_clipped_quads(
+            &mut encoder,
+            &self.render_target.view,
+            groups,
+            Some(clear),
+            0.0,
+            None,
+            0,
+            &[],
+        ) {
+            tracing::error!(error = %e, "Headless clipped groups render failed");
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.read_pixels().unwrap_or_default()
+    }
+
+    /// Renders a [`ViewTree`](crate::layout::ViewTree) through the clipped
+    /// rendering pipeline, generating
     /// [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s with per-group
     /// scissor rects and stencil clipping.
     ///

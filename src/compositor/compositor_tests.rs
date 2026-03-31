@@ -549,6 +549,177 @@ fn compositor_queue_positioned_text_appends_to_existing() {
     assert_eq!(compositor.state.queued_text[1].content, "New");
 }
 
+// --- TextEditInfo propagation tests ---
+
+#[test]
+fn compositor_queue_positioned_text_with_edit_info() {
+    use crate::api::Color;
+    use crate::api::text_content::{TextEditInfo, CaretInfo, SelectionInfo, TextOverflow};
+    use crate::api::View;
+    use crate::layout::PositionedText;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    let view = View::new();
+
+    let edit_info = TextEditInfo {
+        caret: Some(CaretInfo {
+            byte_offset: 5,
+            color: Color::srgb(0.0, 0.5, 1.0),
+            width: 2.0,
+            corner_radius: 1.0,
+            height_padding: 2.0,
+        }),
+        selection: Some(SelectionInfo {
+            anchor: 2,
+            active: 5,
+            color: Color::srgba(0.0, 0.5, 1.0, 0.3),
+        }),
+    };
+
+    let positioned_text = vec![PositionedText {
+        view_id: view.id(),
+        text: "Hello World".to_string(),
+        x: 10.0,
+        y: 20.0,
+        z_index: 1.0,
+        width: 200.0,
+        height: 30.0,
+        font_size: 16.0,
+        line_height: 20.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        edit_info: Some(edit_info.clone()),
+    }];
+
+    compositor.queue_positioned_text(&positioned_text);
+
+    assert_eq!(compositor.queued_text_count(), 1);
+    let queued = &compositor.state.queued_text[0];
+    assert!(queued.edit_info.is_some());
+
+    let ei = queued.edit_info.as_ref().unwrap();
+    let caret = ei.caret.as_ref().unwrap();
+    assert_eq!(caret.byte_offset, 5);
+    assert!((caret.width - 2.0).abs() < f32::EPSILON);
+    assert!((caret.corner_radius - 1.0).abs() < f32::EPSILON);
+    assert!((caret.height_padding - 2.0).abs() < f32::EPSILON);
+
+    let sel = ei.selection.as_ref().unwrap();
+    assert_eq!(sel.anchor, 2);
+    assert_eq!(sel.active, 5);
+}
+
+#[test]
+fn compositor_queue_positioned_text_without_edit_info_is_none() {
+    use crate::api::text_content::TextOverflow;
+    use crate::api::View;
+    use crate::layout::PositionedText;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    let view = View::new();
+
+    let positioned_text = vec![PositionedText {
+        view_id: view.id(),
+        text: "Plain text".to_string(),
+        x: 10.0,
+        y: 20.0,
+        z_index: 0.0,
+        width: 200.0,
+        height: 30.0,
+        font_size: 16.0,
+        line_height: 20.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        edit_info: None,
+    }];
+
+    compositor.queue_positioned_text(&positioned_text);
+
+    assert_eq!(compositor.queued_text_count(), 1);
+    assert!(compositor.state.queued_text[0].edit_info.is_none());
+}
+
+#[test]
+fn compositor_edit_info_caret_zero_alpha_is_preserved() {
+    use crate::api::Color;
+    use crate::api::text_content::{TextEditInfo, CaretInfo, TextOverflow};
+    use crate::api::View;
+    use crate::layout::PositionedText;
+
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    let view = View::new();
+
+    // Zero-alpha caret (cursor blink off state)
+    let edit_info = TextEditInfo {
+        caret: Some(CaretInfo {
+            byte_offset: 3,
+            color: Color::srgba(0.0, 0.5, 1.0, 0.0),
+            width: 2.0,
+            corner_radius: 1.0,
+            height_padding: 0.0,
+        }),
+        selection: None,
+    };
+
+    let positioned_text = vec![PositionedText {
+        view_id: view.id(),
+        text: "Test".to_string(),
+        x: 10.0,
+        y: 20.0,
+        z_index: 0.0,
+        width: 200.0,
+        height: 30.0,
+        font_size: 16.0,
+        line_height: 20.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        edit_info: Some(edit_info),
+    }];
+
+    compositor.queue_positioned_text(&positioned_text);
+
+    let queued = &compositor.state.queued_text[0];
+    let caret = queued.edit_info.as_ref().unwrap().caret.as_ref().unwrap();
+    // Alpha should be preserved as 0.0 — the renderer checks this
+    assert!((caret.color.a - 0.0).abs() < f32::EPSILON);
+}
+
 // --- Alpha mask coalescing tests ---
 
 fn make_mask(bounds: [f32; 4], radii: [f32; 4], feather: f32) -> crate::layout::AlphaMaskRegion {

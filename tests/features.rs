@@ -51,3 +51,6 @@ mod content_layer_cache;
 
 #[path = "features/stencil_nonstencil_interleave.rs"]
 mod stencil_nonstencil_interleave;
+
+#[path = "features/edit_decorations.rs"]
+mod edit_decorations;
