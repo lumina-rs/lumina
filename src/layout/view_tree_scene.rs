@@ -472,6 +472,7 @@ fn generate_clipped_scene_recursive(
             render_layer: Default::default(),
             text_scale: accumulated_scale,
             scroll_container_key: current_scroll_key.map(String::from),
+            view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
         });
     }

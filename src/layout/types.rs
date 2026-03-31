@@ -457,6 +457,9 @@ pub struct PositionedText {
     /// When set, the compositor can route this text through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
     pub scroll_container_key: Option<String>,
+    /// The view's own key, if set. Used as the cache key for text hit-testing
+    /// so widgets can look up click-to-position results by their view key.
+    pub view_key: Option<String>,
     /// Text editing decorations (caret, selection).
     /// Propagated from [`TextContent::edit_info`] unchanged — geometry is
     /// computed by the compositor using the shaped text buffer.
@@ -892,6 +895,7 @@ mod tests {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            view_key: None,
             edit_info: None,
         };
 

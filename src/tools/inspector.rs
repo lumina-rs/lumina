@@ -1466,6 +1466,7 @@ fn positioned_text(
         render_layer: RenderLayer::Overlay,
         text_scale: 1.0,
         scroll_container_key: None,
+        view_key: None,
         edit_info: None,
     }
 }

@@ -688,6 +688,19 @@ fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
         tc.letter_spacing.to_bits().hash(hasher);
         tc.weight.map(|w| w.to_value()).hash(hasher);
         std::mem::discriminant(&tc.style).hash(hasher);
+        // edit_info changes (caret position, selection, blink alpha) must
+        // invalidate the scene cache so the compositor re-generates decoration quads.
+        if let Some(ref ei) = tc.edit_info {
+            if let Some(ref caret) = ei.caret {
+                caret.byte_offset.hash(hasher);
+                caret.color.a.to_bits().hash(hasher);
+                caret.width.to_bits().hash(hasher);
+            }
+            if let Some(ref sel) = ei.selection {
+                sel.anchor.hash(hasher);
+                sel.active.hash(hasher);
+            }
+        }
     }
     view.animation.is_some().hash(hasher);
 }

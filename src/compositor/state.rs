@@ -825,6 +825,10 @@ pub struct QueuedText {
     pub overflow: crate::api::TextOverflow,
     /// Key of the scroll container this text belongs to, if any.
     pub scroll_container_key: Option<String>,
+    /// The view's own key, if set. Used as the preferred cache key for
+    /// text hit-testing so widgets can look up click-to-position results
+    /// by the key they assigned to the text view.
+    pub view_key: Option<String>,
     /// Text editing decorations (caret, selection).
     /// Propagated from the view tree; the compositor uses this to emit
     /// caret and selection quads from the shaped text buffer.
@@ -1678,6 +1682,7 @@ mod tests {
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
+                view_key: None,
                 edit_info: None,
             },
         ];
@@ -1728,6 +1733,7 @@ mod tests {
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
+                view_key: None,
                 edit_info: None,
             },
         ];
@@ -1779,6 +1785,7 @@ mod tests {
                 text_scale: 1.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
+                view_key: None,
                 edit_info: None,
             },
         ];
@@ -2140,6 +2147,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            view_key: None,
             edit_info: None,
         };
         let item = RenderItem::Text(text.clone());

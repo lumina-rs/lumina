@@ -429,8 +429,10 @@ pub(crate) fn generate_edit_decoration_quads(
         positions.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         positions.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
 
-        // Use the text content as the cache key (the widget provides a keyed view)
-        let cache_key = text.scroll_container_key.clone()
+        // Use the view's own key if set (widgets assign a stable key for hit-test
+        // lookups), otherwise fall back to scroll container key or position-based.
+        let cache_key = text.view_key.clone()
+            .or_else(|| text.scroll_container_key.clone())
             .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
 
         state.text_hit_caches.insert(

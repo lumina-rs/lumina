@@ -4840,6 +4840,7 @@ impl Compositor {
                 text_scale: item.text_scale,
                 overflow: item.overflow,
                 scroll_container_key: item.scroll_container_key.clone(),
+                view_key: item.view_key.clone(),
                 edit_info: item.edit_info.clone(),
             });
         }
@@ -5464,6 +5465,7 @@ impl Compositor {
                 text_scale: p.text_scale,
                 overflow: p.overflow,
                 scroll_container_key: None,
+                view_key: None,
                 edit_info: None,
             }
         }).collect();
@@ -5650,6 +5652,7 @@ impl Compositor {
                 text_scale: p.text_scale,
                 overflow: p.overflow,
                 scroll_container_key: None,
+                view_key: None,
                 edit_info: None,
             }
         }).collect();
