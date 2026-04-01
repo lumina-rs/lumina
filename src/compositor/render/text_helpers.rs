@@ -444,7 +444,7 @@ pub(crate) fn generate_edit_decoration_quads(
             },
         );
 
-        // Selection quads (behind text)
+        // Selection quads (above text as semi-transparent overlay, below caret)
         if let Some(ref sel) = edit_info.selection {
             let start = sel.anchor.min(sel.active);
             let end = sel.anchor.max(sel.active);
@@ -458,7 +458,7 @@ pub(crate) fn generate_edit_decoration_quads(
                             sw,
                             sh,
                         )
-                        .z(text.z_index - 0.001)
+                        .z(text.z_index + 0.0005)
                         .color(sel.color),
                     );
                 }
