@@ -202,71 +202,22 @@ This is a precision win, not a performance win on most hardware (FMA is already 
 ## Step 4: `fmt::from_fn` for Ad-Hoc Display
 
 **Version required:** 1.93
-**Risk:** None — ergonomic improvement only
+**Risk:** None
+**Verdict:** No retrofit candidates. Use in new code.
 
-`std::fmt::from_fn(|f| write!(f, ...))` creates a `Display` impl from a closure, eliminating boilerplate wrapper types or trivial `impl Display` blocks.
-
-### Candidates
-
-**`src/memory/pool.rs:17-19`** — `BufferFullError`:
-
-If the `Display` impl is trivial (single `write!`), and the type is only displayed for errors, `from_fn` could replace it. However, since `BufferFullError` is a named type used with `thiserror`, the existing `impl Display` is appropriate and should stay.
-
-**Verdict:** Review each trivial Display impl, but don't force this. The main value of `fmt::from_fn` is in ad-hoc formatting within function bodies — e.g., building a display string for logging without defining a wrapper type. Apply opportunistically when writing new code, not as a retrofit.
+`std::fmt::from_fn(|f| write!(f, ...))` creates a `Display` impl from a closure. The existing Display impls in the codebase are on named error types used with `thiserror` — replacing those with closures would be a downgrade. The value of `from_fn` is in ad-hoc formatting within function bodies (logging, debug output) without defining a wrapper type. Apply when writing new code, not as a retrofit.
 
 ---
 
 ## Step 5: Slice-to-Array Conversions
 
 **Version required:** 1.93
-**Risk:** Low — replaces manual indexing with typed access
+**Risk:** Low
+**Verdict:** No compelling retrofit candidates.
 
-`<[T]>::as_array::<N>()` converts `&[T]` to `Option<&[T; N]>`. This replaces patterns where we manually index known-length slices.
+`<[T]>::as_array::<N>()` converts `&[T]` to `Option<&[T; N]>` — same element type. The most common slice-indexing pattern in the codebase is clip rect construction (`[rect[0] as f32, rect[1] as f32, ...]`), which involves a `u32`-to-`f32` cast per element. `as_array` doesn't help there.
 
-### 5a. Clip rect construction (most impactful)
-
-**`src/backend/pipelines/material.rs`** (lines 1038, 1121, 1212, 1301 — 4 occurrences):
-
-```rust
-// Before:
-uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
-
-// After:
-// Note: as_array won't help here because we also need the u32->f32 cast.
-// This pattern stays as-is unless we introduce a helper.
-```
-
-**On reflection:** The `as_array` API converts `&[T]` to `&[T; N]` — same element type. The clip rect pattern involves a type conversion (`u32` to `f32`), not just a length assertion. `as_array` doesn't help here. Skip.
-
-### 5b. Byte deserialization in tests
-
-**`src/backend/pipelines/sdf.rs`** (lines ~1433-1434):
-
-```rust
-// Before:
-let offset_x = f32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
-
-// After:
-let offset_x = f32::from_le_bytes(*bytes[24..28].as_array::<4>().unwrap());
-```
-
-This is cleaner but only in test code. Low priority.
-
-### 5c. Half-float deserialization in tests
-
-**`src/backend/textures.rs`** (lines ~2556-2558):
-
-```rust
-// Before:
-let r = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
-
-// After:
-let r = half::f16::from_le_bytes(*bytes[0..2].as_array::<2>().unwrap()).to_f32();
-```
-
-Same — test code only, low priority.
-
-**Verdict:** `as_array` is most valuable in new code. For existing code, only retrofit where it meaningfully reduces error surface (not in tests where the length is obviously correct).
+The remaining candidates are byte-slice deserialization in test code (`sdf.rs`, `textures.rs`) where the improvement is marginal. Use `as_array` in new code where it fits naturally; don't retrofit existing sites.
 
 ---
 
@@ -306,13 +257,13 @@ Non-forcing access to lazy values. Scan for `LazyCell`/`LazyLock` usage where we
 | 1. `array_windows` | 8 call sites, 3 files | Small | Code clarity |
 | 2. Text boundary safety | ~15 call sites, 5 files | Medium | Correctness (latent panics) |
 | 3. Const float math | 2-3 functions in `math/` | Small | Precision + compile-time eval |
-| 4. `fmt::from_fn` | Opportunistic | Tiny | Future code only |
-| 5. Slice-to-array | ~3 test sites | Tiny | Low value, skip for now |
+| 4. `fmt::from_fn` | New code only | — | No retrofit value |
+| 5. Slice-to-array | New code only | — | No retrofit value |
 | 6. Small wins | Scattered | Small | Incremental quality |
 
 **Recommended order:** 0 -> 1 -> 2 -> 3 -> 6b -> rest as encountered.
 
-Steps 1 and 3 are mechanical and risk-free. Step 2 is the most impactful — it addresses real correctness gaps in text handling that `ceil_char_boundary`/`floor_char_boundary` were designed for.
+Steps 1 and 3 are mechanical and risk-free. Step 2 is the most impactful — it addresses real correctness gaps in text handling that `ceil_char_boundary`/`floor_char_boundary` were designed for. Steps 4 and 5 have no compelling existing code to retrofit; adopt naturally in new code.
 
 ---
 
