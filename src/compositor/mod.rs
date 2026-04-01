@@ -58,6 +58,7 @@ mod diagnostics;
 mod frame_capture;
 #[cfg(feature = "gpu-profiling")]
 pub(crate) mod gpu_timestamps;
+pub mod profiler;
 pub(crate) mod texture_batching;
 #[cfg(feature = "text")]
 mod text_builder;
@@ -65,7 +66,7 @@ mod text_builder;
 // Re-export all public types
 pub use backdrop::{partition_quads, regions_from_quads, BackdropRegion, PartitionedQuads};
 pub use builder::CompositorBuilder;
-pub use compositor::Compositor;
+pub use compositor::{Compositor, RenderStats};
 pub use config::{
     AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig,
     VibrancyBlendMode,
@@ -88,6 +89,9 @@ pub use diagnostics::{trace_quad_upload, trace_text_upload, QuadUploadSummary, T
 pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
 #[cfg(feature = "gpu-profiling")]
 pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
+pub use profiler::{
+    CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
+};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;
 

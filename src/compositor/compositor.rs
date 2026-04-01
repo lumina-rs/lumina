@@ -101,6 +101,34 @@ pub struct Compositor {
     /// falls back to CPU-side timing (existing behavior).
     #[cfg(feature = "gpu-profiling")]
     pub(crate) gpu_timestamps: Option<super::gpu_timestamps::GpuTimestamps>,
+
+    /// Render statistics from the most recent frame.
+    ///
+    /// Updated at the end of each render call. Used by the profiler
+    /// to populate [`FrameProfile`] without reaching into render internals.
+    pub(crate) last_render_stats: RenderStats,
+
+    /// Performance profiler for CPU/GPU timing and frame statistics.
+    ///
+    /// Created when the `profiler` feature is enabled. Access via
+    /// [`profiler()`](Self::profiler) and [`profiler_mut()`](Self::profiler_mut).
+    #[cfg(feature = "profiler")]
+    pub(crate) profiler: super::profiler::Profiler,
+}
+
+/// Lightweight render statistics collected each frame.
+///
+/// Updated by render methods, read by the profiler for [`FrameProfile`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderStats {
+    /// Total quad instances rendered.
+    pub quad_count: u32,
+    /// Total text regions rendered.
+    pub text_region_count: u32,
+    /// Total draw calls across all passes.
+    pub draw_call_count: u32,
+    /// Number of render targets used (including offscreen).
+    pub render_target_count: u32,
 }
 
 /// Metadata for a clipped quad group during rendering.
@@ -237,6 +265,9 @@ impl Compositor {
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
             #[cfg(feature = "gpu-profiling")]
             gpu_timestamps: None,
+            last_render_stats: RenderStats::default(),
+            #[cfg(feature = "profiler")]
+            profiler: super::profiler::Profiler::new(),
         }
     }
 
@@ -572,6 +603,9 @@ impl Compositor {
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
             #[cfg(feature = "gpu-profiling")]
             gpu_timestamps,
+            last_render_stats: RenderStats::default(),
+            #[cfg(feature = "profiler")]
+            profiler: super::profiler::Profiler::new(),
         })
     }
 
@@ -1006,6 +1040,9 @@ impl Compositor {
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
             #[cfg(feature = "gpu-profiling")]
             gpu_timestamps,
+            last_render_stats: RenderStats::default(),
+            #[cfg(feature = "profiler")]
+            profiler: super::profiler::Profiler::new(),
         })
     }
 
@@ -1126,6 +1163,36 @@ impl Compositor {
     #[cfg(feature = "gpu-profiling")]
     pub fn gpu_frame_timing(&self) -> Option<super::gpu_timestamps::GpuFrameTiming> {
         self.gpu_timestamps.as_ref()?.previous_frame_timing()
+    }
+
+    /// Returns a reference to the performance profiler.
+    ///
+    /// The profiler collects per-frame CPU/GPU timing data and maintains
+    /// a rolling history with summary statistics. Use this to build
+    /// profiler UIs or export performance data.
+    ///
+    /// Requires the `profiler` feature.
+    #[cfg(feature = "profiler")]
+    pub fn profiler(&self) -> &super::profiler::Profiler {
+        &self.profiler
+    }
+
+    /// Returns a mutable reference to the performance profiler.
+    ///
+    /// Needed for calling [`Profiler::begin_frame`] and [`Profiler::end_frame`].
+    ///
+    /// Requires the `profiler` feature.
+    #[cfg(feature = "profiler")]
+    pub fn profiler_mut(&mut self) -> &mut super::profiler::Profiler {
+        &mut self.profiler
+    }
+
+    /// Returns render statistics from the most recent frame.
+    ///
+    /// Updated at the end of each render call. Includes quad count,
+    /// text region count, draw calls, and render target count.
+    pub fn render_stats(&self) -> RenderStats {
+        self.last_render_stats
     }
 
     /// Sets the debug overlay mode.
@@ -1790,6 +1857,14 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
+
+        // Update render stats
+        self.last_render_stats = RenderStats {
+            quad_count: quads.len() as u32,
+            text_region_count: self.state.queued_text.len() as u32,
+            draw_call_count: 1,
+            render_target_count: 1,
+        };
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 

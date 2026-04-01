@@ -386,7 +386,13 @@ impl Compositor {
         }
 
         // Convert Quads to QuadInstances, auto-registering materials
+        #[cfg(feature = "profiler")]
+        let convert_start = web_time::Instant::now();
+
         let instances = self.convert_quads(request.quads);
+
+        #[cfg(feature = "profiler")]
+        self.profiler.record_phase("convert_quads", convert_start.elapsed());
 
         // Get materials to scan for backdrop-enabled quads
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -465,6 +471,16 @@ impl Compositor {
                 }
             }
         }
+
+        // Update render stats for the profiler
+        let total_quads = (background_quads.len() + foreground_quads.len()) as u32;
+        let has_backdrop = !backdrop_regions.is_empty();
+        self.last_render_stats = super::compositor::RenderStats {
+            quad_count: total_quads,
+            text_region_count: self.state.queued_text.len() as u32,
+            draw_call_count: if has_backdrop { 3 } else { 1 }, // approximate: bg + blur + fg vs single pass
+            render_target_count: if has_backdrop { 3 } else { 1 }, // scene + blur + output vs output
+        };
 
         // If no backdrop regions were extracted, use fast path
         if backdrop_regions.is_empty() {
