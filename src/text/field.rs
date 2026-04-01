@@ -267,6 +267,7 @@ impl TextField {
         let display = if let Some(preedit) = self.ime.preedit() {
             let cursor = self.buffer.cursor();
             let text = self.buffer.text();
+            let cursor = text.floor_char_boundary(cursor);
             let mut result = String::with_capacity(text.len() + preedit.len());
             result.push_str(&text[..cursor]);
             result.push_str(preedit);

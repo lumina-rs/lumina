@@ -1340,9 +1340,9 @@ mod tests {
     #[test]
     fn normalize_z_preserves_relative_ordering() {
         let mut values = vec![1.0, 3.0, 7.0, 2.0, 5.0];
-        let original_order: Vec<bool> = values.windows(2).map(|w| w[0] < w[1]).collect();
+        let original_order: Vec<bool> = values.array_windows().map(|[a, b]| a < b).collect();
         normalize_text_z_values(&mut values, None);
-        let new_order: Vec<bool> = values.windows(2).map(|w| w[0] < w[1]).collect();
+        let new_order: Vec<bool> = values.array_windows().map(|[a, b]| a < b).collect();
         assert_eq!(original_order, new_order);
     }
 

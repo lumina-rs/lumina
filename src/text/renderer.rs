@@ -1913,7 +1913,7 @@ impl TextRenderer {
         font_size: f32,
         line_height: f32,
     ) -> (Buffer, usize, usize) {
-        let cursor = cursor.min(text.len());
+        let cursor = text.floor_char_boundary(cursor.min(text.len()));
         let preedit_start = cursor;
         let preedit_end = cursor + preedit.len();
 
@@ -1948,7 +1948,7 @@ impl TextRenderer {
         line_height: f32,
         width: f32,
     ) -> (Buffer, usize, usize) {
-        let cursor = cursor.min(text.len());
+        let cursor = text.floor_char_boundary(cursor.min(text.len()));
         let preedit_start = cursor;
         let preedit_end = cursor + preedit.len();
 

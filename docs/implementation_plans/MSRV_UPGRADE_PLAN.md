@@ -1,6 +1,6 @@
 # MSRV Upgrade Plan: 1.88 -> 1.94
 
-> **Status:** PROPOSED
+> **Status:** COMPLETE
 >
 > **Problem:** The declared MSRV is 1.88, but cosmic-text 0.18.2 already requires 1.89 — making the declared MSRV a lie. Beyond that, Rust 1.89-1.94 stabilized APIs that directly benefit Lumina's text handling, math/physics, GPU buffer management, and code clarity.
 >
@@ -29,7 +29,7 @@ Changed `rust-version = "1.88"` to `rust-version = "1.94"`. Fixed one new clippy
 
 ---
 
-## Step 1: `array_windows` — Cleaner Sliding-Window Iteration
+## Step 1: `array_windows` — Cleaner Sliding-Window Iteration — COMPLETE
 
 **Version required:** 1.94
 **Risk:** None (test code only, mechanical replacement)
@@ -104,7 +104,7 @@ let original_order: Vec<bool> = values.array_windows().map(|[a, b]| a < b).colle
 
 ---
 
-## Step 2: Text Boundary Safety with `ceil_char_boundary` / `floor_char_boundary`
+## Step 2: Text Boundary Safety with `ceil_char_boundary` / `floor_char_boundary` — COMPLETE
 
 **Version required:** 1.91
 **Risk:** Low — adds safety where assumptions are currently implicit
@@ -160,7 +160,7 @@ Key files to audit:
 
 ---
 
-## Step 3: Const Float Math in `math/`
+## Step 3: Const Float Math in `math/` — COMPLETE
 
 **Version required:** 1.90 (floor/ceil/trunc/round), 1.94 (mul_add)
 **Risk:** None — changes runtime functions to const, no behavioral change

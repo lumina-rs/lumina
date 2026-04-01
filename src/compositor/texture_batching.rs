@@ -333,8 +333,8 @@ mod tests {
         // Last batch ends at offset + count
         assert_eq!(batches.last().unwrap().end, 5);
         // Batches are contiguous
-        for window in batches.windows(2) {
-            assert_eq!(window[0].end, window[1].start);
+        for [a, b] in batches.array_windows() {
+            assert_eq!(a.end, b.start);
         }
     }
 

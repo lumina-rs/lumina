@@ -78,8 +78,8 @@ mod tests {
         let result = longest_increasing_subsequence(&[0, 1, 2, 3, 4]);
         assert_eq!(result.len(), 5);
         // Verify it's actually increasing
-        for w in result.windows(2) {
-            assert!(w[0] < w[1]);
+        for [a, b] in result.array_windows() {
+            assert!(a < b);
         }
     }
 
@@ -113,8 +113,8 @@ mod tests {
         assert_eq!(result.len(), 4);
         // The values at result indices should be strictly increasing
         let arr = [4, 0, 1, 2, 3];
-        for w in result.windows(2) {
-            assert!(arr[w[0]] < arr[w[1]]);
+        for &[a, b] in result.array_windows() {
+            assert!(arr[a] < arr[b]);
         }
     }
 
@@ -124,8 +124,8 @@ mod tests {
         let result = longest_increasing_subsequence(&[0, 2, 1, 3]);
         assert_eq!(result.len(), 3);
         let arr = [0, 2, 1, 3];
-        for w in result.windows(2) {
-            assert!(arr[w[0]] < arr[w[1]]);
+        for &[a, b] in result.array_windows() {
+            assert!(arr[a] < arr[b]);
         }
     }
 
@@ -168,15 +168,15 @@ mod proptests {
             }
 
             // Result indices must be strictly increasing (ordered positions)
-            for window in result.windows(2) {
-                prop_assert!(window[0] < window[1],
-                    "Indices not strictly increasing: {} >= {}", window[0], window[1]);
+            for &[a, b] in result.array_windows() {
+                prop_assert!(a < b,
+                    "Indices not strictly increasing: {} >= {}", a, b);
             }
 
             // Values at result indices must be strictly increasing
-            for window in result.windows(2) {
-                prop_assert!(arr[window[0]] < arr[window[1]],
-                    "Values not strictly increasing: {} >= {}", arr[window[0]], arr[window[1]]);
+            for &[a, b] in result.array_windows() {
+                prop_assert!(arr[a] < arr[b],
+                    "Values not strictly increasing: {} >= {}", arr[a], arr[b]);
             }
         }
 

@@ -1,5 +1,15 @@
 //! Gaussian blur weight calculation.
 
+/// Compute the kernel radius for a given sigma.
+///
+/// The radius captures 99.7% of the Gaussian distribution (3σ).
+pub const fn gaussian_radius(sigma: f32) -> usize {
+    if sigma <= 0.0 {
+        return 0;
+    }
+    (sigma * 3.0).ceil() as usize
+}
+
 /// Calculates Gaussian blur weights for a given sigma.
 ///
 /// Returns a vector of weights that sum to approximately 1.0.
@@ -20,8 +30,7 @@ pub fn calculate_gaussian_weights(sigma: f32) -> Vec<f32> {
         return vec![1.0];
     }
 
-    // Kernel radius: 3 * sigma captures 99.7% of the distribution
-    let radius = (sigma * 3.0).ceil() as usize;
+    let radius = gaussian_radius(sigma);
     let size = radius * 2 + 1;
     let mut weights = Vec::with_capacity(size);
 
@@ -58,6 +67,22 @@ mod tests {
                 "sigma={sigma}: sum={sum}, expected ~1.0"
             );
         }
+    }
+
+    #[test]
+    fn gaussian_radius_basic() {
+        assert_eq!(gaussian_radius(0.0), 0);
+        assert_eq!(gaussian_radius(-1.0), 0);
+        assert_eq!(gaussian_radius(1.0), 3); // ceil(3.0) = 3
+        assert_eq!(gaussian_radius(2.0), 6); // ceil(6.0) = 6
+        assert_eq!(gaussian_radius(0.5), 2); // ceil(1.5) = 2
+    }
+
+    #[test]
+    fn gaussian_radius_is_const() {
+        // Verify it can be used in const context
+        const R: usize = gaussian_radius(2.0);
+        assert_eq!(R, 6);
     }
 
     #[test]

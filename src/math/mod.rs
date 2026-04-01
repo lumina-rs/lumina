@@ -23,7 +23,7 @@ pub mod timing;
 pub use animation_events::{
     animation_signal, AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks,
 };
-pub use blur::calculate_gaussian_weights;
+pub use blur::{calculate_gaussian_weights, gaussian_radius};
 pub use keyframe::{keyframes, Interpolate, Keyframe, KeyframeAnimation, RepeatMode};
 pub use projection::{distance_scale, world_to_screen};
 pub use spring::{spring_step, Spring, Spring1D};
