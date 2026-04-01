@@ -2974,6 +2974,7 @@ impl Compositor {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        render_target_size: (u32, u32),
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: Option<Color>,
         time: f32,
@@ -3118,7 +3119,12 @@ impl Compositor {
         let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
         let queue = &queue_arc;
 
-        let (width, height) = self.state.physical_size;
+        // Clamp to render target size — after a resize, physical_size may
+        // exceed the actual surface texture until the next frame.
+        let (width, height) = (
+            self.state.physical_size.0.min(render_target_size.0),
+            self.state.physical_size.1.min(render_target_size.1),
+        );
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 

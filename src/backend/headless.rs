@@ -977,9 +977,11 @@ impl HeadlessContext {
             label: Some("Headless Clipped Groups Render Encoder"),
         });
 
+        let render_target_size = self.compositor.physical_size();
         if let Err(e) = self.compositor.render_clipped_quads(
             &mut encoder,
             &self.render_target.view,
+            render_target_size,
             groups,
             Some(clear),
             0.0,
@@ -1161,9 +1163,11 @@ impl HeadlessContext {
         }
 
         // 4. Render all clipped groups
+        let render_target_size = self.compositor.physical_size();
         self.compositor.render_clipped_quads(
             &mut encoder,
             &self.render_target.view,
+            render_target_size,
             &groups,
             clear,
             0.0,

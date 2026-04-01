@@ -322,6 +322,7 @@ pub struct Renderer<'window> {
     // Late-latching cursor position for cursor-relative effects
     cursor: CursorPosition,
 
+
     // Interaction state for ViewTrees (hover, focus, pressed, animations).
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
@@ -662,6 +663,15 @@ impl<'window> Renderer<'window> {
         Some((pos.x, pos.y, size.width, size.height, scale))
     }
 
+    /// Updates the compositor's logical/physical size for layout without
+    /// reconfiguring the surface. Call this when a resize is pending but
+    /// the surface can't be reconfigured yet (SurfaceTexture may be alive).
+    pub fn set_compositor_size(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.compositor.set_physical_size(width, height);
+        }
+    }
+
     /// Resizes the rendering surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
@@ -781,6 +791,7 @@ impl<'window> Renderer<'window> {
         (self.surface_config.width, self.surface_config.height)
     }
 
+    /// Returns the last surface size that was successfully rendered to.
     /// Returns a reference to the GPU device.
     #[inline]
     pub fn device(&self) -> &wgpu::Device {
@@ -3181,9 +3192,14 @@ impl<'r, 'window> Frame<'r, 'window> {
                 b: self.clear_color.b as f32,
                 a: self.clear_color.a as f32,
             };
+            let render_target_size = (
+                self.renderer.surface_config.width,
+                self.renderer.surface_config.height,
+            );
             self.renderer.compositor.render_clipped_quads(
                 &mut encoder,
                 output_view,
+                render_target_size,
                 groups,
                 Some(clear),
                 self.time,
