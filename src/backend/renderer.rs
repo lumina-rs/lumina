@@ -322,6 +322,13 @@ pub struct Renderer<'window> {
     // Late-latching cursor position for cursor-relative effects
     cursor: CursorPosition,
 
+    /// Surface config size before the most recent resize(). Used to clamp
+    /// scissor rects on the frame immediately after resize, when the
+    /// actual texture may still be at the old size.
+    pre_resize_size: (u32, u32),
+    /// Whether resize() was called this frame (texture may be stale).
+    resized_this_frame: bool,
+
 
     // Interaction state for ViewTrees (hover, focus, pressed, animations).
     // Managed internally by Renderer - users don't need to worry about it.
@@ -624,6 +631,8 @@ impl<'window> Renderer<'window> {
             presentation_mode,
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
+            pre_resize_size: (width, height),
+            resized_this_frame: false,
             interaction_state: InteractionContext::new(),
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
@@ -676,6 +685,10 @@ impl<'window> Renderer<'window> {
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
             tracing::info!(width, height, "Renderer resized");
+            if !self.resized_this_frame {
+                self.pre_resize_size = (self.surface_config.width, self.surface_config.height);
+            }
+            self.resized_this_frame = true;
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
@@ -3208,10 +3221,13 @@ impl<'r, 'window> Frame<'r, 'window> {
                 b: self.clear_color.b as f32,
                 a: self.clear_color.a as f32,
             };
-            let render_target_size = (
-                self.renderer.surface_config.width,
-                self.renderer.surface_config.height,
-            );
+            // If we resized this frame, the texture may still be at the old
+            // size. Use pre_resize_size as a safe upper bound for scissor rects.
+            let render_target_size = if self.renderer.resized_this_frame {
+                self.renderer.pre_resize_size
+            } else {
+                (self.renderer.surface_config.width, self.renderer.surface_config.height)
+            };
             self.renderer.compositor.render_clipped_quads(
                 &mut encoder,
                 output_view,
@@ -3344,6 +3360,9 @@ impl<'r, 'window> Frame<'r, 'window> {
             };
             self.renderer.compositor.profiler.end_frame(snapshot);
         }
+
+        // Clear resize flag — next frame's texture should match the config.
+        self.renderer.resized_this_frame = false;
 
         // Reset RTT target pool for next frame
         self.renderer.compositor.reset_view_tree_targets();

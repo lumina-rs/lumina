@@ -100,14 +100,65 @@ summary.cpu_phases -> Vec<(&str, RollingStat)>
 - `ProfileHistory`: push/evict, ring buffer ordering, summary statistics, P95 calculation
 - `Profiler`: lifecycle (begin/end frame), multi-frame, summary, budget, `FrameSnapshot::from_capture`
 
+### Profiler Overlay (lumina layer)
+
+**New file:** `src/compositor/profiler/overlay.rs`
+
+A minimal visual output for profiler data, usable without lumina-ui. Follows the same pattern as the debug overlay: lumina provides raw visualization, lumina-ui wraps it in a panel with better integration.
+
+Compositor-level users (game engines, OS shells, embedded) need a way to see profiler data without a widget system. The overlay generates quads and optionally text from `&Profiler`, positioned at a caller-specified origin. The app renders them like any other content.
+
+#### Components
+
+- **Frame time bar chart** — one thin vertical bar per frame in the history, height proportional to frame time, color-coded: green (under 50% budget), yellow (50–100%), red (over budget). Target FPS is a parameter.
+- **FPS + frame time text** — `"60 fps / 8.2ms"` rendered via the compositor's text API when the `text` feature is available. Falls back to bars-only without text.
+- **CPU/GPU summary line** — `"CPU 4.1ms  GPU 1.2ms"` below the bar chart (text feature).
+- **Budget line** — horizontal line across the bar chart at the target frame time (e.g., 16.6ms for 60fps).
+
+#### API
+
+```rust
+/// Generates profiler overlay quads positioned at `origin`.
+///
+/// Returns quads for the frame time bar chart, budget line, and
+/// background. The caller renders these with their existing render
+/// call — no special pass needed.
+pub fn overlay_quads(
+    profiler: &Profiler,
+    origin: [f32; 2],      // top-left corner in logical pixels
+    target_fps: f32,        // for budget line and bar coloring
+    z_index: f32,           // overlay z to render above app content
+) -> Vec<QuadInstance>
+
+/// Queues profiler overlay text (FPS, frame time, CPU/GPU summary).
+///
+/// Call before the render pass. Requires `text` feature.
+#[cfg(feature = "text")]
+pub fn overlay_text(
+    profiler: &Profiler,
+    compositor: &mut Compositor,
+    origin: [f32; 2],
+    target_fps: f32,
+    z_index: f32,
+)
+```
+
+#### Design Constraints
+
+- No layout system, no widget tree — just quads and text at absolute positions
+- Caller controls visibility (toggle on/off), placement, and z-index
+- Fixed size (e.g., 300x80 logical pixels) — not resizable or draggable at this layer
+- Bar chart shows the full history window (default 300 frames, 1px per bar = 300px wide)
+- Colors use the profiler's own palette, not the app's theme
+
 ## Stage 2: lumina-ui (future)
 
-Rich visualization layer, built entirely on the Stage 1 API. Not implemented in this PR.
+Rich visualization layer, built entirely on the Stage 1 API and the profiler overlay.
 
 ### Planned Components
 
-- **`ProfilerPanel`** widget — the main profiler view
-- **Frame timeline** — bar chart of frame times with color-coded budget status (green/yellow/red)
+- **`ProfilerPanel`** widget — the main profiler view, wraps the overlay with layout and interaction
+- **Frame timeline** — enhanced bar chart with hover tooltips and click-to-inspect
 - **CPU breakdown** — horizontal bars for each phase with labels and times
 - **GPU breakdown** — stacked bars for each render pass
 - **Resource gauges** — text cache hit rate, atlas occupancy, damage fraction, delta upload savings
