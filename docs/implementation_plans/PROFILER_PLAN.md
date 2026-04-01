@@ -6,7 +6,7 @@ A two-stage performance profiler for Lumina applications, following the same pat
 
 ## Existing Infrastructure
 
-These components already exist and will be aggregated by the profiler:
+These components already exist and are aggregated by the profiler:
 
 | Component | Location | Data |
 |-----------|----------|------|
@@ -18,108 +18,39 @@ These components already exist and will be aggregated by the profiler:
 | Debug overlay | `compositor/debug_overlay.rs` | Shader-based visualization modes |
 | Damage tracking | `engine/damage.rs` | Region tracking and merge thresholds |
 
-## Stage 1: lumina (`profiler` feature)
+## Stage 1: lumina (`profiler` feature) — COMPLETE
 
-Data collection, storage, and public API. No UI — just structured profiling data that any consumer can read.
+Data collection, storage, and public API. No UI — structured profiling data that any consumer can read.
 
-### Phase 1: CPU Span Instrumentation
+### Files Added
 
-**New file:** `src/compositor/profiler/cpu_spans.rs`
+| File | Purpose |
+|------|---------|
+| `src/compositor/profiler/mod.rs` | `Profiler` struct: owns history + span collector, `begin_frame`/`end_frame` lifecycle, `FrameSnapshot` aggregation type |
+| `src/compositor/profiler/cpu_spans.rs` | `CpuSpan`, `SpanCollector`, `SpanGuard` (RAII timing via `RefCell`), `profile_scope!` macro |
+| `src/compositor/profiler/frame_profile.rs` | `FrameProfile`: unified per-frame snapshot with CPU phases, GPU timing, render workload, delta upload, damage |
+| `src/compositor/profiler/history.rs` | `ProfileHistory` ring buffer (default 300 frames), `ProfileSummary` with `RollingStat` (min/max/avg/p95) |
 
-A lightweight, feature-gated CPU timing system:
+### Design Decisions
 
-- `CpuSpan` — a single named timing measurement (label + duration in microseconds)
-- `SpanCollector` — thread-local accumulator for the current frame's spans
-- `profile_scope!(label)` macro — RAII guard that records start time on creation, computes duration on drop. Compiles to nothing without the `profiler` feature.
+**RefCell over raw pointers.** The `SpanGuard` needs to record into the `SpanCollector` on drop, but can't hold `&mut` to the profiler while other code runs. Rather than using `unsafe` raw pointers, the `SpanCollector` is wrapped in `RefCell` for safe interior mutability. The `RefCell` borrow is momentary (only during `Drop::drop`), so contention is impossible in practice.
 
-Design constraints:
-- No heap allocation per span (use a fixed-capacity `ArrayVec` or small pre-allocated `Vec`)
-- No nesting tracking in Stage 1 — flat list of named durations. Nesting can be added later if needed.
-- Thread-local storage so spans from the render thread don't contend with anything.
+**Explicit timing inside compositor methods.** The `profile_scope!` macro creates an `RAII` guard that borrows `&self.profiler`, which conflicts with `&mut self` methods on the compositor. For internal phase timing, `Profiler::record_phase(label, duration)` accepts an explicit `Duration` instead, avoiding the borrow conflict.
 
-### Phase 2: FrameProfile
+**RenderStats on Compositor.** Rather than deeply instrumenting every render path, a lightweight `RenderStats` struct is updated at the entry of each render method. The profiler reads it at `end_frame()` to populate the `FrameProfile`. This avoids coupling the profiler to render internals.
 
-**New file:** `src/compositor/profiler/frame_profile.rs`
+**Always-on profiler struct.** The `Profiler` struct is always present when the feature is enabled — no `Option<Profiler>`. The public API is `compositor.profiler()` returning `&Profiler`, not `Option<&Profiler>`. This simplifies downstream code.
 
-Unified per-frame snapshot aggregating all profiling data:
+### Instrumented Phases
 
-```rust
-pub struct FrameProfile {
-    pub frame_number: u64,
-    pub timestamp: web_time::Instant,
-    pub wall_time_us: f64,           // total frame wall clock
-    pub cpu_phases: Vec<CpuSpan>,    // from SpanCollector
-    pub gpu_timing: Option<GpuFrameTiming>,
-    pub quad_count: u32,
-    pub text_region_count: u32,
-    pub draw_call_count: u32,
-    pub render_target_count: u32,
-    pub delta_upload: DeltaUploadStats,
-    pub text_cache: TextInstanceCacheStats,
-    pub damage_region_count: u32,
-    pub damage_area_fraction: f32,   // fraction of viewport damaged
-}
-```
+| Phase | Location | What It Measures |
+|-------|----------|-----------------|
+| `prepare` | `Frame::present()` | Quad sorting, occlusion culling, RTT rendering, encoder creation |
+| `render` | `Frame::present()` | Compositor render call (all GPU pass recording) |
+| `submit` | `Frame::present()` | Encoder finish, queue.submit, surface present |
+| `convert_quads` | `render_with_auto_backdrop()` | Quad-to-QuadInstance conversion with material registration |
 
-### Phase 3: ProfileHistory
-
-**New file:** `src/compositor/profiler/history.rs`
-
-Ring buffer of `FrameProfile` with rolling statistics:
-
-- Fixed capacity (default 300 frames = 5s at 60fps)
-- `ProfileSummary` computed on demand: min/max/avg/p95 for frame time, GPU time, and each CPU phase
-- FPS computed from wall times
-- Budget analysis: how much of the target frame time (16.6ms at 60Hz, 8.3ms at 120Hz) is consumed
-
-### Phase 4: Profiler
-
-**New file:** `src/compositor/profiler/mod.rs`
-
-Owns everything, exposed on Compositor:
-
-```rust
-pub struct Profiler {
-    history: ProfileHistory,
-    span_collector: SpanCollector,
-    frame_start: web_time::Instant,
-}
-
-impl Profiler {
-    pub fn begin_frame(&mut self);
-    pub fn end_frame(&mut self, capture: &FrameCapture, ...stats);
-    pub fn current_frame(&self) -> Option<&FrameProfile>;
-    pub fn summary(&self) -> ProfileSummary;
-    pub fn history(&self) -> &ProfileHistory;
-    pub fn budget_remaining_us(&self, target_fps: f32) -> f64;
-}
-```
-
-**Compositor integration:**
-```rust
-// New public API
-compositor.profiler() -> Option<&Profiler>
-```
-
-### Phase 5: Instrument the Frame Loop
-
-Add `profile_scope!` calls to the compositor's render path:
-
-- `"layout"` — Taffy computation
-- `"style"` — spring interpolation, style resolution
-- `"scene_diff"` — comparing old vs new render data
-- `"buffer_upload"` — CPU-to-GPU data transfer
-- `"command_encode"` — render pass recording
-- `"present"` — swap chain presentation
-
-### Phase 6: Wire Up Existing Stats
-
-Pull all existing metrics into `FrameProfile` at `end_frame()`:
-- `DeltaUploadStats` from compositor state
-- `TextInstanceCacheStats` from text instance cache
-- Damage region count/area from `DamageTracker`
-- GPU timing from `GpuTimestamps`
-- Frame capture data (quad count, text regions, draw calls, render targets)
+The same phases are instrumented in `Headless::render_at_time()` (minus `prepare`).
 
 ### Feature Gate
 
@@ -128,11 +59,46 @@ Pull all existing metrics into `FrameProfile` at `end_frame()`:
 profiler = ["gpu-profiling"]  # profiler implies GPU profiling
 ```
 
-The `profiler` feature:
-- Enables all data collection
-- Allocates the `Profiler` struct and history ring buffer
-- Activates `profile_scope!` macro instrumentation
-- Without it: `compositor.profiler()` returns `None`, macros compile to nothing
+- `profiler` enables: `Profiler` struct, `RenderStats`, `profile_scope!` macro, frame loop instrumentation
+- Without it: profiler types still exist (for downstream compilation), but no data collection or allocation
+- Included in the `full` convenience profile
+
+### Public API
+
+```rust
+// On Compositor
+compositor.profiler() -> &Profiler         // requires `profiler` feature
+compositor.profiler_mut() -> &mut Profiler  // requires `profiler` feature
+compositor.render_stats() -> RenderStats    // always available
+
+// On Profiler
+profiler.latest() -> Option<&FrameProfile>
+profiler.summary() -> Option<ProfileSummary>
+profiler.history() -> &ProfileHistory
+profiler.budget_remaining_us(target_fps) -> Option<f64>
+profiler.span_collector() -> &RefCell<SpanCollector>  // for profile_scope! macro
+
+// On FrameProfile
+profile.cpu_total_us() -> f64
+profile.cpu_phase_us("layout") -> Option<f64>
+profile.budget_remaining_us(60.0) -> f64
+profile.gpu_total_us() -> Option<f64>  // requires gpu-profiling
+
+// On ProfileSummary
+summary.frame_time -> RollingStat  // min/max/avg/p95 in microseconds
+summary.gpu_time -> RollingStat
+summary.fps -> f64
+summary.cpu_phases -> Vec<(&str, RollingStat)>
+```
+
+### Test Coverage
+
+30 unit tests covering:
+- `SpanCollector`: empty, record/drain, capacity limit, frame reset
+- `SpanGuard`: duration recording, ordering, RefCell interaction
+- `FrameProfile`: CPU total, phase lookup, budget calculation, GPU timing
+- `ProfileHistory`: push/evict, ring buffer ordering, summary statistics, P95 calculation
+- `Profiler`: lifecycle (begin/end frame), multi-frame, summary, budget, `FrameSnapshot::from_capture`
 
 ## Stage 2: lumina-ui (future)
 
@@ -148,3 +114,13 @@ Rich visualization layer, built entirely on the Stage 1 API. Not implemented in 
 - **Frame scrubber** — click any bar in the timeline to inspect that frame's details
 - **Overlay mode** — translucent in-app overlay, toggled via keyboard shortcut
 - **Inspector integration** — profiler tab in the existing inspector panel
+
+### Future Stage 1 Enhancements
+
+These could be added to the lumina layer when Stage 2 needs them:
+
+- **Text cache stats in FrameProfile** — `TextInstanceCacheStats` is currently `pub(crate)`, needs promotion to `pub` and wiring into `FrameSnapshot`
+- **Damage region stats** — wiring `DamageTracker` counts into the snapshot (currently zeroed)
+- **Nested spans** — hierarchical CPU timing for flame chart visualization
+- **GPU memory tracking** — buffer allocation sizes and atlas occupancy
+- **Frame capture always-on** — run `FrameCaptureTracker` every frame (not just when callback is set) for accurate draw call counts
