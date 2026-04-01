@@ -115,12 +115,18 @@ Rich visualization layer, built entirely on the Stage 1 API. Not implemented in 
 - **Overlay mode** — translucent in-app overlay, toggled via keyboard shortcut
 - **Inspector integration** — profiler tab in the existing inspector panel
 
-### Future Stage 1 Enhancements
+### Stage 1 Follow-Up (before Stage 2)
 
-These could be added to the lumina layer when Stage 2 needs them:
+**Do now — needed for an accurate profiler panel:**
 
-- **Text cache stats in FrameProfile** — `TextInstanceCacheStats` is currently `pub(crate)`, needs promotion to `pub` and wiring into `FrameSnapshot`
-- **Damage region stats** — wiring `DamageTracker` counts into the snapshot (currently zeroed)
-- **Nested spans** — hierarchical CPU timing for flame chart visualization
-- **GPU memory tracking** — buffer allocation sizes and atlas occupancy
-- **Frame capture always-on** — run `FrameCaptureTracker` every frame (not just when callback is set) for accurate draw call counts
+- **Frame capture always-on** — Remove the `if self.frame_capture_callback.is_some()` guard so `FrameCaptureTracker` runs every frame. Store the result on the compositor. This gives the profiler accurate draw call counts, instance counts, and per-phase data instead of the current approximations in `RenderStats`. The tracker is cheap (a small Vec of `CapturePhase` structs). This is the highest-value change — it fixes data accuracy for everything the UI will display.
+
+- **Text cache stats in FrameProfile** — Make `TextInstanceCacheStats` `pub`, re-export it, add to `FrameProfile` and `FrameSnapshot`. Tiny change, gives a useful "text cache: 94% hit" gauge in the UI.
+
+**Deferred — not needed for a compelling profiler panel:**
+
+- **Damage region stats** — Data exists on `DamageTracker` but lives on the `Engine`, not accessible from `Frame::present()`. Low value: if damage tracking is working, the number is always low; if it's always 100%, you'd notice the perf hit before checking the profiler. Wire it up later if someone asks.
+
+- **Nested spans** — Flat phase list is what egui shows at the basic level. Puffin's flamechart is its advanced feature. Adding nesting means parent-child tracking in `SpanCollector` plus tree rendering in the UI — too much scope for the initial panel. Add when someone needs "layout > taffy_compute" sub-spans.
+
+- **GPU memory tracking** — Requires `memory_usage() -> usize` on `GlyphAtlas`, `SdfAtlas`, `InstanceBuffer`, `RenderTargetManager`, `MaterialCache`. Useful ("VRAM: 12.4 MB") but mostly static after startup — doesn't change frame-to-frame like timing data. Add as a separate pass after the panel works.
