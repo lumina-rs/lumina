@@ -464,6 +464,13 @@ impl Compositor {
             }
         }
 
+        // Record phase into the frame capture tracker
+        if let Some(ref mut tracker) = self.frame_tracker {
+            let (target_w, target_h) = self.state.physical_size;
+            let draw_calls = if step.content.is_some() || step.effect.is_some() { 1 } else { 0 };
+            tracker.record_phase(step.label, draw_calls, 0, (target_w, target_h));
+        }
+
         encoder.pop_debug_group();
 
         Ok(())

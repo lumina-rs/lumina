@@ -352,6 +352,11 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
+        // Start frame capture tracker
+        self.frame_tracker = Some(
+            crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1)
+        );
+
         // Advance LRU clock and perform deferred atlas/buffer growth before any text work
         #[cfg(feature = "text")]
         if let Some(ref mut resources) = self.resources {
@@ -472,19 +477,16 @@ impl Compositor {
             }
         }
 
-        // Update render stats for the profiler
+        // Record quad and text counts into the frame tracker
         let total_quads = (background_quads.len() + foreground_quads.len()) as u32;
-        let has_backdrop = !backdrop_regions.is_empty();
-        self.last_render_stats = super::compositor::RenderStats {
-            quad_count: total_quads,
-            text_region_count: self.state.queued_text.len() as u32,
-            draw_call_count: if has_backdrop { 3 } else { 1 }, // approximate: bg + blur + fg vs single pass
-            render_target_count: if has_backdrop { 3 } else { 1 }, // scene + blur + output vs output
-        };
+        if let Some(ref mut tracker) = self.frame_tracker {
+            tracker.add_quads(total_quads);
+            tracker.add_text_regions(self.state.queued_text.len() as u32);
+        }
 
         // If no backdrop regions were extracted, use fast path
-        if backdrop_regions.is_empty() {
-            return self.render_with_instances(
+        let result = if backdrop_regions.is_empty() {
+            self.render_with_instances(
                 device,
                 queue,
                 request.encoder,
@@ -497,24 +499,29 @@ impl Compositor {
                 request.textures,
                 None,
                 request.cursor,
-            );
-        }
+            )
+        } else {
+            // Render with extracted backdrop
+            self.render_with_instances(
+                device,
+                queue,
+                request.encoder,
+                request.output,
+                &background_quads,
+                request.clear_color,
+                request.time,
+                None,
+                request.texture,
+                request.textures,
+                Some((&backdrop_regions, &foreground_quads)),
+                request.cursor,
+            )
+        };
 
-        // Render with extracted backdrop
-        self.render_with_instances(
-            device,
-            queue,
-            request.encoder,
-            request.output,
-            &background_quads,
-            request.clear_color,
-            request.time,
-            None,
-            request.texture,
-            request.textures,
-            Some((&backdrop_regions, &foreground_quads)),
-            request.cursor,
-        )
+        // Finalize frame capture tracker
+        self.finalize_frame_tracker();
+
+        result
     }
 
     /// Fast-path rendering without backdrop effects.
