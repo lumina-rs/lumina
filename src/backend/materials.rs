@@ -487,7 +487,7 @@ const _QUAD_MATERIAL_SIZE_CHECK: () = {
 
     // Verify size is multiple of 16 (required for storage buffers with array stride)
     assert!(
-        std::mem::size_of::<QuadMaterial>() % 16 == 0,
+        std::mem::size_of::<QuadMaterial>().is_multiple_of(16),
         "QuadMaterial size must be multiple of 16 for GPU storage buffer alignment"
     );
 };
