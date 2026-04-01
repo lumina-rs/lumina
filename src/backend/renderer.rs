@@ -2978,6 +2978,24 @@ impl<'r, 'window> Frame<'r, 'window> {
         let _span = tracing::trace_span!("Frame::present").entered();
         use crate::compositor::AutoBackdropRequest;
 
+        // Clamp compositor physical_size to the surface config dimensions.
+        // On macOS during live resize, the compositor may have been updated
+        // to a new window size that the Metal drawable hasn't caught up to
+        // yet. The render pass validates scissor rects against the actual
+        // texture, which uses the surface config size. Clamping here
+        // prevents scissor rects from exceeding the render target.
+        {
+            let config_w = self.renderer.surface_config.width;
+            let config_h = self.renderer.surface_config.height;
+            let (comp_w, comp_h) = self.renderer.compositor.physical_size();
+            if comp_w > config_w || comp_h > config_h {
+                self.renderer.compositor.set_physical_size(
+                    comp_w.min(config_w),
+                    comp_h.min(config_h),
+                );
+            }
+        }
+
         // =================================================================
         // Invoke pre-render callbacks (foreign renderers encode GPU commands)
         // =================================================================

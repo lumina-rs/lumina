@@ -1035,6 +1035,15 @@ impl ViewTree {
         self.cached_root_bounds
     }
 
+    /// Clears all cached scene fragments.
+    ///
+    /// Call after window resize: layout positions change but visual hashes
+    /// stay the same, so the scene cache would replay stale fragments with
+    /// baked-in clip rects from the old layout.
+    pub fn clear_scene_cache(&mut self) {
+        self.scene_cache.clear_fragments();
+    }
+
     // ==========================================================================
     // Scroll Offsets
     // ==========================================================================

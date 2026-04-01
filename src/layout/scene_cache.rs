@@ -268,6 +268,14 @@ impl SceneCache {
         self.dirty_keys.clear();
     }
 
+    /// Clears all cached fragments.
+    ///
+    /// Called on window resize: layout changes invalidate baked-in absolute
+    /// positions and clip rects, so all fragments must be regenerated.
+    pub fn clear_fragments(&mut self) {
+        self.fragments.clear();
+    }
+
     /// Returns the number of cached fragments.
     #[cfg(test)]
     pub fn cached_count(&self) -> usize {
