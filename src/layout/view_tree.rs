@@ -1041,45 +1041,52 @@ impl ViewTree {
 
     /// Updates the scroll offset without invalidating the scene cache.
     ///
-    /// Only flags a change when the offset actually differs from the current
-    /// value. This prevents trashing the scene cache and content layer cache
-    /// every frame when the scroll position hasn't moved.
-    fn set_scroll_offset_raw(&mut self, view_id: ViewId, x: f32, y: f32) {
+    /// Returns `true` if this specific offset actually changed. Also sets the
+    /// global `scroll_offsets_changed` flag for content layer cache bypass.
+    fn set_scroll_offset_raw(&mut self, view_id: ViewId, x: f32, y: f32) -> bool {
         if x == 0.0 && y == 0.0 {
             if self.scroll_offsets.remove(&view_id).is_some() {
                 self.scroll_offsets_changed = true;
+                return true;
             }
         } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
             let (prev_x, prev_y) = offset.current;
             if prev_x != x || prev_y != y {
                 offset.advance(x, y);
                 self.scroll_offsets_changed = true;
+                return true;
             }
         } else {
             self.scroll_offsets
                 .insert(view_id, InterpolatedOffset::new(x, y));
             self.scroll_offsets_changed = true;
+            return true;
         }
+        false
     }
 
     /// Updates the current scroll offset without invalidating the scene cache.
     ///
-    /// Only flags a change when the offset actually differs.
-    fn set_scroll_offset_current_raw(&mut self, view_id: ViewId, x: f32, y: f32) {
+    /// Returns `true` if this specific offset actually changed.
+    fn set_scroll_offset_current_raw(&mut self, view_id: ViewId, x: f32, y: f32) -> bool {
         if x == 0.0 && y == 0.0 {
             if self.scroll_offsets.remove(&view_id).is_some() {
                 self.scroll_offsets_changed = true;
+                return true;
             }
         } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
             if offset.current.0 != x || offset.current.1 != y {
                 offset.current = (x, y);
                 self.scroll_offsets_changed = true;
+                return true;
             }
         } else {
             self.scroll_offsets
                 .insert(view_id, InterpolatedOffset::new(x, y));
             self.scroll_offsets_changed = true;
+            return true;
         }
+        false
     }
 
     /// Invalidates the scene cache for the view with the given id.
@@ -1117,9 +1124,7 @@ impl ViewTree {
     /// tree.set_scroll_offset(content_view_id, 0.0, -100.0);
     /// ```
     pub fn set_scroll_offset(&mut self, view_id: ViewId, x: f32, y: f32) {
-        let changed_before = self.scroll_offsets_changed;
-        self.set_scroll_offset_raw(view_id, x, y);
-        if self.scroll_offsets_changed && !changed_before {
+        if self.set_scroll_offset_raw(view_id, x, y) {
             self.invalidate_scene_cache_for_view(view_id);
         }
     }
@@ -1140,12 +1145,7 @@ impl ViewTree {
     /// `true` if the key was found and offset was set, `false` otherwise.
     pub fn set_scroll_offset_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
-            let changed_before = self.scroll_offsets_changed;
-            self.set_scroll_offset_raw(id, x, y);
-            // Only invalidate scene cache when the offset actually changed.
-            // Invalidation propagates to all descendants, so spurious invalidation
-            // trashes the entire scene cache for scroll container content.
-            if self.scroll_offsets_changed && !changed_before {
+            if self.set_scroll_offset_raw(id, x, y) {
                 self.scene_cache.invalidate_key(key);
             }
             true
@@ -1181,9 +1181,7 @@ impl ViewTree {
     /// // alpha≈0 renders near prev, alpha≈1 renders near current
     /// ```
     pub fn set_scroll_offset_current(&mut self, view_id: ViewId, x: f32, y: f32) {
-        let changed_before = self.scroll_offsets_changed;
-        self.set_scroll_offset_current_raw(view_id, x, y);
-        if self.scroll_offsets_changed && !changed_before {
+        if self.set_scroll_offset_current_raw(view_id, x, y) {
             self.invalidate_scene_cache_for_view(view_id);
         }
     }
@@ -1193,9 +1191,7 @@ impl ViewTree {
     /// See [`set_scroll_offset_current`] for usage details.
     pub fn set_scroll_offset_current_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
-            let changed_before = self.scroll_offsets_changed;
-            self.set_scroll_offset_current_raw(id, x, y);
-            if self.scroll_offsets_changed && !changed_before {
+            if self.set_scroll_offset_current_raw(id, x, y) {
                 self.scene_cache.invalidate_key(key);
             }
             true

@@ -6106,6 +6106,372 @@ fn scene_cache_delta_replay_does_not_shift_clip_rects() {
     );
 }
 
+#[test]
+fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
+    // Regression test: when a keyed view with its own overflow:Hidden moves
+    // (because a sibling changed size), cached clip rects from INSIDE the
+    // keyed subtree must reflect the new position. The old code replayed
+    // cached fragments with shifted quad positions but stale clip rects,
+    // causing children to be clipped at the old position.
+    //
+    // This is the lumina-builder canvas pan bug: a card with overflow:Hidden
+    // and rounded corners moves when the canvas pans, but text inside the
+    // card was clipped at the card's old position.
+    //
+    // Setup: a column with a spacer and a card. The card has overflow:Hidden
+    // and contains a child. When the spacer grows, the card shifts down.
+    // The child's clip rect must match the card's NEW bounds.
+
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(300.0).height(400.0).column())
+        .child(
+            View::new()
+                .key("spacer")
+                .style(Style::new().width(300.0).height(50.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("card")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .overflow(Overflow::Hidden)
+                        .background(Color::WHITE),
+                )
+                .child(
+                    View::new()
+                        .key("card-content")
+                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 400.0).unwrap();
+
+    // First generation: populates cache. Card is at y=50.
+    let scene1 = gen_scene(&mut tree);
+
+    // Find the card-content quad's clip rect (should be card bounds at y=50)
+    let content_group_1 = scene1
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(|q| q.size == [200.0, 80.0]))
+        .expect("should find card-content quad group");
+    let content_clip_1 = content_group_1.clip_rect;
+    assert_eq!(
+        content_clip_1,
+        Some([0.0, 50.0, 200.0, 100.0]),
+        "initial clip rect should be card bounds at y=50"
+    );
+
+    // Change spacer height: 50 → 120. This makes spacer dirty (and root),
+    // but "card" and "card-content" are clean. After re-layout, the card
+    // moves from y=50 to y=120 (dy=70).
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(300.0).height(400.0).column())
+        .child(
+            View::new()
+                .key("spacer")
+                .style(Style::new().width(300.0).height(120.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("card")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .overflow(Overflow::Hidden)
+                        .background(Color::WHITE),
+                )
+                .child(
+                    View::new()
+                        .key("card-content")
+                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                ),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(300.0, 400.0).unwrap();
+
+    // card-content is clean — only the spacer changed
+    assert!(
+        !tree.scene_cache.is_dirty("card-content"),
+        "card-content should be clean"
+    );
+
+    // Second generation: card moved from y=50 to y=120
+    let scene2 = gen_scene(&mut tree);
+
+    let content_group_2 = scene2
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(|q| q.size == [200.0, 80.0]))
+        .expect("should find card-content quad group after move");
+
+    // The clip rect MUST reflect the card's new position (y=120),
+    // not the old position (y=50). This is the core of the bug:
+    // the old delta replay path shifted quad positions but kept
+    // stale clip rects, causing incorrect clipping.
+    assert_eq!(
+        content_group_2.clip_rect,
+        Some([0.0, 120.0, 200.0, 100.0]),
+        "clip rect must reflect card's new position at y=120, not stale y=50"
+    );
+
+    // Quad position should also reflect the new position
+    let content_quad_2 = content_group_2
+        .quads
+        .iter()
+        .find(|q| q.size == [200.0, 80.0])
+        .expect("should find card-content quad");
+    assert!(
+        (content_quad_2.position[1] - 120.0).abs() < 0.01,
+        "card-content quad should be at y=120, got y={}",
+        content_quad_2.position[1]
+    );
+}
+
+#[test]
+fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
+    // Same as the clip rect test above, but for alpha masks (auto-promoted
+    // from overflow:Hidden + corner_radius). This is the exact scenario in
+    // the lumina-builder bug: cards with rounded corners use alpha masks
+    // for antialiased clipping.
+
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(300.0).height(400.0).column())
+        .child(
+            View::new()
+                .key("spacer")
+                .style(Style::new().width(300.0).height(50.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("card")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .overflow(Overflow::Hidden)
+                        .corner_radius(12.0)
+                        .background(Color::WHITE),
+                )
+                .child(
+                    View::new()
+                        .key("card-inner")
+                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 400.0).unwrap();
+
+    // First generation: populates cache. Card at y=50.
+    let scene1 = gen_scene(&mut tree);
+
+    // Find the card-inner group's alpha mask bounds
+    let inner_group_1 = scene1
+        .quad_groups
+        .iter()
+        .find(|g| {
+            g.alpha_mask.is_some() && g.quads.iter().any(|q| q.size == [200.0, 80.0])
+        })
+        .expect("card-inner should have an alpha mask from card's overflow:Hidden + corner_radius");
+    let mask_bounds_1 = inner_group_1.alpha_mask.as_ref().unwrap().bounds;
+    assert_eq!(
+        mask_bounds_1,
+        [0.0, 50.0, 200.0, 100.0],
+        "initial alpha mask bounds should be card bounds at y=50"
+    );
+
+    // Move the card: spacer 50 → 120
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(300.0).height(400.0).column())
+        .child(
+            View::new()
+                .key("spacer")
+                .style(Style::new().width(300.0).height(120.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("card")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .overflow(Overflow::Hidden)
+                        .corner_radius(12.0)
+                        .background(Color::WHITE),
+                )
+                .child(
+                    View::new()
+                        .key("card-inner")
+                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                ),
+        );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(300.0, 400.0).unwrap();
+
+    let scene2 = gen_scene(&mut tree);
+
+    let inner_group_2 = scene2
+        .quad_groups
+        .iter()
+        .find(|g| {
+            g.alpha_mask.is_some() && g.quads.iter().any(|q| q.size == [200.0, 80.0])
+        })
+        .expect("card-inner should still have alpha mask after move");
+    let mask_bounds_2 = inner_group_2.alpha_mask.as_ref().unwrap().bounds;
+    assert_eq!(
+        mask_bounds_2,
+        [0.0, 120.0, 200.0, 100.0],
+        "alpha mask bounds must reflect card's new position at y=120"
+    );
+}
+
+#[test]
+fn scene_cache_multiple_scroll_containers_invalidate_independently() {
+    // Regression test: when two scroll containers change their offsets in
+    // the same frame, both must have their scene caches invalidated. The
+    // old code used a global `!changed_before` guard that skipped
+    // invalidation for the second container.
+
+    let make_root = || {
+        View::new()
+            .key("root")
+            .style(Style::new().width(400.0).height(400.0).row())
+            .child(
+                View::new()
+                    .key("scroll-a")
+                    .style(
+                        Style::new()
+                            .width(200.0)
+                            .height(400.0)
+                            .overflow(Overflow::Scroll),
+                    )
+                    .child(
+                        View::new()
+                            .key("content-a")
+                            .style(
+                                Style::new()
+                                    .width(200.0)
+                                    .height(1000.0)
+                                    .background(Color::RED),
+                            ),
+                    ),
+            )
+            .child(
+                View::new()
+                    .key("scroll-b")
+                    .style(
+                        Style::new()
+                            .width(200.0)
+                            .height(400.0)
+                            .overflow(Overflow::Scroll),
+                    )
+                    .child(
+                        View::new()
+                            .key("content-b")
+                            .style(
+                                Style::new()
+                                    .width(200.0)
+                                    .height(1000.0)
+                                    .background(Color::BLUE),
+                            ),
+                    ),
+            )
+    };
+
+    let mut tree = ViewTree::new(make_root()).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    // First generation: populates cache
+    let _scene1 = gen_scene(&mut tree);
+
+    // Scroll both containers in the same frame
+    assert!(tree.set_scroll_offset_by_key("scroll-a", 0.0, -100.0));
+    assert!(tree.set_scroll_offset_by_key("scroll-b", 0.0, -200.0));
+
+    // Both containers must be dirty
+    assert!(
+        tree.scene_cache.is_dirty("scroll-a"),
+        "scroll-a should be dirty after offset change"
+    );
+    assert!(
+        tree.scene_cache.is_dirty("scroll-b"),
+        "scroll-b should be dirty after offset change (was skipped by !changed_before bug)"
+    );
+
+    // Descendants of both containers should also be dirty
+    assert!(
+        tree.scene_cache.is_dirty("content-a"),
+        "content-a should be dirty (descendant of scroll-a)"
+    );
+    assert!(
+        tree.scene_cache.is_dirty("content-b"),
+        "content-b should be dirty (descendant of scroll-b)"
+    );
+}
+
+#[test]
+fn scene_cache_stationary_keyed_view_still_uses_cache() {
+    // Ensure that the position-delta check doesn't regress cache hits
+    // for views that haven't moved. When dx/dy is zero, cached fragments
+    // should still be replayed without regeneration.
+
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(200.0).column())
+        .child(
+            View::new()
+                .key("widget-a")
+                .style(Style::new().width(200.0).height(50.0).background(Color::RED)),
+        )
+        .child(
+            View::new()
+                .key("widget-b")
+                .style(Style::new().width(200.0).height(50.0).background(Color::BLUE)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    // First generation: populates cache
+    let scene1 = gen_scene(&mut tree);
+
+    // Second generation: nothing changed, both should be cache hits
+    let scene2 = gen_scene(&mut tree);
+
+    // Output should be identical (proves cache was used)
+    assert_eq!(
+        scene1.quad_groups.len(),
+        scene2.quad_groups.len(),
+        "group count should match when cache is used"
+    );
+    for (g1, g2) in scene1.quad_groups.iter().zip(&scene2.quad_groups) {
+        assert_eq!(g1.clip_rect, g2.clip_rect, "clip rects should match");
+        assert_eq!(g1.quads.len(), g2.quads.len(), "quad count should match");
+        for (q1, q2) in g1.quads.iter().zip(&g2.quads) {
+            assert_eq!(q1.position, q2.position, "positions should match");
+        }
+    }
+
+    // Verify cache was populated and is clean
+    assert!(
+        !tree.scene_cache.is_dirty("widget-a"),
+        "widget-a should be clean"
+    );
+    assert!(
+        !tree.scene_cache.is_dirty("widget-b"),
+        "widget-b should be clean"
+    );
+}
+
 // =============================================================================
 // Scroll Container Overflow::Scroll Tests
 // =============================================================================

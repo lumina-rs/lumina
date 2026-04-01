@@ -142,49 +142,45 @@ fn generate_clipped_scene_recursive(
                 );
                 let (dx, dy) = (x - cached.position.0, y - cached.position.1);
 
-                // Emit cached output with position delta.
-                //
-                // Quad positions and text positions move with the keyed view.
-                // Clip rects, clip shapes, and alpha masks do NOT move — they
-                // are defined by ancestor overflow:Hidden containers whose
-                // bounds are fixed in viewport space regardless of where this
-                // keyed child sits. Only regeneration (dirty path) recomputes
-                // them from the current clip chain.
-                //
-                // When dx/dy is non-zero, the keyed view moved but its clipping
-                // context did not. Shifting clip/mask bounds would cause content
-                // to render outside the actual clip region — the progressive
-                // corruption bug that manifests in lumina-builder.
-                // If this keyed view is a scroll container, determine its
-                // scroll key so we can re-tag cached items that were stored
-                // before text scroll key propagation was complete.
-                let replay_scroll_key = if view.style.overflow == Overflow::Scroll {
-                    view.key.as_deref()
+                // If the keyed view has moved, we cannot safely replay the
+                // cached fragment. Clip rects, clip shapes, and alpha masks
+                // baked into the fragment may originate from the keyed view
+                // itself or its descendants (e.g. a card with overflow:Hidden
+                // and corner radii). These internal clip rects are expressed
+                // in absolute coordinates and become stale when the subtree
+                // moves. We can't distinguish internal clips (which should
+                // shift) from ancestor clips (which should not), so the only
+                // correct option is to regenerate the subtree from scratch.
+                if dx != 0.0 || dy != 0.0 {
+                    // Fall through to regeneration — clip rects will be
+                    // recomputed from the current clip chain.
                 } else {
-                    None
-                };
+                    // Position unchanged — safe to replay cached fragment.
+                    // If this keyed view is a scroll container, determine its
+                    // scroll key so we can re-tag cached items that were stored
+                    // before text scroll key propagation was complete.
+                    let replay_scroll_key = if view.style.overflow == Overflow::Scroll {
+                        view.key.as_deref()
+                    } else {
+                        None
+                    };
 
-                for cq in &cached.raw_quads {
-                    let mut quad = cq.quad.clone();
-                    quad.position[0] += dx;
-                    quad.position[1] += dy;
-                    quads.push((cq.z, cq.clip, cq.clip_shapes.clone(), cq.alpha_mask.clone(), quad, cq.scroll_key.clone()));
-                }
-                for mut text in cached.text.clone() {
-                    text.x += dx;
-                    text.y += dy;
-                    // Text clip bounds are also from ancestor overflow — don't shift
-                    // Re-tag text missing a scroll key when replaying inside
-                    // a scroll container — ensures text is routed to the RTT.
-                    if text.scroll_container_key.is_none() {
-                        if let Some(sk) = replay_scroll_key {
-                            text.scroll_container_key = Some(sk.to_string());
-                        }
+                    for cq in &cached.raw_quads {
+                        quads.push((cq.z, cq.clip, cq.clip_shapes.clone(), cq.alpha_mask.clone(), cq.quad.clone(), cq.scroll_key.clone()));
                     }
-                    text_items.push(text);
+                    for mut text in cached.text.clone() {
+                        // Re-tag text missing a scroll key when replaying inside
+                        // a scroll container — ensures text is routed to the RTT.
+                        if text.scroll_container_key.is_none() {
+                            if let Some(sk) = replay_scroll_key {
+                                text.scroll_container_key = Some(sk.to_string());
+                            }
+                        }
+                        text_items.push(text);
+                    }
+                    scroll_containers.extend(cached.scroll_containers.clone().into_iter());
+                    return; // Skip entire subtree
                 }
-                scroll_containers.extend(cached.scroll_containers.clone().into_iter());
-                return; // Skip entire subtree
             }
         }
     }
