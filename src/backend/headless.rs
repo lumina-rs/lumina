@@ -355,6 +355,8 @@ impl HeadlessContext {
                 draw_call_count: stats.draw_call_count.max(1),
                 render_target_count: stats.render_target_count.max(1),
                 delta_upload: self.compositor.delta_upload_stats(),
+                #[cfg(feature = "text")]
+                text_cache: Some(self.compositor.text_cache_stats()),
                 damage_region_count: 0,
                 damage_area_fraction: 1.0,
             };

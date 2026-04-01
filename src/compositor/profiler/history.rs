@@ -218,6 +218,8 @@ mod tests {
             draw_call_count: 2,
             render_target_count: 1,
             delta_upload: DeltaUploadStats::default(),
+            #[cfg(feature = "text")]
+            text_cache: None,
             damage_region_count: 1,
             damage_area_fraction: 0.1,
         }

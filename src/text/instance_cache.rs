@@ -47,7 +47,7 @@ struct TextInstanceCacheEntry {
 
 /// Per-frame cache statistics.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TextInstanceCacheStats {
+pub struct TextInstanceCacheStats {
     /// Cache hits this frame.
     pub hits: u64,
     /// Cache misses this frame.

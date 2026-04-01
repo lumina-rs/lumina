@@ -112,6 +112,8 @@ impl Profiler {
             draw_call_count: snapshot.draw_call_count,
             render_target_count: snapshot.render_target_count,
             delta_upload: snapshot.delta_upload,
+            #[cfg(feature = "text")]
+            text_cache: snapshot.text_cache,
             damage_region_count: snapshot.damage_region_count,
             damage_area_fraction: snapshot.damage_area_fraction,
         };
@@ -202,6 +204,9 @@ pub struct FrameSnapshot {
     pub render_target_count: u32,
     /// Delta upload statistics.
     pub delta_upload: DeltaUploadStats,
+    /// Text instance cache stats for this frame.
+    #[cfg(feature = "text")]
+    pub text_cache: Option<crate::text::TextInstanceCacheStats>,
     /// Number of damaged regions.
     pub damage_region_count: u32,
     /// Fraction of viewport damaged.
@@ -213,6 +218,7 @@ impl FrameSnapshot {
     pub fn from_capture(
         capture: &FrameCapture,
         delta_upload: DeltaUploadStats,
+        #[cfg(feature = "text")] text_cache: Option<crate::text::TextInstanceCacheStats>,
         damage_region_count: u32,
         damage_area_fraction: f32,
     ) -> Self {
@@ -224,6 +230,8 @@ impl FrameSnapshot {
             draw_call_count: capture.phases.iter().map(|p| p.draw_calls).sum(),
             render_target_count: capture.render_target_count,
             delta_upload,
+            #[cfg(feature = "text")]
+            text_cache,
             damage_region_count,
             damage_area_fraction,
         }
@@ -243,6 +251,8 @@ mod tests {
             draw_call_count: 3,
             render_target_count: 2,
             delta_upload: DeltaUploadStats::default(),
+            #[cfg(feature = "text")]
+            text_cache: None,
             damage_region_count: 1,
             damage_area_fraction: 0.1,
         }
@@ -353,6 +363,8 @@ mod tests {
         let snapshot = FrameSnapshot::from_capture(
             &capture,
             DeltaUploadStats::default(),
+            #[cfg(feature = "text")]
+            None,
             3,
             0.25,
         );

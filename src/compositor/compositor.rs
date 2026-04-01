@@ -1198,6 +1198,17 @@ impl Compositor {
         &mut self.profiler
     }
 
+    /// Returns text instance cache statistics for the current frame.
+    ///
+    /// Shows cache hit/miss rates and entry count. Useful for diagnosing
+    /// text rendering performance (high miss rates indicate cache thrashing).
+    ///
+    /// Returns `None` when the `text` feature is disabled.
+    #[cfg(feature = "text")]
+    pub fn text_cache_stats(&self) -> crate::text::TextInstanceCacheStats {
+        self.state.text_instance_cache.frame_stats()
+    }
+
     /// Returns render statistics from the most recent frame.
     ///
     /// Updated at the end of each render call. Includes quad count,

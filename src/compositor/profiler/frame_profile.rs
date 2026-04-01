@@ -44,6 +44,13 @@ pub struct FrameProfile {
     /// Delta upload statistics (bandwidth savings from partial uploads).
     pub delta_upload: DeltaUploadStats,
 
+    // --- Text cache ---
+    /// Text instance cache hit/miss/entry stats for this frame.
+    ///
+    /// `None` when the `text` feature is disabled.
+    #[cfg(feature = "text")]
+    pub text_cache: Option<crate::text::TextInstanceCacheStats>,
+
     // --- Damage tracking ---
     /// Number of damaged regions this frame.
     pub damage_region_count: u32,
@@ -106,6 +113,8 @@ mod tests {
             draw_call_count: 3,
             render_target_count: 2,
             delta_upload: DeltaUploadStats::default(),
+            #[cfg(feature = "text")]
+            text_cache: None,
             damage_region_count: 2,
             damage_area_fraction: 0.15,
         }
