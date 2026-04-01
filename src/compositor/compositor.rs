@@ -101,6 +101,42 @@ pub struct Compositor {
     /// falls back to CPU-side timing (existing behavior).
     #[cfg(feature = "gpu-profiling")]
     pub(crate) gpu_timestamps: Option<super::gpu_timestamps::GpuTimestamps>,
+
+    /// Render statistics from the most recent frame.
+    ///
+    /// Updated at the end of each render call. Used by the profiler
+    /// to populate [`FrameProfile`] without reaching into render internals.
+    pub(crate) last_render_stats: RenderStats,
+
+    /// Active frame capture tracker for the current render call.
+    ///
+    /// Created at the start of each top-level render method, populated
+    /// by `execute_step` as render passes execute, and finalized at the
+    /// end. Stored here so it's accessible at any depth in the call
+    /// chain without threading it through every method signature.
+    pub(crate) frame_tracker: Option<crate::compositor::frame_capture::FrameCaptureTracker>,
+
+    /// Performance profiler for CPU/GPU timing and frame statistics.
+    ///
+    /// Created when the `profiler` feature is enabled. Access via
+    /// [`profiler()`](Self::profiler) and [`profiler_mut()`](Self::profiler_mut).
+    #[cfg(feature = "profiler")]
+    pub(crate) profiler: super::profiler::Profiler,
+}
+
+/// Lightweight render statistics collected each frame.
+///
+/// Updated by render methods, read by the profiler for [`FrameProfile`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderStats {
+    /// Total quad instances rendered.
+    pub quad_count: u32,
+    /// Total text regions rendered.
+    pub text_region_count: u32,
+    /// Total draw calls across all passes.
+    pub draw_call_count: u32,
+    /// Number of render targets used (including offscreen).
+    pub render_target_count: u32,
 }
 
 /// Metadata for a clipped quad group during rendering.
@@ -237,6 +273,10 @@ impl Compositor {
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
             #[cfg(feature = "gpu-profiling")]
             gpu_timestamps: None,
+            last_render_stats: RenderStats::default(),
+            frame_tracker: None,
+            #[cfg(feature = "profiler")]
+            profiler: super::profiler::Profiler::new(),
         }
     }
 
@@ -572,6 +612,10 @@ impl Compositor {
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
             #[cfg(feature = "gpu-profiling")]
             gpu_timestamps,
+            last_render_stats: RenderStats::default(),
+            frame_tracker: None,
+            #[cfg(feature = "profiler")]
+            profiler: super::profiler::Profiler::new(),
         })
     }
 
@@ -1006,6 +1050,10 @@ impl Compositor {
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
             #[cfg(feature = "gpu-profiling")]
             gpu_timestamps,
+            last_render_stats: RenderStats::default(),
+            frame_tracker: None,
+            #[cfg(feature = "profiler")]
+            profiler: super::profiler::Profiler::new(),
         })
     }
 
@@ -1126,6 +1174,82 @@ impl Compositor {
     #[cfg(feature = "gpu-profiling")]
     pub fn gpu_frame_timing(&self) -> Option<super::gpu_timestamps::GpuFrameTiming> {
         self.gpu_timestamps.as_ref()?.previous_frame_timing()
+    }
+
+    /// Returns a reference to the performance profiler.
+    ///
+    /// The profiler collects per-frame CPU/GPU timing data and maintains
+    /// a rolling history with summary statistics. Use this to build
+    /// profiler UIs or export performance data.
+    ///
+    /// Requires the `profiler` feature.
+    #[cfg(feature = "profiler")]
+    pub fn profiler(&self) -> &super::profiler::Profiler {
+        &self.profiler
+    }
+
+    /// Returns a mutable reference to the performance profiler.
+    ///
+    /// Needed for calling [`Profiler::begin_frame`] and [`Profiler::end_frame`].
+    ///
+    /// Requires the `profiler` feature.
+    #[cfg(feature = "profiler")]
+    pub fn profiler_mut(&mut self) -> &mut super::profiler::Profiler {
+        &mut self.profiler
+    }
+
+    /// Returns text instance cache statistics for the current frame.
+    ///
+    /// Shows cache hit/miss rates and entry count. Useful for diagnosing
+    /// text rendering performance (high miss rates indicate cache thrashing).
+    ///
+    /// Returns `None` when the `text` feature is disabled.
+    #[cfg(feature = "text")]
+    pub fn text_cache_stats(&self) -> crate::text::TextInstanceCacheStats {
+        self.state.text_instance_cache.frame_stats()
+    }
+
+    /// Returns render statistics from the most recent frame.
+    ///
+    /// Updated at the end of each render call. Includes quad count,
+    /// text region count, draw calls, and render target count.
+    pub fn render_stats(&self) -> RenderStats {
+        self.last_render_stats
+    }
+
+    /// Finalizes the active frame capture tracker.
+    ///
+    /// Takes the tracker, attaches GPU timing, produces a [`FrameCapture`],
+    /// updates [`last_render_stats`](Self::last_render_stats) from the
+    /// capture data, and invokes the frame capture callback if registered.
+    pub(crate) fn finalize_frame_tracker(&mut self) {
+        #[allow(unused_mut)]
+        let Some(mut tracker) = self.frame_tracker.take() else {
+            return;
+        };
+
+        // Attach GPU timing from previous frame
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref ts) = self.gpu_timestamps {
+            if let Some(timing) = ts.previous_frame_timing() {
+                tracker.set_gpu_timing(timing);
+            }
+        }
+
+        let capture = tracker.finish();
+        capture.trace_summary();
+
+        // Update render stats from the real capture data
+        self.last_render_stats = RenderStats {
+            quad_count: capture.quad_count,
+            text_region_count: capture.text_region_count,
+            draw_call_count: capture.phases.iter().map(|p| p.draw_calls).sum(),
+            render_target_count: capture.render_target_count,
+        };
+
+        if let Some(ref cb) = self.frame_capture_callback {
+            cb(&capture);
+        }
     }
 
     /// Sets the debug overlay mode.
@@ -1790,6 +1914,14 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
+
+        // Start frame capture tracker
+        let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
+        tracker.add_quads(quads.len() as u32);
+        tracker.add_text_regions(self.state.queued_text.len() as u32);
+        tracker.set_render_target_count(1);
+        self.frame_tracker = Some(tracker);
+
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
@@ -2420,6 +2552,7 @@ impl Compositor {
             }
         }
 
+        self.finalize_frame_tracker();
         Ok(())
     }
 
@@ -2983,6 +3116,13 @@ impl Compositor {
         scroll_containers: &[crate::layout::ScrollContainerInfo],
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len()).entered();
+
+        // Start frame capture tracker
+        let total_quads: u32 = groups.iter().map(|g| g.quads.len() as u32).sum();
+        let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
+        tracker.add_quads(total_quads);
+        tracker.add_text_regions(self.state.queued_text.len() as u32);
+        self.frame_tracker = Some(tracker);
         use crate::api::{Quad, Style};
         use crate::backend::pipelines::StencilMode;
         use crate::backend::render_targets::DepthStencilMode;
@@ -4647,6 +4787,7 @@ impl Compositor {
             )?;
         }
 
+        self.finalize_frame_tracker();
         Ok(())
     }
 
@@ -4688,27 +4829,6 @@ impl Compositor {
         }
 
         queue.submit(std::iter::once(encoder.finish()));
-
-        // Frame capture callback and tracing
-        self.frame_number += 1;
-        if self.frame_capture_callback.is_some() {
-            let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number);
-            tracker.add_quads(quads.len() as u32);
-
-            // Attach GPU timing from previous frame (if available)
-            #[cfg(feature = "gpu-profiling")]
-            if let Some(ref ts) = self.gpu_timestamps {
-                if let Some(timing) = ts.previous_frame_timing() {
-                    tracker.set_gpu_timing(timing);
-                }
-            }
-
-            let capture = tracker.finish();
-            capture.trace_summary();
-            if let Some(ref cb) = self.frame_capture_callback {
-                cb(&capture);
-            }
-        }
 
         Ok(())
     }

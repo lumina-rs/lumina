@@ -155,13 +155,16 @@ pub use compositor::{
     AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
     CapturePhase, Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
     FrameCapture, FrameCaptureCallback, FrameCaptureTracker, OverlayCompositor,
-    OverlayConfig, QuadUploadSummary, RenderRequest, TextUploadSummary, VibrancyBlendMode,
-    WarpMode,
+    OverlayConfig, QuadUploadSummary, RenderRequest, RenderStats, TextUploadSummary,
+    VibrancyBlendMode, WarpMode,
 };
 #[cfg(feature = "debug-overlay")]
 pub use compositor::DebugOverlayMode;
 #[cfg(feature = "gpu-profiling")]
 pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
+pub use compositor::{
+    CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
+};
 #[cfg(feature = "text")]
 pub use compositor::{TextBuilder, TextHitCache, VibrantTextConfig};
 

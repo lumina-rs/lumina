@@ -304,6 +304,12 @@ impl HeadlessContext {
     pub fn render_at_time(&mut self, instances: &[QuadInstance], clear_color: wgpu::Color, time: f32) {
         use crate::Color;
 
+        #[cfg(feature = "profiler")]
+        {
+            let frame_number = self.compositor.frame_number;
+            self.compositor.profiler.begin_frame(frame_number);
+        }
+
         let clear = Some(Color::linear(
             clear_color.r as f32,
             clear_color.g as f32,
@@ -316,6 +322,9 @@ impl HeadlessContext {
             label: Some("Headless Render Encoder"),
         });
 
+        #[cfg(feature = "profiler")]
+        let render_start = web_time::Instant::now();
+
         if let Err(e) = self.compositor.render_to_view(
             &mut encoder,
             &self.render_target.view,
@@ -327,7 +336,32 @@ impl HeadlessContext {
             tracing::error!(error = %e, "Headless render failed");
         }
 
+        #[cfg(feature = "profiler")]
+        self.compositor.profiler.record_phase("render", render_start.elapsed());
+        #[cfg(feature = "profiler")]
+        let submit_start = web_time::Instant::now();
+
         self.queue.submit(std::iter::once(encoder.finish()));
+
+        #[cfg(feature = "profiler")]
+        {
+            self.compositor.profiler.record_phase("submit", submit_start.elapsed());
+            let stats = self.compositor.render_stats();
+            let snapshot = crate::compositor::FrameSnapshot {
+                #[cfg(feature = "gpu-profiling")]
+                gpu_timing: self.compositor.gpu_frame_timing(),
+                quad_count: stats.quad_count.max(instances.len() as u32),
+                text_region_count: stats.text_region_count,
+                draw_call_count: stats.draw_call_count.max(1),
+                render_target_count: stats.render_target_count.max(1),
+                delta_upload: self.compositor.delta_upload_stats(),
+                #[cfg(feature = "text")]
+                text_cache: Some(self.compositor.text_cache_stats()),
+                damage_region_count: 0,
+                damage_area_fraction: 1.0,
+            };
+            self.compositor.profiler.end_frame(snapshot);
+        }
     }
 
     /// Reads back pixels from the render target as RGBA bytes.

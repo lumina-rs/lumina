@@ -2989,6 +2989,16 @@ impl<'r, 'window> Frame<'r, 'window> {
         let _span = tracing::trace_span!("Frame::present").entered();
         use crate::compositor::AutoBackdropRequest;
 
+        // Begin profiler frame
+        #[cfg(feature = "profiler")]
+        {
+            let frame_number = self.renderer.compositor.frame_number;
+            self.renderer.compositor.profiler.begin_frame(frame_number);
+        }
+
+        #[cfg(feature = "profiler")]
+        let prepare_start = web_time::Instant::now();
+
         // Clamp compositor physical_size to the surface config dimensions.
         // On macOS during live resize, the compositor may have been updated
         // to a new window size that the Metal drawable hasn't caught up to
@@ -3182,6 +3192,12 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(not(feature = "hdr"))]
         let output_view = &self.view;
 
+        // Record prepare phase (quad sorting, occlusion culling, RTT rendering)
+        #[cfg(feature = "profiler")]
+        self.renderer.compositor.profiler.record_phase("prepare", prepare_start.elapsed());
+        #[cfg(feature = "profiler")]
+        let render_start = web_time::Instant::now();
+
         // Check if we're using clipped rendering (for Overflow::Hidden support)
         #[cfg(feature = "text")]
         if let Some(ref groups) = self.clipped_groups {
@@ -3289,6 +3305,12 @@ impl<'r, 'window> Frame<'r, 'window> {
             );
         }
 
+        // Record render phase (compositor render calls)
+        #[cfg(feature = "profiler")]
+        self.renderer.compositor.profiler.record_phase("render", render_start.elapsed());
+        #[cfg(feature = "profiler")]
+        let submit_start = web_time::Instant::now();
+
         // Resolve GPU timestamps before finishing the encoder
         #[cfg(feature = "gpu-profiling")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
@@ -3301,6 +3323,27 @@ impl<'r, 'window> Frame<'r, 'window> {
         foreign_command_buffers.push(encoder.finish());
         self.renderer.queue.submit(foreign_command_buffers);
         self.output.present();
+
+        // Record submit phase and finalize profiler frame
+        #[cfg(feature = "profiler")]
+        {
+            self.renderer.compositor.profiler.record_phase("submit", submit_start.elapsed());
+            let stats = self.renderer.compositor.render_stats();
+            let snapshot = crate::compositor::FrameSnapshot {
+                #[cfg(feature = "gpu-profiling")]
+                gpu_timing: self.renderer.compositor.gpu_frame_timing(),
+                quad_count: stats.quad_count,
+                text_region_count: stats.text_region_count,
+                draw_call_count: stats.draw_call_count,
+                render_target_count: stats.render_target_count,
+                delta_upload: self.renderer.compositor.delta_upload_stats(),
+                #[cfg(feature = "text")]
+                text_cache: Some(self.renderer.compositor.text_cache_stats()),
+                damage_region_count: 0,
+                damage_area_fraction: 0.0,
+            };
+            self.renderer.compositor.profiler.end_frame(snapshot);
+        }
 
         // Reset RTT target pool for next frame
         self.renderer.compositor.reset_view_tree_targets();
