@@ -291,6 +291,21 @@ impl Color {
         Self { a, ..self }
     }
 
+    // ── Queries ──────────────────────────────────────────────────────────
+
+    /// WCAG 2.1 relative luminance.
+    ///
+    /// Assumes RGB components are already in linear space (which `Color` guarantees).
+    /// Returns a value in `[0.0, 1.0]` for standard colors.
+    ///
+    /// Uses `mul_add` for single-rounding precision.
+    #[inline]
+    pub fn luminance(self) -> f32 {
+        (0.2126_f32).mul_add(self.r, (0.7152_f32).mul_add(self.g, 0.0722 * self.b))
+    }
+
+    // ── Interpolation ───────────────────────────────────────────────────
+
     /// Linear interpolation between two colors.
     ///
     /// Interpolates between two colors in premultiplied-alpha space.
@@ -515,6 +530,33 @@ mod tests {
         assert_eq!(Color::GREEN, Color::linear(0.0, 1.0, 0.0, 1.0));
         assert_eq!(Color::BLUE, Color::linear(0.0, 0.0, 1.0, 1.0));
         assert_eq!(Color::TRANSPARENT, Color::linear(0.0, 0.0, 0.0, 0.0));
+    }
+
+    // ── luminance ────────────────────────────────────────────────────────
+
+    #[test]
+    fn luminance_black_is_zero() {
+        assert_eq!(Color::BLACK.luminance(), 0.0);
+    }
+
+    #[test]
+    fn luminance_white_is_one() {
+        assert!((Color::WHITE.luminance() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn luminance_green_dominates() {
+        // Green has the highest coefficient (0.7152)
+        assert!(Color::GREEN.luminance() > Color::RED.luminance());
+        assert!(Color::GREEN.luminance() > Color::BLUE.luminance());
+    }
+
+    #[test]
+    fn luminance_coefficients_correct() {
+        // Pure channels should return their individual coefficients
+        assert!((Color::RED.luminance() - 0.2126).abs() < 1e-6);
+        assert!((Color::GREEN.luminance() - 0.7152).abs() < 1e-6);
+        assert!((Color::BLUE.luminance() - 0.0722).abs() < 1e-6);
     }
 
     // ── lerp (premultiplied alpha) ──────────────────────────────────────
