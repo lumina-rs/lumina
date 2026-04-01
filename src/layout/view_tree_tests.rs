@@ -5865,6 +5865,98 @@ fn scene_cache_visual_hash_stability() {
 }
 
 #[test]
+fn scene_cache_visual_hash_edit_info_caret_change() {
+    // Two views with same text but different caret byte_offset must produce
+    // different visual hashes so the scene cache invalidates on cursor move.
+    use crate::api::text_content::{TextEditInfo, CaretInfo};
+
+    let v1 = View::new()
+        .key("t")
+        .text("hello")
+        .font_size(14.0)
+        .text_edit_info(Some(TextEditInfo {
+            caret: Some(CaretInfo {
+                byte_offset: 0,
+                color: Color::WHITE,
+                width: 2.0,
+                corner_radius: 1.0,
+                height_padding: 2.0,
+            }),
+            selection: None,
+        }));
+
+    let v2 = View::new()
+        .key("t")
+        .text("hello")
+        .font_size(14.0)
+        .text_edit_info(Some(TextEditInfo {
+            caret: Some(CaretInfo {
+                byte_offset: 3,
+                color: Color::WHITE,
+                width: 2.0,
+                corner_radius: 1.0,
+                height_padding: 2.0,
+            }),
+            selection: None,
+        }));
+
+    let hash = |view: &View| {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::Hasher;
+        let mut hasher = DefaultHasher::new();
+        crate::layout::tree_helpers::hash_view_visual_pub(view, &mut hasher);
+        hasher.finish()
+    };
+
+    assert_ne!(hash(&v1), hash(&v2), "different caret byte_offset must produce different hash");
+}
+
+#[test]
+fn scene_cache_visual_hash_edit_info_selection_change() {
+    use crate::api::text_content::{TextEditInfo, CaretInfo, SelectionInfo};
+
+    let caret = CaretInfo {
+        byte_offset: 5,
+        color: Color::WHITE,
+        width: 2.0,
+        corner_radius: 1.0,
+        height_padding: 2.0,
+    };
+
+    let v1 = View::new()
+        .key("t")
+        .text("hello world")
+        .font_size(14.0)
+        .text_edit_info(Some(TextEditInfo {
+            caret: Some(caret.clone()),
+            selection: None,
+        }));
+
+    let v2 = View::new()
+        .key("t")
+        .text("hello world")
+        .font_size(14.0)
+        .text_edit_info(Some(TextEditInfo {
+            caret: Some(caret),
+            selection: Some(SelectionInfo {
+                anchor: 0,
+                active: 5,
+                color: Color::srgba(0.0, 0.5, 1.0, 0.3),
+            }),
+        }));
+
+    let hash = |view: &View| {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::Hasher;
+        let mut hasher = DefaultHasher::new();
+        crate::layout::tree_helpers::hash_view_visual_pub(view, &mut hasher);
+        hasher.finish()
+    };
+
+    assert_ne!(hash(&v1), hash(&v2), "selection presence must produce different hash");
+}
+
+#[test]
 fn scene_cache_large_tree_partial_update() {
     // Simulate a dashboard: 50 widgets, change one
     let build_root = |changed_idx: usize, color: Color| {

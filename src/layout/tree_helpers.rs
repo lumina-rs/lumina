@@ -705,6 +705,12 @@ fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
     view.animation.is_some().hash(hasher);
 }
 
+/// Test-only public wrapper for [`hash_view_visual`].
+#[cfg(test)]
+pub fn hash_view_visual_pub(view: &View, hasher: &mut impl std::hash::Hasher) {
+    hash_view_visual(view, hasher);
+}
+
 /// Recursively hashes the visual state of all unkeyed descendants.
 ///
 /// Keyed children are excluded — they have their own cache entries and

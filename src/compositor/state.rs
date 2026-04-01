@@ -840,14 +840,17 @@ pub struct QueuedText {
 /// Populated during edit decoration quad generation for text items
 /// with [`TextEditInfo`]. Enables click-to-position by mapping window
 /// coordinates to byte offsets in the text string.
+///
+/// Positions are stored per-line so the y coordinate selects the correct
+/// line before binary-searching x within it.
 #[cfg(feature = "text")]
 #[derive(Debug, Clone)]
 pub struct TextHitCache {
     /// Absolute screen position of the text origin [x, y].
     pub text_origin: [f32; 2],
-    /// Grapheme boundary x-positions (logical px, relative to text origin)
-    /// paired with byte offsets. Sorted by x.
-    pub grapheme_positions: Vec<(f32, usize)>,
+    /// Per-line grapheme boundary x-positions (logical px, relative to text
+    /// origin) paired with byte offsets. Each inner Vec is sorted by x.
+    pub lines: Vec<Vec<(f32, usize)>>,
     /// Line height in logical pixels (for y-axis hit testing in multiline text).
     pub line_height: f32,
 }
@@ -856,32 +859,59 @@ pub struct TextHitCache {
 impl TextHitCache {
     /// Maps window coordinates to a byte offset in the text string.
     ///
-    /// Uses binary search on grapheme boundary x-positions to find the
-    /// nearest byte offset. Returns `None` if the cache is empty.
+    /// Uses the y coordinate to select the line, then binary search on
+    /// grapheme boundary x-positions within that line. Returns `None` if
+    /// the cache is empty.
     pub fn hit_test(&self, window_x: f32, window_y: f32) -> Option<usize> {
-        if self.grapheme_positions.is_empty() {
+        if self.lines.is_empty() {
             return None;
         }
 
         let rel_x = window_x - self.text_origin[0];
-        let _rel_y = window_y - self.text_origin[1];
+        let rel_y = window_y - self.text_origin[1];
 
-        // Binary search for the nearest grapheme boundary
-        let result = self.grapheme_positions.binary_search_by(|(gx, _)| {
+        // Determine which line was clicked
+        let line_idx = if self.line_height > 0.0 {
+            (rel_y / self.line_height).floor().max(0.0) as usize
+        } else {
+            0
+        };
+        let line_idx = line_idx.min(self.lines.len() - 1);
+
+        let positions = &self.lines[line_idx];
+        if positions.is_empty() {
+            // Empty line — return the byte offset at the start of the next
+            // non-empty line, or the last offset of the previous line.
+            for after in (line_idx + 1)..self.lines.len() {
+                if let Some(&(_, byte)) = self.lines[after].first() {
+                    return Some(byte);
+                }
+            }
+            // Fall back to last known position
+            for before in (0..line_idx).rev() {
+                if let Some(&(_, byte)) = self.lines[before].last() {
+                    return Some(byte);
+                }
+            }
+            return None;
+        }
+
+        // Binary search for the nearest grapheme boundary within this line
+        let result = positions.binary_search_by(|(gx, _)| {
             gx.partial_cmp(&rel_x).unwrap_or(std::cmp::Ordering::Equal)
         });
 
         match result {
-            Ok(idx) => Some(self.grapheme_positions[idx].1),
+            Ok(idx) => Some(positions[idx].1),
             Err(idx) => {
                 if idx == 0 {
-                    Some(self.grapheme_positions[0].1)
-                } else if idx >= self.grapheme_positions.len() {
-                    Some(self.grapheme_positions.last().map(|(_, b)| *b).unwrap_or(0))
+                    Some(positions[0].1)
+                } else if idx >= positions.len() {
+                    Some(positions.last().map(|(_, b)| *b).unwrap_or(0))
                 } else {
                     // Pick the closer of the two neighboring boundaries
-                    let (left_x, left_byte) = self.grapheme_positions[idx - 1];
-                    let (right_x, right_byte) = self.grapheme_positions[idx];
+                    let (left_x, left_byte) = positions[idx - 1];
+                    let (right_x, right_byte) = positions[idx];
                     if (rel_x - left_x).abs() <= (right_x - rel_x).abs() {
                         Some(left_byte)
                     } else {
@@ -890,6 +920,116 @@ impl TextHitCache {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "text"))]
+mod text_hit_cache_tests {
+    use super::TextHitCache;
+
+    fn single_line_cache() -> TextHitCache {
+        // "Hello" — 5 grapheme boundaries at x=0,10,20,30,40 + end at 50
+        TextHitCache {
+            text_origin: [100.0, 200.0],
+            lines: vec![
+                vec![(0.0, 0), (10.0, 1), (20.0, 2), (30.0, 3), (40.0, 4), (50.0, 5)],
+            ],
+            line_height: 20.0,
+        }
+    }
+
+    fn multi_line_cache() -> TextHitCache {
+        // Line 0: "Hi" — bytes 0..2, line 1: "World" — bytes 3..8
+        TextHitCache {
+            text_origin: [50.0, 100.0],
+            lines: vec![
+                vec![(0.0, 0), (10.0, 1), (20.0, 2)],
+                vec![(0.0, 3), (12.0, 4), (24.0, 5), (36.0, 6), (48.0, 7), (60.0, 8)],
+            ],
+            line_height: 18.0,
+        }
+    }
+
+    #[test]
+    fn hit_test_single_line_exact() {
+        let cache = single_line_cache();
+        // Click exactly on grapheme boundary at x=20 (byte 2)
+        assert_eq!(cache.hit_test(120.0, 210.0), Some(2));
+    }
+
+    #[test]
+    fn hit_test_single_line_between() {
+        let cache = single_line_cache();
+        // Click between boundaries at x=14 — closer to 10 (byte 1) than 20 (byte 2)
+        assert_eq!(cache.hit_test(114.0, 210.0), Some(1));
+        // Click at x=16 — closer to 20 (byte 2)
+        assert_eq!(cache.hit_test(116.0, 210.0), Some(2));
+    }
+
+    #[test]
+    fn hit_test_single_line_before_start() {
+        let cache = single_line_cache();
+        // Click before first boundary
+        assert_eq!(cache.hit_test(90.0, 210.0), Some(0));
+    }
+
+    #[test]
+    fn hit_test_single_line_after_end() {
+        let cache = single_line_cache();
+        // Click after last boundary
+        assert_eq!(cache.hit_test(200.0, 210.0), Some(5));
+    }
+
+    #[test]
+    fn hit_test_multiline_selects_correct_line() {
+        let cache = multi_line_cache();
+        // Click on line 0 (y < 18): x=5 → nearest is byte 0 or 1
+        assert_eq!(cache.hit_test(55.0, 108.0), Some(0));
+        // Click on line 1 (y >= 18): x=5 → nearest is byte 3 (start of "World")
+        assert_eq!(cache.hit_test(55.0, 120.0), Some(3));
+    }
+
+    #[test]
+    fn hit_test_multiline_same_x_different_lines() {
+        let cache = multi_line_cache();
+        // x=10 on line 0 → byte 1 ("i" in "Hi")
+        assert_eq!(cache.hit_test(60.0, 108.0), Some(1));
+        // x=10 on line 1 → byte 3 or 4 (between "W" and "o")
+        let result = cache.hit_test(60.0, 120.0);
+        assert!(result == Some(3) || result == Some(4));
+    }
+
+    #[test]
+    fn hit_test_clamps_to_last_line() {
+        let cache = multi_line_cache();
+        // Click far below text — should clamp to last line
+        assert_eq!(cache.hit_test(50.0, 500.0), Some(3));
+    }
+
+    #[test]
+    fn hit_test_empty_cache() {
+        let cache = TextHitCache {
+            text_origin: [0.0, 0.0],
+            lines: vec![],
+            line_height: 20.0,
+        };
+        assert_eq!(cache.hit_test(10.0, 10.0), None);
+    }
+
+    #[test]
+    fn hit_test_empty_line_falls_through() {
+        // Line 0 has content, line 1 is empty, line 2 has content
+        let cache = TextHitCache {
+            text_origin: [0.0, 0.0],
+            lines: vec![
+                vec![(0.0, 0), (10.0, 5)],
+                vec![],  // empty line (e.g., blank line in text)
+                vec![(0.0, 7), (10.0, 12)],
+            ],
+            line_height: 20.0,
+        };
+        // Click on empty line 1 → should get byte offset from next non-empty line
+        assert_eq!(cache.hit_test(5.0, 25.0), Some(7));
     }
 }
 

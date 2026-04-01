@@ -408,26 +408,30 @@ pub(crate) fn generate_edit_decoration_quads(
 
         let buffer = create_text_buffer(text_renderer, text);
 
-        // Populate hit-test cache from grapheme boundaries
+        // Populate hit-test cache from grapheme boundaries (per-line)
         let inv_scale = 1.0 / text_renderer.scale_factor();
-        let mut positions = Vec::new();
         let mut cumulative_offset = 0usize;
         let mut line_byte_offsets: Vec<usize> = Vec::new();
         for line in buffer.lines.iter() {
             line_byte_offsets.push(cumulative_offset);
             cumulative_offset += line.text().len() + 1;
         }
+        let num_lines = buffer.lines.len().max(1);
+        let mut line_positions: Vec<Vec<(f32, usize)>> = vec![Vec::new(); num_lines];
         for run in buffer.layout_runs() {
             let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+            let line = &mut line_positions[run.line_i.min(num_lines - 1)];
             for glyph in run.glyphs.iter() {
-                positions.push((glyph.x * inv_scale, line_offset + glyph.start));
+                line.push((glyph.x * inv_scale, line_offset + glyph.start));
             }
             if let Some(last) = run.glyphs.last() {
-                positions.push(((last.x + last.w) * inv_scale, line_offset + last.end));
+                line.push(((last.x + last.w) * inv_scale, line_offset + last.end));
             }
         }
-        positions.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        positions.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
+        for line in &mut line_positions {
+            line.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            line.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
+        }
 
         // Use the view's own key if set (widgets assign a stable key for hit-test
         // lookups), otherwise fall back to scroll container key or position-based.
@@ -439,7 +443,7 @@ pub(crate) fn generate_edit_decoration_quads(
             cache_key,
             TextHitCache {
                 text_origin: text.position,
-                grapheme_positions: positions,
+                lines: line_positions,
                 line_height: text.line_height,
             },
         );
