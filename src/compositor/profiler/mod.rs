@@ -33,6 +33,7 @@
 pub mod cpu_spans;
 pub mod frame_profile;
 pub mod history;
+pub mod overlay;
 
 pub use cpu_spans::{CpuSpan, SpanCollector, SpanGuard};
 pub use frame_profile::FrameProfile;
@@ -234,6 +235,65 @@ impl FrameSnapshot {
             text_cache,
             damage_region_count,
             damage_area_fraction,
+        }
+    }
+}
+
+/// Test utilities for constructing profilers with known data.
+///
+/// The [`Profiler`] measures wall time internally, so tests that need
+/// specific frame times must bypass `begin_frame`/`end_frame`. These
+/// helpers build profilers from pre-constructed [`FrameProfile`]s.
+#[cfg(test)]
+pub(crate) mod test_helpers {
+    use super::*;
+    use crate::compositor::profiler::cpu_spans::CpuSpan;
+    use crate::compositor::resources::DeltaUploadStats;
+
+    /// Creates a [`FrameProfile`] with a specific wall time.
+    ///
+    /// Populates two CPU phases (`prepare` at 40% and `render` at 50%
+    /// of wall time) and reasonable defaults for other fields.
+    pub fn test_frame(frame_number: u64, wall_time_us: f64) -> FrameProfile {
+        FrameProfile {
+            frame_number,
+            timestamp: web_time::Instant::now(),
+            wall_time_us,
+            cpu_phases: vec![
+                CpuSpan {
+                    label: "prepare",
+                    duration_us: wall_time_us * 0.4,
+                },
+                CpuSpan {
+                    label: "render",
+                    duration_us: wall_time_us * 0.5,
+                },
+            ],
+            #[cfg(feature = "gpu-profiling")]
+            gpu_timing: None,
+            quad_count: 100,
+            text_region_count: 5,
+            draw_call_count: 3,
+            render_target_count: 2,
+            delta_upload: DeltaUploadStats::default(),
+            #[cfg(feature = "text")]
+            text_cache: None,
+            damage_region_count: 1,
+            damage_area_fraction: 0.1,
+        }
+    }
+
+    /// Creates a [`Profiler`] pre-filled with frames at the given wall times.
+    pub fn profiler_with_times(wall_times_us: &[f64]) -> Profiler {
+        let mut history = ProfileHistory::with_capacity(300);
+        for (i, &time) in wall_times_us.iter().enumerate() {
+            history.push(test_frame(i as u64, time));
+        }
+        Profiler {
+            spans: std::cell::RefCell::new(SpanCollector::new()),
+            history,
+            frame_start: None,
+            current_frame_number: wall_times_us.len() as u64,
         }
     }
 }

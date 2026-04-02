@@ -195,8 +195,8 @@ debug-overlay = []
 # Feature-gated to avoid query set allocation overhead when not needed.
 gpu-profiling = []
 # Performance profiler — CPU span timing, frame history, rolling statistics.
-# Implies gpu-profiling for GPU pass timing integration.
-profiler = ["gpu-profiling"]
+# GPU pass timing available separately via gpu-profiling feature.
+profiler = []
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools

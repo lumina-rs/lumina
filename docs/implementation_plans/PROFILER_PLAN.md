@@ -100,7 +100,7 @@ summary.cpu_phases -> Vec<(&str, RollingStat)>
 - `ProfileHistory`: push/evict, ring buffer ordering, summary statistics, P95 calculation
 - `Profiler`: lifecycle (begin/end frame), multi-frame, summary, budget, `FrameSnapshot::from_capture`
 
-### Profiler Overlay (lumina layer)
+### Profiler Overlay (lumina layer) — COMPLETE
 
 **New file:** `src/compositor/profiler/overlay.rs`
 
@@ -169,6 +169,25 @@ Rich visualization layer, built entirely on the Stage 1 API and the profiler ove
 ### Stage 1 Follow-Up (before Stage 2)
 
 **Do now — needed for an accurate profiler panel:**
+
+- **Replace `gpu_timestamps.rs` with `wgpu-profiler`** — The custom GPU timestamp implementation has two bugs: (1) `device.poll()` is never called after submit, so the readback mapping never completes, and (2) no render pass actually writes timestamps — every `begin_render_pass` has `timestamp_writes: None`. Rather than fix these by hand, replace with `wgpu-profiler` (0.27.0), the crate Bevy uses. **Zero transitive dependency cost** — its only deps (`wgpu`, `parking_lot`, `thiserror`, `profiling`) are all already in the tree.
+
+  `wgpu-profiler` handles the entire readback lifecycle correctly: double-buffered readback pools, `map_async` after submit, non-blocking completion checks via atomic flags, Metal/Vulkan/WebGPU edge cases. It also handles render pass instrumentation via scope guards — no manual `timestamp_writes` wiring needed.
+
+  Integration:
+
+  1. Add `wgpu-profiler = { version = "0.27", default-features = false, optional = true }` gated on `gpu-profiling`
+  2. Replace `GpuTimestamps` with a thin adapter that owns a `wgpu_profiler::GpuProfiler`
+  3. In the render executor: replace manual `begin_pass`/`end_pass`/`write_timestamp` with `profiler.scope("label", &mut encoder, &device)` guards around the 5 key render passes (`sdf_render`, `text_render`, `styled_text`, `vibrant_text`, `rtt_quads`)
+  4. Call `profiler.resolve_queries(&mut encoder)` before submit (same location as current `resolve()`)
+  5. Call `profiler.end_frame()` after `queue.submit()` in `Frame::present()`
+  6. In `begin_frame`: call `profiler.process_finished_frame()` — non-blocking, returns `Option<Vec<GpuTimerQueryResult>>`
+  7. Map results into existing `GpuFrameTiming` / `GpuPassTiming` structs so the profiler overlay and `FrameProfile` are unchanged
+  8. Delete `gpu_timestamps.rs`
+
+  The render executor already has the encoder and device in scope, so the scope-guard pattern is a natural fit. The public API (`GpuFrameTiming`, `GpuPassTiming`, `FrameProfile::gpu_total_us()`) stays the same — only the internal plumbing changes.
+
+- **Decouple `profiler` from `gpu-profiling`** — Change `profiler = []` so the overlay works with CPU-only data immediately. GPU timing becomes opt-in via `profiler = ["gpu-profiling"]` or the `full` feature. The overlay already handles `None` GPU timing gracefully.
 
 - **Frame capture always-on** — Remove the `if self.frame_capture_callback.is_some()` guard so `FrameCaptureTracker` runs every frame. Store the result on the compositor. This gives the profiler accurate draw call counts, instance counts, and per-phase data instead of the current approximations in `RenderStats`. The tracker is cheap (a small Vec of `CapturePhase` structs). This is the highest-value change — it fixes data accuracy for everything the UI will display.
 
