@@ -164,8 +164,8 @@ mod tests {
         let mut p = make_profile();
         p.gpu_timing = Some(GpuFrameTiming {
             passes: vec![
-                GpuPassTiming { label: "sdf", gpu_us: 800.0 },
-                GpuPassTiming { label: "blur", gpu_us: 200.0 },
+                GpuPassTiming { label: "sdf".into(), gpu_us: 800.0 },
+                GpuPassTiming { label: "blur".into(), gpu_us: 200.0 },
             ],
             gpu_total_us: 1000.0,
         });

@@ -592,16 +592,21 @@ impl Compositor {
 
         // Create GPU timestamp profiler when feature-enabled and device supports it
         #[cfg(feature = "gpu-profiling")]
-        let gpu_timestamps = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        let gpu_timestamps = {
             let period = queue.get_timestamp_period();
-            tracing::info!(
-                timestamp_period_ns = period,
-                "GPU timestamp profiling enabled"
-            );
-            Some(super::gpu_timestamps::GpuTimestamps::new(&device, period))
-        } else {
-            tracing::info!("GPU timestamp profiling unavailable — TIMESTAMP_QUERY not supported");
-            None
+            match super::gpu_timestamps::GpuTimestamps::new(&device, period) {
+                Ok(ts) => {
+                    tracing::info!(
+                        timestamp_period_ns = period,
+                        "GPU timestamp profiling enabled"
+                    );
+                    Some(ts)
+                }
+                Err(e) => {
+                    tracing::info!("GPU timestamp profiling unavailable: {e}");
+                    None
+                }
+            }
         };
 
         Ok(Self {
@@ -1030,16 +1035,21 @@ impl Compositor {
         };
 
         #[cfg(feature = "gpu-profiling")]
-        let gpu_timestamps = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        let gpu_timestamps = {
             let period = queue.get_timestamp_period();
-            tracing::info!(
-                timestamp_period_ns = period,
-                "GPU timestamp profiling enabled (from_device)"
-            );
-            Some(super::gpu_timestamps::GpuTimestamps::new(&device, period))
-        } else {
-            tracing::info!("GPU timestamp profiling unavailable — TIMESTAMP_QUERY not supported");
-            None
+            match super::gpu_timestamps::GpuTimestamps::new(&device, period) {
+                Ok(ts) => {
+                    tracing::info!(
+                        timestamp_period_ns = period,
+                        "GPU timestamp profiling enabled (from_device)"
+                    );
+                    Some(ts)
+                }
+                Err(e) => {
+                    tracing::info!("GPU timestamp profiling unavailable (from_device): {e}");
+                    None
+                }
+            }
         };
 
         Ok(Self {
@@ -4829,6 +4839,11 @@ impl Compositor {
         }
 
         queue.submit(std::iter::once(encoder.finish()));
+
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.gpu_timestamps {
+            let _ = timestamps.end_frame();
+        }
 
         Ok(())
     }

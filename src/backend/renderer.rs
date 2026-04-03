@@ -478,13 +478,19 @@ impl<'window> Renderer<'window> {
             .await
             .map_err(|_| RenderError::AdapterRequest)?;
 
-        // Request GPU features. When gpu-profiling is enabled, request TIMESTAMP_QUERY
-        // if the adapter supports it (graceful degradation if unavailable).
+        // Request GPU features. When gpu-profiling is enabled, request the
+        // timestamp features we actually use. We use encoder-level queries
+        // (write_timestamp on CommandEncoder), NOT pass-level timestamps.
+        // Requesting TIMESTAMP_QUERY_INSIDE_PASSES can change how Metal
+        // configures render pass descriptors, causing visual artifacts.
         #[allow(unused_mut)]
         let mut required_features = wgpu::Features::empty();
         #[cfg(feature = "gpu-profiling")]
-        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        {
+            let needed = wgpu::Features::TIMESTAMP_QUERY
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+            let available = adapter.features() & needed;
+            required_features |= available;
         }
 
         let (device, queue) = adapter
@@ -3339,6 +3345,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         foreign_command_buffers.push(encoder.finish());
         self.renderer.queue.submit(foreign_command_buffers);
         self.output.present();
+
+        // Signal wgpu-profiler that the frame has been submitted
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
+            if let Err(e) = timestamps.end_frame() {
+                tracing::warn!("GPU profiler end_frame failed: {e}");
+            }
+        }
 
         // Record submit phase and finalize profiler frame
         #[cfg(feature = "profiler")]

@@ -69,6 +69,10 @@ half = { version = "2", optional = true, default-features = false }
 # Pure Rust — works on native and WASM. Adds ~2-3MB to WASM binary.
 resvg = { version = "0.47.0", optional = true, default-features = false }
 
+# GPU profiling — battle-tested timestamp query management (used by Bevy).
+# All transitive deps (wgpu, parking_lot, thiserror, profiling) already in tree.
+wgpu-profiler = { version = "0.27", default-features = false, optional = true }
+
 # Developer tooling dependencies (feature-gated)
 # Serialization for theme/style files
 serde = { version = "1.0", features = ["derive"], optional = true }
@@ -191,9 +195,9 @@ testing = []
 hdr = ["image/hdr", "image/exr", "dep:half"]
 # Enable additional debug overlays and validation
 debug-overlay = []
-# GPU timestamp profiling (Phase 17) — per-pass GPU timing via TIMESTAMP_QUERY.
+# GPU timestamp profiling — per-pass GPU timing via wgpu-profiler.
 # Feature-gated to avoid query set allocation overhead when not needed.
-gpu-profiling = []
+gpu-profiling = ["dep:wgpu-profiler"]
 # Performance profiler — CPU span timing, frame history, rolling statistics.
 # GPU pass timing available separately via gpu-profiling feature.
 profiler = []
