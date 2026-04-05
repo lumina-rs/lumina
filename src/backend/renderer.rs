@@ -3333,17 +3333,30 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
 
-        // Resolve GPU timestamps before finishing the encoder
-        #[cfg(feature = "gpu-profiling")]
-        if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
-            timestamps.resolve(&mut encoder);
-        }
-
         // Submit and present
         // Include foreign command buffers before Lumina's encoder so foreign
         // content is ready before compositing reads it.
         foreign_command_buffers.push(encoder.finish());
         self.renderer.queue.submit(foreign_command_buffers);
+
+        // Resolve GPU timestamps in a separate submit after waiting for the
+        // GPU to finish all render work. This ensures Metal's tiled deferred
+        // renderer has written all end-of-pass timestamps before resolve reads.
+        #[cfg(feature = "gpu-profiling")]
+        if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
+            // Block until the render submission completes on the GPU.
+            let _ = self.renderer.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            let mut resolve_encoder = self.renderer.device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("GPU Timestamp Resolve"),
+                },
+            );
+            timestamps.resolve(&mut resolve_encoder);
+            self.renderer.queue.submit(std::iter::once(resolve_encoder.finish()));
+        }
         self.output.present();
 
         // Signal wgpu-profiler that the frame has been submitted

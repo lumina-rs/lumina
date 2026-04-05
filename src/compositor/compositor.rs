@@ -4884,12 +4884,26 @@ impl Compositor {
 
         self.render_to_view(&mut encoder, target, quads, clear_color, time, None)?;
 
+        queue.submit(std::iter::once(encoder.finish()));
+
+        // Resolve GPU timestamps after waiting for the GPU to finish all
+        // render work. Metal's tiled deferred renderer writes end-of-pass
+        // timestamps during store actions, which may not complete before a
+        // resolve in the same or next command buffer reads the query set.
         #[cfg(feature = "gpu-profiling")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {
-            timestamps.resolve(&mut encoder);
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            let mut resolve_encoder = device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("GPU Timestamp Resolve"),
+                },
+            );
+            timestamps.resolve(&mut resolve_encoder);
+            queue.submit(std::iter::once(resolve_encoder.finish()));
         }
-
-        queue.submit(std::iter::once(encoder.finish()));
 
         #[cfg(feature = "gpu-profiling")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {

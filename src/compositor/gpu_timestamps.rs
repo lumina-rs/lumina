@@ -8,10 +8,12 @@
 //! # Lifecycle
 //!
 //! ```text
-//! begin_frame()           — process previous frame's results
-//! begin_query / end_query — bracket each render step (in executor)
-//! resolve(encoder)        — before encoder.finish()
-//! end_frame()             — after queue.submit()
+//! begin_frame(device)          — poll device, process previous results
+//! begin_pass_query / end_query — bracket each render pass
+//! encoder.finish()             — finish the render encoder
+//! resolve(resolve_encoder)     — on a separate encoder, submitted after render
+//! queue.submit([render, resolve])
+//! end_frame()                  — after queue.submit()
 //! ```
 //!
 //! # Graceful Degradation
@@ -157,10 +159,17 @@ impl GpuTimestamps {
         self.profiler.end_query(encoder, query);
     }
 
-    /// Resolves pending queries into the command encoder.
+    /// Resolves pending queries into a command encoder.
     ///
-    /// Must be called after all render passes are recorded but before
-    /// `encoder.finish()`.
+    /// For correct timestamps on Metal's tiled deferred renderer, callers
+    /// must (1) submit the render command buffer, (2) call
+    /// `device.poll(PollType::Wait)` to ensure the GPU finishes all render
+    /// work, then (3) resolve on a **separate** encoder submitted after.
+    /// Metal writes end-of-pass timestamps during deferred store actions
+    /// that may not complete before a same-submission resolve reads the
+    /// query set.
+    ///
+    /// Must be called before [`end_frame`](Self::end_frame).
     pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.profiler.resolve_queries(encoder);
     }
@@ -201,11 +210,9 @@ impl GpuTimestamps {
         for result in results {
             if let Some(ref time) = result.time {
                 let duration_s = time.end - time.start;
-                // Discard passes where the end timestamp is stale or missing.
-                // On Metal (tiled deferred), the last render pass(es) in a
-                // command buffer can have end_of_pass timestamps that aren't
-                // written before resolve_query_set reads the query set. These
-                // show up as end=0 or end < start (stale from a prior frame).
+                // Defensive: discard passes with stale or missing end timestamps
+                // (duration <= 0). The separate resolve encoder fix prevents
+                // this in practice, but the guard remains as a safety net.
                 if duration_s > 0.0 {
                     timings.push(GpuPassTiming {
                         label: result.label.clone(),
@@ -408,5 +415,38 @@ mod tests {
     fn flatten_results_empty() {
         let flat = GpuTimestamps::flatten_results(&[]);
         assert!(flat.is_empty());
+    }
+
+    #[test]
+    fn flatten_results_skips_stale_timestamps() {
+        // Simulates the Metal tiled GPU issue: end timestamp is 0 or less
+        // than start, producing a zero or negative duration.
+        let results = vec![
+            wgpu_profiler::GpuTimerQueryResult {
+                label: "valid".into(),
+                time: Some(0.001..0.002), // 1ms
+                pid: 0,
+                tid: std::thread::current().id(),
+                nested_queries: vec![],
+            },
+            wgpu_profiler::GpuTimerQueryResult {
+                label: "stale_zero_end".into(),
+                time: Some(0.003..0.0), // end=0 (uninitialized)
+                pid: 0,
+                tid: std::thread::current().id(),
+                nested_queries: vec![],
+            },
+            wgpu_profiler::GpuTimerQueryResult {
+                label: "stale_earlier_end".into(),
+                time: Some(0.005..0.001), // end < start (stale from prior frame)
+                pid: 0,
+                tid: std::thread::current().id(),
+                nested_queries: vec![],
+            },
+        ];
+
+        let flat = GpuTimestamps::flatten_results(&results);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].label, "valid");
     }
 }
