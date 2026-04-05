@@ -3,6 +3,8 @@
 //! This module contains helper functions for rendering to feedback target buffers.
 //! Feedback effects create trails/motion blur by blending current frame with previous frames.
 
+#![allow(clippy::too_many_arguments)]
+
 use std::sync::Arc;
 
 #[cfg(feature = "text")]

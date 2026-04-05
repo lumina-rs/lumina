@@ -219,8 +219,10 @@ fn golden_zero_blur_radius() {
             .color(Color::srgb(0.2, 0.2, 0.8)),
     ];
 
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 0.0;
+    let config = BackdropConfig {
+        blur_radius: 0.0,
+        ..BackdropConfig::default()
+    };
 
     let regions = [BackdropRegion::new(75.0, 50.0, 150.0, 100.0, config).with_corner_radius(12.0)];
 

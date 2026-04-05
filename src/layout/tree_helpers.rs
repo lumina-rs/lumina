@@ -2,6 +2,8 @@
 //!
 //! These are free functions to avoid borrow conflicts in ViewTree methods.
 
+#![allow(clippy::too_many_arguments)]
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -292,9 +294,9 @@ pub fn build_node_recursive_with_reuse(
     let style_hash = view.style.layout_hash();
 
     // Check for reusable node (user-provided keys only)
-    if let Some(ref key) = view.key {
-        if !key.starts_with("__") {
-            if let Some(old_node) = old_key_to_node.remove(key) {
+    if let Some(ref key) = view.key
+        && !key.starts_with("__")
+            && let Some(old_node) = old_key_to_node.remove(key) {
                 let mut style_changed = false;
                 let mut children_changed = false;
 
@@ -341,8 +343,6 @@ pub fn build_node_recursive_with_reuse(
                 view_to_node.insert(view.id(), old_node);
                 return Ok(old_node);
             }
-        }
-    }
 
     // Create path: no reusable node found (or unkeyed/auto-keyed view)
     let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
@@ -355,15 +355,14 @@ pub fn build_node_recursive_with_reuse(
     stats.nodes_created += 1;
 
     // Record persistent state for keyed views
-    if let Some(ref key) = view.key {
-        if !key.starts_with("__") {
+    if let Some(ref key) = view.key
+        && !key.starts_with("__") {
             new_persistent.insert(key.clone(), PersistentNode {
                 taffy_node: node,
                 style_hash,
                 child_node_ids: child_nodes,
             });
         }
-    }
 
     view_to_node.insert(view.id(), node);
     Ok(node)
@@ -412,21 +411,20 @@ pub fn build_node_with_text_recursive_with_reuse(
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         view.style.layout_hash().hash(&mut hasher);
         // Include text measurement in hash (affects min_size)
-        if !needs_lazy_measure {
-            if let Some(&(tw, th)) = text_measurements.get(&view.id()) {
+        if !needs_lazy_measure
+            && let Some(&(tw, th)) = text_measurements.get(&view.id()) {
                 tw.to_bits().hash(&mut hasher);
                 th.to_bits().hash(&mut hasher);
             }
-        }
         // Include lazy measure flag (affects node context)
         needs_lazy_measure.hash(&mut hasher);
         hasher.finish()
     };
 
     // Check for reusable node (user-provided keys only)
-    if let Some(ref key) = view.key {
-        if !key.starts_with("__") {
-            if let Some(old_node) = old_key_to_node.remove(key) {
+    if let Some(ref key) = view.key
+        && !key.starts_with("__")
+            && let Some(old_node) = old_key_to_node.remove(key) {
                 let mut style_changed = false;
                 let mut children_changed = false;
 
@@ -486,8 +484,6 @@ pub fn build_node_with_text_recursive_with_reuse(
                 view_to_node.insert(view.id(), old_node);
                 return Ok(old_node);
             }
-        }
-    }
 
     // Create path
     let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
@@ -513,15 +509,14 @@ pub fn build_node_with_text_recursive_with_reuse(
 
     stats.nodes_created += 1;
 
-    if let Some(ref key) = view.key {
-        if !key.starts_with("__") {
+    if let Some(ref key) = view.key
+        && !key.starts_with("__") {
             new_persistent.insert(key.clone(), PersistentNode {
                 taffy_node: node,
                 style_hash,
                 child_node_ids: child_nodes,
             });
         }
-    }
 
     view_to_node.insert(view.id(), node);
     Ok(node)
@@ -535,8 +530,8 @@ fn apply_text_min_size(
     text_measurements: &HashMap<ViewId, (f32, f32)>,
     needs_lazy_measure: bool,
 ) {
-    if !needs_lazy_measure {
-        if let Some(&(text_width, text_height)) = text_measurements.get(&view_id) {
+    if !needs_lazy_measure
+        && let Some(&(text_width, text_height)) = text_measurements.get(&view_id) {
             let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(style);
             let padding_h = style.padding[1] + style.padding[3] + cpr + cpl;
             let padding_v = style.padding[0] + style.padding[2] + cpt + cpb;
@@ -548,7 +543,6 @@ fn apply_text_min_size(
                 taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
             }
         }
-    }
 }
 
 // =============================================================================

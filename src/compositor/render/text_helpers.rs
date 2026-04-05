@@ -470,9 +470,9 @@ pub(crate) fn generate_edit_decoration_quads(
         }
 
         // Caret quad (in front of text)
-        if let Some(ref caret) = edit_info.caret {
-            if caret.color.a > 0.0 {
-                if let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset) {
+        if let Some(ref caret) = edit_info.caret
+            && caret.color.a > 0.0
+                && let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset) {
                     quads.push(
                         QuadInstance::at_size(
                             text.position[0] + cx - caret.width / 2.0,
@@ -485,8 +485,6 @@ pub(crate) fn generate_edit_decoration_quads(
                         .corner_radius(caret.corner_radius),
                     );
                 }
-            }
-        }
     }
 
     quads

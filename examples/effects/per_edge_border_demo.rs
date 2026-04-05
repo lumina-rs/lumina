@@ -36,59 +36,46 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
     let x1 = x0 + col_w + gap;
     let x2 = x1 + col_w + gap;
 
-    let mut quads = Vec::new();
+    let mut quads = vec![
+        // === Row 1 (y=20): Uniform vs per-edge ===
 
-    // === Row 1 (y=20): Uniform vs per-edge ===
-
-    // 1. Uniform border (SDF path)
-    quads.push(
+        // 1. Uniform border (SDF path)
         Quad::new()
             .at(x0, 20.0)
             .size(col_w, 60.0)
             .color(white)
             .corner_radius(8.0)
             .border(2.0, accent),
-    );
-
-    // 2. Bottom-only border (underlined text field)
-    quads.push(
+        // 2. Bottom-only border (underlined text field)
         Quad::new()
             .at(x1, 20.0)
             .size(col_w, 60.0)
             .color(card_bg)
             .border_bottom(2.0, accent),
-    );
-
-    // 3. Left-only border (callout/blockquote)
-    quads.push(
+        // 3. Left-only border (callout/blockquote)
         Quad::new()
             .at(x2, 20.0)
             .size(col_w, 60.0)
             .color(Color::srgba(0.93, 0.95, 1.0, 1.0))
             .border_left(3.0, accent),
-    );
 
-    // === Row 2 (y=110): Multi-edge combinations ===
+        // === Row 2 (y=110): Multi-edge combinations ===
 
-    // 4. Top + bottom borders (section divider)
-    quads.push(
+        // 4. Top + bottom borders (section divider)
         Quad::new()
             .at(x0, 110.0)
             .size(col_w, 60.0)
             .color(white)
             .border_top(1.0, Color::srgba(0.75, 0.75, 0.75, 1.0))
             .border_bottom(1.0, Color::srgba(0.75, 0.75, 0.75, 1.0)),
-    );
-
-    // 5. Left + bottom (L-shaped)
-    quads.push(
+        // 5. Left + bottom (L-shaped)
         Quad::new()
             .at(x1, 110.0)
             .size(col_w, 60.0)
             .color(Color::srgba(0.97, 0.97, 0.97, 1.0))
             .border_left(3.0, accent)
             .border_bottom(1.0, Color::srgba(0.7, 0.7, 0.7, 1.0)),
-    );
+    ];
 
     // 6. 3D bevel effect (4 different edge colors)
     let light = Color::srgba(0.9, 0.9, 0.95, 1.0);

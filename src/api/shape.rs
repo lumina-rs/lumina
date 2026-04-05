@@ -441,6 +441,7 @@ impl DeferredShape {
 /// Style::new().shape(Shape::star(5, 0.4)).size(32.0, 32.0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(clippy::large_enum_variant)]
 pub enum Shape {
     /// Rounded rectangle (default). Corner radii controlled via Style.
     ///

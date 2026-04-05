@@ -58,6 +58,7 @@ pub struct AlphaMaskRegion {
 /// - `clip_shapes` non-empty: stencil-based shape clipping (supports arbitrary shapes)
 /// - `alpha_mask` present: RTT + mask texture compositing (feathered/gradient edges)
 /// - Both: stencil clipping within the scissor rect bounds
+///
 /// Combined output from a single tree walk producing both quads and text.
 ///
 /// Replaces the pattern of calling `generate_animated_clipped_quads` and

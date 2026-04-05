@@ -33,7 +33,7 @@ fn build_main_tree() -> View {
         for col in 0..4 {
             cols.push(
                 View::new()
-                    .text(&format!("Main Text [{row},{col}]"))
+                    .text(format!("Main Text [{row},{col}]"))
                     .font_size(18.0)
                     .text_color(Color::WHITE)
                     .with_style(|s| s.padding(12.0)),

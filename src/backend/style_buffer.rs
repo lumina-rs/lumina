@@ -349,14 +349,14 @@ mod tests {
         let quad = QuadInstance::new()
             .at_3d(10.0, 20.0, 5.0)
             .size(100.0, 50.0)
-            .rotation_quat([0.0, 0.0, 0.7071, 0.7071])
+            .rotation_quat([0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2])
             .scale_3d(2.0, 1.5, 1.0);
 
         let compact = CompactInstance::from_quad(&quad, 42);
 
         assert_eq!(compact.position, [10.0, 20.0, 5.0]);
         assert_eq!(compact.size, [100.0, 50.0]);
-        assert_eq!(compact.rotation, [0.0, 0.0, 0.7071, 0.7071]);
+        assert_eq!(compact.rotation, [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2]);
         assert_eq!(compact.scale, [2.0, 1.5, 1.0]);
         assert_eq!(compact.style_id, 42);
     }
@@ -431,9 +431,8 @@ mod tests {
 
         let add = |styles: &mut Vec<InstanceStyle>, dedup: &mut HashMap<u64, u32>, s: InstanceStyle| -> u32 {
             let hash = s.dedup_hash();
-            if let Some(&id) = dedup.get(&hash) {
-                if styles[id as usize] == s { return id; }
-            }
+            if let Some(&id) = dedup.get(&hash)
+                && styles[id as usize] == s { return id; }
             let id = styles.len() as u32;
             styles.push(s);
             dedup.insert(hash, id);

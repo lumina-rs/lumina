@@ -342,6 +342,7 @@ fn generate_text_recursive(
 ///
 /// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
 ///   Must match the alpha passed to quad generation to keep text and quads in sync.
+///
 /// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
 ///
 /// When `state` is provided, text color overrides from interactive styles are applied.

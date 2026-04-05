@@ -18,7 +18,7 @@ fn main_tree_with_text() -> View {
     for row in 0..6 {
         rows.push(
             View::new()
-                .text(&format!("Row {row} text content"))
+                .text(format!("Row {row} text content"))
                 .font_size(16.0)
                 .text_color(Color::WHITE)
                 .with_style(|s| s.padding(8.0)),

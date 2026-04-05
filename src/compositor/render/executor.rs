@@ -27,6 +27,8 @@
 //! blur effects is recalculated, potentially reducing GPU work by 100x for
 //! small updates.
 
+#![allow(clippy::too_many_arguments)]
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -366,9 +368,9 @@ impl Compositor {
         // specific backdrop region, check if that region is fully covered by
         // opaque foreground content. If so, the blur result will never be
         // visible — skip the step entirely.
-        if let Some(ref tracker_cell) = ctx.occlusion {
-            if let Some(region_idx) = Self::step_region_index(step) {
-                if let Some(physical_rect) = ctx.composite_physical_rects.get(region_idx) {
+        if let Some(ref tracker_cell) = ctx.occlusion
+            && let Some(region_idx) = Self::step_region_index(step)
+                && let Some(physical_rect) = ctx.composite_physical_rects.get(region_idx) {
                     let logical_rect = Rect::new(
                         physical_rect[0] as f32 / scale,
                         physical_rect[1] as f32 / scale,
@@ -389,8 +391,6 @@ impl Compositor {
                         return Ok(());
                     }
                 }
-            }
-        }
 
         // wgpu debug group — visible in RenderDoc/Xcode GPU Debugger
         let step_label = format!("lumina::step::{}", step.target.debug_label());
@@ -437,11 +437,10 @@ impl Compositor {
         }
 
         // Handle case where step has neither content nor effect (just clear)
-        if step.content.is_none() && step.effect.is_none() {
-            if let LoadOp::Clear(color) = step.load_op {
+        if step.content.is_none() && step.effect.is_none()
+            && let LoadOp::Clear(color) = step.load_op {
                 self.clear_target(encoder, &target_view, color)?;
             }
-        }
 
         // Record phase into the frame capture tracker
         if let Some(ref mut tracker) = self.frame_tracker {
@@ -881,11 +880,10 @@ impl Compositor {
         }
 
         // Clear if nothing was rendered
-        if is_first {
-            if let LoadOp::Clear(color) = load_op {
+        if is_first
+            && let LoadOp::Clear(color) = load_op {
                 self.clear_target(encoder, target, color)?;
             }
-        }
 
         Ok(())
     }
@@ -1528,7 +1526,7 @@ mod tests {
                     content: None,
                     effect: Some(Effect::FeedbackTransform {
                         source: RenderTarget::Feedback(0),
-                        config: config.clone(),
+                        config,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::BLACK),
                 },
@@ -1894,7 +1892,7 @@ mod tests {
         assert!((entry.radius - different_radius).abs() > f32::EPSILON);
 
         // Different linear_space → would not match
-        assert_ne!(entry.linear_space, true);
+        assert!(!entry.linear_space);
     }
 
     #[test]

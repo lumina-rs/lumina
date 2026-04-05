@@ -159,7 +159,7 @@ fn golden_shape_stars() {
             .compositor_mut()
             .polygons_mut()
             .expect("No polygon buffer")
-            .add_shape(&shape);
+            .add_shape(shape);
 
         quads.push(
             QuadInstance::new()

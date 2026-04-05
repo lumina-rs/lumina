@@ -27,6 +27,7 @@ use bytemuck::{Pod, Zeroable};
 /// Precomputed sRGB-to-linear lookup table for u8 [0..255].
 /// Each entry is `srgb_to_linear(i / 255.0)` computed at full f64 precision.
 /// 1 KB (256 × 4 bytes).
+#[allow(clippy::excessive_precision)]
 const SRGB_TO_LINEAR_LUT: [f32; 256] = [
     0.0, 0.0003035269835, 0.0006070539671, 0.0009105809506,
     0.001214107934, 0.001517634918, 0.001821161901, 0.002124688885,

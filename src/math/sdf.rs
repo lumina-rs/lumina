@@ -196,7 +196,7 @@ pub fn sd_line(p: [f32; 2], start: [f32; 2], end: [f32; 2], half_width: f32, cap
         }
         2 => {
             // Flat caps
-            if h < 0.0 || h > 1.0 {
+            if !(0.0..=1.0).contains(&h) {
                 return 1e10;
             }
             let dx = pa[0] - ba[0] * h;

@@ -67,6 +67,7 @@ pub enum CachedPlanType {
 /// This ensures that semi-transparent quads correctly blend with content behind them.
 #[cfg(feature = "text")]
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum RenderItem {
     /// A quad instance to render.
     Quad(QuadInstance),
@@ -607,13 +608,13 @@ impl SortedRenderData {
                 // For quad batches, use default (empty) ranges
                 let ranges = match batch {
                     RenderBatch::Text(_) => {
-                        text_ranges.get(&idx).cloned().ok_or_else(|| TextRangeError {
+                        text_ranges.get(&idx).cloned().ok_or(TextRangeError {
                             batch_index: idx,
                             batch_type: "Text",
                         })?
                     }
                     RenderBatch::VibrantText(_) => {
-                        text_ranges.get(&idx).cloned().ok_or_else(|| TextRangeError {
+                        text_ranges.get(&idx).cloned().ok_or(TextRangeError {
                             batch_index: idx,
                             batch_type: "VibrantText",
                         })?
@@ -1642,8 +1643,8 @@ mod tests {
     #[test]
     fn scale_factor_constants_consistent() {
         // Verify the constants are sensible
-        assert!(MIN_SCALE_FACTOR > 0.0);
-        assert!(MIN_SCALE_FACTOR < 0.01); // Should be very small
+        const { assert!(MIN_SCALE_FACTOR > 0.0) };
+        const { assert!(MIN_SCALE_FACTOR < 0.01) }; // Should be very small
         assert_eq!(MIN_SCALE_FACTOR, SCALE_FACTOR_EPSILON);
     }
 

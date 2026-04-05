@@ -4084,11 +4084,11 @@ fn keyed_reuse_preserves_layout() {
     tree.set_root(root2).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    for i in 0..5 {
+    for (i, expected_bounds) in initial_bounds.iter().enumerate() {
         let key = format!("item-{i}");
         let bounds = tree.view_by_key(&key).unwrap().1;
         assert_eq!(
-            bounds, initial_bounds[i],
+            bounds, *expected_bounds,
             "Layout for key 'item-{i}' should be identical after reuse rebuild"
         );
     }
@@ -5087,10 +5087,10 @@ fn incremental_layout_identical_rebuild_preserves_layout() {
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Verify layout is identical
-    for i in 0..10 {
+    for (i, expected_bounds) in initial_bounds.iter().enumerate() {
         let bounds = tree.view_by_key(&format!("item-{i}")).unwrap().1;
         assert_eq!(
-            bounds, initial_bounds[i],
+            bounds, *expected_bounds,
             "Layout mismatch for item-{i} after identical rebuild"
         );
     }

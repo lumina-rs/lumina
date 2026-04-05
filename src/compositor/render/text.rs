@@ -8,6 +8,7 @@
 
 // These functions are the high-level text() API, not yet wired into the render executor.
 #![allow(dead_code)]
+#![allow(clippy::too_many_arguments)]
 
 use crate::backend::buffers::{StyledTextInstance, TextInstance};
 use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
@@ -1363,7 +1364,7 @@ mod tests {
     #[cfg(feature = "text")]
     #[test]
     fn partition_plain_styled_all_plain() {
-        let items = vec![
+        let items = [
             make_queued_text(false, false),
             make_queued_text(false, false),
         ];

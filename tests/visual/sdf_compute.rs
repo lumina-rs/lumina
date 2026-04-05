@@ -131,7 +131,7 @@ fn run_compute<T: bytemuck::Pod>(
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        let workgroups = (num_results as u32 + 63) / 64;
+        let workgroups = (num_results as u32).div_ceil(64);
         pass.dispatch_workgroups(workgroups, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, result_size);
@@ -789,22 +789,20 @@ fn build_polygon_rounded_cases() -> (Vec<PolygonRoundedCase>, Vec<f32>) {
     let square: Vec<[f32; 2]> = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
     let triangle: Vec<[f32; 2]> = vec![[0.0, -50.0], [43.3, 25.0], [-43.3, 25.0]];
 
-    let mut cases = Vec::new();
-
-    // Zero radii (should match sd_polygon_general)
-    cases.push(make_polygon_rounded_case([0.0, 0.0], &square, &[0.0; 4], 4));
-    cases.push(make_polygon_rounded_case([50.0, 0.0], &square, &[0.0; 4], 4));
-    cases.push(make_polygon_rounded_case([80.0, 0.0], &square, &[0.0; 4], 4));
-
-    // With rounding
-    cases.push(make_polygon_rounded_case([0.0, 0.0], &square, &[10.0; 4], 4)); // center
-    cases.push(make_polygon_rounded_case([50.0, 0.0], &square, &[10.0; 4], 4)); // edge mid
-    cases.push(make_polygon_rounded_case([48.0, 48.0], &square, &[10.0; 4], 4)); // near corner
-    cases.push(make_polygon_rounded_case([80.0, 0.0], &square, &[10.0; 4], 4)); // outside
-
-    // Triangle with rounding
-    cases.push(make_polygon_rounded_case([0.0, 0.0], &triangle, &[8.0; 3], 3));
-    cases.push(make_polygon_rounded_case([0.0, -50.0], &triangle, &[8.0; 3], 3)); // vertex
+    let cases = vec![
+        // Zero radii (should match sd_polygon_general)
+        make_polygon_rounded_case([0.0, 0.0], &square, &[0.0; 4], 4),
+        make_polygon_rounded_case([50.0, 0.0], &square, &[0.0; 4], 4),
+        make_polygon_rounded_case([80.0, 0.0], &square, &[0.0; 4], 4),
+        // With rounding
+        make_polygon_rounded_case([0.0, 0.0], &square, &[10.0; 4], 4),   // center
+        make_polygon_rounded_case([50.0, 0.0], &square, &[10.0; 4], 4),  // edge mid
+        make_polygon_rounded_case([48.0, 48.0], &square, &[10.0; 4], 4), // near corner
+        make_polygon_rounded_case([80.0, 0.0], &square, &[10.0; 4], 4),  // outside
+        // Triangle with rounding
+        make_polygon_rounded_case([0.0, 0.0], &triangle, &[8.0; 3], 3),
+        make_polygon_rounded_case([0.0, -50.0], &triangle, &[8.0; 3], 3), // vertex
+    ];
 
     let refs: Vec<f32> = cases
         .iter()

@@ -327,25 +327,25 @@ impl ApplicationHandler for BackdropApp {
                 if event.state.is_pressed() {
                     // Try inspector first (F12)
                     #[cfg(feature = "dev-tools")]
-                    if let PhysicalKey::Code(keycode) = event.physical_key {
-                        if let Some(key) = keycode_to_key(keycode) {
-                            let was_enabled = self.inspector.is_enabled();
-                            if self.inspector.handle_key(key) {
-                                if self.inspector.is_enabled() != was_enabled {
-                                    println!(
-                                        "Inspector: {}",
-                                        if self.inspector.is_enabled() {
-                                            "ENABLED - hover to highlight, click to select"
-                                        } else {
-                                            "DISABLED"
-                                        }
-                                    );
-                                }
-                                if let Some(window) = &self.window {
-                                    window.request_redraw();
-                                }
-                                return;
+                    if let PhysicalKey::Code(keycode) = event.physical_key
+                        && let Some(key) = keycode_to_key(keycode)
+                    {
+                        let was_enabled = self.inspector.is_enabled();
+                        if self.inspector.handle_key(key) {
+                            if self.inspector.is_enabled() != was_enabled {
+                                println!(
+                                    "Inspector: {}",
+                                    if self.inspector.is_enabled() {
+                                        "ENABLED - hover to highlight, click to select"
+                                    } else {
+                                        "DISABLED"
+                                    }
+                                );
                             }
+                            if let Some(window) = &self.window {
+                                window.request_redraw();
+                            }
+                            return;
                         }
                     }
 
@@ -401,21 +401,21 @@ impl ApplicationHandler for BackdropApp {
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() && button == winit::event::MouseButton::Left {
                     #[cfg(feature = "dev-tools")]
-                    if self.inspector.is_enabled() {
-                        if let Some(view_tree) = &self.view_tree {
-                            self.inspector.handle_click(view_tree);
-                            if let Some(data) = self.inspector.inspect_selected(view_tree) {
-                                println!("--- Selected: {} ---", data.display_label);
+                    if self.inspector.is_enabled()
+                        && let Some(view_tree) = &self.view_tree
+                    {
+                        self.inspector.handle_click(view_tree);
+                        if let Some(data) = self.inspector.inspect_selected(view_tree) {
+                            println!("--- Selected: {} ---", data.display_label);
+                            println!(
+                                "  Position: ({:.0}, {:.0})  Size: {:.0}×{:.0}",
+                                data.bounds.x, data.bounds.y, data.bounds.width, data.bounds.height
+                            );
+                            if data.padding.iter().any(|&p| p > 0.0) {
                                 println!(
-                                    "  Position: ({:.0}, {:.0})  Size: {:.0}×{:.0}",
-                                    data.bounds.x, data.bounds.y, data.bounds.width, data.bounds.height
+                                    "  Padding: [{:.0}, {:.0}, {:.0}, {:.0}]",
+                                    data.padding[0], data.padding[1], data.padding[2], data.padding[3]
                                 );
-                                if data.padding.iter().any(|&p| p > 0.0) {
-                                    println!(
-                                        "  Padding: [{:.0}, {:.0}, {:.0}, {:.0}]",
-                                        data.padding[0], data.padding[1], data.padding[2], data.padding[3]
-                                    );
-                                }
                             }
                         }
                     }

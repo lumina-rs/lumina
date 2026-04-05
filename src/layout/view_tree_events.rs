@@ -168,11 +168,10 @@ impl ViewTree {
         };
 
         // Check event filter before handler
-        if let Some(ref filter) = handlers.event_filter {
-            if filter(&Event::Pointer(&event, kind)) == FilterResult::Consume {
+        if let Some(ref filter) = handlers.event_filter
+            && filter(&Event::Pointer(&event, kind)) == FilterResult::Consume {
                 return Some(EventResult::Consume);
             }
-        }
 
         let handler = get_handler(handlers)?;
         Some(handler(&event))
@@ -193,11 +192,10 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
 
-        if let Some(ref filter) = handlers.event_filter {
-            if filter(&Event::Key(event)) == FilterResult::Consume {
+        if let Some(ref filter) = handlers.event_filter
+            && filter(&Event::Key(event)) == FilterResult::Consume {
                 return Some(EventResult::Consume);
             }
-        }
 
         let handler = get_handler(handlers)?;
         Some(handler(event))
@@ -207,11 +205,10 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
 
-        if let Some(ref filter) = handlers.event_filter {
-            if filter(&Event::Scroll(event)) == FilterResult::Consume {
+        if let Some(ref filter) = handlers.event_filter
+            && filter(&Event::Scroll(event)) == FilterResult::Consume {
                 return Some(EventResult::Consume);
             }
-        }
 
         let handler = handlers.on_scroll.as_ref()?;
         Some(handler(event))
@@ -221,11 +218,10 @@ impl ViewTree {
         let view = self.find_view_recursive(&self.root, view_id)?;
         let handlers = view.handlers.as_ref()?;
 
-        if let Some(ref filter) = handlers.event_filter {
-            if filter(&Event::Magnify(event)) == FilterResult::Consume {
+        if let Some(ref filter) = handlers.event_filter
+            && filter(&Event::Magnify(event)) == FilterResult::Consume {
                 return Some(EventResult::Consume);
             }
-        }
 
         let handler = handlers.on_magnify.as_ref()?;
         Some(handler(event))
@@ -269,7 +265,7 @@ impl ViewTree {
         }
 
         // Fire on_focus for the newly focused view
-        if let Some(ref new) = new_key_str
+        if let Some(new) = new_key_str
             && let Some(new_id) = self.find_view_by_key(new)
         {
             let _ = self.call_focus_handler(new_id, |h| h.on_focus.as_ref());
@@ -411,15 +407,14 @@ impl ViewTree {
             state.set_pressed(key.to_owned(), true);
 
             // Create ripple if the view has ripple enabled
-            if let Some(ripple_color) = view.style.ripple_color {
-                if let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
+            if let Some(ripple_color) = view.style.ripple_color
+                && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
                     let origin = [
                         ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
                         ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
                     ];
                     state.add_ripple(key.to_owned(), origin, ripple_color);
                 }
-            }
 
             // Propagate pressed to delegate keys (for compound widgets like sliders)
             if let Some(interactive) = &view.interactive {
@@ -440,8 +435,8 @@ impl ViewTree {
         // Check for drag source — start a pending drag interaction.
         // The drag stays pending until the pointer moves past the threshold.
         // We still fire on_pointer_down so clicks work on draggable views.
-        if event.button == 0 {
-            if let Some(source) = self
+        if event.button == 0
+            && let Some(source) = self
                 .find_view_recursive(&self.root, view_id)
                 .and_then(|v| v.drag_config())
                 .and_then(|dc| dc.source.as_ref())
@@ -454,7 +449,6 @@ impl ViewTree {
                 ));
                 self.captured_view = Some(view_id);
             }
-        }
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event, PointerEventKind::Down) {
             return self.handle_result(result, view_id);
@@ -558,8 +552,7 @@ impl ViewTree {
         if let Some(view) = self.find_view_recursive(&self.root, view_id)
             && let Some(reveal_color) = view.style.reveal_color
             && let Some(key) = view.get_key()
-        {
-            if let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
+            && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
                 let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
                 reveal.position = [
                     ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
@@ -567,7 +560,6 @@ impl ViewTree {
                 ];
                 reveal.active = true;
             }
-        }
 
         if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event, PointerEventKind::Move) {
             return self.handle_result(result, view_id);
@@ -734,11 +726,10 @@ impl ViewTree {
         event: KeyEvent,
     ) -> bool {
         // Escape during drag cancels the drag
-        if let KeyEvent::Down { key: Key::Escape, .. } = &event {
-            if self.drag_interaction.is_some() {
+        if let KeyEvent::Down { key: Key::Escape, .. } = &event
+            && self.drag_interaction.is_some() {
                 return self.handle_drag_escape(state);
             }
-        }
 
         // Tab navigation
         if let KeyEvent::Down {
@@ -1323,15 +1314,12 @@ impl ViewTree {
 
                 DragAction::Activated { source_id, .. } => {
                     // Fire on_drag_start callback on the source view
-                    if let Some(view) = self.find_view_recursive(&self.root, source_id) {
-                        if let Some(dc) = view.drag_config() {
-                            if let Some(ref handler) = dc.on_drag_start {
-                                if let Some(source) = &dc.source {
+                    if let Some(view) = self.find_view_recursive(&self.root, source_id)
+                        && let Some(dc) = view.drag_config()
+                            && let Some(ref handler) = dc.on_drag_start
+                                && let Some(source) = &dc.source {
                                     let _ = handler(&source.data);
                                 }
-                            }
-                        }
-                    }
                     // Cursor change to Grabbing is handled by the cursor system
                     // via the interaction state — the source view's cursor will
                     // remain as set, but the framework can override via CursorStyle.
@@ -1355,13 +1343,11 @@ impl ViewTree {
                         }
 
                         // Fire on_drag_enter callback
-                        if let Some(dc) = view.drag_config() {
-                            if let Some(ref handler) = dc.on_drag_enter {
-                                if let Some(drag) = &self.drag_interaction {
+                        if let Some(dc) = view.drag_config()
+                            && let Some(ref handler) = dc.on_drag_enter
+                                && let Some(drag) = &self.drag_interaction {
                                     let _ = handler(drag.data());
                                 }
-                            }
-                        }
                     }
                 }
 
@@ -1370,13 +1356,11 @@ impl ViewTree {
                     state.set_drag_over(None::<&str>);
 
                     // Fire on_drag_leave callback
-                    if let Some(view) = self.find_view_recursive(&self.root, target_id) {
-                        if let Some(dc) = view.drag_config() {
-                            if let Some(ref handler) = dc.on_drag_leave {
+                    if let Some(view) = self.find_view_recursive(&self.root, target_id)
+                        && let Some(dc) = view.drag_config()
+                            && let Some(ref handler) = dc.on_drag_leave {
                                 let _ = handler();
                             }
-                        }
-                    }
                 }
 
                 DragAction::Dropped { target_id, data, x, y } => {
@@ -1384,13 +1368,11 @@ impl ViewTree {
                     state.set_drag_over(None::<&str>);
 
                     // Fire on_drop callback on the target
-                    if let Some(view) = self.find_view_recursive(&self.root, target_id) {
-                        if let Some(dc) = view.drag_config() {
-                            if let Some(ref handler) = dc.on_drop {
+                    if let Some(view) = self.find_view_recursive(&self.root, target_id)
+                        && let Some(dc) = view.drag_config()
+                            && let Some(ref handler) = dc.on_drop {
                                 let _ = handler(data, x, y);
                             }
-                        }
-                    }
 
                     // Restore cursor
                     state.clear_cursor_override();
@@ -3423,11 +3405,10 @@ mod tests {
             .key("canvas")
             .style(Style::new().width(400.0).height(300.0))
             .event_filter(move |event| {
-                if let Event::Scroll(e) = event {
-                    if e.modifiers.meta {
-                        zoom_flag.store(true, Ordering::SeqCst);
-                        return FilterResult::Consume;
-                    }
+                if let Event::Scroll(e) = event
+                    && e.modifiers.meta {
+                    zoom_flag.store(true, Ordering::SeqCst);
+                    return FilterResult::Consume;
                 }
                 FilterResult::Pass
             })

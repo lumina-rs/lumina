@@ -9,7 +9,6 @@ use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
-use lumina::text::{SdfAtlas, SdfGenerator, TextRenderer};
 
 use crate::common::save_png;
 
@@ -28,52 +27,83 @@ fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
 
 #[test]
 fn golden_direct_sdf_text() {
-    println!("\n=== Direct SDF Text (baseline) ===\n");
+    println!("\n=== Direct SDF Text (baseline via Compositor) ===\n");
 
     let config = HeadlessConfig::new(400, 200);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
+    let ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create headless context");
 
-    let mut text_renderer = TextRenderer::new();
-    let mut sdf_atlas = SdfAtlas::with_default_size(ctx.device());
-    let sdf_generator = SdfGenerator::new();
+    // Create compositor with text support enabled
+    let mut compositor = Compositor::builder()
+        .size(400, 200)
+        .scale(1.0)
+        .prewarm(PipelineSet::standard())
+        .with_text()
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
+        .expect("Failed to create compositor");
 
-    ctx.clear(wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 });
-
-    let sdf_bind = ctx.create_sdf_atlas_bind_group(sdf_atlas.texture_view());
-
-    // Render "Pulsing size!" at different sizes
+    // Queue scalable text at different sizes
     let sizes = [14.0, 20.0, 26.0, 32.0];
     let mut y = 20.0;
 
     for size in sizes {
-        let buffer = text_renderer.create_buffer("Pulsing size!", size, size * 1.25);
-        let instances = text_renderer.prepare_buffer_sdf(
-            &buffer,
-            &mut sdf_atlas,
-            &sdf_generator,
-            ctx.queue(),
-            [20.0, y],
-            [0.6, 0.6, 1.0, 1.0],
-            size,
-        );
-
-        ctx.render_sdf_text(
-            &instances,
-            &sdf_bind,
-            sdf_atlas.size(),
-            sdf_generator.range(),
-            None,
-        );
+        compositor
+            .text("Pulsing size!")
+            .at(20.0, y)
+            .size(size)
+            .color(Color::srgb(0.6, 0.6, 1.0))
+            .scalable()
+            .queue();
 
         y += size + 15.0;
     }
 
-    let pixels = ctx.read_pixels().unwrap();
-    let (w, h) = ctx.dimensions();
-    save_image("direct_sdf_text", &pixels, w, h);
+    // Create render target
+    let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("Direct SDF Text Test"),
+        size: wgpu::Extent3d { width: 400, height: 200, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: ctx.format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    println!("Direct SDF text rendered {} glyphs in atlas", sdf_atlas.glyph_count());
+    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Direct SDF Text Encoder"),
+    });
+
+    compositor.render(
+        ctx.device(),
+        ctx.queue(),
+        RenderRequest {
+            encoder: &mut encoder,
+            output: &view,
+            quads: &[],
+            clear_color: wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 },
+            time: 0.0,
+            damage: None,
+            texture: None,
+            textures: None,
+            backdrop: None,
+            cursor: None,
+        },
+    ).expect("render failed");
+
+    // Copy texture to readback buffer
+    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
+    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Readback Encoder"),
+    });
+    readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
+    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+
+    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    save_image("direct_sdf_text", &pixels, 400, 200);
+
+    println!("Direct SDF text baseline rendered via Compositor");
 }
 
 // =============================================================================
@@ -173,7 +203,7 @@ fn golden_scalable_text_api() {
 #[test]
 #[ignore] // Uses multiple HeadlessContext instances which causes resource conflicts
 fn golden_scalable_vs_direct_comparison() {
-    println!("\n=== Scalable API vs Direct SDF Comparison ===\n");
+    println!("\n=== Scalable API: Left vs Right Comparison ===\n");
 
     let config = HeadlessConfig::new(600, 200);
     let ctx = pollster::block_on(HeadlessContext::new(config))
@@ -188,78 +218,45 @@ fn golden_scalable_vs_direct_comparison() {
         .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
 
-    // Also create direct SDF resources for comparison
-    let mut text_renderer = TextRenderer::new();
-    let mut sdf_atlas = SdfAtlas::with_default_size(ctx.device());
-    let sdf_generator = SdfGenerator::new();
-
-    // Left side: Direct SDF rendering
-    let sdf_bind = ctx.create_sdf_atlas_bind_group(sdf_atlas.texture_view());
-    let mut headless_ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(600, 200)))
-        .expect("Failed to create headless context");
-    headless_ctx.clear(wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 });
-
-    // Render direct SDF on left half
-    let buffer = text_renderer.create_buffer("Direct SDF", 24.0, 30.0);
-    let instances = text_renderer.prepare_buffer_sdf(
-        &buffer,
-        &mut sdf_atlas,
-        &sdf_generator,
-        headless_ctx.queue(),
-        [20.0, 30.0],
-        [1.0, 1.0, 1.0, 1.0],
-        24.0,
-    );
-    headless_ctx.render_sdf_text(&instances, &sdf_bind, sdf_atlas.size(), sdf_generator.range(), None);
-
-    let buffer = text_renderer.create_buffer("Hello World", 32.0, 40.0);
-    let instances = text_renderer.prepare_buffer_sdf(
-        &buffer,
-        &mut sdf_atlas,
-        &sdf_generator,
-        headless_ctx.queue(),
-        [20.0, 80.0],
-        [0.6, 0.6, 1.0, 1.0],
-        32.0,
-    );
-    headless_ctx.render_sdf_text(&instances, &sdf_bind, sdf_atlas.size(), sdf_generator.range(), None);
-
-    let buffer = text_renderer.create_buffer("Size: 48", 48.0, 60.0);
-    let instances = text_renderer.prepare_buffer_sdf(
-        &buffer,
-        &mut sdf_atlas,
-        &sdf_generator,
-        headless_ctx.queue(),
-        [20.0, 130.0],
-        [1.0, 0.8, 0.6, 1.0],
-        48.0,
-    );
-    headless_ctx.render_sdf_text(&instances, &sdf_bind, sdf_atlas.size(), sdf_generator.range(), None);
-
-    let direct_pixels = headless_ctx.read_pixels().unwrap().unwrap();
-    let (w, h) = headless_ctx.dimensions();
-    save_image("direct_sdf_comparison", &direct_pixels, w, h);
-
-    // Right side: High-level .scalable() API
-    compositor.text("Scalable API")
-        .at(320.0, 30.0)
+    // Left side: scalable text (SDF pipeline)
+    compositor.text("Scalable")
+        .at(20.0, 30.0)
         .size(24.0)
         .color(Color::WHITE)
         .scalable()
         .queue();
 
     compositor.text("Hello World")
-        .at(320.0, 80.0)
+        .at(20.0, 80.0)
         .size(32.0)
         .color(Color::srgb(0.6, 0.6, 1.0))
         .scalable()
         .queue();
 
     compositor.text("Size: 48")
-        .at(320.0, 130.0)
+        .at(20.0, 130.0)
         .size(48.0)
         .color(Color::srgb(1.0, 0.8, 0.6))
         .scalable()
+        .queue();
+
+    // Right side: non-scalable text (raster pipeline) for comparison
+    compositor.text("Raster")
+        .at(320.0, 30.0)
+        .size(24.0)
+        .color(Color::WHITE)
+        .queue();
+
+    compositor.text("Hello World")
+        .at(320.0, 80.0)
+        .size(32.0)
+        .color(Color::srgb(0.6, 0.6, 1.0))
+        .queue();
+
+    compositor.text("Size: 48")
+        .at(320.0, 130.0)
+        .size(48.0)
+        .color(Color::srgb(1.0, 0.8, 0.6))
         .queue();
 
     // Create render target

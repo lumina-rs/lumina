@@ -857,8 +857,8 @@ impl ViewTree {
                 let size = (w + spacing_extra, h);
 
                 // Update cache for keyed views
-                if let Some(k) = &key {
-                    if !k.starts_with("__") {
+                if let Some(k) = &key
+                    && !k.starts_with("__") {
                         self.text_measurement_cache.insert(k.clone(), CachedTextMeasurement {
                             text: text.clone(),
                             font_size,
@@ -869,7 +869,6 @@ impl ViewTree {
                             size,
                         });
                     }
-                }
 
                 size
             };
@@ -2363,21 +2362,19 @@ impl ViewTree {
             // Transfer pointer event state from old tree to new tree via key mapping.
             // Without this, pointer_down_view is lost on rebuild and clicks never fire.
             let old_tree = &self.overlays[pos].tree;
-            if let Some(old_id) = old_tree.pointer_down_view {
-                if let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
+            if let Some(old_id) = old_tree.pointer_down_view
+                && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
                     && let Some(&new_id) = layer.tree.key_to_id.get(&key)
                 {
                     layer.tree.pointer_down_view = Some(new_id);
                     layer.tree.pointer_down_time = old_tree.pointer_down_time;
                 }
-            }
-            if let Some(old_id) = old_tree.captured_view {
-                if let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
+            if let Some(old_id) = old_tree.captured_view
+                && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
                     && let Some(&new_id) = layer.tree.key_to_id.get(&key)
                 {
                     layer.tree.captured_view = Some(new_id);
                 }
-            }
             // Transfer click counting state
             layer.tree.click_count = old_tree.click_count;
             layer.tree.last_click_time = old_tree.last_click_time;

@@ -45,6 +45,12 @@ pub struct ProfileHistory {
     capacity: usize,
 }
 
+impl Default for ProfileHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProfileHistory {
     /// Creates a new history with the default capacity (300 frames).
     pub fn new() -> Self {
@@ -123,7 +129,7 @@ impl ProfileHistory {
 
         let fps = if self.frames.len() >= 2 {
             let first = &self.frames[0];
-            let last = self.frames.back().expect("checked non-empty");
+            let last = self.frames.back()?;
             let elapsed = last.timestamp.duration_since(first.timestamp).as_secs_f64();
             if elapsed > 0.0 {
                 (self.frames.len() - 1) as f64 / elapsed

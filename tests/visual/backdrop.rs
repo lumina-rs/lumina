@@ -91,9 +91,11 @@ fn golden_blur_kawase() {
 
     let background = create_backdrop_background();
 
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 20.0;
-    config.algorithm = BlurAlgorithm::Kawase;
+    let config = BackdropConfig {
+        blur_radius: 20.0,
+        algorithm: BlurAlgorithm::Kawase,
+        ..BackdropConfig::default()
+    };
 
     let regions = [BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(16.0)];
 
@@ -125,9 +127,11 @@ fn golden_blur_gaussian() {
 
     let background = create_backdrop_background();
 
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 15.0;
-    config.algorithm = BlurAlgorithm::Gaussian;
+    let config = BackdropConfig {
+        blur_radius: 15.0,
+        algorithm: BlurAlgorithm::Gaussian,
+        ..BackdropConfig::default()
+    };
 
     let regions = [BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(16.0)];
 
@@ -159,9 +163,11 @@ fn golden_blur_dual_filter() {
 
     let background = create_backdrop_background();
 
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 25.0;
-    config.algorithm = BlurAlgorithm::DualFilter;
+    let config = BackdropConfig {
+        blur_radius: 25.0,
+        algorithm: BlurAlgorithm::DualFilter,
+        ..BackdropConfig::default()
+    };
 
     let regions = [BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(16.0)];
 
@@ -241,29 +247,25 @@ fn golden_blur_radii_comparison() {
 
     let regions = [
         // Small blur
-        {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 5.0;
-            BackdropRegion::new(20.0, 50.0, 120.0, 100.0, config)
-        },
+        BackdropRegion::new(20.0, 50.0, 120.0, 100.0, BackdropConfig {
+            blur_radius: 5.0,
+            ..BackdropConfig::default()
+        }),
         // Medium blur
-        {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 15.0;
-            BackdropRegion::new(160.0, 50.0, 120.0, 100.0, config)
-        },
+        BackdropRegion::new(160.0, 50.0, 120.0, 100.0, BackdropConfig {
+            blur_radius: 15.0,
+            ..BackdropConfig::default()
+        }),
         // Large blur
-        {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 30.0;
-            BackdropRegion::new(300.0, 50.0, 120.0, 100.0, config)
-        },
+        BackdropRegion::new(300.0, 50.0, 120.0, 100.0, BackdropConfig {
+            blur_radius: 30.0,
+            ..BackdropConfig::default()
+        }),
         // Very large blur
-        {
-            let mut config = BackdropConfig::default();
-            config.blur_radius = 50.0;
-            BackdropRegion::new(440.0, 50.0, 120.0, 100.0, config)
-        },
+        BackdropRegion::new(440.0, 50.0, 120.0, 100.0, BackdropConfig {
+            blur_radius: 50.0,
+            ..BackdropConfig::default()
+        }),
     ];
 
     let foreground: Vec<QuadInstance> = vec![];
@@ -463,11 +465,13 @@ fn golden_convex_lens_displacement() {
     }
 
     // Create backdrop config with convex lens displacement
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 6.0; // Slight blur for softness
-    config.displacement_shape = 1; // ConvexLens
-    config.displacement_strength = 0.35; // Moderate magnification - clearly visible
-    config.displacement_ior = 1.5; // Glass-like IOR
+    let config = BackdropConfig {
+        blur_radius: 6.0, // Slight blur for softness
+        displacement_shape: 1, // ConvexLens
+        displacement_strength: 0.35, // Moderate magnification - clearly visible
+        displacement_ior: 1.5, // Glass-like IOR
+        ..BackdropConfig::default()
+    };
 
     let regions = [
         BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
@@ -543,11 +547,13 @@ fn golden_concave_lens_displacement() {
     }
 
     // Create backdrop config with concave lens displacement
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 6.0;
-    config.displacement_shape = 2; // ConcaveLens
-    config.displacement_strength = 0.35;
-    config.displacement_ior = 1.5;
+    let config = BackdropConfig {
+        blur_radius: 6.0,
+        displacement_shape: 2, // ConcaveLens
+        displacement_strength: 0.35,
+        displacement_ior: 1.5,
+        ..BackdropConfig::default()
+    };
 
     let regions = [
         BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
@@ -621,11 +627,13 @@ fn golden_ripple_displacement() {
     }
 
     // Create backdrop config with ripple displacement
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 4.0;
-    config.displacement_shape = 3; // Ripple
-    config.displacement_strength = 0.12; // Wave amplitude
-    config.displacement_ior = 1.5; // Wave frequency multiplier
+    let config = BackdropConfig {
+        blur_radius: 4.0,
+        displacement_shape: 3, // Ripple
+        displacement_strength: 0.12, // Wave amplitude
+        displacement_ior: 1.5, // Wave frequency multiplier
+        ..BackdropConfig::default()
+    };
 
     let regions = [
         BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
@@ -699,11 +707,13 @@ fn golden_heat_haze_displacement() {
     }
 
     // Create backdrop config with heat haze displacement
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 4.0;
-    config.displacement_shape = 4; // HeatHaze
-    config.displacement_strength = 0.06; // Distortion amount
-    config.displacement_ior = 1.2; // Noise scale
+    let config = BackdropConfig {
+        blur_radius: 4.0,
+        displacement_shape: 4, // HeatHaze
+        displacement_strength: 0.06, // Distortion amount
+        displacement_ior: 1.2, // Noise scale
+        ..BackdropConfig::default()
+    };
 
     let regions = [
         BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
@@ -777,11 +787,13 @@ fn golden_swirl_displacement() {
     }
 
     // Create backdrop config with swirl displacement
-    let mut config = BackdropConfig::default();
-    config.blur_radius = 4.0;
-    config.displacement_shape = 5; // Swirl
-    config.displacement_strength = 0.8; // Rotation in radians
-    config.displacement_ior = 2.0; // Falloff exponent
+    let config = BackdropConfig {
+        blur_radius: 4.0,
+        displacement_shape: 5, // Swirl
+        displacement_strength: 0.8, // Rotation in radians
+        displacement_ior: 2.0, // Falloff exponent
+        ..BackdropConfig::default()
+    };
 
     let regions = [
         BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)

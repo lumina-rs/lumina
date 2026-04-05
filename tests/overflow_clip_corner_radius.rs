@@ -248,6 +248,7 @@ fn overflow_hidden_corner_radius_at_scale_2() {
         .render_clipped_quads(
             &mut encoder,
             &target_view,
+            (phys_w, phys_h),
             &scene.quad_groups,
             Some(Color::BLACK),
             0.0,
@@ -416,6 +417,7 @@ fn number_input_buttons_visible_at_scale_2() {
         .render_clipped_quads(
             &mut encoder,
             &target_view,
+            (phys_w, phys_h),
             &scene.quad_groups,
             Some(Color::BLACK),
             0.0,

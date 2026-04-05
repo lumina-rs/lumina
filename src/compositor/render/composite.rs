@@ -4,6 +4,8 @@
 //! applying material effects (vibrancy, noise, displacement) and optional
 //! temporal blending for flicker-free results.
 
+#![allow(clippy::too_many_arguments)]
+
 use crate::backend::pipelines::{
     BlitCopyParams, MaterialCompositeParams, RegionIndex, TemporalCompositeParams,
 };

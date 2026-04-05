@@ -219,7 +219,7 @@ fn debug_font_selection() {
 
     // Iterate through layout to find the font used
     for run in buffer.layout_runs() {
-        for glyph in run.glyphs.iter() {
+        if let Some(glyph) = run.glyphs.iter().next() {
             // Access via physical_glyph
             let physical = glyph.physical((0., 0.), 1.0);
             let font_id = physical.cache_key.font_id;
@@ -230,7 +230,7 @@ fn debug_font_selection() {
                 println!("Font post_script_name: {:?}", face.post_script_name);
                 println!("Font source: {:?}", face.source);
             }
-            return; // Found it
+            // Found it
         }
     }
     println!("No glyph found!");

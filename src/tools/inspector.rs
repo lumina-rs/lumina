@@ -783,8 +783,8 @@ impl Inspector {
             .or_else(|| self.inspect_hovered(view_tree));
 
         // Render parent container outline (dashed appearance via low opacity)
-        if let Some(ref data) = active_data {
-            if let Some(parent_bounds) = data.parent_bounds {
+        if let Some(ref data) = active_data
+            && let Some(parent_bounds) = data.parent_bounds {
                 quads.push(self.outline_quad(
                     parent_bounds.x,
                     parent_bounds.y,
@@ -794,7 +794,6 @@ impl Inspector {
                     [1.0, 1.0, 1.0, 0.25], // White with low opacity
                 ));
             }
-        }
 
         // Render hovered node
         if let Some(data) = self.inspect_hovered(view_tree) {
@@ -1354,11 +1353,10 @@ impl Inspector {
             props.push(("Children".into(), format!("{}", data.children_count)));
         }
 
-        if let Some(ref path) = data.path {
-            if !path.is_empty() {
+        if let Some(ref path) = data.path
+            && !path.is_empty() {
                 props.push(("Path".into(), path.clone()));
             }
-        }
 
         props
     }
@@ -1494,7 +1492,7 @@ fn format_color(c: Color) -> String {
 /// issues with text wrapping. Text wraps naturally within the Column parent.
 fn info_row(label: &str, value: &str, font_size: f32, label_color: Color, _value_color: Color) -> View {
     View::new()
-        .text(&format!("{}: {}", label, value))
+        .text(format!("{}: {}", label, value))
         .font_size(font_size)
         .text_color(label_color)
         .text_wrap(None)
@@ -2051,9 +2049,8 @@ mod tests {
         let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut MockMeasurer);
 
         for text in &overlay.text {
-            assert_eq!(
+            assert!(
                 text.font_size > 0.0,
-                true,
                 "All inspector text should have valid font size"
             );
         }

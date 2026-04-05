@@ -590,7 +590,7 @@ mod proptests {
                 TimingFunction::EaseInOut,
             ] {
                 let val = timing.evaluate(t);
-                prop_assert!(val >= -0.01 && val <= 1.01,
+                prop_assert!((-0.01..=1.01).contains(&val),
                     "{timing:?}.evaluate({t}) = {val} out of bounds");
             }
         }

@@ -95,11 +95,10 @@ impl Compositor {
             // Must trigger on Updated (not just Reallocated) because the material
             // pipeline starts with a default empty buffer that must be replaced
             // with the real polygon buffer on the first sync.
-            if !matches!(poly_sync, crate::backend::SyncResult::NoChanges) {
-                if let Some(ref mut material_pipeline) = resources.material_pipeline {
+            if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
+                && let Some(ref mut material_pipeline) = resources.material_pipeline {
                     material_pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
                 }
-            }
         }
 
         // Create a dummy slice for the request (we'll use the pre-converted instances)
@@ -1546,7 +1545,7 @@ impl Compositor {
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
             cached.clone()
         } else {
-            let new_plan = self.plan_backdrop(request.clear_color, &render_data, &backdrop.regions, time);
+            let new_plan = self.plan_backdrop(request.clear_color, &render_data, backdrop.regions, time);
             self.state.cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
             new_plan
         };

@@ -284,18 +284,6 @@ pub enum Effect {
     },
 }
 
-impl Effect {
-    /// Returns a static label for GPU timestamp profiling.
-    #[cfg(feature = "gpu-profiler")]
-    pub fn gpu_label(&self) -> &'static str {
-        match self {
-            Effect::Blur { .. } => "blur",
-            Effect::FeedbackTransform { .. } => "feedback_transform",
-            Effect::MaterialComposite { .. } => "material_composite",
-            Effect::Blit { .. } => "blit",
-        }
-    }
-}
 
 /// Load operation for a render target.
 ///

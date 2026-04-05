@@ -521,7 +521,10 @@ fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> V
     let mut coalesced: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
     coalesced.push(ranges[0]);
     for &(start, count) in &ranges[1..] {
-        let (prev_start, prev_count) = coalesced.last_mut().expect("coalesced is non-empty");
+        let Some((prev_start, prev_count)) = coalesced.last_mut() else {
+            coalesced.push((start, count));
+            continue;
+        };
         let prev_end = *prev_start + *prev_count;
         if start - prev_end <= COALESCE_GAP_THRESHOLD {
             *prev_count = start + count - *prev_start;

@@ -480,12 +480,11 @@ impl App {
         let current_key = tree.interactive_key_at(mx, my).map(String::from);
 
         // Deactivate reveal on the previously hovered view if it changed
-        if let Some(ref old_key) = self.last_hovered_key {
-            if current_key.as_deref() != Some(old_key.as_str()) {
-                if let Some(reveal) = self.interaction.get_reveal_mut(old_key) {
-                    reveal.active = false;
-                }
-            }
+        if let Some(ref old_key) = self.last_hovered_key
+            && current_key.as_deref() != Some(old_key.as_str())
+            && let Some(reveal) = self.interaction.get_reveal_mut(old_key)
+        {
+            reveal.active = false;
         }
 
         // Activate or update reveal on the currently hovered view
@@ -496,27 +495,26 @@ impl App {
                 .get(key.as_str())
                 .and_then(|(_, reveal)| *reveal);
 
-            if let Some(color) = reveal_color {
-                if let Some(view_id) = tree.find_view_by_key(key) {
-                    if let Some(bounds) = tree.get_bounds(view_id) {
-                        // Normalize pointer position within view bounds
-                        let norm_x = if bounds.width > 0.0 {
-                            (mx - bounds.x) / bounds.width
-                        } else {
-                            0.5
-                        };
-                        let norm_y = if bounds.height > 0.0 {
-                            (my - bounds.y) / bounds.height
-                        } else {
-                            0.5
-                        };
+            if let Some(color) = reveal_color
+                && let Some(view_id) = tree.find_view_by_key(key)
+                && let Some(bounds) = tree.get_bounds(view_id)
+            {
+                // Normalize pointer position within view bounds
+                let norm_x = if bounds.width > 0.0 {
+                    (mx - bounds.x) / bounds.width
+                } else {
+                    0.5
+                };
+                let norm_y = if bounds.height > 0.0 {
+                    (my - bounds.y) / bounds.height
+                } else {
+                    0.5
+                };
 
-                        let reveal =
-                            self.interaction.get_or_create_reveal(key.clone(), color);
-                        reveal.active = true;
-                        reveal.position = [norm_x, norm_y];
-                    }
-                }
+                let reveal =
+                    self.interaction.get_or_create_reveal(key.clone(), color);
+                reveal.active = true;
+                reveal.position = [norm_x, norm_y];
             }
         }
 
@@ -537,25 +535,24 @@ impl App {
             .get(key.as_str())
             .and_then(|(ripple, _)| *ripple);
 
-        if let Some(color) = ripple_color {
-            if let Some(view_id) = tree.find_view_by_key(&key) {
-                if let Some(bounds) = tree.get_bounds(view_id) {
-                    let origin_x = if bounds.width > 0.0 {
-                        (mx - bounds.x) / bounds.width
-                    } else {
-                        0.5
-                    };
-                    let origin_y = if bounds.height > 0.0 {
-                        (my - bounds.y) / bounds.height
-                    } else {
-                        0.5
-                    };
+        if let Some(color) = ripple_color
+            && let Some(view_id) = tree.find_view_by_key(&key)
+            && let Some(bounds) = tree.get_bounds(view_id)
+        {
+            let origin_x = if bounds.width > 0.0 {
+                (mx - bounds.x) / bounds.width
+            } else {
+                0.5
+            };
+            let origin_y = if bounds.height > 0.0 {
+                (my - bounds.y) / bounds.height
+            } else {
+                0.5
+            };
 
-                    self.interaction
-                        .add_ripple(key.clone(), [origin_x, origin_y], color);
-                    self.pressed_key = Some(key);
-                }
-            }
+            self.interaction
+                .add_ripple(key.clone(), [origin_x, origin_y], color);
+            self.pressed_key = Some(key);
         }
     }
 
@@ -624,11 +621,11 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
-                    {
-                        event_loop.exit();
-                    }
+                if event.state.is_pressed()
+                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) =
+                        event.physical_key
+                {
+                    event_loop.exit();
                 }
             }
 

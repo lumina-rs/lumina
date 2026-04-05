@@ -618,8 +618,8 @@ impl RichText {
                 }
 
                 // Font features
-                if let Some(ref features) = style.font_features {
-                    if !features.is_empty() {
+                if let Some(ref features) = style.font_features
+                    && !features.is_empty() {
                         let css_features: Vec<String> = features
                             .as_slice()
                             .iter()
@@ -631,7 +631,6 @@ impl RichText {
                         inline_styles
                             .push(format!("font-feature-settings: {}", css_features.join(", ")));
                     }
-                }
 
                 // Build the HTML for this span
                 for tag in &open_tags {

@@ -463,7 +463,7 @@ impl Quad {
     #[inline]
     pub fn has_effects(&self) -> bool {
         self.style.shadow_softness > 0.0
-            || self.style.uniform_border().map_or(false, |(w, _)| w > 0.0)
+            || self.style.uniform_border().is_some_and(|(w, _)| w > 0.0)
             || self.style.skew_x != 0.0
             || self.style.distortion != 0.0
             || self.style.gradient_enabled
@@ -511,11 +511,10 @@ impl Quad {
         }
 
         // Add border if uniform (per-edge borders are rendered as separate quads)
-        if let Some((width, color)) = self.style.uniform_border() {
-            if width > 0.0 {
+        if let Some((width, color)) = self.style.uniform_border()
+            && width > 0.0 {
                 mat = mat.border(width, color);
             }
-        }
 
         // Add skew if non-zero
         if self.style.skew_x != 0.0 {
@@ -723,8 +722,8 @@ impl Quad {
             let h = self.size[1];
 
             for (i, edge) in edges.iter().enumerate() {
-                if let Some((bw, bc)) = edge {
-                    if *bw > 0.0 && bc.a > 0.0 {
+                if let Some((bw, bc)) = edge
+                    && *bw > 0.0 && bc.a > 0.0 {
                         let (ex, ey, ew, eh) = match i {
                             0 => (x, y, w, *bw),                // top
                             1 => (x + w - *bw, y, *bw, h),      // right
@@ -739,7 +738,6 @@ impl Quad {
                             .color(*bc);
                         result.push(edge_quad.to_instance(compositor));
                     }
-                }
             }
         }
 

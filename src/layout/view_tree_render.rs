@@ -4,6 +4,9 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::type_complexity)]
+
 use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
@@ -471,14 +474,14 @@ fn generate_clipped_quads_recursive(
     // Explicit clip_shape goes through stencil clipping (binary, hard-edge).
     // overflow:hidden + corner_radius auto-promotes to alpha mask (see below)
     // for antialiased rounded corners.
-    let clip_shape_for_children = style.clip_shape.clone();
+    let clip_shape_for_children = style.clip_shape;
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
-            shape: clip_shape.clone(),
+            shape: *clip_shape,
             bounds: [x, y, width, height],
             corner_radii: style.corner_radii,
             depth,
@@ -497,7 +500,7 @@ fn generate_clipped_quads_recursive(
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
     let child_alpha_mask = if let Some(ref mask_shape) = style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
-            shape: mask_shape.clone(),
+            shape: *mask_shape,
             bounds: [x, y, width, height],
             corner_radii: style.corner_radii,
             feather: style.alpha_mask_feather,
@@ -983,14 +986,14 @@ fn generate_animated_clipped_quads_recursive(
     // Build clip shape stack for children (see first path for rationale).
     // Explicit clip_shape goes through stencil; overflow:hidden + corner_radius
     // auto-promotes to alpha mask (see below).
-    let clip_shape_for_children = view.style.clip_shape.clone();
+    let clip_shape_for_children = view.style.clip_shape;
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
-            shape: clip_shape.clone(),
+            shape: *clip_shape,
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             depth,
@@ -1005,7 +1008,7 @@ fn generate_animated_clipped_quads_recursive(
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
     let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
-            shape: mask_shape.clone(),
+            shape: *mask_shape,
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             feather: view.style.alpha_mask_feather,
@@ -1134,8 +1137,8 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
 ) {
     // Only check the last group — coalescing across clip-state boundaries
     // would break z-sorted paint order between groups.
-    if let Some(last) = groups.last_mut() {
-        if last.clip_rect == clip_rect
+    if let Some(last) = groups.last_mut()
+        && last.clip_rect == clip_rect
             && last.scroll_container_key == scroll_container_key
             && clip_shapes_match(&last.clip_shapes, &clip_shapes)
             && alpha_masks_match(&last.alpha_mask, &alpha_mask)
@@ -1143,7 +1146,6 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
             last.quads.push(quad);
             return;
         }
-    }
 
     groups.push(ClippedQuadGroup {
         clip_rect,
@@ -1218,7 +1220,9 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
             false
         };
         if can_merge {
-            merged.last_mut().unwrap().quads.extend(group.quads);
+            if let Some(last) = merged.last_mut() {
+                last.quads.extend(group.quads);
+            }
         } else {
             merged.push(group);
         }
@@ -1233,15 +1237,13 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 
 /// Applies opacity multiplier to all per-edge border colors on a style.
 pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
-    for edge in [
+    for (_, c) in [
         &mut style.border_top,
         &mut style.border_right,
         &mut style.border_bottom,
         &mut style.border_left,
-    ] {
-        if let Some((_, c)) = edge {
-            c.a *= opacity_mult;
-        }
+    ].into_iter().flatten() {
+        c.a *= opacity_mult;
     }
 }
 
@@ -1275,8 +1277,8 @@ pub(super) fn per_edge_border_quads(
 
     let mut quads = Vec::new();
     for (i, edge) in edges.iter().enumerate() {
-        if let Some((bw, bc)) = edge {
-            if *bw > 0.0 && bc.a > 0.0 {
+        if let Some((bw, bc)) = edge
+            && *bw > 0.0 && bc.a > 0.0 {
                 // Scale border width by accumulated subtree scale
                 let sbw = *bw * accumulated_scale;
                 let (ex, ey, ew, eh) = match i {
@@ -1295,7 +1297,6 @@ pub(super) fn per_edge_border_quads(
                     render_layer: Default::default(),
                 });
             }
-        }
     }
     quads
 }
@@ -1338,11 +1339,10 @@ pub(super) fn inject_interaction_effects(
         if style.shadow_softness > 0.0 {
             m = m.shadow(style.shadow_softness, style.shadow_color, style.shadow_offset);
         }
-        if let Some((width, color)) = style.uniform_border() {
-            if width > 0.0 {
+        if let Some((width, color)) = style.uniform_border()
+            && width > 0.0 {
                 m = m.border(width, color);
             }
-        }
         if style.skew_x != 0.0 {
             m = m.skew(style.skew_x, 0.0);
         }
@@ -1371,19 +1371,17 @@ pub(super) fn inject_interaction_effects(
     };
 
     // Inject ripple data
-    if has_ripples {
-        if let Some(vr) = state.get_ripples(key) {
+    if has_ripples
+        && let Some(vr) = state.get_ripples(key) {
             let color = style.ripple_color.unwrap_or(crate::api::Color::TRANSPARENT);
             mat = mat.interaction_ripples(&vr.ripples, color);
         }
-    }
 
     // Inject reveal data
-    if has_reveal {
-        if let Some(reveal) = state.get_reveal(key) {
+    if has_reveal
+        && let Some(reveal) = state.get_reveal(key) {
             mat = mat.interaction_reveal(reveal);
         }
-    }
 
     style.inline_material = Some(mat);
     true

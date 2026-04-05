@@ -5,6 +5,9 @@
 //! that occur when `generate_animated_clipped_quads` and
 //! `generate_clipped_positioned_text` are called separately.
 
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::type_complexity)]
+
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
 use crate::api::{Color, Quad, Shape, Style, View};
 
@@ -132,9 +135,9 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
     // SCENE FRAGMENT CACHE: Check if this keyed subtree can be skipped
     // ===================================================================
-    if let Some(ref key) = view.key {
-        if !scene_cache.is_dirty(key) {
-            if let Some(cached) = scene_cache.get(key) {
+    if let Some(ref key) = view.key
+        && !scene_cache.is_dirty(key)
+            && let Some(cached) = scene_cache.get(key) {
                 // Compute current position for delta
                 let (x, y) = compute_absolute_position(
                     tree, base_x, base_y, base_width, base_height, accumulated_scale, apply_transform,
@@ -171,19 +174,16 @@ fn generate_clipped_scene_recursive(
                     for mut text in cached.text.clone() {
                         // Re-tag text missing a scroll key when replaying inside
                         // a scroll container — ensures text is routed to the RTT.
-                        if text.scroll_container_key.is_none() {
-                            if let Some(sk) = replay_scroll_key {
+                        if text.scroll_container_key.is_none()
+                            && let Some(sk) = replay_scroll_key {
                                 text.scroll_container_key = Some(sk.to_string());
                             }
-                        }
                         text_items.push(text);
                     }
-                    scroll_containers.extend(cached.scroll_containers.clone().into_iter());
+                    scroll_containers.extend(cached.scroll_containers.clone());
                     return; // Skip entire subtree
                 }
             }
-        }
-    }
 
     // Track output range for caching this subtree
     let quads_start = quads.len();
@@ -514,14 +514,14 @@ fn generate_clipped_scene_recursive(
 
     // Clip shape stack: explicit clip_shape goes through stencil;
     // overflow:hidden + corner_radius auto-promotes to alpha mask (see below).
-    let clip_shape_for_children = view.style.clip_shape.clone();
+    let clip_shape_for_children = view.style.clip_shape;
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
-            shape: clip_shape.clone(),
+            shape: *clip_shape,
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             depth,
@@ -537,7 +537,7 @@ fn generate_clipped_scene_recursive(
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
     let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
-            shape: mask_shape.clone(),
+            shape: *mask_shape,
             bounds: [x, y, width, height],
             corner_radii: view.style.corner_radii,
             feather: view.style.alpha_mask_feather,

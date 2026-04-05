@@ -149,11 +149,10 @@ fn golden_text_without_backdrop() {
         let mut count = 0;
         for y in y_range {
             for x in 20..400 {
-                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
-                    if pixel_luminance(px) > 0.25 {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
+                    && pixel_luminance(px) > 0.25 {
                         count += 1;
                     }
-                }
             }
         }
         count
@@ -361,11 +360,10 @@ fn golden_text_with_backdrop() {
         let mut count = 0;
         for y in y_range {
             for x in x_range.clone() {
-                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
-                    if pixel_luminance(px) > 0.25 {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
+                    && pixel_luminance(px) > 0.25 {
                         count += 1;
                     }
-                }
             }
         }
         count
@@ -444,12 +442,10 @@ fn golden_text_with_explicit_backdrop() {
         .queue();
 
     // Background quads
-    let background = vec![
-        Quad::new()
+    let background = [Quad::new()
             .at(0.0, 0.0)
             .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::srgb(0.1, 0.12, 0.18)),
-    ];
+            .color(Color::srgb(0.1, 0.12, 0.18))];
 
     // Explicit backdrop region
     let regions = [
@@ -457,8 +453,7 @@ fn golden_text_with_explicit_backdrop() {
     ];
 
     // Foreground quads (the glass panel visual)
-    let foreground = vec![
-        Quad::new()
+    let foreground = [Quad::new()
             .at(150.0, 60.0)
             .size(300.0, 250.0)
             .z(1.0)
@@ -466,8 +461,7 @@ fn golden_text_with_explicit_backdrop() {
                 lumina::Style::new()
                     .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                     .corner_radius(24.0),
-            ),
-    ];
+            )];
 
     // Convert to instances for the render call
     let bg_instances: Vec<_> = background.iter().map(|q| q.to_instance(&mut compositor)).collect();
@@ -544,11 +538,10 @@ fn golden_text_with_explicit_backdrop() {
         let mut count = 0;
         for y in y_range {
             for x in x_range.clone() {
-                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
-                    if pixel_luminance(px) > 0.25 {
+                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
+                    && pixel_luminance(px) > 0.25 {
                         count += 1;
                     }
-                }
             }
         }
         count

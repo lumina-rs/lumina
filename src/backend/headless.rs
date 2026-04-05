@@ -1148,15 +1148,13 @@ impl HeadlessContext {
                 quad.position[0] += offset_x;
                 quad.position[1] += offset_y;
                 quad.style.background.a *= opacity;
-                for edge in [
+                for (_, c) in [
                     &mut quad.style.border_top,
                     &mut quad.style.border_right,
                     &mut quad.style.border_bottom,
                     &mut quad.style.border_left,
-                ] {
-                    if let Some((_, c)) = edge {
-                        c.a *= opacity;
-                    }
+                ].into_iter().flatten() {
+                    c.a *= opacity;
                 }
                 quad.position[2] += z_offset;
                 overlay_quads.push(quad);

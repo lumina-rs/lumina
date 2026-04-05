@@ -60,6 +60,12 @@ pub struct Profiler {
     current_frame_number: u64,
 }
 
+impl Default for Profiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Profiler {
     /// Creates a new profiler with the default history capacity (300 frames).
     pub fn new() -> Self {

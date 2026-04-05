@@ -283,7 +283,7 @@ impl Compositor {
                 content: None,
                 effect: Some(Effect::MaterialComposite {
                     region_index: i,
-                    config: config.clone(),
+                    config: *config,
                     physical_rect,
                     corner_radii: physical_corner_radii,
                     source_rect: adjusted_source_rect,

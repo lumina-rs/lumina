@@ -674,10 +674,10 @@ impl ApplicationHandler for App {
         // actual activity. No animations or continuous animations in this
         // example, so we pass false for both — frames are driven purely
         // by input events and signal changes.
-        if self.activity.needs_frame(false, false) {
-            if let Some(ref window) = self.window {
-                window.request_redraw();
-            }
+        if self.activity.needs_frame(false, false)
+            && let Some(ref window) = self.window
+        {
+            window.request_redraw();
         }
     }
 }

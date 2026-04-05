@@ -303,26 +303,24 @@ impl ViewTree {
                 event: key_input, ..
             } => {
                 // Dispatch physical key event (Down/Up) for shortcuts and navigation
-                if let PhysicalKey::Code(code) = key_input.physical_key {
-                    if let Some(key) = Key::from_winit(code) {
+                if let PhysicalKey::Code(code) = key_input.physical_key
+                    && let Some(key) = Key::from_winit(code) {
                         let key_event = match key_input.state {
                             ElementState::Pressed => KeyEvent::down(key, self.modifiers),
                             ElementState::Released => KeyEvent::up(key, self.modifiers),
                         };
                         self.handle_key_event(state, key_event);
                     }
-                }
 
                 // On key press, also dispatch character input from the produced text.
                 // This enables text input without requiring IME to be enabled.
-                if key_input.state == ElementState::Pressed {
-                    if let Some(ref text) = key_input.text {
+                if key_input.state == ElementState::Pressed
+                    && let Some(ref text) = key_input.text {
                         for ch in text.chars() {
                             let char_event = KeyEvent::char(ch, self.modifiers);
                             self.handle_key_event(state, char_event);
                         }
                     }
-                }
 
                 // Tab/arrow keys can change focus, which affects IME state
                 Some(self.platform_output(state))

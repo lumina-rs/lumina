@@ -59,6 +59,9 @@
 //! # }
 //! ```
 
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::type_complexity)]
+
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -194,6 +197,7 @@ impl PresentationMode {
 /// let (renderer, window) = Renderer::create_window_with_config(attrs, event_loop, config).await?;
 /// ```
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct RendererConfig {
     /// Presentation mode. Default: Vsync.
     pub presentation_mode: PresentationMode,
@@ -211,17 +215,6 @@ pub struct RendererConfig {
     pub sdf_atlas_max_size: Option<u32>,
 }
 
-impl Default for RendererConfig {
-    fn default() -> Self {
-        Self {
-            presentation_mode: PresentationMode::default(),
-            enable_feedback: false,
-            glyph_atlas_size: None,
-            glyph_atlas_max_size: None,
-            sdf_atlas_max_size: None,
-        }
-    }
-}
 
 impl RendererConfig {
     /// Sets the maximum glyph atlas size for auto-growth.
@@ -443,9 +436,11 @@ impl<'window> Renderer<'window> {
         presentation_mode: PresentationMode,
         enable_feedback: bool,
     ) -> Result<Self, RenderError> {
-        let mut config = RendererConfig::default();
-        config.presentation_mode = presentation_mode;
-        config.enable_feedback = enable_feedback;
+        let config = RendererConfig {
+            presentation_mode,
+            enable_feedback,
+            ..RendererConfig::default()
+        };
         Self::with_config(window, width, height, config).await
     }
 
@@ -1157,11 +1152,10 @@ impl<'window> Renderer<'window> {
         }
 
         self.handle_window_event(event);
-        if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event) {
-            if let Some(window) = &self.window {
+        if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event)
+            && let Some(window) = &self.window {
                 crate::platform::winit::apply(window, &output);
             }
-        }
 
         // Mark accessibility tree dirty on events that can change the tree
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -2523,15 +2517,13 @@ impl<'r, 'window> Frame<'r, 'window> {
 
                 // Apply opacity to colors
                 quad.style.background.a *= opacity;
-                for edge in [
+                for (_, c) in [
                     &mut quad.style.border_top,
                     &mut quad.style.border_right,
                     &mut quad.style.border_bottom,
                     &mut quad.style.border_left,
-                ] {
-                    if let Some((_, c)) = edge {
-                        c.a *= opacity;
-                    }
+                ].into_iter().flatten() {
+                    c.a *= opacity;
                 }
 
                 // Apply z-offset
@@ -2659,15 +2651,13 @@ impl<'r, 'window> Frame<'r, 'window> {
                 quad.position[0] += offset_x;
                 quad.position[1] += offset_y;
                 quad.style.background.a *= opacity;
-                for edge in [
+                for (_, c) in [
                     &mut quad.style.border_top,
                     &mut quad.style.border_right,
                     &mut quad.style.border_bottom,
                     &mut quad.style.border_left,
-                ] {
-                    if let Some((_, c)) = edge {
-                        c.a *= opacity;
-                    }
+                ].into_iter().flatten() {
+                    c.a *= opacity;
                 }
                 quad.position[2] += z_offset;
                 overlay_quads.push(quad);
@@ -2695,8 +2685,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.queue_positioned_text(&offset_text);
 
             // 4. Push as a separate clipped group
-            if !overlay_quads.is_empty() {
-                if let Some(ref mut groups) = self.clipped_groups {
+            if !overlay_quads.is_empty()
+                && let Some(ref mut groups) = self.clipped_groups {
                     groups.push(crate::layout::ClippedQuadGroup {
                         clip_rect: None,
                         clip_shapes: Vec::new(),
@@ -2706,7 +2696,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                         scroll_container_key: None,
                     });
                 }
-            }
 
             // Capture cursor
             let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);

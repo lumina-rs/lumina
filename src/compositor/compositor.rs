@@ -7,6 +7,9 @@
 //! - Text rendering on top of effects
 //! - Automatic HiDPI scaling from logical to physical coordinates
 
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::type_complexity)]
+
 use std::sync::Arc;
 
 use crate::api::Color;
@@ -1240,11 +1243,10 @@ impl Compositor {
 
         // Attach GPU timing from previous frame
         #[cfg(feature = "gpu-profiler")]
-        if let Some(ref ts) = self.gpu_timestamps {
-            if let Some(timing) = ts.previous_frame_timing() {
+        if let Some(ref ts) = self.gpu_timestamps
+            && let Some(timing) = ts.previous_frame_timing() {
                 tracker.set_gpu_timing(timing);
             }
-        }
 
         let capture = tracker.finish();
         capture.trace_summary();
@@ -1996,11 +1998,10 @@ impl Compositor {
                 // Must trigger on Updated (not just Reallocated) because the material
                 // pipeline starts with a default empty buffer that must be replaced
                 // with the real polygon buffer on the first sync.
-                if !matches!(poly_sync, crate::backend::SyncResult::NoChanges) {
-                    if let Some(ref mut material_pipeline) = resources.material_pipeline {
+                if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
+                    && let Some(ref mut material_pipeline) = resources.material_pipeline {
                         material_pipeline.update_polygon_buffer(&device, resources.polygons.gpu_buffer());
                     }
-                }
             }
         }
 
@@ -3302,8 +3303,8 @@ impl Compositor {
                         Some(ds) => ds.width != phys_w || ds.height != phys_h,
                         None => true,
                     };
-                    if needs_recreate {
-                        if let Ok(buf) = crate::backend::render_targets::DepthStencilBuffer::new(
+                    if needs_recreate
+                        && let Ok(buf) = crate::backend::render_targets::DepthStencilBuffer::new(
                             device,
                             phys_w,
                             phys_h,
@@ -3312,7 +3313,6 @@ impl Compositor {
                         ) {
                             resources.clip_stencil_buffer = Some(buf);
                         }
-                    }
                 }
             }
         }
@@ -3595,8 +3595,8 @@ impl Compositor {
                 let styled_after = state.scaled_styled_text_buffer.len() as u32;
 
                 // Track plain text clip groups
-                if plain_after > plain_before {
-                    if current_plain_clip != Some(text.clip_bounds) {
+                if plain_after > plain_before
+                    && current_plain_clip != Some(text.clip_bounds) {
                         if let Some(prev) = current_plain_clip {
                             let count = plain_before - plain_group_start;
                             if count > 0 {
@@ -3606,11 +3606,10 @@ impl Compositor {
                         current_plain_clip = Some(text.clip_bounds);
                         plain_group_start = plain_before;
                     }
-                }
 
                 // Track styled text clip groups
-                if styled_after > styled_before {
-                    if current_styled_clip != Some(text.clip_bounds) {
+                if styled_after > styled_before
+                    && current_styled_clip != Some(text.clip_bounds) {
                         if let Some(prev) = current_styled_clip {
                             let count = styled_before - styled_group_start;
                             if count > 0 {
@@ -3620,7 +3619,6 @@ impl Compositor {
                         current_styled_clip = Some(text.clip_bounds);
                         styled_group_start = styled_before;
                     }
-                }
             }
 
             // Finalize last groups
@@ -3722,24 +3720,21 @@ impl Compositor {
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
-            if !self.state.scaled_text_buffer.is_empty() {
-                if let Some(buf) = resources.text_instance_buffer.as_ref() {
+            if !self.state.scaled_text_buffer.is_empty()
+                && let Some(buf) = resources.text_instance_buffer.as_ref() {
                     let count = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
                     queue_arc.write_buffer(buf, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..count]));
                 }
-            }
-            if !self.state.scaled_styled_text_buffer.is_empty() {
-                if let Some(buf) = resources.styled_text_instance_buffer.as_ref() {
+            if !self.state.scaled_styled_text_buffer.is_empty()
+                && let Some(buf) = resources.styled_text_instance_buffer.as_ref() {
                     let count = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
                     queue_arc.write_buffer(buf, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..count]));
                 }
-            }
-            if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                if let Some(buf) = resources.vibrant_text_instance_buffer.as_ref() {
+            if !self.state.scaled_vibrant_text_buffer.is_empty()
+                && let Some(buf) = resources.vibrant_text_instance_buffer.as_ref() {
                     let count = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
                     queue_arc.write_buffer(buf, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..count]));
                 }
-            }
         }
 
         // =====================================================================
@@ -3858,7 +3853,7 @@ impl Compositor {
                 if let Some((_, pg, sg, vg)) = scroll_text_phases.iter().find(|(k, _, _, _)| k == key) {
                     let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
                     render_text_groups_to_target(
-                        resources, &device, &queue, encoder, &target.view,
+                        resources, &device, queue, encoder, &target.view,
                         pg, sg, self.state.text_buffer_capacity,
                         width, height, scale,
                     )?;
@@ -3878,11 +3873,10 @@ impl Compositor {
         // When a new Arc<ViewTreeTarget> is allocated at the same heap address
         // as a previously freed target, the cache returns a stale bind group
         // pointing to the old GPU texture, causing the blit to show old content.
-        if !scroll_rtt_targets.is_empty() {
-            if let Some(resources) = self.resources.as_ref() {
+        if !scroll_rtt_targets.is_empty()
+            && let Some(resources) = self.resources.as_ref() {
                 resources.blit_pipeline.clear_bind_group_cache();
             }
-        }
 
         // Phase 0b: Render non-scroll main tree quads directly to screen.
         self.render_clipped_quad_groups(
@@ -3895,9 +3889,9 @@ impl Compositor {
         // Cache entries own their target via Arc, so both fresh and cached
         // containers have a live texture to blit from.
         for key in &scroll_keys {
-            if let Some(entry) = self.content_layer_cache.get(key) {
-                if let Some(ref rtt) = entry.target {
-                    if let Some(resources) = self.resources.as_ref() {
+            if let Some(entry) = self.content_layer_cache.get(key)
+                && let Some(ref rtt) = entry.target
+                    && let Some(resources) = self.resources.as_ref() {
                         // Find the clip_rect for this scroll container.
                         // Try quad groups first (freshly rendered), then fall back to
                         // scroll_containers bounds (always available, even when the
@@ -3939,8 +3933,6 @@ impl Compositor {
                             );
                         }
                     }
-                }
-            }
         }
         self.draw_clipped_text_phase(
             &device, encoder, target, &phase_plain_groups[0], &phase_styled_groups[0],
@@ -4008,13 +4000,11 @@ impl Compositor {
         // =========================================================================
         // Alpha mask + content layer pool cleanup
         // =========================================================================
-        if needs_alpha_mask {
-            if let Some(resources) = self.resources.as_mut() {
-                if let Some(pool) = resources.alpha_mask_pool.as_mut() {
+        if needs_alpha_mask
+            && let Some(resources) = self.resources.as_mut()
+                && let Some(pool) = resources.alpha_mask_pool.as_mut() {
                     pool.reset();
                 }
-            }
-        }
 
         // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
         // drops automatically, freeing GPU textures for removed scroll containers).
@@ -4102,10 +4092,11 @@ impl Compositor {
             let eligible: Vec<usize> = group_ranges.iter().enumerate()
                 .filter(|(_, gr)| filter(gr) && gr.has_alpha_mask && gr.content_count > 0 && gr.alpha_mask.is_some())
                 .filter(|(_, gr)| {
-                    let m = gr.alpha_mask.as_ref().unwrap();
-                    let w = (m.bounds[2] * scale).ceil() as u32;
-                    let h = (m.bounds[3] * scale).ceil() as u32;
-                    w > 0 && h > 0
+                    gr.alpha_mask.as_ref().is_some_and(|m| {
+                        let w = (m.bounds[2] * scale).ceil() as u32;
+                        let h = (m.bounds[3] * scale).ceil() as u32;
+                        w > 0 && h > 0
+                    })
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -4119,14 +4110,18 @@ impl Compositor {
             while ei < eligible.len() {
                 let set_start = ei;
                 let first_gi = eligible[ei];
-                let first_mask = group_ranges[first_gi].alpha_mask.as_ref().unwrap();
+                let Some(first_mask) = group_ranges[first_gi].alpha_mask.as_ref() else {
+                    continue;
+                };
                 ei += 1;
 
                 // Try to extend the coalesced set with consecutive eligible entries
                 while ei < eligible.len() {
                     let prev_gi = eligible[ei - 1];
                     let curr_gi = eligible[ei];
-                    let curr_mask = group_ranges[curr_gi].alpha_mask.as_ref().unwrap();
+                    let Some(curr_mask) = group_ranges[curr_gi].alpha_mask.as_ref() else {
+                        break;
+                    };
 
                     // Masks must match
                     if !alpha_masks_match(first_mask, curr_mask) {
@@ -4174,7 +4169,7 @@ impl Compositor {
                             mask_region.corner_radii[2] * scale,
                             mask_region.corner_radii[3] * scale,
                         ])
-                        .shape(mask_region.shape.clone()),
+                        .shape(mask_region.shape),
                     render_layer: Default::default(),
                 };
                 let instances = self.convert_quads(&[mask_quad]);
@@ -4207,12 +4202,12 @@ impl Compositor {
             }
 
             // Sync materials/polygons (style sync deferred until after compact conversion)
-            if !coalesced_masks.is_empty() {
-                if let Some(resources) = self.resources.as_mut() {
+            if !coalesced_masks.is_empty()
+                && let Some(resources) = self.resources.as_mut() {
                     let _ = resources.materials.sync(&device, &queue);
                     let _ = resources.gradients.sync(&device, &queue);
                     let poly_sync = resources.polygons.sync(&device, &queue);
-                    if poly_sync.as_ref().map_or(false, |s| s.needs_bind_group_rebuild()) {
+                    if poly_sync.as_ref().is_ok_and(|s| s.needs_bind_group_rebuild()) {
                         resources.materials_gradients_bind_group =
                             resources.sdf_pipeline.create_materials_gradients_bind_group(
                                 &device,
@@ -4223,7 +4218,6 @@ impl Compositor {
                             );
                     }
                 }
-            }
 
             // Convert mask QuadInstances to CompactInstances and upload
             if !all_mask_instances.is_empty() {
@@ -4523,8 +4517,8 @@ impl Compositor {
                             if let Some([x, y, w, h]) = content_gr.clip_rect {
                                 let scale_x = tex_w as f32 / coalesced.mask_w as f32;
                                 let scale_y = tex_h as f32 / coalesced.mask_h as f32;
-                                let sx = (((x * scale) as f32 - coalesced.mask_x as f32) * scale_x).max(0.0) as u32;
-                                let sy = (((y * scale) as f32 - coalesced.mask_y as f32) * scale_y).max(0.0) as u32;
+                                let sx = (((x * scale) - coalesced.mask_x as f32) * scale_x).max(0.0) as u32;
+                                let sy = (((y * scale) - coalesced.mask_y as f32) * scale_y).max(0.0) as u32;
                                 let sw = ((w * scale) * scale_x).ceil() as u32;
                                 let sh = ((h * scale) * scale_y).ceil() as u32;
 

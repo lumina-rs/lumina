@@ -1378,12 +1378,12 @@ mod tests {
         let max_slots: u32 = SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS;
         assert_eq!(max_slots, 16);
 
-        // Slot 0 → offset 0
-        assert_eq!(0 * alignment, 0);
-        // Slot 1 → offset 256
-        assert_eq!(1 * alignment, 256);
-        // Slot 15 → offset 3840
-        assert_eq!(15 * alignment, 3840);
+        // slot_offset(slot) = slot * alignment
+        let slot_offset = |slot: u32| slot * alignment;
+
+        assert_eq!(slot_offset(0), 0);   // Slot 0 → offset 0
+        assert_eq!(slot_offset(1), 256); // Slot 1 → offset 256
+        assert_eq!(slot_offset(15), 3840); // Slot 15 → offset 3840
         // Slot wraps: (15 + 1) % 16 = 0
         assert_eq!((15 + 1) % max_slots, 0);
         // Total buffer size = 16 * 256 = 4096
@@ -1394,7 +1394,7 @@ mod tests {
     fn frame_uniforms_size_fits_in_alignment() {
         // The uniform data (48 bytes) must fit within the minimum alignment (typically 256).
         // This ensures each slot has enough room.
-        assert!(SdfFrameUniforms::SIZE <= 256);
+        const { assert!(SdfFrameUniforms::SIZE <= 256) };
     }
 
     #[test]

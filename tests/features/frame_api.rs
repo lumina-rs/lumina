@@ -62,6 +62,7 @@ fn positioned_text_construction() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        view_key: None,
         edit_info: None,
     };
 
@@ -98,6 +99,7 @@ fn positioned_text_with_offset() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        view_key: None,
         edit_info: None,
     };
 
@@ -149,6 +151,7 @@ fn golden_positioned_text_only() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        view_key: None,
         edit_info: None,
     }];
 
@@ -233,6 +236,7 @@ fn golden_quads_with_positioned_text() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        view_key: None,
         edit_info: None,
     }];
 
@@ -302,6 +306,7 @@ fn golden_positioned_text_z_ordering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            view_key: None,
             edit_info: None,
         },
         // Foreground label (should be on top)
@@ -329,6 +334,7 @@ fn golden_positioned_text_z_ordering() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            view_key: None,
             edit_info: None,
         },
     ];
@@ -400,6 +406,7 @@ fn golden_positioned_text_styled() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            view_key: None,
             edit_info: None,
         },
         // Text with outline
@@ -427,6 +434,7 @@ fn golden_positioned_text_styled() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            view_key: None,
             edit_info: None,
         },
     ];

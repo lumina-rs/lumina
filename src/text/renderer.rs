@@ -1,5 +1,7 @@
 //! Text rendering context with cosmic-text integration.
 
+#![allow(clippy::too_many_arguments)]
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -445,15 +447,14 @@ impl TextRenderer {
             });
         }
 
-        if let Some(features) = font_features {
-            if !features.is_empty() {
+        if let Some(features) = font_features
+            && !features.is_empty() {
                 let mut cosmic_features = cosmic_text::FontFeatures::new();
                 for f in features.as_slice() {
                     cosmic_features.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
                 }
                 attrs = attrs.font_features(cosmic_features);
             }
-        }
 
         buffer.set_text(
             &mut self.font_system,

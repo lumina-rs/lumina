@@ -12,6 +12,8 @@
 //! that the compositor relies on. A more aggressive approach (sorting by texture)
 //! would break z-correctness.
 
+#![allow(clippy::too_many_arguments)]
+
 use crate::api::TextureId;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::materials::MaterialCache;
@@ -71,16 +73,17 @@ fn build_texture_batches_with(
     let mut current_tex_id = texture_id_fn(&instances[start]);
     let mut batch_start = offset;
 
-    for i in (start + 1)..end {
-        let tex_id = texture_id_fn(&instances[i]);
+    for (i, instance) in instances[(start + 1)..end].iter().enumerate() {
+        let abs_idx = (start + 1 + i) as u32;
+        let tex_id = texture_id_fn(instance);
         if tex_id != current_tex_id {
             batches.push(TextureBatch {
                 texture_id: current_tex_id,
                 start: batch_start,
-                end: i as u32,
+                end: abs_idx,
             });
             current_tex_id = tex_id;
-            batch_start = i as u32;
+            batch_start = abs_idx;
         }
     }
 
@@ -115,13 +118,11 @@ pub(crate) fn resolve_texture_bind_group<'a>(
     fallback_texture: Option<&'a wgpu::BindGroup>,
     dummy: &'a wgpu::BindGroup,
 ) -> &'a wgpu::BindGroup {
-    if texture_id > 0 {
-        if let Some(tm) = textures {
-            if let Some(bg) = tm.bind_group(TextureId(texture_id)) {
+    if texture_id > 0
+        && let Some(tm) = textures
+            && let Some(bg) = tm.bind_group(TextureId(texture_id)) {
                 return bg;
             }
-        }
-    }
     fallback_texture.unwrap_or(dummy)
 }
 
@@ -138,8 +139,8 @@ pub(crate) fn any_instance_has_texture(
     let start = offset as usize;
     let end = ((offset + count) as usize).min(instances.len());
 
-    for i in start..end {
-        if texture_id_for_instance(&instances[i], materials) > 0 {
+    for instance in &instances[start..end] {
+        if texture_id_for_instance(instance, materials) > 0 {
             return true;
         }
     }

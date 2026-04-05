@@ -53,6 +53,7 @@ fn make_text(text: &str, edit_info: Option<TextEditInfo>) -> PositionedText {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        view_key: None,
         edit_info,
     }
 }

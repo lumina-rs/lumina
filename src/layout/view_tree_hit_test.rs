@@ -4,6 +4,8 @@
 //! extracted from view_tree.rs for maintainability. All functions take
 //! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
 
+#![allow(clippy::too_many_arguments)]
+
 use crate::api::{View, ViewId};
 
 use super::types::Rect;
@@ -1292,9 +1294,9 @@ mod tests {
         let mut items = Vec::new();
         let mut target_id = None;
         static KEYS: [&str; 8] = ["i0","i1","i2","i3","i4","i5","i6","i7"];
-        for i in 0..8usize {
+        for (i, key) in KEYS.iter().enumerate() {
             let item = View::new()
-                .key(KEYS[i])
+                .key(*key)
                 .style(Style::new().width(200.0).height(80.0))
                 .on_click(|| {});
             if i == 7 {

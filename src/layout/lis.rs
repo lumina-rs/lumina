@@ -46,7 +46,10 @@ pub fn longest_increasing_subsequence(arr: &[usize]) -> Vec<usize> {
 
     // Reconstruct the LIS by following predecessors from the last element
     let mut result = Vec::with_capacity(tails.len());
-    let mut idx = *tails.last().unwrap();
+    let Some(&last) = tails.last() else {
+        return result;
+    };
+    let mut idx = last;
     for _ in 0..tails.len() {
         result.push(idx);
         if predecessor[idx] == idx {

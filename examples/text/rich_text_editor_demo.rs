@@ -464,9 +464,7 @@ fn cursor_blink_alpha(last_activity: Instant) -> f32 {
     let elapsed_ms = last_activity.elapsed().as_millis() as u64;
     const BLINK_MS: u64 = 500;
     // Stay solid for one full blink cycle after activity, then alternate
-    if elapsed_ms < BLINK_MS {
-        1.0
-    } else if ((elapsed_ms - BLINK_MS) / BLINK_MS) % 2 == 0 {
+    if elapsed_ms < BLINK_MS || ((elapsed_ms - BLINK_MS) / BLINK_MS).is_multiple_of(2) {
         1.0
     } else {
         0.0
@@ -1474,11 +1472,8 @@ impl ApplicationHandler for App {
             WindowEvent::Ime(ime) => {
                 use lumina::ImeEvent;
                 let event = ImeEvent::from_winit(&ime);
-                match event {
-                    ImeEvent::Commit(text) => {
-                        self.insert_text(&text);
-                    }
-                    _ => {}
+                if let ImeEvent::Commit(text) = event {
+                    self.insert_text(&text);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {

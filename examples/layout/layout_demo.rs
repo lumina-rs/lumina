@@ -377,10 +377,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    if !matches!(e, RenderError::SurfaceOccluded) {
-                        eprintln!("Render error: {e}");
-                    }
+                if let Err(e) = self.render()
+                    && !matches!(e, RenderError::SurfaceOccluded)
+                {
+                    eprintln!("Render error: {e}");
                 }
                 if let Some(ref window) = self.window {
                     window.request_redraw();

@@ -385,15 +385,13 @@ impl StyleDef {
         } else if let Some(bc) = &self.border_color {
             // Color without width: update color on existing borders
             let color = resolve_color(bc, palette);
-            for edge in [
+            for (_, c) in [
                 &mut style.border_top,
                 &mut style.border_right,
                 &mut style.border_bottom,
                 &mut style.border_left,
-            ] {
-                if let Some((_, c)) = edge {
-                    *c = color;
-                }
+            ].into_iter().flatten() {
+                *c = color;
             }
         }
         if let Some(ss) = self.shadow_softness {

@@ -260,13 +260,8 @@ embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
 full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf", "svg", "profiler"]
 
-# Security-relevant Clippy lints
+# Security-relevant Clippy lints — production code denies unwrap/expect via lib.rs
 [lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
-cast_possible_truncation = "warn"
-cast_sign_loss = "warn"
-cast_possible_wrap = "warn"
 
 # Performance-optimized release profile
 [profile.release]

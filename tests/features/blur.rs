@@ -10,16 +10,20 @@ use lumina::compositor::{
 /// Test that DEFAULT_MAX_REGIONS and MAX_REGIONS_LIMIT are sensible values
 #[test]
 fn region_limits_are_sensible() {
-    assert!(DEFAULT_MAX_REGIONS >= 4, "Should support at least 4 regions");
-    assert!(DEFAULT_MAX_REGIONS <= 16, "Default shouldn't exceed 16");
-    assert!(
-        MAX_REGIONS_LIMIT >= DEFAULT_MAX_REGIONS,
-        "Limit should be >= default"
-    );
-    assert!(
-        MAX_REGIONS_LIMIT <= 32,
-        "Limit shouldn't exceed 32 for memory reasons"
-    );
+    const { assert!(DEFAULT_MAX_REGIONS >= 4, "Should support at least 4 regions") };
+    const { assert!(DEFAULT_MAX_REGIONS <= 16, "Default shouldn't exceed 16") };
+    const {
+        assert!(
+            MAX_REGIONS_LIMIT >= DEFAULT_MAX_REGIONS,
+            "Limit should be >= default"
+        )
+    };
+    const {
+        assert!(
+            MAX_REGIONS_LIMIT <= 32,
+            "Limit shouldn't exceed 32 for memory reasons"
+        )
+    };
 }
 
 /// Test that BackdropRegion can be created with various configurations
@@ -102,23 +106,19 @@ fn headless_multiple_backdrop_regions() {
     let ctx = ctx.unwrap();
 
     // Create a colorful background
-    let _background = vec![
-        QuadInstance::new()
+    let _background = [QuadInstance::new()
             .at(0.0, 0.0)
             .size(400.0, 600.0)
             .color(Color::srgb(0.2, 0.4, 0.8)),
         QuadInstance::new()
             .at(400.0, 0.0)
             .size(400.0, 600.0)
-            .color(Color::srgb(0.8, 0.3, 0.5)),
-    ];
+            .color(Color::srgb(0.8, 0.3, 0.5))];
 
     // Create multiple backdrop regions
-    let regions = vec![
-        BackdropRegion::frosted_glass(50.0, 50.0, 300.0, 200.0).with_corner_radius(16.0),
+    let regions = [BackdropRegion::frosted_glass(50.0, 50.0, 300.0, 200.0).with_corner_radius(16.0),
         BackdropRegion::frosted_glass(450.0, 50.0, 300.0, 200.0).with_corner_radius(16.0),
-        BackdropRegion::frosted_glass(250.0, 350.0, 300.0, 200.0).with_corner_radius(16.0),
-    ];
+        BackdropRegion::frosted_glass(250.0, 350.0, 300.0, 200.0).with_corner_radius(16.0)];
 
     // Verify we can create regions without error
     assert_eq!(regions.len(), 3);

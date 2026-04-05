@@ -222,14 +222,14 @@ fn golden_fallback_corner_radii() {
 
     let regions = [
         // Sharp corners
-        BackdropRegion::new(20.0, 20.0, 120.0, 80.0, config.clone()),
+        BackdropRegion::new(20.0, 20.0, 120.0, 80.0, config),
         // Uniform corners
-        BackdropRegion::new(160.0, 20.0, 120.0, 80.0, config.clone()).with_corner_radius(16.0),
+        BackdropRegion::new(160.0, 20.0, 120.0, 80.0, config).with_corner_radius(16.0),
         // Mixed corners
-        BackdropRegion::new(20.0, 120.0, 120.0, 80.0, config.clone())
+        BackdropRegion::new(20.0, 120.0, 120.0, 80.0, config)
             .with_corner_radii([0.0, 24.0, 0.0, 24.0]),
         // Pill shape
-        BackdropRegion::new(160.0, 120.0, 120.0, 80.0, config.clone()).with_corner_radius(40.0),
+        BackdropRegion::new(160.0, 120.0, 120.0, 80.0, config).with_corner_radius(40.0),
         // Large single corner
         BackdropRegion::new(90.0, 220.0, 220.0, 60.0, config)
             .with_corner_radii([32.0, 4.0, 32.0, 4.0]),

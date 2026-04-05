@@ -35,6 +35,12 @@ pub struct SpanCollector {
     spans: Vec<CpuSpan>,
 }
 
+impl Default for SpanCollector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SpanCollector {
     /// Creates a new collector with pre-allocated capacity.
     pub fn new() -> Self {

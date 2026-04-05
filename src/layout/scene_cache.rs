@@ -320,8 +320,8 @@ pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) ->
     }
 
     // Ripple state (affects inline material via inject_interaction_effects)
-    if state.has_ripples(key) {
-        if let Some(ripples) = state.get_ripples(key) {
+    if state.has_ripples(key)
+        && let Some(ripples) = state.get_ripples(key) {
             ripples.ripples.len().hash(&mut hasher);
             for ripple in &ripples.ripples {
                 ripple.progress.to_bits().hash(&mut hasher);
@@ -330,7 +330,6 @@ pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) ->
                 ripple.origin[1].to_bits().hash(&mut hasher);
             }
         }
-    }
 
     // Reveal state (affects inline material)
     if let Some(reveal) = state.get_reveal(key) {

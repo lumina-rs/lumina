@@ -235,8 +235,7 @@ impl Game {
         if self.ball.vy > 0.0 {
             let bx = self.ball.x + BALL_SIZE / 2.0;
             let by = self.ball.y + BALL_SIZE;
-            if by >= PADDLE_Y
-                && by <= PADDLE_Y + PADDLE_H
+            if (PADDLE_Y..=PADDLE_Y + PADDLE_H).contains(&by)
                 && bx >= self.paddle_x
                 && bx <= self.paddle_x + PADDLE_W
             {
