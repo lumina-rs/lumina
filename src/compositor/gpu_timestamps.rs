@@ -8,13 +8,19 @@
 //! # Lifecycle
 //!
 //! ```text
-//! begin_frame(device)          — poll device, process previous results
+//! begin_frame(device, encoder) — poll, process readback, resolve previous frame
 //! begin_pass_query / end_query — bracket each render pass
-//! encoder.finish()             — finish the render encoder
-//! resolve(resolve_encoder)     — on a separate encoder, submitted after render
-//! queue.submit([render, resolve])
-//! end_frame()                  — after queue.submit()
+//! queue.submit(encoder)        — render commands (+ previous frame's resolve)
+//! after_submit()               — mark current frame as needing deferred resolve
 //! ```
+//!
+//! Resolve is deferred to the next frame's encoder. By then, the GPU has
+//! finished the previous frame's render work (wgpu guarantees sequential
+//! command buffer execution across submits), so all end-of-pass timestamps
+//! are written before `resolve_query_set` reads the query set. This avoids
+//! the stale timestamps that Metal's tiled deferred renderer produces when
+//! resolve runs in the same or immediately-following command buffer
+//! (see gpuweb#2046, MoltenVK#1585, MoltenVK#2378).
 //!
 //! # Graceful Degradation
 //!
@@ -51,6 +57,10 @@ pub struct GpuTimestamps {
     /// Results from the most recently completed frame.
     /// `None` until the first readback finishes.
     previous_frame_results: Option<Vec<GpuPassTiming>>,
+    /// The previous frame recorded queries that need resolving.
+    /// Set by [`after_submit`](Self::after_submit), cleared by
+    /// [`begin_frame`](Self::begin_frame).
+    needs_resolve: bool,
 }
 
 impl GpuTimestamps {
@@ -77,36 +87,58 @@ impl GpuTimestamps {
             profiler,
             timestamp_period_ns: timestamp_period,
             previous_frame_results: None,
+            needs_resolve: false,
         })
     }
 
-    /// Processes the previous frame's results (non-blocking).
+    /// Begins a new profiling frame.
     ///
-    /// Call at the start of each frame. Polls the device to process
-    /// readback completions, then checks for finished frame results.
-    /// If the oldest pending frame's readback has completed, converts
-    /// the results and stores them for
-    /// [`previous_frame_timing`](Self::previous_frame_timing).
-    pub fn begin_frame(&mut self, device: &wgpu::Device) {
-        // Poll the device so that map_async callbacks (used by wgpu-profiler
-        // for readback) are processed. Without this, results never arrive on
-        // Metal because implicit polls during submit/get_current_texture don't
-        // always cover the profiler's readback buffer.
-        let _ = device.poll(wgpu::PollType::Poll);
+    /// Call at the start of each frame, **before** recording any render
+    /// passes. If the previous frame recorded queries, this method
+    /// resolves them on a separate encoder, submits it, and calls
+    /// `end_frame` — all before the caller records new queries.
+    ///
+    /// The resolve runs in a command buffer submitted ~1 frame after the
+    /// render passes. wgpu guarantees that earlier submissions complete
+    /// before later ones start, so the GPU has finished writing all
+    /// end-of-pass timestamps by the time the resolve reads the query
+    /// set. This avoids the stale timestamps that Metal's tiled deferred
+    /// renderer produces when resolve runs in the same submission
+    /// (gpuweb#2046, MoltenVK#1585).
+    pub fn begin_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        // Resolve the previous frame's queries on a separate encoder.
+        // The render commands were submitted last frame — the GPU has
+        // completed them by now (sequential submission guarantee).
+        if self.needs_resolve {
+            let mut resolve_encoder = device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("GPU Timestamp Resolve"),
+                },
+            );
+            self.profiler.resolve_queries(&mut resolve_encoder);
+            queue.submit(std::iter::once(resolve_encoder.finish()));
 
-        match self.profiler.process_finished_frame(self.timestamp_period_ns) {
-            Some(results) => {
-                let flat = Self::flatten_results(&results);
-                if !flat.is_empty() {
-                    tracing::trace!(
-                        pass_count = flat.len(),
-                        total_us = flat.iter().map(|p| p.gpu_us).sum::<f64>(),
-                        "GPU timestamp readback"
-                    );
-                }
-                self.previous_frame_results = Some(flat);
+            // end_frame maps the read buffers for async readback.
+            // Safe: the resolve was just submitted; the map_async will
+            // complete after the GPU finishes the copy.
+            if let Err(e) = self.profiler.end_frame() {
+                tracing::warn!("GPU profiler end_frame failed: {e}");
             }
-            None => {}
+            self.needs_resolve = false;
+        }
+
+        // Poll for readback completions and process results.
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Some(results) = self.profiler.process_finished_frame(self.timestamp_period_ns) {
+            let flat = Self::flatten_results(&results);
+            if !flat.is_empty() {
+                tracing::trace!(
+                    pass_count = flat.len(),
+                    total_us = flat.iter().map(|p| p.gpu_us).sum::<f64>(),
+                    "GPU timestamp readback"
+                );
+            }
+            self.previous_frame_results = Some(flat);
         }
     }
 
@@ -159,27 +191,13 @@ impl GpuTimestamps {
         self.profiler.end_query(encoder, query);
     }
 
-    /// Resolves pending queries into a command encoder.
+    /// Marks the current frame as submitted.
     ///
-    /// For correct timestamps on Metal's tiled deferred renderer, callers
-    /// must (1) submit the render command buffer, (2) call
-    /// `device.poll(PollType::Wait)` to ensure the GPU finishes all render
-    /// work, then (3) resolve on a **separate** encoder submitted after.
-    /// Metal writes end-of-pass timestamps during deferred store actions
-    /// that may not complete before a same-submission resolve reads the
-    /// query set.
-    ///
-    /// Must be called before [`end_frame`](Self::end_frame).
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        self.profiler.resolve_queries(encoder);
-    }
-
-    /// Signals that the frame has been submitted.
-    ///
-    /// Must be called **after** `queue.submit()`. Failing to call this
-    /// causes wgpu-profiler to discard the frame's queries.
-    pub fn end_frame(&mut self) -> Result<(), wgpu_profiler::EndFrameError> {
-        self.profiler.end_frame()
+    /// Call **after** `queue.submit()`. The resolve will be encoded on
+    /// the next frame's encoder, and `end_frame` will be called the
+    /// frame after that.
+    pub fn after_submit(&mut self) {
+        self.needs_resolve = true;
     }
 
     /// Returns the previous frame's GPU timing results.
@@ -232,6 +250,7 @@ impl std::fmt::Debug for GpuTimestamps {
         f.debug_struct("GpuTimestamps")
             .field("timestamp_period_ns", &self.timestamp_period_ns)
             .field("has_results", &self.previous_frame_results.is_some())
+            .field("needs_resolve", &self.needs_resolve)
             .finish()
     }
 }
