@@ -196,11 +196,11 @@ hdr = ["image/hdr", "image/exr", "dep:half"]
 # Enable additional debug overlays and validation
 debug-overlay = []
 # GPU timestamp profiling — per-pass GPU timing via wgpu-profiler.
-# Feature-gated to avoid query set allocation overhead when not needed.
+# Included automatically by `profiler`. Kept as a separate feature for
+# downstream crates that need GPU timing without the CPU profiler.
 gpu-profiling = ["dep:wgpu-profiler"]
-# Performance profiler — CPU span timing, frame history, rolling statistics.
-# GPU pass timing available separately via gpu-profiling feature.
-profiler = []
+# Performance profiler — CPU span timing, frame history, GPU pass timing.
+profiler = ["gpu-profiling"]
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools
