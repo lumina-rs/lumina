@@ -4,7 +4,7 @@
 //! statistics into a single [`FrameProfile`] for each rendered frame.
 
 use super::cpu_spans::CpuSpan;
-#[cfg(feature = "gpu-profiling")]
+#[cfg(feature = "gpu-profiler")]
 use crate::compositor::gpu_timestamps::GpuFrameTiming;
 use crate::compositor::resources::DeltaUploadStats;
 
@@ -27,7 +27,7 @@ pub struct FrameProfile {
     /// GPU timing from the previous frame (one-frame delayed readback).
     ///
     /// `None` when GPU profiling is unavailable or on the first frame.
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     pub gpu_timing: Option<GpuFrameTiming>,
 
     // --- Render workload ---
@@ -60,7 +60,7 @@ pub struct FrameProfile {
 
 impl FrameProfile {
     /// Total GPU time in microseconds, or `None` if unavailable.
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     pub fn gpu_total_us(&self) -> Option<f64> {
         self.gpu_timing.as_ref().map(|t| t.gpu_total_us)
     }
@@ -106,7 +106,7 @@ mod tests {
                 CpuSpan { label: "upload", duration_us: 300.0 },
                 CpuSpan { label: "encode", duration_us: 500.0 },
             ],
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
             quad_count: 150,
             text_region_count: 5,
@@ -150,14 +150,14 @@ mod tests {
         assert!(p.budget_remaining_us(60.0) < 0.0);
     }
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     #[test]
     fn gpu_total_none_when_no_timing() {
         let p = make_profile();
         assert!(p.gpu_total_us().is_none());
     }
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     #[test]
     fn gpu_total_with_timing() {
         use crate::compositor::gpu_timestamps::{GpuFrameTiming, GpuPassTiming};

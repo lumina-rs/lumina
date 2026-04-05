@@ -478,14 +478,14 @@ impl<'window> Renderer<'window> {
             .await
             .map_err(|_| RenderError::AdapterRequest)?;
 
-        // Request GPU features. When gpu-profiling is enabled, request the
+        // Request GPU features. When gpu-profiler is enabled, request the
         // timestamp features we actually use. We use encoder-level queries
         // (write_timestamp on CommandEncoder), NOT pass-level timestamps.
         // Requesting TIMESTAMP_QUERY_INSIDE_PASSES can change how Metal
         // configures render pass descriptors, causing visual artifacts.
         #[allow(unused_mut)]
         let mut required_features = wgpu::Features::empty();
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         {
             let needed = wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
@@ -3055,7 +3055,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             });
 
         // Begin GPU timestamp profiling (resolves previous frame's queries if pending)
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
             timestamps.begin_frame(&self.renderer.device, &self.renderer.queue);
         }
@@ -3340,7 +3340,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.queue.submit(foreign_command_buffers);
         self.output.present();
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
             timestamps.after_submit();
         }
@@ -3351,7 +3351,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.profiler.record_phase("submit", submit_start.elapsed());
             let stats = self.renderer.compositor.render_stats();
             let snapshot = crate::compositor::FrameSnapshot {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 gpu_timing: self.renderer.compositor.gpu_frame_timing(),
                 quad_count: stats.quad_count,
                 text_region_count: stats.text_region_count,

@@ -348,7 +348,7 @@ impl HeadlessContext {
             self.compositor.profiler.record_phase("submit", submit_start.elapsed());
             let stats = self.compositor.render_stats();
             let snapshot = crate::compositor::FrameSnapshot {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 gpu_timing: self.compositor.gpu_frame_timing(),
                 quad_count: stats.quad_count.max(instances.len() as u32),
                 text_region_count: stats.text_region_count,

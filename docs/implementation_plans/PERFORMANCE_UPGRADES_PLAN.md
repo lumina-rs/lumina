@@ -1744,7 +1744,7 @@ On platforms where `TIMESTAMP_QUERY` is unavailable (older WebGPU, some mobile G
 
 - Fall back to CPU-side timing (current behavior).
 - Log a warning at init: "GPU timestamps unavailable — performance metrics are CPU-side estimates."
-- Feature-gate the timestamp infrastructure behind a `gpu-profiling` feature to avoid query set allocation overhead when not needed.
+- Feature-gate the timestamp infrastructure behind a `gpu-profiler` feature to avoid query set allocation overhead when not needed.
 
 #### 17.6 Implementation Steps
 

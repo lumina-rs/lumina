@@ -105,7 +105,7 @@ impl ProfileHistory {
 
         let frame_time = self.compute_stat(|f| f.wall_time_us);
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let gpu_time = {
             let gpu_values: Vec<f64> = self
                 .frames
@@ -118,7 +118,7 @@ impl ProfileHistory {
                 compute_rolling_stat(&gpu_values)
             }
         };
-        #[cfg(not(feature = "gpu-profiling"))]
+        #[cfg(not(feature = "gpu-profiler"))]
         let gpu_time = RollingStat::default();
 
         let fps = if self.frames.len() >= 2 {
@@ -211,7 +211,7 @@ mod tests {
                 CpuSpan { label: "layout", duration_us: wall_time_us * 0.3 },
                 CpuSpan { label: "encode", duration_us: wall_time_us * 0.2 },
             ],
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
             quad_count: 100,
             text_region_count: 3,

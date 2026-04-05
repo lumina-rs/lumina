@@ -25,7 +25,7 @@ pub(super) fn render_quad_batch_to_feedback_target(
     texture: Option<&wgpu::BindGroup>,
     textures: Option<&crate::backend::textures::TextureManager>,
     instances: &[crate::backend::buffers::QuadInstance],
-    #[cfg(feature = "gpu-profiling")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     use crate::compositor::texture_batching;
 
@@ -36,9 +36,9 @@ pub(super) fn render_quad_batch_to_feedback_target(
         resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
     };
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_quad_batch", encoder));
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -54,9 +54,9 @@ pub(super) fn render_quad_batch_to_feedback_target(
         })],
         depth_stencil_attachment: None,
         timestamp_writes: {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             { timestamp_writes }
-            #[cfg(not(feature = "gpu-profiling"))]
+            #[cfg(not(feature = "gpu-profiler"))]
             { None }
         },
         occlusion_query_set: None,
@@ -82,7 +82,7 @@ pub(super) fn render_quad_batch_to_feedback_target(
 
     drop(render_pass);
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
         ts.end_query(encoder, query);
     }
@@ -101,7 +101,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     range: InstanceRange,
     text_buffer_capacity: u32,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiling")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
     // when text_buffer_needs_growth is set and growth hasn't happened yet)
@@ -133,9 +133,9 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         return Ok(());
     };
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_text", encoder));
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -151,9 +151,9 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         })],
         depth_stencil_attachment: None,
         timestamp_writes: {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             { timestamp_writes }
-            #[cfg(not(feature = "gpu-profiling"))]
+            #[cfg(not(feature = "gpu-profiler"))]
             { None }
         },
         occlusion_query_set: None,
@@ -169,7 +169,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
 
     drop(render_pass);
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
         ts.end_query(encoder, query);
     }
@@ -188,7 +188,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     range: InstanceRange,
     text_buffer_capacity: u32,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiling")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
     // when text_buffer_needs_growth is set and growth hasn't happened yet)
@@ -220,9 +220,9 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         return Ok(());
     };
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_styled_text", encoder));
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -238,9 +238,9 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         })],
         depth_stencil_attachment: None,
         timestamp_writes: {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             { timestamp_writes }
-            #[cfg(not(feature = "gpu-profiling"))]
+            #[cfg(not(feature = "gpu-profiler"))]
             { None }
         },
         occlusion_query_set: None,
@@ -256,7 +256,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
 
     drop(render_pass);
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
         ts.end_query(encoder, query);
     }
@@ -278,7 +278,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     config: &VibrantTextConfig,
     text_buffer_capacity: u32,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiling")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
     // when text_buffer_needs_growth is set and growth hasn't happened yet)
@@ -331,9 +331,9 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
         .ok_or(CompositorError::NotInitialized)?;
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_vibrant_text", encoder));
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
     // Create render pass to feedback target
@@ -350,9 +350,9 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         })],
         depth_stencil_attachment: None,
         timestamp_writes: {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             { timestamp_writes }
-            #[cfg(not(feature = "gpu-profiling"))]
+            #[cfg(not(feature = "gpu-profiler"))]
             { None }
         },
         occlusion_query_set: None,
@@ -369,7 +369,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
 
     drop(render_pass);
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
         ts.end_query(encoder, query);
     }

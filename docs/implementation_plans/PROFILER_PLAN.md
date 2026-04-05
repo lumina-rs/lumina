@@ -56,7 +56,7 @@ The same phases are instrumented in `Headless::render_at_time()` (minus `prepare
 
 ```toml
 [features]
-profiler = ["gpu-profiling"]  # profiler implies GPU profiling
+profiler = ["gpu-profiler"]  # profiler implies GPU profiling
 ```
 
 - `profiler` enables: `Profiler` struct, `RenderStats`, `profile_scope!` macro, frame loop instrumentation
@@ -82,7 +82,7 @@ profiler.span_collector() -> &RefCell<SpanCollector>  // for profile_scope! macr
 profile.cpu_total_us() -> f64
 profile.cpu_phase_us("layout") -> Option<f64>
 profile.budget_remaining_us(60.0) -> f64
-profile.gpu_total_us() -> Option<f64>  // requires gpu-profiling
+profile.gpu_total_us() -> Option<f64>  // requires gpu-profiler
 
 // On ProfileSummary
 summary.frame_time -> RollingStat  // min/max/avg/p95 in microseconds
@@ -172,7 +172,7 @@ Rich visualization layer, built entirely on the Stage 1 API and the profiler ove
 
 - ~~**Replace `gpu_timestamps.rs` with `wgpu-profiler`**~~ — **COMPLETE.** Replaced custom GPU timestamp infrastructure with `wgpu-profiler` 0.27 (the crate Bevy uses). Zero new transitive deps. `GpuTimestamps` is now a thin wrapper around `wgpu_profiler::GpuProfiler`. The executor uses `begin_query`/`end_query` instead of manual `write_timestamp` calls. `GpuPassTiming::label` changed from `&'static str` to `String`. Public API (`GpuFrameTiming`, `GpuPassTiming`, `FrameProfile::gpu_total_us()`) preserved.
 
-- ~~**Decouple `profiler` from `gpu-profiling`**~~ — **Reverted.** Originally decoupled so `profiler = []` worked CPU-only, but no real user wants CPU-only profiling. `profiler` now implies `gpu-profiling` — one flag, full picture. GPU gracefully degrades at runtime when the device lacks `TIMESTAMP_QUERY`.
+- ~~**Decouple `profiler` from `gpu-profiler`**~~ — **Reverted.** Originally decoupled so `profiler = []` worked CPU-only, but no real user wants CPU-only profiling. `profiler` now implies `gpu-profiler` — one flag, full picture. GPU gracefully degrades at runtime when the device lacks `TIMESTAMP_QUERY`.
 
 - **Frame capture always-on** — Remove the `if self.frame_capture_callback.is_some()` guard so `FrameCaptureTracker` runs every frame. Store the result on the compositor. This gives the profiler accurate draw call counts, instance counts, and per-phase data instead of the current approximations in `RenderStats`. The tracker is cheap (a small Vec of `CapturePhase` structs). This is the highest-value change — it fixes data accuracy for everything the UI will display.
 

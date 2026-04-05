@@ -198,9 +198,9 @@ debug-overlay = []
 # GPU timestamp profiling — per-pass GPU timing via wgpu-profiler.
 # Included automatically by `profiler`. Kept as a separate feature for
 # downstream crates that need GPU timing without the CPU profiler.
-gpu-profiling = ["dep:wgpu-profiler"]
+gpu-profiler = ["dep:wgpu-profiler"]
 # Performance profiler — CPU span timing, frame history, GPU pass timing.
-profiler = ["gpu-profiling"]
+profiler = ["gpu-profiler"]
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools

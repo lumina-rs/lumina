@@ -106,7 +106,7 @@ impl Profiler {
             timestamp: self.frame_start.unwrap_or_else(web_time::Instant::now),
             wall_time_us,
             cpu_phases,
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: snapshot.gpu_timing,
             quad_count: snapshot.quad_count,
             text_region_count: snapshot.text_region_count,
@@ -193,7 +193,7 @@ impl std::fmt::Debug for Profiler {
 /// a frame, so the profiler doesn't need to reach into compositor internals.
 pub struct FrameSnapshot {
     /// GPU timing from the previous frame.
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     pub gpu_timing: Option<crate::compositor::gpu_timestamps::GpuFrameTiming>,
     /// Total quad instances rendered.
     pub quad_count: u32,
@@ -224,7 +224,7 @@ impl FrameSnapshot {
         damage_area_fraction: f32,
     ) -> Self {
         Self {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: capture.gpu_timing.clone(),
             quad_count: capture.quad_count,
             text_region_count: capture.text_region_count,
@@ -269,7 +269,7 @@ pub(crate) mod test_helpers {
                     duration_us: wall_time_us * 0.5,
                 },
             ],
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
             quad_count: 100,
             text_region_count: 5,
@@ -304,7 +304,7 @@ mod tests {
 
     fn make_snapshot() -> FrameSnapshot {
         FrameSnapshot {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
             quad_count: 100,
             text_region_count: 5,
@@ -401,7 +401,7 @@ mod tests {
                     draw_calls: 2,
                     instances: 100,
                     render_target_size: (1920, 1080),
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     gpu_us: None,
                 },
                 crate::compositor::frame_capture::CapturePhase {
@@ -409,14 +409,14 @@ mod tests {
                     draw_calls: 1,
                     instances: 50,
                     render_target_size: (1920, 1080),
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     gpu_us: None,
                 },
             ],
             quad_count: 100,
             text_region_count: 5,
             render_target_count: 2,
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
         };
 

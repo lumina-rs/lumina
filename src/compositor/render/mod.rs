@@ -809,9 +809,9 @@ impl Compositor {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
 
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("simple_render", request.encoder));
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -827,9 +827,9 @@ impl Compositor {
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: {
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     { timestamp_writes }
-                    #[cfg(not(feature = "gpu-profiling"))]
+                    #[cfg(not(feature = "gpu-profiler"))]
                     { None }
                 },
                 occlusion_query_set: None,
@@ -869,7 +869,7 @@ impl Compositor {
 
             drop(render_pass);
 
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                 ts.end_query(request.encoder, query);
             }

@@ -286,7 +286,7 @@ pub enum Effect {
 
 impl Effect {
     /// Returns a static label for GPU timestamp profiling.
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     pub fn gpu_label(&self) -> &'static str {
         match self {
             Effect::Blur { .. } => "blur",

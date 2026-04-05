@@ -160,7 +160,7 @@ pub use compositor::{
 };
 #[cfg(feature = "debug-overlay")]
 pub use compositor::DebugOverlayMode;
-#[cfg(feature = "gpu-profiling")]
+#[cfg(feature = "gpu-profiler")]
 pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 pub use compositor::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,

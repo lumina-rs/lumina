@@ -96,10 +96,10 @@ pub struct Compositor {
 
     /// GPU timestamp profiler for per-pass GPU execution timing.
     ///
-    /// Created when the `gpu-profiling` feature is enabled AND the device
+    /// Created when the `gpu-profiler` feature is enabled AND the device
     /// supports `wgpu::Features::TIMESTAMP_QUERY`. When `None`, profiling
     /// falls back to CPU-side timing (existing behavior).
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     pub(crate) gpu_timestamps: Option<super::gpu_timestamps::GpuTimestamps>,
 
     /// Render statistics from the most recent frame.
@@ -271,7 +271,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timestamps: None,
             last_render_stats: RenderStats::default(),
             frame_tracker: None,
@@ -591,7 +591,7 @@ impl Compositor {
         };
 
         // Create GPU timestamp profiler when feature-enabled and device supports it
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let gpu_timestamps = {
             let period = queue.get_timestamp_period();
             match super::gpu_timestamps::GpuTimestamps::new(&device, period) {
@@ -615,7 +615,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timestamps,
             last_render_stats: RenderStats::default(),
             frame_tracker: None,
@@ -1034,7 +1034,7 @@ impl Compositor {
             view_tree_targets: ViewTreeTargetPool::new(format),
         };
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let gpu_timestamps = {
             let period = queue.get_timestamp_period();
             match super::gpu_timestamps::GpuTimestamps::new(&device, period) {
@@ -1058,7 +1058,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             gpu_timestamps,
             last_render_stats: RenderStats::default(),
             frame_tracker: None,
@@ -1166,12 +1166,12 @@ impl Compositor {
 
     /// Returns whether GPU timestamp profiling is active.
     ///
-    /// True when the `gpu-profiling` feature is enabled AND the device
+    /// True when the `gpu-profiler` feature is enabled AND the device
     /// supports `TIMESTAMP_QUERY`.
     pub fn has_gpu_profiling(&self) -> bool {
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         { self.gpu_timestamps.is_some() }
-        #[cfg(not(feature = "gpu-profiling"))]
+        #[cfg(not(feature = "gpu-profiler"))]
         { false }
     }
 
@@ -1180,8 +1180,8 @@ impl Compositor {
     /// Returns `None` if GPU profiling is not active or no readback has
     /// completed yet (first frame after enabling).
     ///
-    /// Requires the `gpu-profiling` feature.
-    #[cfg(feature = "gpu-profiling")]
+    /// Requires the `gpu-profiler` feature.
+    #[cfg(feature = "gpu-profiler")]
     pub fn gpu_frame_timing(&self) -> Option<super::gpu_timestamps::GpuFrameTiming> {
         self.gpu_timestamps.as_ref()?.previous_frame_timing()
     }
@@ -1239,7 +1239,7 @@ impl Compositor {
         };
 
         // Attach GPU timing from previous frame
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let Some(ref ts) = self.gpu_timestamps {
             if let Some(timing) = ts.previous_frame_timing() {
                 tracker.set_gpu_timing(timing);
@@ -2766,9 +2766,9 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2784,9 +2784,9 @@ impl Compositor {
             })],
             depth_stencil_attachment: None,
             timestamp_writes: {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 { timestamp_writes }
-                #[cfg(not(feature = "gpu-profiling"))]
+                #[cfg(not(feature = "gpu-profiler"))]
                 { None }
             },
             occlusion_query_set: None,
@@ -2802,7 +2802,7 @@ impl Compositor {
 
         drop(render_pass);
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
             ts.end_query(encoder, query);
         }
@@ -2870,9 +2870,9 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("styled_text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2888,9 +2888,9 @@ impl Compositor {
             })],
             depth_stencil_attachment: None,
             timestamp_writes: {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 { timestamp_writes }
-                #[cfg(not(feature = "gpu-profiling"))]
+                #[cfg(not(feature = "gpu-profiler"))]
                 { None }
             },
             occlusion_query_set: None,
@@ -2906,7 +2906,7 @@ impl Compositor {
 
         drop(render_pass);
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
             ts.end_query(encoder, query);
         }
@@ -3093,9 +3093,9 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("vibrant_text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3111,9 +3111,9 @@ impl Compositor {
             })],
             depth_stencil_attachment: None,
             timestamp_writes: {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 { timestamp_writes }
-                #[cfg(not(feature = "gpu-profiling"))]
+                #[cfg(not(feature = "gpu-profiler"))]
                 { None }
             },
             occlusion_query_set: None,
@@ -3130,7 +3130,7 @@ impl Compositor {
 
         drop(render_pass);
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
             ts.end_query(encoder, query);
         }
@@ -4320,10 +4320,10 @@ impl Compositor {
 
                 // Pass 1: Clear stencil and write clip shapes
                 {
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     let query = self.gpu_timestamps.as_ref()
                         .map(|ts| ts.begin_pass_query("clipped_stencil_write", encoder));
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     let timestamp_writes = query.as_ref()
                         .and_then(|q| q.render_pass_timestamp_writes());
 
@@ -4340,9 +4340,9 @@ impl Compositor {
                         })],
                         depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
                         timestamp_writes: {
-                            #[cfg(feature = "gpu-profiling")]
+                            #[cfg(feature = "gpu-profiler")]
                             { timestamp_writes }
-                            #[cfg(not(feature = "gpu-profiling"))]
+                            #[cfg(not(feature = "gpu-profiler"))]
                             { None }
                         },
                         occlusion_query_set: None,
@@ -4360,7 +4360,7 @@ impl Compositor {
                     stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
                     drop(stencil_pass);
 
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                         ts.end_query(encoder, query);
                     }
@@ -4368,10 +4368,10 @@ impl Compositor {
 
                 // Pass 2: Render content with stencil test
                 {
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     let query = self.gpu_timestamps.as_ref()
                         .map(|ts| ts.begin_pass_query("clipped_stencil_test", encoder));
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     let timestamp_writes = query.as_ref()
                         .and_then(|q| q.render_pass_timestamp_writes());
 
@@ -4388,9 +4388,9 @@ impl Compositor {
                         })],
                         depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
                         timestamp_writes: {
-                            #[cfg(feature = "gpu-profiling")]
+                            #[cfg(feature = "gpu-profiler")]
                             { timestamp_writes }
-                            #[cfg(not(feature = "gpu-profiling"))]
+                            #[cfg(not(feature = "gpu-profiler"))]
                             { None }
                         },
                         occlusion_query_set: None,
@@ -4432,7 +4432,7 @@ impl Compositor {
                     );
                     drop(content_pass);
 
-                    #[cfg(feature = "gpu-profiling")]
+                    #[cfg(feature = "gpu-profiler")]
                     if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                         ts.end_query(encoder, query);
                     }
@@ -4634,10 +4634,10 @@ impl Compositor {
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
 
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 let query = self.gpu_timestamps.as_ref()
                     .map(|ts| ts.begin_pass_query("clipped_quad_batch", encoder));
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 let timestamp_writes = query.as_ref()
                     .and_then(|q| q.render_pass_timestamp_writes());
 
@@ -4654,9 +4654,9 @@ impl Compositor {
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: {
-                        #[cfg(feature = "gpu-profiling")]
+                        #[cfg(feature = "gpu-profiler")]
                         { timestamp_writes }
-                        #[cfg(not(feature = "gpu-profiling"))]
+                        #[cfg(not(feature = "gpu-profiler"))]
                         { None }
                     },
                     occlusion_query_set: None,
@@ -4702,7 +4702,7 @@ impl Compositor {
                 }
                 drop(render_pass);
 
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                     ts.end_query(encoder, query);
                 }
@@ -4776,10 +4776,10 @@ impl Compositor {
                 device, glyph_atlas.texture_view(),
             );
             if let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 let query = self.gpu_timestamps.as_ref()
                     .map(|ts| ts.begin_pass_query("clipped_text", encoder));
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 let timestamp_writes = query.as_ref()
                     .and_then(|q| q.render_pass_timestamp_writes());
 
@@ -4796,9 +4796,9 @@ impl Compositor {
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: {
-                        #[cfg(feature = "gpu-profiling")]
+                        #[cfg(feature = "gpu-profiler")]
                         { timestamp_writes }
-                        #[cfg(not(feature = "gpu-profiling"))]
+                        #[cfg(not(feature = "gpu-profiler"))]
                         { None }
                     },
                     occlusion_query_set: None,
@@ -4834,7 +4834,7 @@ impl Compositor {
                 }
                 drop(render_pass);
 
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                     ts.end_query(encoder, query);
                 }
@@ -4860,10 +4860,10 @@ impl Compositor {
                 device, glyph_atlas.texture_view(),
             );
             if let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 let query = self.gpu_timestamps.as_ref()
                     .map(|ts| ts.begin_pass_query("clipped_styled_text", encoder));
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 let timestamp_writes = query.as_ref()
                     .and_then(|q| q.render_pass_timestamp_writes());
 
@@ -4880,9 +4880,9 @@ impl Compositor {
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: {
-                        #[cfg(feature = "gpu-profiling")]
+                        #[cfg(feature = "gpu-profiler")]
                         { timestamp_writes }
-                        #[cfg(not(feature = "gpu-profiling"))]
+                        #[cfg(not(feature = "gpu-profiler"))]
                         { None }
                     },
                     occlusion_query_set: None,
@@ -4918,7 +4918,7 @@ impl Compositor {
                 }
                 drop(render_pass);
 
-                #[cfg(feature = "gpu-profiling")]
+                #[cfg(feature = "gpu-profiler")]
                 if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                     ts.end_query(encoder, query);
                 }
@@ -4967,7 +4967,7 @@ impl Compositor {
             label: Some("Lumina Overlay Encoder"),
         });
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {
             timestamps.begin_frame(&device, &queue);
         }
@@ -4976,7 +4976,7 @@ impl Compositor {
 
         queue.submit(std::iter::once(encoder.finish()));
 
-        #[cfg(feature = "gpu-profiling")]
+        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {
             timestamps.after_submit();
         }

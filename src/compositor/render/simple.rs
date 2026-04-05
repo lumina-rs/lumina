@@ -37,7 +37,7 @@ pub(super) fn render_quad_batch(
     instances: &[QuadInstance],
     damage: Option<DamageRegion>,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiling")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     let load_op = if is_first_batch {
         wgpu::LoadOp::Clear(clear_color)
@@ -45,9 +45,9 @@ pub(super) fn render_quad_batch(
         wgpu::LoadOp::Load
     };
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("quad_batch", encoder));
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -63,9 +63,9 @@ pub(super) fn render_quad_batch(
         })],
         depth_stencil_attachment: None,
         timestamp_writes: {
-            #[cfg(feature = "gpu-profiling")]
+            #[cfg(feature = "gpu-profiler")]
             { timestamp_writes }
-            #[cfg(not(feature = "gpu-profiling"))]
+            #[cfg(not(feature = "gpu-profiler"))]
             { None }
         },
         occlusion_query_set: None,
@@ -106,7 +106,7 @@ pub(super) fn render_quad_batch(
 
     drop(render_pass);
 
-    #[cfg(feature = "gpu-profiling")]
+    #[cfg(feature = "gpu-profiler")]
     if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
         ts.end_query(encoder, query);
     }
