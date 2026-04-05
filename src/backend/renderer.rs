@@ -3057,7 +3057,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Begin GPU timestamp profiling for this frame
         #[cfg(feature = "gpu-profiling")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
-            timestamps.begin_frame();
+            timestamps.begin_frame(&self.renderer.device);
         }
 
         // Get effective quads (priority: accumulated > view_tree > explicit quads)

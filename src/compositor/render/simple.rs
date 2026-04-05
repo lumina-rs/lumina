@@ -37,12 +37,18 @@ pub(super) fn render_quad_batch(
     instances: &[QuadInstance],
     damage: Option<DamageRegion>,
     viewport: Viewport,
+    #[cfg(feature = "gpu-profiling")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     let load_op = if is_first_batch {
         wgpu::LoadOp::Clear(clear_color)
     } else {
         wgpu::LoadOp::Load
     };
+
+    #[cfg(feature = "gpu-profiling")]
+    let query = gpu_timestamps.map(|ts| ts.begin_pass_query("quad_batch", encoder));
+    #[cfg(feature = "gpu-profiling")]
+    let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Lumina Quad Batch Pass"),
@@ -56,7 +62,12 @@ pub(super) fn render_quad_batch(
             depth_slice: None,
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: {
+            #[cfg(feature = "gpu-profiling")]
+            { timestamp_writes }
+            #[cfg(not(feature = "gpu-profiling"))]
+            { None }
+        },
         occlusion_query_set: None,
         multiview_mask: None,
     });
@@ -92,6 +103,13 @@ pub(super) fn render_quad_batch(
         texture,
         resources.sdf_pipeline.dummy_texture_bind_group(),
     );
+
+    drop(render_pass);
+
+    #[cfg(feature = "gpu-profiling")]
+    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
+        ts.end_query(encoder, query);
+    }
 
     Ok(())
 }

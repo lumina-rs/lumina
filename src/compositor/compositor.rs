@@ -2766,6 +2766,11 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
+        #[cfg(feature = "gpu-profiling")]
+        let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("text_instance_range", encoder));
+        #[cfg(feature = "gpu-profiling")]
+        let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Text Instance Range Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2778,7 +2783,12 @@ impl Compositor {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: {
+                #[cfg(feature = "gpu-profiling")]
+                { timestamp_writes }
+                #[cfg(not(feature = "gpu-profiling"))]
+                { None }
+            },
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -2789,6 +2799,13 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
         render_pass.draw(0..6, start..start + count);
+
+        drop(render_pass);
+
+        #[cfg(feature = "gpu-profiling")]
+        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+            ts.end_query(encoder, query);
+        }
 
         Ok(())
     }
@@ -2853,6 +2870,11 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
+        #[cfg(feature = "gpu-profiling")]
+        let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("styled_text_instance_range", encoder));
+        #[cfg(feature = "gpu-profiling")]
+        let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Styled Text Instance Range Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2865,7 +2887,12 @@ impl Compositor {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: {
+                #[cfg(feature = "gpu-profiling")]
+                { timestamp_writes }
+                #[cfg(not(feature = "gpu-profiling"))]
+                { None }
+            },
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -2876,6 +2903,13 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
         render_pass.draw(0..6, start..start + count);
+
+        drop(render_pass);
+
+        #[cfg(feature = "gpu-profiling")]
+        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+            ts.end_query(encoder, query);
+        }
 
         Ok(())
     }
@@ -3059,6 +3093,11 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
+        #[cfg(feature = "gpu-profiling")]
+        let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("vibrant_text_instance_range", encoder));
+        #[cfg(feature = "gpu-profiling")]
+        let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Lumina Vibrant Text Instance Range Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3071,7 +3110,12 @@ impl Compositor {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: {
+                #[cfg(feature = "gpu-profiling")]
+                { timestamp_writes }
+                #[cfg(not(feature = "gpu-profiling"))]
+                { None }
+            },
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -3083,6 +3127,13 @@ impl Compositor {
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
         render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
         render_pass.draw(0..6, start..start + count);
+
+        drop(render_pass);
+
+        #[cfg(feature = "gpu-profiling")]
+        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+            ts.end_query(encoder, query);
+        }
 
         Ok(())
     }
@@ -4828,7 +4879,7 @@ impl Compositor {
 
         #[cfg(feature = "gpu-profiling")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {
-            timestamps.begin_frame();
+            timestamps.begin_frame(&device);
         }
 
         self.render_to_view(&mut encoder, target, quads, clear_color, time, None)?;

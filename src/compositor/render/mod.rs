@@ -809,6 +809,11 @@ impl Compositor {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
 
+            #[cfg(feature = "gpu-profiling")]
+            let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("simple_render", request.encoder));
+            #[cfg(feature = "gpu-profiling")]
+            let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+
             let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Simple Render Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -821,7 +826,12 @@ impl Compositor {
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: {
+                    #[cfg(feature = "gpu-profiling")]
+                    { timestamp_writes }
+                    #[cfg(not(feature = "gpu-profiling"))]
+                    { None }
+                },
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -855,6 +865,13 @@ impl Compositor {
                     request.texture,
                     resources.sdf_pipeline.dummy_texture_bind_group(),
                 );
+            }
+
+            drop(render_pass);
+
+            #[cfg(feature = "gpu-profiling")]
+            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                ts.end_query(request.encoder, query);
             }
         }
 

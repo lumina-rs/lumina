@@ -80,12 +80,31 @@ impl GpuTimestamps {
 
     /// Processes the previous frame's results (non-blocking).
     ///
-    /// Call at the start of each frame. If the oldest pending frame's
-    /// readback has completed, converts the results and stores them
-    /// for [`previous_frame_timing`](Self::previous_frame_timing).
-    pub fn begin_frame(&mut self) {
-        if let Some(results) = self.profiler.process_finished_frame(self.timestamp_period_ns) {
-            self.previous_frame_results = Some(Self::flatten_results(&results));
+    /// Call at the start of each frame. Polls the device to process
+    /// readback completions, then checks for finished frame results.
+    /// If the oldest pending frame's readback has completed, converts
+    /// the results and stores them for
+    /// [`previous_frame_timing`](Self::previous_frame_timing).
+    pub fn begin_frame(&mut self, device: &wgpu::Device) {
+        // Poll the device so that map_async callbacks (used by wgpu-profiler
+        // for readback) are processed. Without this, results never arrive on
+        // Metal because implicit polls during submit/get_current_texture don't
+        // always cover the profiler's readback buffer.
+        let _ = device.poll(wgpu::PollType::Poll);
+
+        match self.profiler.process_finished_frame(self.timestamp_period_ns) {
+            Some(results) => {
+                let flat = Self::flatten_results(&results);
+                if !flat.is_empty() {
+                    tracing::trace!(
+                        pass_count = flat.len(),
+                        total_us = flat.iter().map(|p| p.gpu_us).sum::<f64>(),
+                        "GPU timestamp readback"
+                    );
+                }
+                self.previous_frame_results = Some(flat);
+            }
+            None => {}
         }
     }
 
@@ -99,6 +118,34 @@ impl GpuTimestamps {
         encoder: &mut wgpu::CommandEncoder,
     ) -> wgpu_profiler::GpuProfilerQuery {
         self.profiler.begin_query(label, encoder)
+    }
+
+    /// Starts a GPU timing query designed for render/compute pass timestamps.
+    ///
+    /// Unlike [`begin_query`](Self::begin_query), the returned query provides
+    /// [`render_pass_timestamp_writes`](wgpu_profiler::GpuProfilerQuery::render_pass_timestamp_writes)
+    /// which attaches directly to the `RenderPassDescriptor`. This avoids the
+    /// blit command encoder insertions that `write_timestamp()` causes on Metal.
+    ///
+    /// # Usage
+    ///
+    /// ```text
+    /// let query = timestamps.begin_pass_query("sdf_render", &mut encoder);
+    /// let tw = query.render_pass_timestamp_writes();
+    /// let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+    ///     timestamp_writes: tw,
+    ///     ..
+    /// });
+    /// // render...
+    /// drop(rpass);
+    /// timestamps.end_query(&mut encoder, query);
+    /// ```
+    pub(crate) fn begin_pass_query(
+        &self,
+        label: &'static str,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> wgpu_profiler::GpuProfilerQuery {
+        self.profiler.begin_pass_query(label, encoder)
     }
 
     /// Ends a GPU timing query started by [`begin_query`](Self::begin_query).
@@ -154,10 +201,17 @@ impl GpuTimestamps {
         for result in results {
             if let Some(ref time) = result.time {
                 let duration_s = time.end - time.start;
-                timings.push(GpuPassTiming {
-                    label: result.label.clone(),
-                    gpu_us: duration_s * 1_000_000.0,
-                });
+                // Discard passes where the end timestamp is stale or missing.
+                // On Metal (tiled deferred), the last render pass(es) in a
+                // command buffer can have end_of_pass timestamps that aren't
+                // written before resolve_query_set reads the query set. These
+                // show up as end=0 or end < start (stale from a prior frame).
+                if duration_s > 0.0 {
+                    timings.push(GpuPassTiming {
+                        label: result.label.clone(),
+                        gpu_us: duration_s * 1_000_000.0,
+                    });
+                }
             }
             // Recurse into nested scopes
             timings.extend(Self::flatten_results(&result.nested_queries));

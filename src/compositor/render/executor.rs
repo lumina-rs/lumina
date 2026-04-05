@@ -525,6 +525,11 @@ impl Compositor {
                     wgpu::Color::TRANSPARENT
                 };
 
+                #[cfg(feature = "gpu-profiling")]
+                let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("solid_regions", encoder));
+                #[cfg(feature = "gpu-profiling")]
+                let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Lumina Solid Backdrop Regions"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -541,7 +546,12 @@ impl Compositor {
                         depth_slice: None,
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: {
+                        #[cfg(feature = "gpu-profiling")]
+                        { timestamp_writes }
+                        #[cfg(not(feature = "gpu-profiling"))]
+                        { None }
+                    },
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -552,6 +562,12 @@ impl Compositor {
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
                 render_pass.draw(0..6, 0..*count);
+                drop(render_pass);
+
+                #[cfg(feature = "gpu-profiling")]
+                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                    ts.end_query(encoder, query);
+                }
             } else if matches!(load_op, LoadOp::Clear(_)) {
                 // Clear even if no solid regions
                 if let LoadOp::Clear(color) = load_op {
@@ -602,6 +618,8 @@ impl Compositor {
                         // Render to feedback target
                         let current_buffer = self.state.feedback_buffer_index;
                         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        #[cfg(feature = "gpu-profiling")]
+                        let ts = self.gpu_timestamps.as_ref();
                         feedback::render_quad_batch_to_feedback_target(
                             resources,
                             encoder,
@@ -612,10 +630,14 @@ impl Compositor {
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
+                            #[cfg(feature = "gpu-profiling")]
+                            ts,
                         )?;
                     } else {
                         // Render to output/scene
                         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        #[cfg(feature = "gpu-profiling")]
+                        let ts = self.gpu_timestamps.as_ref();
                         simple::render_quad_batch(
                             resources,
                             encoder,
@@ -630,6 +652,8 @@ impl Compositor {
                             &ctx.sorted_data.sorted_quads,
                             damage,
                             super::Viewport { width, height, scale },
+                            #[cfg(feature = "gpu-profiling")]
+                            ts,
                         )?;
                     }
                     is_first = false;
@@ -643,6 +667,8 @@ impl Compositor {
                                 let stored_queue = self.state.stored_queue.clone()
                                     .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                #[cfg(feature = "gpu-profiling")]
+                                let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_text_instance_range_to_feedback_target(
                                     resources,
                                     &stored_queue,
@@ -652,6 +678,8 @@ impl Compositor {
                                     super::InstanceRange { start, count },
                                     self.state.text_buffer_capacity as u32,
                                     super::Viewport { width, height, scale },
+                                    #[cfg(feature = "gpu-profiling")]
+                                    ts,
                                 )?;
                             } else {
                                 self.render_text_instance_range(
@@ -677,6 +705,8 @@ impl Compositor {
                                 let stored_queue = self.state.stored_queue.clone()
                                     .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                #[cfg(feature = "gpu-profiling")]
+                                let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_styled_text_instance_range_to_feedback_target(
                                     resources,
                                     &stored_queue,
@@ -686,6 +716,8 @@ impl Compositor {
                                     super::InstanceRange { start, count },
                                     self.state.text_buffer_capacity as u32,
                                     super::Viewport { width, height, scale },
+                                    #[cfg(feature = "gpu-profiling")]
+                                    ts,
                                 )?;
                             } else {
                                 self.render_styled_text_instance_range(
@@ -723,6 +755,8 @@ impl Compositor {
                                 let stored_queue = self.state.stored_queue.clone()
                                     .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                #[cfg(feature = "gpu-profiling")]
+                                let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_vibrant_text_instance_range_to_feedback_target(
                                     resources,
                                     &stored_queue,
@@ -733,6 +767,8 @@ impl Compositor {
                                     &config,
                                     self.state.text_buffer_capacity as u32,
                                     super::Viewport { width, height, scale },
+                                    #[cfg(feature = "gpu-profiling")]
+                                    ts,
                                 )?;
                             } else {
                                 // Blit output to scene for backdrop sampling
@@ -822,6 +858,8 @@ impl Compositor {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
             if count > 0 {
+                #[cfg(feature = "gpu-profiling")]
+                let ts = self.gpu_timestamps.as_ref();
                 simple::render_quad_batch(
                     resources,
                     encoder,
@@ -832,10 +870,12 @@ impl Compositor {
                     ctx.frame_uniforms_offset,
                     true,
                     ctx.texture,
-                    None,
-                    scale,
-                    width,
-                    height,
+                    ctx.textures,
+                    &ctx.sorted_data.sorted_quads,
+                    damage,
+                    super::Viewport { width, height, scale },
+                    #[cfg(feature = "gpu-profiling")]
+                    ts,
                 )?;
             }
         }
