@@ -142,18 +142,6 @@ impl GpuTimestamps {
         }
     }
 
-    /// Starts a GPU timing query for a render step.
-    ///
-    /// Returns a query handle that must be passed to [`end_query`](Self::end_query).
-    /// The label appears in [`GpuPassTiming::label`].
-    pub(crate) fn begin_query(
-        &self,
-        label: &'static str,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> wgpu_profiler::GpuProfilerQuery {
-        self.profiler.begin_query(label, encoder)
-    }
-
     /// Starts a GPU timing query designed for render/compute pass timestamps.
     ///
     /// Unlike [`begin_query`](Self::begin_query), the returned query provides

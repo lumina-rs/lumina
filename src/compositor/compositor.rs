@@ -4320,6 +4320,13 @@ impl Compositor {
 
                 // Pass 1: Clear stencil and write clip shapes
                 {
+                    #[cfg(feature = "gpu-profiling")]
+                    let query = self.gpu_timestamps.as_ref()
+                        .map(|ts| ts.begin_pass_query("clipped_stencil_write", encoder));
+                    #[cfg(feature = "gpu-profiling")]
+                    let timestamp_writes = query.as_ref()
+                        .and_then(|q| q.render_pass_timestamp_writes());
+
                     let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Lumina Stencil Write Pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4332,7 +4339,12 @@ impl Compositor {
                             depth_slice: None,
                         })],
                         depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
-                        timestamp_writes: None,
+                        timestamp_writes: {
+                            #[cfg(feature = "gpu-profiling")]
+                            { timestamp_writes }
+                            #[cfg(not(feature = "gpu-profiling"))]
+                            { None }
+                        },
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -4346,10 +4358,23 @@ impl Compositor {
                     stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                     stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                    drop(stencil_pass);
+
+                    #[cfg(feature = "gpu-profiling")]
+                    if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                        ts.end_query(encoder, query);
+                    }
                 }
 
                 // Pass 2: Render content with stencil test
                 {
+                    #[cfg(feature = "gpu-profiling")]
+                    let query = self.gpu_timestamps.as_ref()
+                        .map(|ts| ts.begin_pass_query("clipped_stencil_test", encoder));
+                    #[cfg(feature = "gpu-profiling")]
+                    let timestamp_writes = query.as_ref()
+                        .and_then(|q| q.render_pass_timestamp_writes());
+
                     let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("Lumina Stencil Test Pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4362,7 +4387,12 @@ impl Compositor {
                             depth_slice: None,
                         })],
                         depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
-                        timestamp_writes: None,
+                        timestamp_writes: {
+                            #[cfg(feature = "gpu-profiling")]
+                            { timestamp_writes }
+                            #[cfg(not(feature = "gpu-profiling"))]
+                            { None }
+                        },
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -4400,6 +4430,12 @@ impl Compositor {
                         None,
                         resources.sdf_pipeline.dummy_texture_bind_group(),
                     );
+                    drop(content_pass);
+
+                    #[cfg(feature = "gpu-profiling")]
+                    if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                        ts.end_query(encoder, query);
+                    }
                 }
 
                 gi += 1;
@@ -4597,6 +4633,14 @@ impl Compositor {
                 surface_cleared = true;
 
                 let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+
+                #[cfg(feature = "gpu-profiling")]
+                let query = self.gpu_timestamps.as_ref()
+                    .map(|ts| ts.begin_pass_query("clipped_quad_batch", encoder));
+                #[cfg(feature = "gpu-profiling")]
+                let timestamp_writes = query.as_ref()
+                    .and_then(|q| q.render_pass_timestamp_writes());
+
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Lumina Clipped Quad Pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4609,7 +4653,12 @@ impl Compositor {
                         depth_slice: None,
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: {
+                        #[cfg(feature = "gpu-profiling")]
+                        { timestamp_writes }
+                        #[cfg(not(feature = "gpu-profiling"))]
+                        { None }
+                    },
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -4652,6 +4701,11 @@ impl Compositor {
                     );
                 }
                 drop(render_pass);
+
+                #[cfg(feature = "gpu-profiling")]
+                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                    ts.end_query(encoder, query);
+                }
             } else {
                 // Stencil group with needs_stencil=false or stencil_count=0: skip
                 gi += 1;
@@ -4722,6 +4776,13 @@ impl Compositor {
                 device, glyph_atlas.texture_view(),
             );
             if let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
+                #[cfg(feature = "gpu-profiling")]
+                let query = self.gpu_timestamps.as_ref()
+                    .map(|ts| ts.begin_pass_query("clipped_text", encoder));
+                #[cfg(feature = "gpu-profiling")]
+                let timestamp_writes = query.as_ref()
+                    .and_then(|q| q.render_pass_timestamp_writes());
+
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Lumina Clipped Text Phase"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4734,7 +4795,12 @@ impl Compositor {
                         depth_slice: None,
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: {
+                        #[cfg(feature = "gpu-profiling")]
+                        { timestamp_writes }
+                        #[cfg(not(feature = "gpu-profiling"))]
+                        { None }
+                    },
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -4766,6 +4832,12 @@ impl Compositor {
 
                     render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
                 }
+                drop(render_pass);
+
+                #[cfg(feature = "gpu-profiling")]
+                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                    ts.end_query(encoder, query);
+                }
             }
         }
 
@@ -4788,6 +4860,13 @@ impl Compositor {
                 device, glyph_atlas.texture_view(),
             );
             if let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) {
+                #[cfg(feature = "gpu-profiling")]
+                let query = self.gpu_timestamps.as_ref()
+                    .map(|ts| ts.begin_pass_query("clipped_styled_text", encoder));
+                #[cfg(feature = "gpu-profiling")]
+                let timestamp_writes = query.as_ref()
+                    .and_then(|q| q.render_pass_timestamp_writes());
+
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Lumina Clipped Styled Text Phase"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4800,7 +4879,12 @@ impl Compositor {
                         depth_slice: None,
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: {
+                        #[cfg(feature = "gpu-profiling")]
+                        { timestamp_writes }
+                        #[cfg(not(feature = "gpu-profiling"))]
+                        { None }
+                    },
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -4831,6 +4915,12 @@ impl Compositor {
                     }
 
                     render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                }
+                drop(render_pass);
+
+                #[cfg(feature = "gpu-profiling")]
+                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                    ts.end_query(encoder, query);
                 }
             }
         }
