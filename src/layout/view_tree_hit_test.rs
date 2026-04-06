@@ -82,8 +82,9 @@ fn node_at_recursive(
     // Whether this view clips its children's hit regions
     let clips_children = view.style.overflow.clips();
 
-    // Check children first (depth-first, deepest match wins)
-    for child in &view.children {
+    // Check children in reverse order (last child = topmost in paint order, checked first).
+    // This matches CSS/browser behavior where later siblings are "on top".
+    for child in view.children.iter().rev() {
         if let Some(child_id) = node_at_recursive(tree, child, child_x, child_y, target_x, target_y, child_scale, clips_children) {
             return Some(child_id);
         }

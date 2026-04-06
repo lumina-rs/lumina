@@ -2383,7 +2383,14 @@ impl ViewTree {
 
             self.overlays[pos] = layer;
         } else {
-            self.overlays.push(layer);
+            // Insert sorted by z_index (stable: equal z_index preserves insertion order)
+            let z = layer.z_index;
+            let insert_pos = self
+                .overlays
+                .iter()
+                .position(|o| o.z_index > z)
+                .unwrap_or(self.overlays.len());
+            self.overlays.insert(insert_pos, layer);
         }
     }
 

@@ -306,6 +306,18 @@ impl ViewTree {
         event: PointerEvent,
         kind: PointerEventKind,
     ) -> bool {
+        // If any overlay tree has captured the pointer (e.g. during a drag resize),
+        // route directly to it regardless of hit testing. Without this, moving the
+        // pointer outside the overlay bounds during a drag would lose the capture.
+        for i in (0..self.overlays.len()).rev() {
+            if self.overlays[i].tree.captured().is_some() {
+                self.overlays[i]
+                    .tree
+                    .handle_pointer_event(state, event, kind);
+                return true;
+            }
+        }
+
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
             let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();

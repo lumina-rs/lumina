@@ -402,6 +402,16 @@ pub struct OverlayLayer {
     /// - Dropdown: `true`
     pub traps_focus: bool,
 
+    /// Z-index for ordering overlays relative to each other.
+    ///
+    /// Higher values render on top and receive pointer events first.
+    /// Overlays with the same z_index are ordered by insertion time.
+    ///
+    /// Typical values:
+    /// - App-level overlays (dropdowns, modals, tooltips): `0` (default)
+    /// - Devtools panels (inspector, profiler): `1000`
+    pub z_index: i32,
+
     // === Animation ===
     /// Transition for entry animation (progress 0 → 1).
     ///
@@ -438,6 +448,7 @@ impl std::fmt::Debug for OverlayLayer {
             .field("backdrop", &self.backdrop)
             .field("blocks_pointer", &self.blocks_pointer)
             .field("traps_focus", &self.traps_focus)
+            .field("z_index", &self.z_index)
             .field("animation_progress", &self.animation_progress)
             .field("is_closing", &self.is_closing)
             .finish()
@@ -466,12 +477,23 @@ impl OverlayLayer {
             backdrop: None,
             blocks_pointer: false,
             traps_focus: false,
+            z_index: 0,
             entry_transition: OverlayTransition::default(),
             exit_transition: None,
             animation_spring: Spring1D::new(0.0).configure(300.0, 1.0), // Smooth
             animation_progress: 0.0,
             is_closing: false,
         }
+    }
+
+    /// Sets the z-index for overlay ordering.
+    ///
+    /// Higher values render on top and receive pointer events first.
+    /// Use for devtools panels or other chrome that should stay above
+    /// app-level overlays like dropdowns and modals.
+    pub fn z_index(mut self, z: i32) -> Self {
+        self.z_index = z;
+        self
     }
 
     /// Sets the backdrop effect.
