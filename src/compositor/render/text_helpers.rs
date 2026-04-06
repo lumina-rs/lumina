@@ -104,6 +104,13 @@ pub(crate) fn accumulate_text_instances(
     }
 
     // Cache miss — generate instances via prepare_buffer
+    tracing::trace!(
+        content = %truncate_for_log(&text.content),
+        font_size = text.font_size,
+        hash = content_hash,
+        atlas_gen = atlas_gen,
+        "text cache miss"
+    );
     state.text_upload_needed = true;
 
     let buffer = create_text_buffer(text_renderer, text);
@@ -524,4 +531,10 @@ pub(crate) fn convert_batch_ranges(
     }
 
     result
+}
+
+/// Truncate a string for logging — show first 40 chars.
+fn truncate_for_log(s: &str) -> &str {
+    let end = s.char_indices().nth(40).map_or(s.len(), |(i, _)| i);
+    &s[..end]
 }

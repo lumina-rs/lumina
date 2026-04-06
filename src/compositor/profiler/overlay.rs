@@ -320,21 +320,35 @@ pub fn text_layout(origin: [f32; 2], z_index: f32) -> OverlayTextLayout {
 pub fn text_lines(profiler: &Profiler) -> Option<(String, String)> {
     let summary = profiler.summary()?;
 
+    // Quantize values to discrete steps so the formatted strings stay stable
+    // across frames, reducing text measurement cache misses.
+    let frame_ms = quantize_ms(summary.frame_time.avg / 1000.0);
     let fps_line = format!(
         "{:.0} fps / {:.1}ms",
-        summary.fps,
-        summary.frame_time.avg / 1000.0,
+        summary.fps.round(),
+        frame_ms,
     );
 
     let cpu_us: f64 = summary.cpu_phases.iter().map(|(_, stat)| stat.avg).sum();
+    let cpu_ms = quantize_ms(cpu_us / 1000.0);
     let gpu_part = if summary.gpu_time.avg > 0.0 {
-        format!("  GPU {:.1}ms", summary.gpu_time.avg / 1000.0)
+        let gpu_ms = quantize_ms(summary.gpu_time.avg / 1000.0);
+        format!("  GPU {:.1}ms", gpu_ms)
     } else {
         String::new()
     };
-    let detail_line = format!("CPU {:.1}ms{}", cpu_us / 1000.0, gpu_part);
+    let detail_line = format!("CPU {:.1}ms{}", cpu_ms, gpu_part);
 
     Some((fps_line, detail_line))
+}
+
+/// Quantize a millisecond value to a discrete step to reduce text cache churn.
+fn quantize_ms(ms: f64) -> f64 {
+    if ms >= 10.0 {
+        (ms * 10.0).round() / 10.0  // nearest 0.1ms
+    } else {
+        (ms * 20.0).round() / 20.0  // nearest 0.05ms
+    }
 }
 
 /// Like [`overlay_quads`], but returns public [`Quad`] objects for use

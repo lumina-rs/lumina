@@ -3554,6 +3554,11 @@ impl Compositor {
         self.state.scaled_styled_text_buffer.clear();
         self.state.scaled_vibrant_text_buffer.clear();
 
+        // Advance text instance cache frame — resets per-frame stats and evicts stale entries.
+        // Without this, hit/miss counters accumulate forever and stale entries are never cleaned up.
+        #[cfg(feature = "text")]
+        self.state.text_instance_cache.advance_frame();
+
         // Helper: accumulate text items for one phase, returning clip groups
         // for plain and styled text.
         let accumulate_phase = |
@@ -3877,6 +3882,20 @@ impl Compositor {
             && let Some(resources) = self.resources.as_ref() {
                 resources.blit_pipeline.clear_bind_group_cache();
             }
+
+        // Log text cache stats for this frame (after all text accumulation, before rendering)
+        #[cfg(feature = "text")]
+        {
+            let cache_stats = self.state.text_instance_cache.frame_stats();
+            tracing::debug!(
+                hits = cache_stats.hits,
+                misses = cache_stats.misses,
+                stale = cache_stats.stale_misses,
+                new = cache_stats.misses - cache_stats.stale_misses,
+                entries = cache_stats.entries,
+                "text cache"
+            );
+        }
 
         // Phase 0b: Render non-scroll main tree quads directly to screen.
         self.render_clipped_quad_groups(

@@ -52,6 +52,8 @@ pub struct TextInstanceCacheStats {
     pub hits: u64,
     /// Cache misses this frame.
     pub misses: u64,
+    /// Misses due to atlas generation change (stale UVs).
+    pub stale_misses: u64,
     /// Total entries in the cache.
     pub entries: usize,
 }
@@ -67,6 +69,7 @@ pub(crate) struct TextInstanceCache {
     current_frame: u64,
     frame_hits: u64,
     frame_misses: u64,
+    frame_stale_misses: u64,
 }
 
 impl TextInstanceCache {
@@ -77,6 +80,7 @@ impl TextInstanceCache {
             current_frame: 0,
             frame_hits: 0,
             frame_misses: 0,
+            frame_stale_misses: 0,
         }
     }
 
@@ -85,6 +89,7 @@ impl TextInstanceCache {
         self.current_frame += 1;
         self.frame_hits = 0;
         self.frame_misses = 0;
+        self.frame_stale_misses = 0;
         self.evict_stale();
     }
 
@@ -107,7 +112,10 @@ impl TextInstanceCache {
         if !atlas_matches {
             // Remove stale entry if it exists (atlas generation mismatch) or no entry
             if self.entries.remove(&content_hash).is_some() {
-                // Was stale — count as miss
+                tracing::trace!(hash = content_hash, "text cache miss: atlas generation changed (stale)");
+                self.frame_stale_misses += 1;
+            } else {
+                tracing::trace!(hash = content_hash, "text cache miss: no entry");
             }
             self.frame_misses += 1;
             return None;
@@ -154,6 +162,7 @@ impl TextInstanceCache {
         TextInstanceCacheStats {
             hits: self.frame_hits,
             misses: self.frame_misses,
+            stale_misses: self.frame_stale_misses,
             entries: self.entries.len(),
         }
     }

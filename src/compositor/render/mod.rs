@@ -750,11 +750,13 @@ impl Compositor {
             {
                 let cache_stats = self.state.text_instance_cache.frame_stats();
                 tracing::debug!(
-                    cache_hits = cache_stats.hits,
-                    cache_misses = cache_stats.misses,
-                    cache_entries = cache_stats.entries,
+                    hits = cache_stats.hits,
+                    misses = cache_stats.misses,
+                    stale = cache_stats.stale_misses,
+                    new = cache_stats.misses - cache_stats.stale_misses,
+                    entries = cache_stats.entries,
                     upload_skipped = !text_upload_needed,
-                    "text instance cache frame summary"
+                    "text cache"
                 );
             }
 
@@ -1089,11 +1091,13 @@ impl Compositor {
             {
                 let cache_stats = self.state.text_instance_cache.frame_stats();
                 tracing::debug!(
-                    cache_hits = cache_stats.hits,
-                    cache_misses = cache_stats.misses,
-                    cache_entries = cache_stats.entries,
+                    hits = cache_stats.hits,
+                    misses = cache_stats.misses,
+                    stale = cache_stats.stale_misses,
+                    new = cache_stats.misses - cache_stats.stale_misses,
+                    entries = cache_stats.entries,
                     upload_skipped = !text_upload_needed,
-                    "text instance cache frame summary"
+                    "text cache"
                 );
             }
 
@@ -1388,11 +1392,13 @@ impl Compositor {
             {
                 let cache_stats = self.state.text_instance_cache.frame_stats();
                 tracing::debug!(
-                    cache_hits = cache_stats.hits,
-                    cache_misses = cache_stats.misses,
-                    cache_entries = cache_stats.entries,
+                    hits = cache_stats.hits,
+                    misses = cache_stats.misses,
+                    stale = cache_stats.stale_misses,
+                    new = cache_stats.misses - cache_stats.stale_misses,
+                    entries = cache_stats.entries,
                     upload_skipped = !text_upload_needed,
-                    "text instance cache frame summary"
+                    "text cache"
                 );
             }
 
@@ -1792,11 +1798,13 @@ impl Compositor {
             {
                 let cache_stats = self.state.text_instance_cache.frame_stats();
                 tracing::debug!(
-                    cache_hits = cache_stats.hits,
-                    cache_misses = cache_stats.misses,
-                    cache_entries = cache_stats.entries,
+                    hits = cache_stats.hits,
+                    misses = cache_stats.misses,
+                    stale = cache_stats.stale_misses,
+                    new = cache_stats.misses - cache_stats.stale_misses,
+                    entries = cache_stats.entries,
                     upload_skipped = !text_upload_needed,
-                    "text instance cache frame summary"
+                    "text cache"
                 );
             }
 
