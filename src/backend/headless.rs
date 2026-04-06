@@ -1079,7 +1079,8 @@ impl HeadlessContext {
         let text = tree.generate_clipped_positioned_text(None, 0.0);
         self.compositor.queue_positioned_text(&text);
 
-        // 3. Handle overlay layers (same pattern as render_overlay_groups in renderer.rs)
+        // 3. Handle overlay layers with clipped scene generation
+        //    (same approach as render_overlay_groups in renderer.rs)
         let viewport_w = self.width as f32;
         let viewport_h = self.height as f32;
 
@@ -1095,9 +1096,7 @@ impl HeadlessContext {
                 continue;
             }
 
-            let mut overlay_quads: Vec<Quad> = Vec::new();
-
-            // 3a. Backdrop quad (dim/blur)
+            // 3a. Backdrop quad (dim/blur) — own unclipped group
             if let Some(backdrop) = &overlay.backdrop {
                 let mut backdrop_style = Style::new();
 
@@ -1117,14 +1116,26 @@ impl HeadlessContext {
                         .z(base_z)
                         .size(viewport_w, viewport_h)
                         .with_style(backdrop_style);
-                    overlay_quads.push(backdrop_quad);
+                    groups.push(ClippedQuadGroup {
+                        clip_rect: None,
+                        clip_shapes: Vec::new(),
+                        alpha_mask: None,
+                        quads: vec![backdrop_quad],
+                        overlay_index: Some(i),
+                        scroll_container_key: None,
+                    });
                 }
             }
 
-            // 3b. Overlay tree content
-            let (content_quads, overlay_text) = overlay
-                .tree
-                .generate_animated_render_data(&self.interaction_state);
+            // 3b. Generate clipped quads and text from the overlay tree
+            let content_groups = overlay.tree.generate_animated_clipped_quads(
+                &self.interaction_state,
+                1.0,
+            );
+            let content_text = overlay.tree.generate_clipped_positioned_text(
+                Some(&self.interaction_state),
+                1.0,
+            );
 
             let overlay_bounds = overlay
                 .tree
@@ -1134,37 +1145,82 @@ impl HeadlessContext {
             let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
 
             let z_offset = base_z + 1.0;
+            let has_scale = (scale - 1.0).abs() > 0.001;
 
-            for mut quad in content_quads {
-                if (scale - 1.0).abs() > 0.001 {
-                    let dx = quad.position[0] - anchor_x;
-                    let dy = quad.position[1] - anchor_y;
-                    quad.position[0] = anchor_x + dx * scale;
-                    quad.position[1] = anchor_y + dy * scale;
-                    quad.size[0] *= scale;
-                    quad.size[1] *= scale;
+            // 3c. Push each clipped group with overlay transforms applied
+            for mut group in content_groups {
+                for quad in &mut group.quads {
+                    if has_scale {
+                        let dx = quad.position[0] - anchor_x;
+                        let dy = quad.position[1] - anchor_y;
+                        quad.position[0] = anchor_x + dx * scale;
+                        quad.position[1] = anchor_y + dy * scale;
+                        quad.size[0] *= scale;
+                        quad.size[1] *= scale;
+                    }
+                    quad.position[0] += offset_x;
+                    quad.position[1] += offset_y;
+                    quad.style.background.a *= opacity;
+                    for (_, c) in [
+                        &mut quad.style.border_top,
+                        &mut quad.style.border_right,
+                        &mut quad.style.border_bottom,
+                        &mut quad.style.border_left,
+                    ].into_iter().flatten() {
+                        c.a *= opacity;
+                    }
+                    quad.position[2] += z_offset;
                 }
 
-                quad.position[0] += offset_x;
-                quad.position[1] += offset_y;
-                quad.style.background.a *= opacity;
-                for (_, c) in [
-                    &mut quad.style.border_top,
-                    &mut quad.style.border_right,
-                    &mut quad.style.border_bottom,
-                    &mut quad.style.border_left,
-                ].into_iter().flatten() {
-                    c.a *= opacity;
+                // Transform clip regions to match quad transforms
+                if has_scale || offset_x != 0.0 || offset_y != 0.0 {
+                    if let Some(ref mut clip) = group.clip_rect {
+                        if has_scale {
+                            let dx = clip[0] - anchor_x;
+                            let dy = clip[1] - anchor_y;
+                            clip[0] = anchor_x + dx * scale;
+                            clip[1] = anchor_y + dy * scale;
+                            clip[2] *= scale;
+                            clip[3] *= scale;
+                        }
+                        clip[0] += offset_x;
+                        clip[1] += offset_y;
+                    }
+                    for shape in &mut group.clip_shapes {
+                        if has_scale {
+                            let dx = shape.bounds[0] - anchor_x;
+                            let dy = shape.bounds[1] - anchor_y;
+                            shape.bounds[0] = anchor_x + dx * scale;
+                            shape.bounds[1] = anchor_y + dy * scale;
+                            shape.bounds[2] *= scale;
+                            shape.bounds[3] *= scale;
+                        }
+                        shape.bounds[0] += offset_x;
+                        shape.bounds[1] += offset_y;
+                    }
+                    if let Some(ref mut mask) = group.alpha_mask {
+                        if has_scale {
+                            let dx = mask.bounds[0] - anchor_x;
+                            let dy = mask.bounds[1] - anchor_y;
+                            mask.bounds[0] = anchor_x + dx * scale;
+                            mask.bounds[1] = anchor_y + dy * scale;
+                            mask.bounds[2] *= scale;
+                            mask.bounds[3] *= scale;
+                        }
+                        mask.bounds[0] += offset_x;
+                        mask.bounds[1] += offset_y;
+                    }
                 }
-                quad.position[2] += z_offset;
-                overlay_quads.push(quad);
+
+                group.overlay_index = Some(i);
+                groups.push(group);
             }
 
-            // 3c. Queue overlay text with transforms applied
-            let offset_text: Vec<_> = overlay_text
+            // 3d. Queue overlay text with transforms applied
+            let offset_text: Vec<_> = content_text
                 .into_iter()
                 .map(|mut t| {
-                    if (scale - 1.0).abs() > 0.001 {
+                    if has_scale {
                         let dx = t.x - anchor_x;
                         let dy = t.y - anchor_y;
                         t.x = anchor_x + dx * scale;
@@ -1176,22 +1232,22 @@ impl HeadlessContext {
                     t.y += offset_y;
                     t.color[3] *= opacity;
                     t.z_index += z_offset;
+                    if let Some(ref mut cb) = t.clip_bounds {
+                        if has_scale {
+                            let dx = cb[0] - anchor_x;
+                            let dy = cb[1] - anchor_y;
+                            cb[0] = anchor_x + dx * scale;
+                            cb[1] = anchor_y + dy * scale;
+                            cb[2] *= scale;
+                            cb[3] *= scale;
+                        }
+                        cb[0] += offset_x;
+                        cb[1] += offset_y;
+                    }
                     t
                 })
                 .collect();
             self.compositor.queue_positioned_text(&offset_text);
-
-            // 3d. Push overlay as a separate clipped group
-            if !overlay_quads.is_empty() {
-                groups.push(ClippedQuadGroup {
-                    clip_rect: None,
-                    clip_shapes: Vec::new(),
-                    alpha_mask: None,
-                    quads: overlay_quads,
-                    overlay_index: Some(i),
-                    scroll_container_key: None,
-                });
-            }
         }
 
         // 4. Render all clipped groups

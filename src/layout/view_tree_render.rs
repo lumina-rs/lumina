@@ -1100,10 +1100,20 @@ pub(super) fn is_child_outside_clip(
         return false;
     };
 
-    let cx = parent_x + layout.location.x * scale;
-    let cy = parent_y + layout.location.y * scale;
-    let cw = layout.size.width * scale;
-    let ch = layout.size.height * scale;
+    let base_cx = parent_x + layout.location.x * scale;
+    let base_cy = parent_y + layout.location.y * scale;
+    let mut cw = layout.size.width * scale;
+    let mut ch = layout.size.height * scale;
+
+    // Clip rect is in post-transform space; transform child bounds to match
+    let (cx, cy) = if let Some(transform) = tree.render_transform() {
+        let bounds = tree.cached_root_bounds().unwrap_or_default();
+        cw *= transform.scale;
+        ch *= transform.scale;
+        transform.apply_scale(base_cx, base_cy, &bounds)
+    } else {
+        (base_cx, base_cy)
+    };
 
     // AABB disjoint test: child is fully outside clip rect
     cx + cw <= clip_x
@@ -2018,6 +2028,39 @@ mod tests {
         let clipped_groups: Vec<_> = groups.iter().filter(|g| g.clip_rect.is_some()).collect();
         assert!(!clipped_groups.is_empty());
         assert_eq!(clipped_groups[0].clip_rect, Some([0.0, 0.0, 100.0, 100.0]));
+    }
+
+    #[test]
+    fn clipped_quads_with_render_transform_offset_preserves_children() {
+        // Regression: when a ViewTree has a RenderTransform offset AND an
+        // overflow:hidden container, the visibility culling compared child
+        // positions in pre-transform space against clip rects in post-transform
+        // space, causing all children to be incorrectly culled.
+        let child = View::new().with_style(|s| {
+            s.width(80.0).height(80.0).background(Color::RED)
+        });
+        let parent = View::new().with_style(|mut s| {
+            s.width = 200.0.into();
+            s.height = 200.0.into();
+            s.background = Color::BLUE;
+            s.overflow = crate::api::Overflow::Hidden;
+            s
+        }).child(child);
+
+        let mut tree = super::ViewTree::new(parent).expect("tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+        tree.set_transform(crate::layout::RenderTransform::with_offset(500.0, 0.0));
+
+        let groups = tree.generate_clipped_quads();
+
+        // Should produce quads for both parent and child (child is inside parent bounds)
+        let total_quads: usize = groups.iter().map(|g| g.quads.len()).sum();
+        assert_eq!(total_quads, 2, "child inside overflow:hidden parent must not be culled by RenderTransform offset");
+
+        // Clip rect should be in post-transform space
+        let clipped: Vec<_> = groups.iter().filter(|g| g.clip_rect.is_some()).collect();
+        assert!(!clipped.is_empty());
+        assert_eq!(clipped[0].clip_rect, Some([500.0, 0.0, 200.0, 200.0]));
     }
 
     // ======================================================================
