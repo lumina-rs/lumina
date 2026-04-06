@@ -214,11 +214,16 @@ pub type TextMeasureInfoWithKey = (
 /// enabling the text measurement cache to look up cached results by key.
 pub fn collect_text_info_with_keys_recursive(view: &View) -> Vec<TextMeasureInfoWithKey> {
     let mut result = Vec::new();
-    collect_text_info_with_keys_inner(view, &mut result);
+    let mut path = String::with_capacity(32);
+    collect_text_info_with_keys_inner(view, &mut result, &mut path);
     result
 }
 
-fn collect_text_info_with_keys_inner(view: &View, result: &mut Vec<TextMeasureInfoWithKey>) {
+fn collect_text_info_with_keys_inner(
+    view: &View,
+    result: &mut Vec<TextMeasureInfoWithKey>,
+    path: &mut String,
+) {
     if let Some(tc) = &view.text_content
         && !tc.text.is_empty()
     {
@@ -227,11 +232,20 @@ fn collect_text_info_with_keys_inner(view: &View, result: &mut Vec<TextMeasureIn
             _ => None,
         };
 
+        // Use the view's explicit key if it has one, otherwise generate
+        // a stable path-based key so text measurements can be cached
+        // across frames even for non-interactive views.
+        let key = if let Some(k) = view.get_key() {
+            Cow::Owned(k.to_string())
+        } else {
+            Cow::Owned(format!("__t{path}"))
+        };
+
         let font_weight = tc.weight.map(|w| w.to_value());
         let font_family = tc.font_family.clone();
         result.push((
             view.id(),
-            view.get_key().map(|k| Cow::Owned(k.to_string())),
+            Some(key),
             tc.text.clone(),
             tc.font_size,
             tc.line_height,
@@ -242,9 +256,17 @@ fn collect_text_info_with_keys_inner(view: &View, result: &mut Vec<TextMeasureIn
         ));
     }
 
-    for child in &view.children {
-        collect_text_info_with_keys_inner(child, result);
+    let path_len = path.len();
+    for (i, child) in view.children.iter().enumerate() {
+        path.truncate(path_len);
+        if path_len > 0 {
+            path.push('/');
+        }
+        use std::fmt::Write;
+        let _ = write!(path, "{i}");
+        collect_text_info_with_keys_inner(child, result, path);
     }
+    path.truncate(path_len);
 }
 
 // =============================================================================

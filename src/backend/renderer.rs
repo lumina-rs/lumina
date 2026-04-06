@@ -116,10 +116,11 @@ pub enum RenderError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PresentationMode {
     /// VSync enabled - frames wait for display refresh (no tearing, higher latency).
-    #[default]
     Vsync,
-    /// Mailbox - uncapped framerate, old frames are discarded (lowest latency, no tearing).
-    /// Ideal for 120fps+ high-refresh displays.
+    /// Mailbox - latest frame presented at vsync, old frames discarded.
+    /// No tearing, no queue blocking, lowest latency among vsync'd modes.
+    /// Combined with idle suppression (ControlFlow::Wait), there is no power waste.
+    #[default]
     Mailbox,
     /// Immediate - uncapped framerate with possible tearing (lowest latency).
     Immediate,
@@ -199,7 +200,7 @@ impl PresentationMode {
 #[derive(Debug, Clone)]
 #[derive(Default)]
 pub struct RendererConfig {
-    /// Presentation mode. Default: Vsync.
+    /// Presentation mode. Default: Mailbox.
     pub presentation_mode: PresentationMode,
     /// Whether to enable feedback effects (trails, tunnels, warp). Default: false.
     pub enable_feedback: bool,
@@ -404,8 +405,8 @@ impl<'window> Renderer<'window> {
 
     /// Creates a new renderer with a specific presentation mode.
     ///
-    /// Use `PresentationMode::Mailbox` for high-refresh displays (120fps+)
-    /// to achieve the lowest latency without tearing.
+    /// The default `PresentationMode::Mailbox` is suitable for most apps.
+    /// Use `PresentationMode::Vsync` for strict frame pacing if needed.
     ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
@@ -3404,8 +3405,8 @@ mod tests {
     }
 
     #[test]
-    fn presentation_mode_default_is_vsync() {
-        assert_eq!(PresentationMode::default(), PresentationMode::Vsync);
+    fn presentation_mode_default_is_mailbox() {
+        assert_eq!(PresentationMode::default(), PresentationMode::Mailbox);
     }
 
     #[test]

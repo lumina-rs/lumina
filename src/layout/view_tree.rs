@@ -831,20 +831,21 @@ impl ViewTree {
 
         // Collect text measurement info with keys for caching
         let text_info = collect_text_info_with_keys_recursive(&self.root);
+        let mut live_text_keys: HashSet<Cow<'static, str>> = HashSet::with_capacity(text_info.len());
         for (view_id, key, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family) in text_info {
-            // Check cache for keyed views
+            if let Some(k) = &key {
+                live_text_keys.insert(k.clone());
+            }
+            // Check cache for keyed views (auto-keys are path-stable
+            // across frames when the tree structure is unchanged)
             let cached = key.as_ref().and_then(|k| {
-                if !k.starts_with("__") {
-                    self.text_measurement_cache.get(k.as_ref()).and_then(|cached| {
-                        if cached.matches(&text, font_size, line_height, letter_spacing, font_weight, font_family.as_deref()) {
-                            Some(cached.size)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                }
+                self.text_measurement_cache.get(k.as_ref()).and_then(|cached| {
+                    if cached.matches(&text, font_size, line_height, letter_spacing, font_weight, font_family.as_deref()) {
+                        Some(cached.size)
+                    } else {
+                        None
+                    }
+                })
             });
 
             let size = if let Some(cached_size) = cached {
@@ -857,25 +858,23 @@ impl ViewTree {
                 let size = (w + spacing_extra, h);
 
                 // Update cache for keyed views
-                if let Some(k) = &key
-                    && !k.starts_with("__") {
-                        self.text_measurement_cache.insert(k.clone(), CachedTextMeasurement {
-                            text: text.clone(),
-                            font_size,
-                            line_height,
-                            letter_spacing,
-                            font_weight,
-                            font_family: font_family.clone(),
-                            size,
-                        });
-                    }
+                if let Some(k) = &key {
+                    self.text_measurement_cache.insert(k.clone(), CachedTextMeasurement {
+                        text: text.clone(),
+                        font_size,
+                        line_height,
+                        letter_spacing,
+                        font_weight,
+                        font_family: font_family.clone(),
+                        size,
+                    });
+                }
 
                 size
             };
 
             self.text_measurements.insert(view_id, size);
         }
-
         // Rebuild layout tree with text measurements applied as min_size
         self.rebuild_layout_tree_with_text()?;
 
@@ -893,9 +892,10 @@ impl ViewTree {
             )?;
         }
 
-        // Prune stale cache entries — only keep keys still present in the tree
-        let live_keys: HashSet<Cow<'static, str>> = self.key_to_id.keys().cloned().collect();
-        self.text_measurement_cache.retain(|k, _| live_keys.contains(k));
+        // Prune stale cache entries — only keep keys seen during this frame's
+        // text collection. This covers both layout-tree keys and path-based
+        // text keys (__t...) that aren't in key_to_id.
+        self.text_measurement_cache.retain(|k, _| live_text_keys.contains(k));
 
         self.update_cached_bounds();
         Ok(())

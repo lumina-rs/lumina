@@ -6744,3 +6744,235 @@ fn scene_and_separate_text_scroll_keys_match() {
         );
     }
 }
+
+// =============================================================================
+// Path-Based Text Key Generation Tests
+// =============================================================================
+
+#[test]
+fn collect_text_info_generates_path_keys_for_unkeyed_views() {
+    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
+
+    let root = View::new()
+        .child(View::new().text("hello").font_size(14.0))
+        .child(View::new().text("world").font_size(14.0));
+
+    let info = collect_text_info_with_keys_recursive(&root);
+    assert_eq!(info.len(), 2);
+
+    // Both should have path-based keys (since no manual .key() was set)
+    let key0 = info[0].1.as_ref().expect("should have generated key");
+    let key1 = info[1].1.as_ref().expect("should have generated key");
+    assert!(key0.starts_with("__t"), "path key should start with __t, got {key0}");
+    assert!(key1.starts_with("__t"), "path key should start with __t, got {key1}");
+    assert_ne!(key0, key1, "sibling text views should have different path keys");
+}
+
+#[test]
+fn collect_text_info_preserves_explicit_keys() {
+    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
+
+    let root = View::new()
+        .child(View::new().key("my-label").text("hello").font_size(14.0))
+        .child(View::new().text("world").font_size(14.0));
+
+    let info = collect_text_info_with_keys_recursive(&root);
+    assert_eq!(info.len(), 2);
+
+    // First child has an explicit key — should be preserved
+    let key0 = info[0].1.as_ref().unwrap();
+    assert_eq!(key0.as_ref(), "my-label");
+
+    // Second child has no key — should get a path-based key
+    let key1 = info[1].1.as_ref().unwrap();
+    assert!(key1.starts_with("__t"));
+}
+
+#[test]
+fn collect_text_info_path_keys_stable_across_calls() {
+    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
+
+    let build = || {
+        View::new()
+            .child(View::new().child(View::new().text("nested").font_size(12.0)))
+            .child(View::new().text("sibling").font_size(12.0))
+    };
+
+    let info1 = collect_text_info_with_keys_recursive(&build());
+    let info2 = collect_text_info_with_keys_recursive(&build());
+
+    assert_eq!(info1.len(), info2.len());
+    for (a, b) in info1.iter().zip(info2.iter()) {
+        assert_eq!(a.1, b.1, "path keys should be identical for same tree structure");
+    }
+}
+
+#[test]
+fn collect_text_info_nested_path_keys_encode_depth() {
+    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
+
+    // root -> child0 -> grandchild0 (text)
+    //      -> child1 (text)
+    let root = View::new()
+        .child(View::new().child(View::new().text("deep").font_size(10.0)))
+        .child(View::new().text("shallow").font_size(10.0));
+
+    let info = collect_text_info_with_keys_recursive(&root);
+    assert_eq!(info.len(), 2);
+
+    let deep_key = info[0].1.as_ref().unwrap();
+    let shallow_key = info[1].1.as_ref().unwrap();
+
+    // The nested text has a longer path (e.g. __t0/0) vs the sibling (e.g. __t1)
+    assert!(
+        deep_key.len() > shallow_key.len(),
+        "nested key {deep_key} should be longer than sibling key {shallow_key}"
+    );
+}
+
+#[test]
+fn text_measurement_cached_for_unkeyed_views() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMeasurer {
+        count: AtomicUsize,
+    }
+    impl TextMeasurer for CountingMeasurer {
+        fn measure_text(
+            &mut self,
+            _text: &str,
+            font_size: f32,
+            _line_height: f32,
+            _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            (font_size * 5.0, font_size * 1.2)
+        }
+    }
+
+    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+
+    // Build tree with unkeyed text views (no .key() calls)
+    let build = || {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(View::new().text("Alpha").font_size(14.0))
+            .child(View::new().text("Beta").font_size(14.0))
+            .child(View::new().text("Gamma").font_size(14.0))
+    };
+
+    let mut tree = ViewTree::new(build()).expect("failed to create tree");
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+
+    let first_count = measurer.count.load(Ordering::Relaxed);
+    assert!(first_count >= 3, "should measure all 3 text views on first pass");
+
+    // Rebuild with identical structure and text — should be fully cached
+    measurer.count.store(0, Ordering::Relaxed);
+    tree.set_root(build()).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+
+    let second_count = measurer.count.load(Ordering::Relaxed);
+    assert_eq!(second_count, 0, "identical unkeyed text should hit cache (got {second_count} calls)");
+}
+
+#[test]
+fn text_measurement_cache_invalidated_when_text_changes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMeasurer {
+        count: AtomicUsize,
+    }
+    impl TextMeasurer for CountingMeasurer {
+        fn measure_text(
+            &mut self,
+            _text: &str,
+            font_size: f32,
+            _line_height: f32,
+            _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            (font_size * 5.0, font_size * 1.2)
+        }
+    }
+
+    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+
+    let root1 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(View::new().text("Hello").font_size(14.0))
+        .child(View::new().text("Static").font_size(14.0));
+
+    let mut tree = ViewTree::new(root1).expect("failed to create tree");
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+
+    // Change text of first child, keep second the same
+    measurer.count.store(0, Ordering::Relaxed);
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(View::new().text("World").font_size(14.0))
+        .child(View::new().text("Static").font_size(14.0));
+
+    tree.set_root(root2).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+
+    let count = measurer.count.load(Ordering::Relaxed);
+    assert_eq!(count, 1, "only the changed text should re-measure (got {count} calls)");
+}
+
+#[test]
+fn text_measurement_cache_pruned_on_removal() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMeasurer {
+        count: AtomicUsize,
+    }
+    impl TextMeasurer for CountingMeasurer {
+        fn measure_text(
+            &mut self,
+            _text: &str,
+            font_size: f32,
+            _line_height: f32,
+            _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            (font_size * 5.0, font_size * 1.2)
+        }
+    }
+
+    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+
+    // Start with 3 text views
+    let root1 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(View::new().text("A").font_size(14.0))
+        .child(View::new().text("B").font_size(14.0))
+        .child(View::new().text("C").font_size(14.0));
+
+    let mut tree = ViewTree::new(root1).expect("failed to create tree");
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    assert_eq!(tree.text_measurement_cache.len(), 3);
+
+    // Remove middle child — cache should shrink
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(View::new().text("A").font_size(14.0))
+        .child(View::new().text("C").font_size(14.0));
+
+    tree.set_root(root2).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+
+    // "B" had path key __t1, which no longer exists. But "C" moved from
+    // path __t2 to __t1, so it gets a cache miss. The old __t2 entry is pruned.
+    assert_eq!(
+        tree.text_measurement_cache.len(),
+        2,
+        "cache should only contain entries for current text views"
+    );
+}
