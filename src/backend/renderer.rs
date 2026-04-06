@@ -316,14 +316,6 @@ pub struct Renderer<'window> {
     // Late-latching cursor position for cursor-relative effects
     cursor: CursorPosition,
 
-    /// Surface config size before the most recent resize(). Used to clamp
-    /// scissor rects on the frame immediately after resize, when the
-    /// actual texture may still be at the old size.
-    pre_resize_size: (u32, u32),
-    /// Whether resize() was called this frame (texture may be stale).
-    resized_this_frame: bool,
-
-
     // Interaction state for ViewTrees (hover, focus, pressed, animations).
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
@@ -633,8 +625,6 @@ impl<'window> Renderer<'window> {
             presentation_mode,
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
-            pre_resize_size: (width, height),
-            resized_this_frame: false,
             interaction_state: InteractionContext::new(),
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
@@ -687,10 +677,6 @@ impl<'window> Renderer<'window> {
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
             tracing::info!(width, height, "Renderer resized");
-            if !self.resized_this_frame {
-                self.pre_resize_size = (self.surface_config.width, self.surface_config.height);
-            }
-            self.resized_this_frame = true;
             self.surface_config.width = width;
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
@@ -1569,6 +1555,9 @@ impl<'window> Renderer<'window> {
                 return Err(RenderError::SurfaceAcquire("timeout".into()));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
+                // Reconfigure the surface so the next get_current_texture()
+                // returns a texture matching the current config dimensions.
+                self.surface.configure(&self.device, &self.surface_config);
                 return Err(RenderError::SurfaceAcquire("outdated".into()));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
@@ -1581,6 +1570,7 @@ impl<'window> Renderer<'window> {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
             }
         };
+        let texture_size = (output.texture.width(), output.texture.height());
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor {
@@ -1594,6 +1584,7 @@ impl<'window> Renderer<'window> {
             view,
             clear_color,
             time,
+            texture_size,
             quads: None,
             cursor: None, // None means use renderer's internal cursor
             texture: None,
@@ -1989,6 +1980,11 @@ pub struct Frame<'r, 'window> {
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
     time: f32,
+    /// Actual surface texture dimensions (the ground truth for scissor rect clamping).
+    /// During resize, `physical_size` and `surface_config` may disagree with the
+    /// texture returned by `get_current_texture()`. This field is the only reliable
+    /// source of the render target bounds.
+    texture_size: (u32, u32),
     quads: Option<&'r [Quad]>,
     cursor: Option<&'r CursorPosition>,
     /// Texture bind group for quads that use textures
@@ -3071,20 +3067,22 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "profiler")]
         let prepare_start = web_time::Instant::now();
 
-        // Clamp compositor physical_size to the surface config dimensions.
-        // On macOS during live resize, the compositor may have been updated
-        // to a new window size that the Metal drawable hasn't caught up to
-        // yet. The render pass validates scissor rects against the actual
-        // texture, which uses the surface config size. Clamping here
-        // prevents scissor rects from exceeding the render target.
+        // Temporarily clamp compositor physical_size to the actual texture
+        // dimensions for rendering. During resize, physical_size may exceed
+        // the real render target (Metal drawables can lag behind
+        // surface.configure). The texture from get_current_texture() is the
+        // ground truth for scissor rect validation.
+        //
+        // We save and restore the original size because physical_size is also
+        // used for layout, which must use the intended window dimensions.
+        let (tex_w, tex_h) = self.texture_size;
+        let saved_physical_size = self.renderer.compositor.physical_size();
         {
-            let config_w = self.renderer.surface_config.width;
-            let config_h = self.renderer.surface_config.height;
-            let (comp_w, comp_h) = self.renderer.compositor.physical_size();
-            if comp_w > config_w || comp_h > config_h {
+            let (comp_w, comp_h) = saved_physical_size;
+            if comp_w > tex_w || comp_h > tex_h {
                 self.renderer.compositor.set_physical_size(
-                    comp_w.min(config_w),
-                    comp_h.min(config_h),
+                    comp_w.min(tex_w),
+                    comp_h.min(tex_h),
                 );
             }
         }
@@ -3280,13 +3278,10 @@ impl<'r, 'window> Frame<'r, 'window> {
                 b: self.clear_color.b as f32,
                 a: self.clear_color.a as f32,
             };
-            // If we resized this frame, the texture may still be at the old
-            // size. Use pre_resize_size as a safe upper bound for scissor rects.
-            let render_target_size = if self.renderer.resized_this_frame {
-                self.renderer.pre_resize_size
-            } else {
-                (self.renderer.surface_config.width, self.renderer.surface_config.height)
-            };
+            // Use the actual texture dimensions as the scissor rect bound.
+            // During resize, surface_config and physical_size may exceed
+            // the real texture size. texture_size is the ground truth.
+            let render_target_size = self.texture_size;
             self.renderer.compositor.render_clipped_quads(
                 &mut encoder,
                 output_view,
@@ -3386,6 +3381,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
 
+        // Restore compositor physical_size after rendering so layout uses the
+        // intended window dimensions on the next frame.
+        self.renderer.compositor.set_physical_size(saved_physical_size.0, saved_physical_size.1);
+
         // Submit and present
         // Include foreign command buffers before Lumina's encoder so foreign
         // content is ready before compositing reads it.
@@ -3418,9 +3417,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             };
             self.renderer.compositor.profiler.end_frame(snapshot);
         }
-
-        // Clear resize flag — next frame's texture should match the config.
-        self.renderer.resized_this_frame = false;
 
         // Reset RTT target pool for next frame
         self.renderer.compositor.reset_view_tree_targets();
