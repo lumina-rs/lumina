@@ -156,6 +156,9 @@ struct InstanceInput {
 
     // Style reference (index into styles storage buffer)
     @location(6) @interpolate(flat) style_id: u32,
+
+    // Fragment-shader clipping [x, y, width, height] in physical pixels
+    @location(7) clip_rect: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -173,6 +176,8 @@ struct VertexOutput {
     @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
     // HDR: per-instance exposure in EV stops
     @location(10) exposure: f32,
+    // Fragment-shader clipping rect [x, y, width, height] in physical pixels
+    @location(11) @interpolate(flat) clip_rect: vec4<f32>,
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
@@ -386,6 +391,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Pass through HDR exposure from style
     out.exposure = style.exposure;
+    out.clip_rect = instance.clip_rect;
 
     return out;
 }
@@ -1477,6 +1483,16 @@ fn calculate_surface_effect(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Fragment-shader clipping — replaces hardware scissor rects.
+    // clip_position.xy is in framebuffer coordinates (physical pixels).
+    // discard does not break uniform control flow (WGSL spec: invocation
+    // becomes a helper but continues executing for derivative purposes).
+    let frag = in.clip_position.xy;
+    let cr = in.clip_rect;
+    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+        discard;
+    }
+
     // Look up material properties
     let mat = materials[in.material_id];
 

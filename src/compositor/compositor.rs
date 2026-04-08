@@ -3169,7 +3169,6 @@ impl Compositor {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        render_target_size: (u32, u32),
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: Option<Color>,
         time: f32,
@@ -3230,7 +3229,20 @@ impl Compositor {
             Option<String>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
-            let instances = self.convert_quads(&group.quads);
+            let mut instances = self.convert_quads(&group.quads);
+
+            // Set per-instance clip_rect for fragment-shader clipping.
+            // This replaces hardware scissor rects which depend on knowing
+            // the actual render target size (unreliable on macOS during resize).
+            let scale = self.state.scale_factor;
+            let phys_clip = match group.clip_rect {
+                Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+                None => [0.0, 0.0, 100_000.0, 100_000.0],
+            };
+            for inst in &mut instances {
+                inst.clip_rect = phys_clip;
+            }
+
             converted_groups.push((group.clip_rect, group.clip_shapes.clone(), group.alpha_mask.clone(), group.overlay_index, instances, group.scroll_container_key.clone()));
         }
 
@@ -3320,12 +3332,7 @@ impl Compositor {
         let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
         let queue = &queue_arc;
 
-        // Clamp to render target size — after a resize, physical_size may
-        // exceed the actual surface texture until the next frame.
-        let (width, height) = (
-            self.state.physical_size.0.min(render_target_size.0),
-            self.state.physical_size.1.min(render_target_size.1),
-        );
+        let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
@@ -3584,6 +3591,14 @@ impl Compositor {
                     )?;
                     let vibrant_after = state.scaled_vibrant_text_buffer.len() as u32;
                     if vibrant_after > vibrant_before {
+                        // Set per-instance clip_rect for fragment-shader clipping
+                        let phys_clip = match text.clip_bounds {
+                            Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+                            None => [0.0, 0.0, 100_000.0, 100_000.0],
+                        };
+                        for i in (vibrant_before as usize)..(vibrant_after as usize) {
+                            state.scaled_vibrant_text_buffer[i].clip_rect = phys_clip;
+                        }
                         vibrant_groups.push((vibrant_before, vibrant_after - vibrant_before, config));
                     }
                     continue;
@@ -3598,6 +3613,18 @@ impl Compositor {
 
                 let plain_after = state.scaled_text_buffer.len() as u32;
                 let styled_after = state.scaled_styled_text_buffer.len() as u32;
+
+                // Set per-instance clip_rect for fragment-shader clipping
+                let phys_clip = match text.clip_bounds {
+                    Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+                    None => [0.0, 0.0, 100_000.0, 100_000.0],
+                };
+                for i in (plain_before as usize)..(plain_after as usize) {
+                    state.scaled_text_buffer[i].clip_rect = phys_clip;
+                }
+                for i in (styled_before as usize)..(styled_after as usize) {
+                    state.scaled_styled_text_buffer[i].clip_rect = phys_clip;
+                }
 
                 // Track plain text clip groups
                 if plain_after > plain_before
@@ -3826,7 +3853,7 @@ impl Compositor {
                     encoder, &target.view, &group_ranges,
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     frame_uniforms_offset,
-                    width, height, scale, textures,
+                    textures,
                     |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
                 )?;
             } else {
@@ -3860,7 +3887,7 @@ impl Compositor {
                     render_text_groups_to_target(
                         resources, &device, queue, encoder, &target.view,
                         pg, sg, self.state.text_buffer_capacity,
-                        width, height, scale,
+                        width, height,
                     )?;
                     let _ = vg;
                 }
@@ -3956,7 +3983,7 @@ impl Compositor {
         self.draw_clipped_text_phase(
             &device, encoder, target, &phase_plain_groups[0], &phase_styled_groups[0],
             &phase_vibrant_groups[0],
-            width, height, scale,
+            width, height,
         )?;
 
         // Edit decoration quads (caret, selection) render AFTER text so the caret
@@ -3982,7 +4009,6 @@ impl Compositor {
                 multiview_mask: None,
             });
 
-            render_pass.set_scissor_rect(0, 0, width, height);
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
@@ -4012,7 +4038,7 @@ impl Compositor {
                 &device, encoder, target,
                 &phase_plain_groups[1 + overlay_idx], &phase_styled_groups[1 + overlay_idx],
                 &phase_vibrant_groups[1 + overlay_idx],
-                width, height, scale,
+                width, height,
             )?;
         }
 
@@ -4410,22 +4436,6 @@ impl Compositor {
                         multiview_mask: None,
                     });
 
-                    if let Some([x, y, w, h]) = gr.clip_rect {
-                        let px = (x * scale) as u32;
-                        let py = (y * scale) as u32;
-                        let pw = (w * scale).ceil() as u32;
-                        let ph = (h * scale).ceil() as u32;
-
-                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                            content_pass.set_scissor_rect(cx, cy, cw, ch);
-                        } else {
-                            gi += 1;
-                            continue;
-                        }
-                    } else {
-                        content_pass.set_scissor_rect(0, 0, width, height);
-                    }
-
                     content_pass.set_pipeline(stencil_test.pipeline());
                     content_pass.set_stencil_reference(stencil_test.stencil_reference());
                     content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
@@ -4681,21 +4691,6 @@ impl Compositor {
                         continue;
                     }
 
-                    if let Some([x, y, w, h]) = batch_gr.clip_rect {
-                        let px = (x * scale) as u32;
-                        let py = (y * scale) as u32;
-                        let pw = (w * scale).ceil() as u32;
-                        let ph = (h * scale).ceil() as u32;
-
-                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                            render_pass.set_scissor_rect(cx, cy, cw, ch);
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        render_pass.set_scissor_rect(0, 0, width, height);
-                    }
-
                     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                     render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
@@ -4764,7 +4759,6 @@ impl Compositor {
         vibrant_groups: &[(u32, u32, crate::compositor::state::VibrantTextConfig)],
         width: u32,
         height: u32,
-        scale: f32,
     ) -> Result<(), CompositorError> {
         let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
         let queue = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
@@ -4824,24 +4818,10 @@ impl Compositor {
                 render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
 
-                for &(clip_bounds, start, count) in plain_groups {
+                for &(_clip_bounds, start, count) in plain_groups {
                     let clamped_start = start.min(buffer_capacity as u32);
                     let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
                     if clamped_count == 0 { continue; }
-
-                    if let Some([x, y, w, h]) = clip_bounds {
-                        let px = (x * scale).round() as u32;
-                        let py = (y * scale).round() as u32;
-                        let pw = (w * scale).round() as u32;
-                        let ph = (h * scale).round() as u32;
-                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                            render_pass.set_scissor_rect(cx, cy, cw, ch);
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        render_pass.set_scissor_rect(0, 0, width, height);
-                    }
 
                     render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
                 }
@@ -4908,24 +4888,10 @@ impl Compositor {
                 render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
 
-                for &(clip_bounds, start, count) in styled_groups {
+                for &(_clip_bounds, start, count) in styled_groups {
                     let clamped_start = start.min(buffer_capacity as u32);
                     let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
                     if clamped_count == 0 { continue; }
-
-                    if let Some([x, y, w, h]) = clip_bounds {
-                        let px = (x * scale).round() as u32;
-                        let py = (y * scale).round() as u32;
-                        let pw = (w * scale).round() as u32;
-                        let ph = (h * scale).round() as u32;
-                        if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                            render_pass.set_scissor_rect(cx, cy, cw, ch);
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        render_pass.set_scissor_rect(0, 0, width, height);
-                    }
 
                     render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
                 }
@@ -6298,7 +6264,7 @@ impl Compositor {
 ///
 /// Free function to avoid borrow conflicts when rendering to RTT targets
 /// owned by `CompositorResources` while also needing `&CompositorResources`.
-/// Supports scissor-rect clipping but not stencil or alpha mask groups.
+/// Fragment shader clipping handles per-instance clip rects; stencil groups are skipped.
 #[allow(clippy::too_many_arguments)]
 fn render_clipped_quad_groups_to_target(
     resources: &CompositorResources,
@@ -6308,9 +6274,6 @@ fn render_clipped_quad_groups_to_target(
     group_ranges: &[ClippedGroupRange],
     load_op: wgpu::LoadOp<wgpu::Color>,
     frame_uniforms_offset: u32,
-    width: u32,
-    height: u32,
-    scale: f32,
     textures: Option<&crate::backend::textures::TextureManager>,
     filter: impl Fn(&ClippedGroupRange) -> bool,
 ) -> Result<(), CompositorError> {
@@ -6343,21 +6306,6 @@ fn render_clipped_quad_groups_to_target(
     for gr in group_ranges {
         if !filter(gr) || gr.has_stencil {
             continue;
-        }
-
-        if let Some([x, y, w, h]) = gr.clip_rect {
-            let px = (x * scale) as u32;
-            let py = (y * scale) as u32;
-            let pw = (w * scale).ceil() as u32;
-            let ph = (h * scale).ceil() as u32;
-
-            if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                render_pass.set_scissor_rect(cx, cy, cw, ch);
-            } else {
-                continue;
-            }
-        } else {
-            render_pass.set_scissor_rect(0, 0, width, height);
         }
 
         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
@@ -6398,7 +6346,6 @@ fn render_text_groups_to_target(
     buffer_capacity: usize,
     width: u32,
     height: u32,
-    scale: f32,
 ) -> Result<(), CompositorError> {
     // Plain text
     if !plain_groups.is_empty() {
@@ -6442,24 +6389,10 @@ fn render_text_groups_to_target(
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
 
-            for &(clip_bounds, start, count) in plain_groups {
+            for &(_clip_bounds, start, count) in plain_groups {
                 let clamped_start = start.min(buffer_capacity as u32);
                 let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
                 if clamped_count == 0 { continue; }
-
-                if let Some([x, y, w, h]) = clip_bounds {
-                    let px = (x * scale).round() as u32;
-                    let py = (y * scale).round() as u32;
-                    let pw = (w * scale).round() as u32;
-                    let ph = (h * scale).round() as u32;
-                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                        render_pass.set_scissor_rect(cx, cy, cw, ch);
-                    } else {
-                        continue;
-                    }
-                } else {
-                    render_pass.set_scissor_rect(0, 0, width, height);
-                }
 
                 render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
             }
@@ -6508,24 +6441,10 @@ fn render_text_groups_to_target(
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
 
-            for &(clip_bounds, start, count) in styled_groups {
+            for &(_clip_bounds, start, count) in styled_groups {
                 let clamped_start = start.min(buffer_capacity as u32);
                 let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
                 if clamped_count == 0 { continue; }
-
-                if let Some([x, y, w, h]) = clip_bounds {
-                    let px = (x * scale).round() as u32;
-                    let py = (y * scale).round() as u32;
-                    let pw = (w * scale).round() as u32;
-                    let ph = (h * scale).round() as u32;
-                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(px, py, pw, ph, width, height) {
-                        render_pass.set_scissor_rect(cx, cy, cw, ch);
-                    } else {
-                        continue;
-                    }
-                } else {
-                    render_pass.set_scissor_rect(0, 0, width, height);
-                }
 
                 render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
             }

@@ -689,6 +689,7 @@ impl Quad {
             texture_layer: self.style.texture_layer,
             polygon_id,
             exposure: self.style.exposure,
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
         .layer(self.render_layer)
     }
@@ -798,6 +799,7 @@ impl Quad {
             texture_layer: self.style.texture_layer,
             polygon_id: 0,
             exposure: self.style.exposure,
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
         .layer(self.render_layer)
     }

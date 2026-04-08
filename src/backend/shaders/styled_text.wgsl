@@ -42,6 +42,7 @@ struct InstanceInput {
     @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, blur, _]
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1] original glyph UV bounds
     @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
+    @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
 }
 
 // Vertex outputs
@@ -56,6 +57,7 @@ struct VertexOutput {
     @location(6) shadow_blur: f32,
     @location(7) uv_scale: vec2<f32>,  // For computing pixel offsets in UV space
     @location(8) uv_bounds: vec4<f32>, // [uv_min.x, uv_min.y, uv_max.x, uv_max.y] for clamping
+    @location(9) @interpolate(flat) clip_rect: vec4<f32>,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -183,6 +185,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Pass original glyph UV bounds for sampling bounds checking
     // (This is the actual glyph region, not the expanded quad region)
     out.uv_bounds = instance.inst_glyph_uv_bounds;
+    out.clip_rect = instance.inst_clip_rect;
 
     return out;
 }
@@ -301,6 +304,13 @@ fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Fragment-shader clipping — replaces hardware scissor rects.
+    let frag = in.clip_position.xy;
+    let cr = in.clip_rect;
+    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+        discard;
+    }
+
     // Sample the base glyph alpha WITH bounds check
     // This prevents sampling adjacent glyphs when we're in the expanded padding region
     let fill_alpha = sample_alpha_at(in.uv, in.uv_bounds);
