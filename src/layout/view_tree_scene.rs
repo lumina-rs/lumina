@@ -159,6 +159,20 @@ fn generate_clipped_scene_recursive(
                     // recomputed from the current clip chain.
                 } else {
                     // Position unchanged — safe to replay cached fragment.
+
+                    // If this view is a scroll container with a valid content
+                    // layer cache, skip the quads/text — the compositor will
+                    // blit the cached RTT. Only emit ScrollContainerInfo so
+                    // the compositor knows the container exists.
+                    if view.style.overflow == Overflow::Scroll {
+                        if let Some(ref key) = view.key {
+                            if cached_scroll_keys.contains(key.as_ref()) {
+                                scroll_containers.extend(cached.scroll_containers.clone());
+                                return;
+                            }
+                        }
+                    }
+
                     // If this keyed view is a scroll container, determine its
                     // scroll key so we can re-tag cached items that were stored
                     // before text scroll key propagation was complete.
