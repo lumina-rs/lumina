@@ -41,6 +41,7 @@
 | **Tile-level content caching** | Damage produces scissor rects (pixel-level savings only); draw calls still set up for the entire scene | WebRender (tile-based picture caching); no other UI toolkit |
 | **No predictive damage** | Damage computed reactively after state changes; no lookahead from animation velocity | *Nobody* — requires deterministic animation (springs provide this) |
 | **Redundant style data per instance** | 112 bytes per QuadInstance includes ~60 bytes of appearance data repeated across instances sharing the same visual style | *Nobody* — most renderers don't have uniform per-element instance data to deduplicate |
+| **Layout traversal on every frame** | `build_layout_tree()` walks all N nodes every frame to hash styles and compare keys, even when no layout inputs changed; O(N) per frame during visual-only animations | SwiftUI (proposal/response only on dirty nodes), Flutter (dirty subtree walk only), Chrome (layout invalidation from changed nodes up) |
 
 ### Quantified Cost of Each Gap
 
@@ -63,6 +64,7 @@ Measured against a representative dashboard: 500 views, 200 text items, 50-row v
 | Draw call waste on clean regions | All draw calls set up even for scissor-clipped (undamaged) regions | GPU command processor overhead; vertex shader invocations for clipped instances |
 | Reactive damage computation | Damage computed after state change, not predicted from velocity | 1-frame latency in damage propagation; no pre-scheduling of GPU work |
 | Style data duplication | 100-item list uploads 11.2KB of instance data; ~6KB is identical appearance data | 53% upload bandwidth wasted for repeated-style UIs (lists, tables, grids) |
+| Layout traversal during animations | O(N) `build_layout_tree` + `compute_layout` per frame even when only visual springs are active | CPU time scales linearly with tree size during animations that don't affect layout; 10K nodes = 10K hash computations + key lookups per frame to confirm nothing changed |
 
 ---
 
@@ -104,6 +106,7 @@ Phase 20: Predictive Scroll Warming   ← independent, composes with Phase 12
 Phase 21: Memory-Mapped Buffers       ← builds on Phase 11 for persistent buffers
 Phase 22: Progressive Content Render  ← builds on Phase 4 for subtree prioritization
 Phase 23: Temporal Animation Smoothing ← independent, fragment shader enhancement
+Phase 24: Layout Pass Elision          ← builds on Phase 1's keyed reuse + Phase 16's activity tracking
 ```
 
 ---
@@ -2408,6 +2411,140 @@ This ensures zero overhead on Retina/HiDPI displays while improving quality on t
 
 ---
 
+## Phase 24: Layout Pass Elision
+
+**Problem:** Phase 1 made the layout pass incremental — `build_layout_tree()` diffs against the previous frame using keyed subtree reuse, and unchanged nodes skip `set_style()`/`set_children()` calls to preserve Taffy's internal cache. But the pass itself is unconditional. Every frame, `build_layout_tree()` traverses the entire view hierarchy: computing `layout_hash()` per node, looking up keys in `old_key_to_node`, comparing style hashes and child lists, collecting orphans, recording visual hashes, and populating `key_to_id`. Then `compute_layout()` invokes Taffy's solver on the root.
+
+For a tree where nothing layout-affecting changed — the common case during spring animations on visual properties (opacity, translation, color, scale) — this entire pass exists only to confirm that nothing changed. The cost is O(N) in the number of nodes regardless of whether any work was needed.
+
+This is the gap between Lumina's current approach and how production toolkits handle the same scenario:
+
+- **SwiftUI:** Layout uses a proposal/response protocol. A view's `sizeThatFits` is only called when its parent proposes a different size. If no layout inputs change, no layout code runs. The framework knows from the input side (state changes) whether layout is needed — it doesn't traverse the tree to find out.
+
+- **Flutter:** `RenderObject.markNeedsLayout()` is called explicitly when a layout-affecting property changes. This marks the node and its `relayoutBoundary` ancestors as dirty. During the layout phase, only dirty subtrees are walked. If no `markNeedsLayout()` was called, the layout phase is a no-op.
+
+- **Chrome:** Style and layout invalidation propagates from changed nodes upward. The layout pass begins from invalidated nodes, not the root. If no nodes were invalidated, layout doesn't run.
+
+The common pattern: **the system knows layout is needed because something told it so, not because it walked the tree and checked.**
+
+Taffy's internal caching means the `compute_layout()` call is cheap when nothing changed — the root node's cache hits and returns in O(1) without visiting children. But `build_layout_tree()` doesn't benefit from this. It performs a full-tree traversal every time it's called, regardless of whether the inputs changed. For large trees, this traversal dominates the per-frame layout cost during animations.
+
+**Why it matters:** Lumina is a compositor, not a widget toolkit. Applications built on it can have arbitrarily large view trees — complex dashboards, data-dense tables, deeply nested component hierarchies. The cost of layout-pass traversal scales linearly with tree size. During a spring animation on a button's background color, a 10,000-node tree pays for 10,000 hash computations and key lookups per frame to discover that layout is unchanged. This is pure waste.
+
+Phase 16 (Idle Frame Suppression) solves the fully-idle case — when nothing at all is happening, the entire frame is skipped. But Phase 16 doesn't help during animations. A spring animating opacity is "activity" that prevents idle suppression, even though it has no layout implications. The gap is the frames between "fully idle" and "layout actually changed."
+
+### Design
+
+#### 24.1 Layout-Dirty Flag
+
+Add a `layout_dirty: bool` flag to `ViewTree`. When `false`, `layout_view_tree()` skips both `build_layout_tree()` and `compute_layout()`. The previous frame's layout results — node positions, sizes, padding — remain valid and are reused by scene generation and hit testing.
+
+The flag defaults to `true` after construction (initial layout is always needed) and is set `true` only by events that could change layout:
+
+| Event | Sets dirty? | Why |
+|---|---|---|
+| `set_root()` | Yes | New view hierarchy — tree structure may have changed |
+| `ViewTree::new()` | Yes | Initial build, no prior layout exists |
+| Window resize (available space changed) | Yes | Root constraint changed — all nodes may shift |
+| `apply_value_overrides_to_layout()` returns `true` | Yes | Animated layout property (e.g., `width_percent`) changed a Taffy style |
+| Spring tick on visual-only properties | No | Opacity, translation, color, scale don't affect layout |
+| Hover/press/focus state change | No | Interaction state affects rendering, not layout |
+| Scroll offset change | No | Already decoupled — applied at render time |
+| Text content change (via signal) | Yes | Text measurement affects intrinsic sizing |
+
+The flag is cleared at the end of `layout_view_tree()` after layout completes successfully.
+
+#### 24.2 Available-Space Tracking
+
+Layout results depend on the available space (width, height) passed to `compute_layout()`. Even if no view properties changed, a window resize invalidates all layout. Track the last `(width, height)` used for layout and set `layout_dirty = true` if the new values differ.
+
+```rust
+// In ViewTree
+last_layout_size: Option<(f32, f32)>,
+
+// In layout_view_tree()
+if self.last_layout_size != Some((width, height)) {
+    self.layout_dirty = true;
+}
+```
+
+This is the only case where the caller (not the view tree itself) triggers dirtying. All other dirty sources are internal to the view tree.
+
+#### 24.3 Integration with Scene Cache
+
+The scene cache (Phase 4) already tracks dirty keys for rendering. Layout elision is compatible: when layout is skipped, the scene cache still runs `detect_interaction_changes()` to pick up visual-only changes (spring positions, hover states). Scene generation reads cached layout positions — which are valid because layout didn't change — and re-renders only visually-dirty fragments.
+
+The data flow for a visual-only animation frame becomes:
+
+```
+Spring tick → visual properties change (opacity, color)
+           → layout_dirty remains false
+           → build_layout_tree() SKIPPED
+           → compute_layout() SKIPPED
+           → scene_cache.detect_interaction_changes() finds dirty keys
+           → generate_scene() re-renders dirty fragments with cached layout positions
+           → GPU upload of changed quads only (Phase 7/11)
+```
+
+#### 24.4 Integration with `compute_layout_with_text`
+
+`compute_layout_with_text()` performs text measurement and then calls `rebuild_layout_tree_with_text()` + Taffy's `compute_with_measure()`. The layout-dirty flag gates this entire chain. When layout is clean:
+
+- Text measurements haven't changed (no new text, no font changes)
+- The Taffy tree structure hasn't changed
+- The layout solve would produce identical results
+
+The `text_measurement_cache` (existing) already preserves measurements across frames. When layout is skipped, the cache persists and remains valid for hit testing and rendering.
+
+#### 24.5 Correctness Invariant
+
+**If `layout_dirty` is false, the current layout results must be identical to what `build_layout_tree()` + `compute_layout()` would produce.** This invariant holds if and only if every event that could change layout sets the flag. Missing a dirty source causes stale layout — a subtle, hard-to-debug rendering bug.
+
+To validate this invariant during development, add a debug-only verification mode:
+
+```rust
+#[cfg(debug_assertions)]
+fn verify_layout_elision(&mut self, width: f32, height: f32) {
+    if !self.layout_dirty {
+        // Run layout anyway and compare results
+        let before: Vec<_> = self.collect_all_layout_rects();
+        self.build_layout_tree().unwrap();
+        self.compute_layout(width, height).unwrap();
+        let after: Vec<_> = self.collect_all_layout_rects();
+        assert_eq!(before, after, "layout_dirty was false but layout changed");
+    }
+}
+```
+
+This runs in debug builds only and catches missed dirty sources during development. It doubles the layout cost in debug but guarantees correctness.
+
+#### 24.6 Implementation Steps
+
+1. **Add `layout_dirty: bool` and `last_layout_size: Option<(f32, f32)>` to `ViewTree`.** Initialize `layout_dirty = true` in `ViewTree::new()`.
+2. **Set `layout_dirty = true` in `set_root()`.** This is already the only entry point for view tree changes.
+3. **Add available-space comparison** in `layout_view_tree()` / `compute_layout_with_text()`. Dirty if size changed.
+4. **Gate `build_layout_tree()` and `compute_layout()` on `layout_dirty`.** When false, skip both and return early. Clear the flag after successful layout.
+5. **Gate `compute_layout_with_text()`** similarly — skip text measurement, tree rebuild, and Taffy solve when clean.
+6. **Handle `apply_value_overrides_to_layout()`** — if it returns true, it already modifies Taffy styles directly (not through `build_layout_tree`), so `compute_layout()` must still run. Set a secondary flag or call `compute_layout()` unconditionally when overrides are applied.
+7. **Add debug verification** (step 24.5) behind `#[cfg(debug_assertions)]`.
+8. **Add `DiffStats` tracking** — log when layout is elided so the profiler can report it. Add `layout_elided: bool` to per-frame stats.
+9. **Benchmark:** Measure frame time during a spring animation on background color, for tree sizes of 100, 1,000, and 10,000 nodes. Before: O(N) per frame. After: O(1) per frame.
+
+#### 24.7 Expected Impact
+
+| Scenario | Before | After |
+|---|---|---|
+| Spring animation on visual property (N nodes) | O(N) tree traversal + O(1) Taffy cache hit | O(1) — layout pass skipped entirely |
+| Hover state change (visual only) | O(N) tree traversal + O(1) Taffy cache hit | O(1) — layout pass skipped |
+| Hover state change (with layout override) | O(N) tree traversal + partial Taffy solve | O(N) — same as before (layout is dirty) |
+| `set_root()` with new views | O(N) full rebuild + Taffy solve | O(N) — same as before (layout is dirty) |
+| Window resize | O(N) full rebuild + Taffy solve | O(N) — same as before (layout is dirty) |
+| Static UI, no interaction | O(1) — Phase 16 skips entire frame | O(1) — no change (Phase 16 handles this) |
+
+The optimization is zero-cost for frames where layout is genuinely needed and eliminates all layout work for frames where it isn't. The frame categories that benefit are exactly those between "fully idle" (handled by Phase 16) and "layout changed" (handled by Phase 1) — which is the common case during animations.
+
+---
+
 ## Risks and Mitigations
 
 | Risk | Likelihood | Mitigation |
@@ -2441,6 +2578,8 @@ This ensures zero overhead on Retina/HiDPI displays while improving quality on t
 | Progressive render visual glitch (Phase 22) | Medium | Deferred views show background-color placeholder. If animation completes before deferred views render, a brief flash of placeholder is visible. Mitigate by always rendering 1 frame ahead of animation clip |
 | Temporal smoothing ghosting (Phase 23) | Low | Widened AA band could cause soft edges at rest if velocity doesn't reach exactly 0. Gate on `FLAG_ANIMATING` which is only set when `velocity > 0.01`. Spring snap-to-target ensures clean transition to static |
 | Temporal smoothing overhead (Phase 23) | Low | One `clamp` + one `smoothstep` + one `mix` per edge pixel on 96 DPI only. Zero overhead on HiDPI (path skipped). Zero overhead on static content (flag clear) |
+| Missed dirty source (Phase 24) | High | If a layout-affecting change doesn't set `layout_dirty`, stale layout persists silently. Mitigate with debug-mode verification that runs layout unconditionally and asserts results match. All dirty sources are internal to `ViewTree` (set_root, value overrides) or the renderer (window resize), limiting the surface area |
+| Over-dirtying (Phase 24) | Low | Setting `layout_dirty` too eagerly reduces the optimization to a no-op (same cost as before). Start conservative — dirty on any `set_root()` — and narrow the dirty sources over time as confidence grows. No correctness risk from over-dirtying |
 
 ---
 
