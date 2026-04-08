@@ -791,6 +791,7 @@ pub fn record_visual_hashes(
         // stale every frame regardless of whether the hash changed.
         if has_animation {
             cache.force_dirty(key.clone());
+            cache.record_animated_key(key.clone());
         }
 
         cache.record_parent_key(key.clone(), parent_key.cloned());

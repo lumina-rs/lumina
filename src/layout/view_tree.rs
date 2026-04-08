@@ -2214,6 +2214,13 @@ impl ViewTree {
         alpha: f32,
         cached_scroll_keys: &std::collections::HashSet<String>,
     ) -> super::SceneOutput {
+        // Continuous animations are time-dependent: their cached output is stale
+        // every frame. During rebuilds, `record_visual_hashes` calls `force_dirty`
+        // for these keys — but on frames without a rebuild (no Signal change),
+        // nothing marks them dirty. Re-dirty them here so animated subtrees
+        // regenerate every frame regardless of whether a rebuild occurred.
+        self.scene_cache.force_dirty_animated();
+
         // Detect interaction state changes since last frame
         self.scene_cache.detect_interaction_changes(state);
 

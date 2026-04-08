@@ -6976,3 +6976,111 @@ fn text_measurement_cache_pruned_on_removal() {
         "cache should only contain entries for current text views"
     );
 }
+
+// === Continuous Animation Scene Cache Tests ===
+
+#[test]
+fn animated_subtree_stays_dirty_across_frames_without_rebuild() {
+    use crate::api::ContinuousAnimation;
+
+    // A keyed container with an unkeyed animated child — mimics the spinner
+    // pattern where dots have ContinuousAnimation::Rotate but no key.
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(200.0))
+        .child(
+            View::new()
+                .key("card")
+                .style(Style::new().width(100.0).height(100.0).background(Color::WHITE))
+                .child(
+                    View::new()
+                        .style(Style::new().width(20.0).height(20.0).background(Color::BLUE))
+                        .animate(ContinuousAnimation::Rotate(1.0)),
+                ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    // Frame 1: initial generation (rebuild just happened, force_dirty was called)
+    let _scene1 = gen_scene(&mut tree);
+
+    // After frame 1, dirty keys were cleared by generate_clipped_scene.
+    // Verify animated_keys persists after clear_dirty.
+    assert!(
+        !tree.scene_cache.animated_keys.is_empty(),
+        "animated_keys should persist across frames"
+    );
+
+    // On subsequent frames with NO rebuild (no set_root call), the animated
+    // key must be re-dirtied by force_dirty_animated at the start of scene gen.
+
+    // Manually call force_dirty_animated to verify it works between frames
+    tree.scene_cache.force_dirty_animated();
+    assert!(
+        tree.scene_cache.is_dirty("card"),
+        "animated key 'card' should be dirty after force_dirty_animated on non-rebuild frame"
+    );
+    assert!(
+        tree.scene_cache.is_dirty("root"),
+        "ancestor 'root' should also be dirty via propagation"
+    );
+
+    // Frame 2: full scene generation — force_dirty_animated runs internally
+    let scene2 = gen_scene(&mut tree);
+    assert!(!scene2.quad_groups.is_empty(), "scene should produce quads on non-rebuild frame");
+
+    // Frame 3: still works
+    tree.scene_cache.force_dirty_animated();
+    assert!(
+        tree.scene_cache.is_dirty("card"),
+        "animated key should be dirty on every subsequent frame"
+    );
+}
+
+#[test]
+fn animated_keys_cleared_when_animation_removed() {
+    use crate::api::ContinuousAnimation;
+
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(200.0))
+        .child(
+            View::new()
+                .key("spinner")
+                .style(Style::new().width(50.0).height(50.0).background(Color::RED))
+                .animate(ContinuousAnimation::Rotate(1.0)),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    let _scene = gen_scene(&mut tree);
+    assert!(!tree.scene_cache.animated_keys.is_empty(), "should have animated keys");
+
+    // Rebuild without the animation
+    let root2 = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(200.0))
+        .child(
+            View::new()
+                .key("spinner")
+                .style(Style::new().width(50.0).height(50.0).background(Color::RED)),
+        );
+
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(200.0, 200.0).unwrap();
+
+    assert!(
+        tree.scene_cache.animated_keys.is_empty(),
+        "animated_keys should be empty after animation removed"
+    );
+
+    // Scene generation should NOT dirty the former animated key
+    let _scene2 = gen_scene(&mut tree);
+    // After clearing dirty from the rebuild, no lingering animation dirtiness
+    assert!(
+        !tree.scene_cache.is_dirty("spinner"),
+        "spinner should not be dirty after animation removed"
+    );
+}

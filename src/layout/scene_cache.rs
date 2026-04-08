@@ -91,6 +91,14 @@ pub struct SceneCache {
     /// When these change (window resize), all fragments are invalidated
     /// because baked-in clip rects reflect the old viewport.
     pub(super) last_layout_size: Option<(f32, f32)>,
+    /// Keys whose subtrees contain continuous animations (rotate, pulse, breathe).
+    ///
+    /// Unlike `dirty_keys` which are cleared each frame, this set persists across
+    /// frames and is rebuilt during each `build_layout_tree` call. It allows
+    /// `force_dirty_animated` to mark these keys dirty on every frame — not just
+    /// during rebuilds — so that time-dependent animations keep updating even
+    /// when no Signal-driven rebuild occurs.
+    pub(super) animated_keys: HashSet<Cow<'static, str>>,
 }
 
 impl SceneCache {
@@ -110,6 +118,29 @@ impl SceneCache {
     /// stale every frame (time-dependent rotation, pulse, breathe).
     pub(super) fn force_dirty(&mut self, key: Cow<'static, str>) {
         self.dirty_keys.insert(key);
+    }
+
+    /// Records a key as containing a continuous animation.
+    ///
+    /// Called during `record_visual_hashes` when a keyed view (or its unkeyed
+    /// descendants) has a `ContinuousAnimation`. The set persists across frames
+    /// so that `force_dirty_animated` can mark these keys dirty every frame.
+    pub(super) fn record_animated_key(&mut self, key: Cow<'static, str>) {
+        self.animated_keys.insert(key);
+    }
+
+    /// Marks all keys with continuous animations as dirty and propagates
+    /// to their keyed ancestors.
+    ///
+    /// Called before scene generation on every frame. This ensures animated
+    /// subtrees regenerate even on frames without a Signal-driven rebuild
+    /// (where `record_visual_hashes` / `force_dirty` would not run).
+    pub(super) fn force_dirty_animated(&mut self) {
+        let keys: Vec<Cow<'static, str>> = self.animated_keys.iter().cloned().collect();
+        for key in &keys {
+            self.dirty_keys.insert(key.clone());
+            self.propagate_dirty(key);
+        }
     }
 
     /// Marks a key dirty, propagates to ancestors, and invalidates all descendants.
@@ -265,6 +296,7 @@ impl SceneCache {
         self.dirty_keys.clear();
         self.parent_key_map.clear();
         self.next_visual_hashes.clear();
+        self.animated_keys.clear();
     }
 
     /// Clears dirty keys after scene generation has consumed them.
@@ -461,5 +493,72 @@ mod tests {
         assert_eq!(cache.cached_count(), 0);
         // Visual hashes survive — they're needed for dirty detection
         assert!(cache.next_visual_hashes.contains_key("card"));
+    }
+
+    // =========================================================================
+    // Continuous animation dirty tracking
+    // =========================================================================
+
+    #[test]
+    fn force_dirty_animated_marks_animated_keys_dirty() {
+        let mut cache = SceneCache::new();
+        cache.record_animated_key(Cow::Borrowed("spinner"));
+        cache.insert(Cow::Borrowed("spinner"), dummy_fragment(10.0, 10.0));
+
+        // After clear_dirty (simulating end of previous frame), dirty set is empty
+        cache.clear_dirty();
+        assert!(!cache.is_dirty("spinner"));
+
+        // force_dirty_animated re-marks animated keys
+        cache.force_dirty_animated();
+        assert!(cache.is_dirty("spinner"));
+    }
+
+    #[test]
+    fn force_dirty_animated_propagates_to_ancestors() {
+        let mut cache = SceneCache::new();
+
+        // Set up parent-child key relationship: spinner is inside card
+        cache.record_parent_key(Cow::Borrowed("spinner"), Some(Cow::Borrowed("card")));
+        cache.record_animated_key(Cow::Borrowed("spinner"));
+        cache.insert(Cow::Borrowed("card"), dummy_fragment(0.0, 0.0));
+        cache.insert(Cow::Borrowed("spinner"), dummy_fragment(10.0, 10.0));
+
+        cache.clear_dirty();
+        assert!(!cache.is_dirty("card"));
+
+        cache.force_dirty_animated();
+        assert!(cache.is_dirty("spinner"));
+        assert!(cache.is_dirty("card"), "ancestor of animated key must also be dirty");
+    }
+
+    #[test]
+    fn animated_keys_survive_clear_dirty() {
+        let mut cache = SceneCache::new();
+        cache.record_animated_key(Cow::Borrowed("spinner"));
+
+        // Simulate multiple frames without rebuild
+        for _ in 0..5 {
+            cache.force_dirty_animated();
+            assert!(cache.is_dirty("spinner"));
+            cache.clear_dirty();
+            assert!(!cache.is_dirty("spinner"));
+        }
+
+        // Animated keys persist — each frame can re-dirty
+        cache.force_dirty_animated();
+        assert!(cache.is_dirty("spinner"));
+    }
+
+    #[test]
+    fn begin_rebuild_clears_animated_keys() {
+        let mut cache = SceneCache::new();
+        cache.record_animated_key(Cow::Borrowed("spinner"));
+        assert!(!cache.animated_keys.is_empty());
+
+        // begin_rebuild clears animated_keys so they're repopulated from
+        // the current tree (animation may have been removed)
+        cache.begin_rebuild();
+        assert!(cache.animated_keys.is_empty());
     }
 }
