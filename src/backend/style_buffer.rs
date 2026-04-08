@@ -371,9 +371,9 @@ mod tests {
     }
 
     #[test]
-    fn compact_instance_is_52_bytes() {
+    fn compact_instance_is_68_bytes() {
         use crate::backend::buffers::CompactInstance;
-        assert_eq!(std::mem::size_of::<CompactInstance>(), 52);
+        assert_eq!(std::mem::size_of::<CompactInstance>(), 68);
     }
 
     #[test]
@@ -381,8 +381,8 @@ mod tests {
         use crate::backend::buffers::{CompactInstance, QuadInstance};
         let quad_size = std::mem::size_of::<QuadInstance>();
         let compact_size = std::mem::size_of::<CompactInstance>();
-        // CompactInstance should be less than half the size of QuadInstance
-        assert!(compact_size < quad_size / 2, "CompactInstance ({compact_size}) should be < QuadInstance/2 ({})", quad_size / 2);
+        // CompactInstance should be significantly smaller than QuadInstance
+        assert!(compact_size < quad_size, "CompactInstance ({compact_size}) should be < QuadInstance ({quad_size})");
     }
 
     // =========================================================================
@@ -471,8 +471,8 @@ mod tests {
 
         let reduction = 1.0 - (after as f64 / before as f64);
 
-        // Expected: ~52% bandwidth reduction (from plan)
-        assert!(reduction > 0.45, "Expected >45% reduction, got {:.1}%", reduction * 100.0);
+        // Expected: ~44% bandwidth reduction (CompactInstance now carries clip_rect)
+        assert!(reduction > 0.40, "Expected >40% reduction, got {:.1}%", reduction * 100.0);
     }
 
     #[test]
@@ -491,8 +491,8 @@ mod tests {
 
         let reduction = 1.0 - (after as f64 / before as f64);
 
-        // Expected: ~52% bandwidth reduction (from plan)
-        assert!(reduction > 0.50, "Expected >50% reduction, got {:.1}%", reduction * 100.0);
+        // Expected: ~47% bandwidth reduction (CompactInstance carries clip_rect too)
+        assert!(reduction > 0.45, "Expected >45% reduction, got {:.1}%", reduction * 100.0);
     }
 
     #[test]

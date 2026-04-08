@@ -1201,6 +1201,7 @@ mod tests {
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
             style_id: 0,
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -1312,7 +1313,7 @@ mod tests {
             bytes += count as u64 * instance_size;
         }
         assert_eq!(dirty_count, 1);
-        assert_eq!(bytes, 52); // CompactInstance is 52 bytes
+        assert_eq!(bytes, 68); // CompactInstance is 68 bytes (52 + 16 for clip_rect)
     }
 
 }

@@ -109,6 +109,10 @@ pub struct TextInstance {
     /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
     /// Padded to vec4 for GPU alignment.
     pub z_index: [f32; 4],
+    /// Clip rectangle [x, y, width, height] in physical pixels.
+    /// Fragments outside this rect are discarded in the fragment shader.
+    /// Set to [0, 0, 100000, 100000] for no clipping.
+    pub clip_rect: [f32; 4],
 }
 
 /// Instance data for a styled text glyph quad with outline and shadow effects.
@@ -154,6 +158,10 @@ pub struct StyledTextInstance {
     /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
     /// Padded to vec4 for GPU alignment.
     pub z_index: [f32; 4],
+    /// Clip rectangle [x, y, width, height] in physical pixels.
+    /// Fragments outside this rect are discarded in the fragment shader.
+    /// Set to [0, 0, 100000, 100000] for no clipping.
+    pub clip_rect: [f32; 4],
 }
 
 impl StyledTextInstance {
@@ -234,6 +242,12 @@ impl StyledTextInstance {
                 offset: 160,
                 shader_location: 13,
             },
+            // clip_rect - location 14
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 176,
+                shader_location: 14,
+            },
         ],
     };
 
@@ -257,6 +271,7 @@ impl StyledTextInstance {
             shadow_params: [0.0, 0.0, 0.0, 0.0],
             glyph_uv_bounds: uv, // Same as uv when no expansion
             z_index: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -288,6 +303,7 @@ impl StyledTextInstance {
             shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
             glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
             z_index: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -383,6 +399,7 @@ impl StyledTextInstance {
             ],
             glyph_uv_bounds: self.glyph_uv_bounds, // UV bounds don't scale
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
+            clip_rect: self.clip_rect, // Already in physical pixels
         }
     }
 }
@@ -435,6 +452,12 @@ impl TextInstance {
                 offset: 80,
                 shader_location: 8,
             },
+            // clip_rect - location 9
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 96,
+                shader_location: 9,
+            },
         ],
     };
 
@@ -453,6 +476,7 @@ impl TextInstance {
             transform: [0.0, 0.0, 1.0, 1.0], // no skew, no rotation, scale 1:1
             origin: [0.0, 0.0, 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -473,6 +497,7 @@ impl TextInstance {
             transform,
             origin: [origin[0], origin[1], 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -543,6 +568,7 @@ impl TextInstance {
                 0.0,
             ],
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
+            clip_rect: self.clip_rect, // Already in physical pixels
         }
     }
 }
@@ -661,6 +687,14 @@ pub struct QuadInstance {
     /// Applied as `color.rgb *= exp2(exposure)` in the fragment shader.
     /// 0.0 = no change (identity multiply by 1.0).
     pub exposure: f32,
+
+    // === Clipping ===
+    /// Clip rectangle [x, y, width, height] in physical pixels.
+    /// Fragments outside this rect are discarded in the fragment shader,
+    /// replacing hardware scissor rects which depend on knowing the actual
+    /// render target size (unreliable on macOS during resize).
+    /// Set to [0, 0, 100000, 100000] for no clipping.
+    pub clip_rect: [f32; 4],
 }
 
 impl Default for QuadInstance {
@@ -763,6 +797,12 @@ impl QuadInstance {
                 offset: 108,
                 shader_location: 10,
             },
+            // clip_rect [x, y, width, height] in physical pixels
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 112,
+                shader_location: 11,
+            },
         ],
     };
 
@@ -783,6 +823,7 @@ impl QuadInstance {
         texture_layer: 0,
         polygon_id: 0,
         exposure: 0.0,
+        clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
     };
 
     /// Creates a new QuadInstance with default values.
@@ -1216,6 +1257,7 @@ impl QuadInstance {
             texture_layer: self.texture_layer,
             polygon_id: self.polygon_id,
             exposure: self.exposure,
+            clip_rect: self.clip_rect, // Already in physical pixels
         }
     }
 }
@@ -1336,6 +1378,9 @@ pub struct CompactInstance {
     pub scale: [f32; 3],
     /// Index into the InstanceStyle storage buffer.
     pub style_id: u32,
+    /// Clip rectangle [x, y, width, height] in physical pixels.
+    /// Fragments outside this rect are discarded in the fragment shader.
+    pub clip_rect: [f32; 4],
 }
 
 impl CompactInstance {
@@ -1377,6 +1422,12 @@ impl CompactInstance {
                 offset: 48,
                 shader_location: 6,
             },
+            // clip_rect [x, y, width, height] in physical pixels
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 52,
+                shader_location: 7,
+            },
         ],
     };
 
@@ -1389,6 +1440,7 @@ impl CompactInstance {
             rotation: quad.rotation,
             scale: quad.scale,
             style_id,
+            clip_rect: quad.clip_rect,
         }
     }
 }
@@ -1732,7 +1784,7 @@ mod tests {
     #[test]
     fn quad_instance_size_matches_expected() {
         // QuadInstance should be 112 bytes (28 f32 values)
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 112);
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 128);
     }
 
     #[test]
@@ -1837,7 +1889,7 @@ mod tests {
     #[test]
     fn text_instance_size_matches_expected() {
         // TextInstance: position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) + z_index(4) = 24 f32 = 96 bytes
-        assert_eq!(std::mem::size_of::<TextInstance>(), 96);
+        assert_eq!(std::mem::size_of::<TextInstance>(), 112);
     }
 
     #[test]
@@ -1897,7 +1949,7 @@ mod tests {
         // position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) +
         // outline_color(4) + outline_params(4) + shadow_color(4) + shadow_params(4) +
         // glyph_uv_bounds(4) + z_index(4) = 48 f32 = 192 bytes
-        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 176);
+        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 192);
     }
 
     #[test]

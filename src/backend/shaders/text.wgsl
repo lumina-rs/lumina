@@ -34,6 +34,7 @@ struct InstanceInput {
     @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
     @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, _, _]
     @location(8) inst_z_index: vec4<f32>,      // [z_index, _, _, _]
+    @location(9) inst_clip_rect: vec4<f32>,   // [x, y, w, h] physical pixels
 }
 
 // Vertex outputs
@@ -41,6 +42,7 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) clip_rect: vec4<f32>,
 }
 
 // Build 2D affine transform matrix: scale -> shear -> rotate
@@ -127,12 +129,20 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     );
 
     out.color = instance.inst_color;
+    out.clip_rect = instance.inst_clip_rect;
 
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Fragment-shader clipping — replaces hardware scissor rects.
+    let frag = in.clip_position.xy;
+    let cr = in.clip_rect;
+    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+        discard;
+    }
+
     // Sample the glyph alpha from the atlas (R channel)
     let glyph_alpha = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
 

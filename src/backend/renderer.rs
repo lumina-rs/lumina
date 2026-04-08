@@ -1570,7 +1570,6 @@ impl<'window> Renderer<'window> {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
             }
         };
-        let texture_size = (output.texture.width(), output.texture.height());
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor {
@@ -1584,7 +1583,6 @@ impl<'window> Renderer<'window> {
             view,
             clear_color,
             time,
-            texture_size,
             quads: None,
             cursor: None, // None means use renderer's internal cursor
             texture: None,
@@ -1980,11 +1978,6 @@ pub struct Frame<'r, 'window> {
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
     time: f32,
-    /// Actual surface texture dimensions (the ground truth for scissor rect clamping).
-    /// During resize, `physical_size` and `surface_config` may disagree with the
-    /// texture returned by `get_current_texture()`. This field is the only reliable
-    /// source of the render target bounds.
-    texture_size: (u32, u32),
     quads: Option<&'r [Quad]>,
     cursor: Option<&'r CursorPosition>,
     /// Texture bind group for quads that use textures
@@ -3067,26 +3060,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "profiler")]
         let prepare_start = web_time::Instant::now();
 
-        // Temporarily clamp compositor physical_size to the actual texture
-        // dimensions for rendering. During resize, physical_size may exceed
-        // the real render target (Metal drawables can lag behind
-        // surface.configure). The texture from get_current_texture() is the
-        // ground truth for scissor rect validation.
-        //
-        // We save and restore the original size because physical_size is also
-        // used for layout, which must use the intended window dimensions.
-        let (tex_w, tex_h) = self.texture_size;
-        let saved_physical_size = self.renderer.compositor.physical_size();
-        {
-            let (comp_w, comp_h) = saved_physical_size;
-            if comp_w > tex_w || comp_h > tex_h {
-                self.renderer.compositor.set_physical_size(
-                    comp_w.min(tex_w),
-                    comp_h.min(tex_h),
-                );
-            }
-        }
-
         // =================================================================
         // Invoke pre-render callbacks (foreign renderers encode GPU commands)
         // =================================================================
@@ -3278,14 +3251,9 @@ impl<'r, 'window> Frame<'r, 'window> {
                 b: self.clear_color.b as f32,
                 a: self.clear_color.a as f32,
             };
-            // Use the actual texture dimensions as the scissor rect bound.
-            // During resize, surface_config and physical_size may exceed
-            // the real texture size. texture_size is the ground truth.
-            let render_target_size = self.texture_size;
             self.renderer.compositor.render_clipped_quads(
                 &mut encoder,
                 output_view,
-                render_target_size,
                 groups,
                 Some(clear),
                 self.time,
@@ -3380,10 +3348,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.compositor.profiler.record_phase("render", render_start.elapsed());
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
-
-        // Restore compositor physical_size after rendering so layout uses the
-        // intended window dimensions on the next frame.
-        self.renderer.compositor.set_physical_size(saved_physical_size.0, saved_physical_size.1);
 
         // Submit and present
         // Include foreign command buffers before Lumina's encoder so foreign

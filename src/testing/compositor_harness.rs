@@ -373,11 +373,9 @@ impl CompositorTestHarness {
             clear_color.a as f32,
         );
 
-        let render_target_size = self.compositor.physical_size();
         self.compositor.render_clipped_quads(
             &mut encoder,
             &render_target.view,
-            render_target_size,
             groups,
             Some(clear),
             0.0,
@@ -419,11 +417,9 @@ impl CompositorTestHarness {
             clear_color.a as f32,
         );
 
-        let render_target_size = self.compositor.physical_size();
         self.compositor.render_clipped_quads(
             &mut encoder,
             &render_target.view,
-            render_target_size,
             groups,
             Some(clear),
             0.0,

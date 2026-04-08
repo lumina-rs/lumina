@@ -42,6 +42,7 @@ pub(crate) fn scale_plain_glyph(inst: &TextInstance, text_scale: f32, origin: [f
             inst.origin[3],
         ],
         z_index: inst.z_index,
+        clip_rect: inst.clip_rect,
     }
 }
 
@@ -79,6 +80,7 @@ pub(crate) fn scale_styled_glyph(inst: &StyledTextInstance, text_scale: f32, ori
         ],
         glyph_uv_bounds: inst.glyph_uv_bounds,
         z_index: inst.z_index,
+        clip_rect: inst.clip_rect,
     }
 }
 
@@ -377,8 +379,8 @@ fn render_plain_text(
     render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
 
-    // Draw each group with its scissor rect
-    for (clip_bounds, start, count) in groups {
+    // Draw each group (fragment shader handles clipping via per-instance clip_rect)
+    for (_clip_bounds, start, count) in groups {
         // Clamp to buffer capacity
         let clamped_start = start.min(total_instances as u32);
         let clamped_count = count.min(total_instances as u32 - clamped_start);
@@ -386,25 +388,6 @@ fn render_plain_text(
             continue;
         }
 
-        // Set scissor rect for this group
-        if let Some([x, y, w, h]) = clip_bounds {
-            // Convert logical to physical pixels and clamp to viewport
-            let phys_x = (x * scale).round() as u32;
-            let phys_y = (y * scale).round() as u32;
-            let phys_w = (w * scale).round() as u32;
-            let phys_h = (h * scale).round() as u32;
-            if let Some((cx, cy, cw, ch)) = crate::compositor::clamp_scissor_rect(phys_x, phys_y, phys_w, phys_h, width, height) {
-                render_pass.set_scissor_rect(cx, cy, cw, ch);
-            } else {
-                // Scissor rect fully outside viewport, skip this draw
-                continue;
-            }
-        } else {
-            // Reset to full viewport for unclipped text
-            render_pass.set_scissor_rect(0, 0, width, height);
-        }
-
-        // Draw this group's instances
         render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
     }
 
@@ -603,8 +586,8 @@ fn render_styled_text(
     render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
 
-    // Draw each group with its scissor rect
-    for (clip_bounds, start, count) in groups {
+    // Draw each group (fragment shader handles clipping via per-instance clip_rect)
+    for (_clip_bounds, start, count) in groups {
         // Clamp to buffer capacity
         let clamped_start = start.min(total_instances as u32);
         let clamped_count = count.min(total_instances as u32 - clamped_start);
@@ -612,25 +595,6 @@ fn render_styled_text(
             continue;
         }
 
-        // Set scissor rect for this group
-        if let Some([x, y, w, h]) = clip_bounds {
-            // Convert logical to physical pixels and clamp to viewport
-            let phys_x = (x * scale).round() as u32;
-            let phys_y = (y * scale).round() as u32;
-            let phys_w = (w * scale).round() as u32;
-            let phys_h = (h * scale).round() as u32;
-            if let Some((cx, cy, cw, ch)) = crate::compositor::clamp_scissor_rect(phys_x, phys_y, phys_w, phys_h, width, height) {
-                render_pass.set_scissor_rect(cx, cy, cw, ch);
-            } else {
-                // Scissor rect fully outside viewport, skip this draw
-                continue;
-            }
-        } else {
-            // Reset to full viewport for unclipped text
-            render_pass.set_scissor_rect(0, 0, width, height);
-        }
-
-        // Draw this group's instances
         render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
     }
 
@@ -1471,6 +1435,7 @@ mod tests {
             shadow_params: [3.0, 4.0, 5.0, 0.0],
             glyph_uv_bounds: [0.0; 4],
             z_index: [0.0; 4],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         };
         let origin = [100.0, 200.0];
         let result = scale_styled_glyph(&inst, 2.0, origin);
