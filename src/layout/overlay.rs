@@ -734,6 +734,14 @@ pub trait OverlayResolver {
 
     /// Updates the currently hovered view for tooltip tracking.
     fn set_hovered(&self, _view_id: Option<crate::api::ViewId>) {}
+
+    /// Returns the next time the resolver needs a redraw (e.g., pending tooltip delay).
+    ///
+    /// The app runner can use this to schedule a `WaitUntil` wake-up so tooltip
+    /// delays complete even when the cursor is stationary.
+    fn next_wake(&self) -> Option<std::time::Instant> {
+        None
+    }
 }
 
 #[cfg(test)]
