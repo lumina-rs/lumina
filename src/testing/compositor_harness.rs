@@ -159,6 +159,19 @@ impl CompositorTestHarness {
         &mut self.compositor
     }
 
+    /// Resizes the compositor to new dimensions.
+    ///
+    /// Calls `compositor.resize()` which clears all size-dependent caches
+    /// (render targets, blur cache, content layer cache, bind groups).
+    /// Does NOT resize the headless context's render target or readback
+    /// buffer — use this for testing cache invalidation behavior, not
+    /// for rendering at the new size.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.compositor.resize(self.ctx.device(), width, height);
+    }
+
     /// Returns the dimensions of the test render target.
     #[inline]
     pub fn dimensions(&self) -> (u32, u32) {

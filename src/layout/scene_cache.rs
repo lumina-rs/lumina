@@ -87,6 +87,10 @@ pub struct SceneCache {
     pub(super) prev_visual_hashes: HashMap<Cow<'static, str>, u64>,
     /// Visual hashes being built for the current frame.
     pub(super) next_visual_hashes: HashMap<Cow<'static, str>, u64>,
+    /// Layout dimensions from the last `compute_layout` call.
+    /// When these change (window resize), all fragments are invalidated
+    /// because baked-in clip rects reflect the old viewport.
+    pub(super) last_layout_size: Option<(f32, f32)>,
 }
 
 impl SceneCache {
@@ -276,6 +280,21 @@ impl SceneCache {
         self.fragments.clear();
     }
 
+    /// Checks whether the layout viewport has changed and clears fragments
+    /// if so. Called automatically from `compute_layout` so that resize
+    /// invalidation doesn't depend on the framework remembering to call
+    /// `clear_fragments` manually.
+    pub(super) fn invalidate_if_viewport_changed(&mut self, width: f32, height: f32) {
+        let size = (width, height);
+        if self.last_layout_size != Some(size) {
+            if self.last_layout_size.is_some() {
+                // Not the first layout — viewport actually changed
+                self.clear_fragments();
+            }
+            self.last_layout_size = Some(size);
+        }
+    }
+
     /// Returns the number of cached fragments.
     #[cfg(test)]
     pub fn cached_count(&self) -> usize {
@@ -343,4 +362,104 @@ pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) ->
 
 fn hash_spring(spring: &Spring1D, hasher: &mut impl Hasher) {
     spring.position().to_bits().hash(hasher);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Quad;
+
+    fn dummy_fragment(x: f32, y: f32) -> CachedSceneFragment {
+        CachedSceneFragment {
+            raw_quads: vec![CachedRawQuad {
+                z: 1.0,
+                clip: Some([0.0, 0.0, 800.0, 600.0]),
+                clip_shapes: vec![],
+                alpha_mask: None,
+                quad: Quad::default(),
+                scroll_key: None,
+            }],
+            text: vec![],
+            scroll_containers: vec![],
+            position: (x, y),
+            interaction_hash: 0,
+        }
+    }
+
+    // =========================================================================
+    // Viewport change invalidation
+    // =========================================================================
+
+    #[test]
+    fn first_layout_does_not_clear_fragments() {
+        let mut cache = SceneCache::new();
+        cache.insert(Cow::Borrowed("card"), dummy_fragment(10.0, 20.0));
+        assert_eq!(cache.cached_count(), 1);
+
+        // First layout — no previous size, so nothing to invalidate against
+        cache.invalidate_if_viewport_changed(800.0, 600.0);
+        assert_eq!(cache.cached_count(), 1);
+    }
+
+    #[test]
+    fn same_viewport_preserves_fragments() {
+        let mut cache = SceneCache::new();
+        cache.invalidate_if_viewport_changed(800.0, 600.0);
+        cache.insert(Cow::Borrowed("card"), dummy_fragment(10.0, 20.0));
+        assert_eq!(cache.cached_count(), 1);
+
+        // Same dimensions — cache should survive
+        cache.invalidate_if_viewport_changed(800.0, 600.0);
+        assert_eq!(cache.cached_count(), 1);
+    }
+
+    #[test]
+    fn viewport_resize_clears_fragments() {
+        let mut cache = SceneCache::new();
+        cache.invalidate_if_viewport_changed(800.0, 600.0);
+        cache.insert(Cow::Borrowed("card"), dummy_fragment(10.0, 20.0));
+        cache.insert(Cow::Borrowed("header"), dummy_fragment(0.0, 0.0));
+        assert_eq!(cache.cached_count(), 2);
+
+        // Different dimensions — all fragments must be cleared
+        cache.invalidate_if_viewport_changed(1200.0, 900.0);
+        assert_eq!(cache.cached_count(), 0);
+    }
+
+    #[test]
+    fn viewport_tracks_last_size() {
+        let mut cache = SceneCache::new();
+        cache.invalidate_if_viewport_changed(800.0, 600.0);
+        assert_eq!(cache.last_layout_size, Some((800.0, 600.0)));
+
+        cache.invalidate_if_viewport_changed(1024.0, 768.0);
+        assert_eq!(cache.last_layout_size, Some((1024.0, 768.0)));
+    }
+
+    // =========================================================================
+    // clear_fragments
+    // =========================================================================
+
+    #[test]
+    fn clear_fragments_empties_cache() {
+        let mut cache = SceneCache::new();
+        cache.insert(Cow::Borrowed("a"), dummy_fragment(0.0, 0.0));
+        cache.insert(Cow::Borrowed("b"), dummy_fragment(10.0, 10.0));
+        assert_eq!(cache.cached_count(), 2);
+
+        cache.clear_fragments();
+        assert_eq!(cache.cached_count(), 0);
+    }
+
+    #[test]
+    fn clear_fragments_preserves_visual_hashes() {
+        let mut cache = SceneCache::new();
+        cache.record_visual_hash(Cow::Borrowed("card"), 42);
+        cache.insert(Cow::Borrowed("card"), dummy_fragment(0.0, 0.0));
+
+        cache.clear_fragments();
+        assert_eq!(cache.cached_count(), 0);
+        // Visual hashes survive — they're needed for dirty detection
+        assert!(cache.next_visual_hashes.contains_key("card"));
+    }
 }

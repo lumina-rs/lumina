@@ -1521,6 +1521,10 @@ impl Compositor {
         }
         // Blur pool textures changed — cached results are invalid
         self.state.blur_cache.clear();
+        // Content layer RTT textures are allocated at the old viewport size.
+        // Rendering with new viewport_size uniform into old-sized textures
+        // causes stretching. Drop them so fresh textures are allocated.
+        self.content_layer_cache.clear();
         // Clear bind group caches since texture views have changed
         self.clear_bind_group_caches();
     }
@@ -3161,6 +3165,13 @@ impl Compositor {
     /// generating quads/text for containers that will be blitted from cache.
     pub fn valid_content_layer_keys(&self, rebuild_counter: u64) -> std::collections::HashSet<String> {
         self.content_layer_cache.valid_keys(rebuild_counter)
+    }
+
+    /// Returns true if the content layer cache has no entries.
+    ///
+    /// Used in tests to verify that resize properly clears stale RTT textures.
+    pub fn content_layer_cache_is_empty(&self) -> bool {
+        self.content_layer_cache.is_empty()
     }
 
     /// Returns [`CompositorError::NotInitialized`] if the compositor was not created

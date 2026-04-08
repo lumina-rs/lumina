@@ -231,6 +231,94 @@ fn cache_invalidated_on_rebuild_counter_change() {
     );
 }
 
+/// After resize, scroll container RTT must be recreated at the new size.
+///
+/// This is the exact scenario that caused the "stretching on resize" bug:
+/// the content layer cache held an RTT texture at the old viewport size.
+/// `compositor.resize()` must clear the cache so fresh textures are
+/// allocated at the new dimensions.
+#[test]
+#[ignore = "requires GPU backend"]
+fn content_layer_cache_cleared_on_resize() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
+        .expect("Failed to create harness");
+
+    let ui = scrollable_app_tree();
+    let mut tree = ViewTree::new(ui).expect("tree");
+    tree.compute_layout(W as f32, H as f32).unwrap();
+
+    let state = InteractionContext::new();
+
+    // Frame 1: render at original size (populates content layer cache)
+    let scene1 = tree.generate_clipped_scene_with_cache(
+        &state,
+        0.0,
+        &std::collections::HashSet::new(),
+    );
+    let _pixels1 = harness
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            1,
+            &scene1.scroll_containers,
+        )
+        .expect("Frame 1 failed");
+
+    // Verify content layer cache is populated
+    assert!(
+        !harness.compositor().content_layer_cache_is_empty(),
+        "Content layer cache should be populated after rendering scroll container"
+    );
+
+    // Resize compositor (this should clear the content layer cache)
+    harness.resize(300, 200);
+
+    // Verify content layer cache was cleared
+    assert!(
+        harness.compositor().content_layer_cache_is_empty(),
+        "Content layer cache should be empty after resize — stale RTT textures \
+         at old dimensions cause stretching when rendered with new viewport uniforms"
+    );
+}
+
+/// Scene cache auto-invalidates when layout dimensions change.
+///
+/// Cached scene fragments have baked-in clip rects from the old viewport.
+/// `compute_layout` with new dimensions must clear them.
+#[test]
+fn scene_cache_cleared_on_viewport_resize() {
+    use lumina::api::View;
+    use lumina::layout::ViewTree;
+
+    let view = View::new()
+        .key("root")
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0));
+    let mut tree = ViewTree::new(view).expect("tree");
+
+    // First layout at 800x600
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Generate scene (populates cache)
+    let _scene = tree.generate_clipped_scene(&state, 0.0);
+
+    // The scene cache should have fragments
+    assert!(
+        !tree.scene_cache_is_empty(),
+        "Scene cache should be populated after scene generation"
+    );
+
+    // Resize: compute_layout at different dimensions
+    tree.compute_layout(1024.0, 768.0).unwrap();
+
+    // Scene cache should be cleared (clip rects are stale)
+    assert!(
+        tree.scene_cache_is_empty(),
+        "Scene cache should be cleared after viewport resize — \
+         baked-in clip rects from old viewport are stale"
+    );
+}
+
 /// Three consecutive frames: miss → hit → hit.
 ///
 /// Tests the pool lifecycle across multiple cache-hit frames.

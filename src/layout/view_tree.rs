@@ -695,6 +695,9 @@ impl ViewTree {
     /// Returns [`LayoutError`] if layout computation fails.
     pub fn compute_layout(&mut self, width: f32, height: f32) -> Result<(), LayoutError> {
         let _span = tracing::trace_span!("ViewTree::compute_layout", width, height).entered();
+        // Auto-invalidate scene cache when viewport dimensions change (resize).
+        // Cached fragments have baked-in clip rects from the old viewport.
+        self.scene_cache.invalidate_if_viewport_changed(width, height);
         if let Some(root) = self.root_node {
             self.layout.compute(
                 root,
@@ -826,6 +829,8 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
+        // Auto-invalidate scene cache when viewport dimensions change (resize).
+        self.scene_cache.invalidate_if_viewport_changed(width, height);
         // Clear per-frame measurements (these are by ViewId, ephemeral)
         self.text_measurements.clear();
 
@@ -1034,11 +1039,22 @@ impl ViewTree {
         self.cached_root_bounds
     }
 
+    /// Returns true if the scene cache has no cached fragments.
+    ///
+    /// Used in tests to verify that resize properly invalidates stale
+    /// fragments with baked-in clip rects from the old viewport.
+    pub fn scene_cache_is_empty(&self) -> bool {
+        self.scene_cache.fragments.is_empty()
+    }
+
     /// Clears all cached scene fragments.
     ///
     /// Call after window resize: layout positions change but visual hashes
     /// stay the same, so the scene cache would replay stale fragments with
     /// baked-in clip rects from the old layout.
+    ///
+    /// Note: `compute_layout` auto-invalidates when the viewport dimensions
+    /// change, so manual clearing is only needed when bypassing `compute_layout`.
     pub fn clear_scene_cache(&mut self) {
         self.scene_cache.clear_fragments();
     }

@@ -1913,6 +1913,12 @@ impl Renderer<'static> {
         }
 
         window.set_visible(true);
+        // Reconfigure the surface now that the window is visible.
+        // On macOS, configuring a surface on an invisible window sets
+        // drawableSize on the CAMetalLayer, but the layer may not apply
+        // it until the view has a backing store (i.e., is visible).
+        let visible_size = window.inner_size();
+        renderer.resize(visible_size.width, visible_size.height);
         renderer.window = Some(window.clone());
         Ok((renderer, window))
     }
