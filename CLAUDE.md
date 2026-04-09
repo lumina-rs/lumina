@@ -34,6 +34,8 @@ When multiple paths exist:
 
 - **When a constraint seems arbitrary, understand it before working around it.** It may protect an invariant you haven't discovered yet. And if it truly is arbitrary, you'll remove it with confidence rather than hope.
 
+- **When you find an adjacent fix the current task actually depends on, do it inline.** Reflexive deferral — fragmenting a small, load-bearing fix into a TODO or follow-up plan to keep the current change "pure" — is its own failure mode, opposite to scope creep but no less wasteful. Quantify before you defer: count the lines, name the concepts. If the adjacent work is small, bounded, and required for the task to function end-to-end, it *is* part of the task. The cost of doing it now is small; the cost of context-switching back later — re-reading the code, re-deriving the design, re-loading the bug into your head — is almost always larger than the work itself. Disclose what you did and offer to split the commit if review hygiene matters.
+
 ## On Aesthetics
 
 Code has an aesthetic dimension that is not separate from its function. Readable code runs better in practice because it gets maintained correctly. Well-structured modules compose better because their boundaries reflect real separations. Consistent rhythm in naming and spacing reduces cognitive load the way good typography does — not by being noticed, but by not creating friction.
