@@ -340,6 +340,36 @@ When `chart_data` changes, only the chart component rebuilds. The parent closure
 2. Dropping a `ComponentState` drops its `Effect`, which releases all signal subscriptions.
 3. Scene cache entries for their keys are evicted via `patch_subtree`/`set_root` on the lumina side.
 
+#### Performance deviation from the plan's original design
+
+The plan originally specified an O(dirty) fast path on parent rebuilds:
+
+> **Parent signal changes:**
+> 2. Component calls check their dirty flags:
+>    - Clean → return cached View (O(1), no closure execution)
+>    - Dirty → re-run build closure, return fresh View
+
+This is unreachable in the Rust type system: `View` holds `Box<dyn Fn>` handlers and `Box<dyn Any>` user data and is therefore not `Clone`. Each call to `set_root` consumes the View, so "return the same View you returned last time" cannot be expressed. The implemented design drops the prior `Effect` and creates a fresh one on every parent rebuild, which runs `build_fn` exactly once per component per parent rebuild.
+
+**Concrete impact.** For an app with N components where each `build_fn` averages T microseconds:
+
+| Scenario | Plan's design | Implementation |
+|---|---|---|
+| Parent rebuild with 1 dirty component | T + (N−1)·1μs | N · T |
+| Signal-driven partial update (1 component) | O(component size) | O(component size) |
+| Component creation / removal | O(dropped subscriptions) | O(dropped subscriptions) |
+
+Worked example: 20 components, 20 μs average `build_fn` → plan's design = ~39 μs per parent rebuild, implementation = ~400 μs per parent rebuild. A 10× gap on the parent-rebuild path only.
+
+**Why this is acceptable in practice.** The signal-driven partial update path — the primary value of the component primitive — is identical in both designs. Parent rebuilds are intended to be rare (theme changes, window resizes, major state transitions), and the common case is the steady state where only one or a few components' signals are firing. If a concrete app observes parent-rebuild frequency high enough to matter, the correct fix is structural: hoist the frequently-changing state into its own component, converting the O(total) parent rebuild into an O(1) partial patch. The primitive gives users the escape hatch.
+
+**Paths that would recover the plan's O(dirty) profile**, both out of scope:
+
+1. **Make `View` cloneable.** Wrap handlers in `Arc<dyn Fn>` and user data in `Arc<dyn Any>`. Moderate ergonomic and semantic change across the lumina API surface; handlers would become shareable across tree copies, which is fine for `Fn` but changes mental model.
+2. **Add a placeholder-view splice primitive.** Teach `ViewTree::set_root` to recognize a special "inherit child from previous root at key X" marker and splice in the existing subtree. Requires new ViewTree machinery and careful interaction with Taffy reuse + scene cache.
+
+Neither should be pursued without evidence that real apps are bottlenecked on parent rebuilds. Phase 4's OS-shell benchmark will provide that evidence if it exists.
+
 #### ViewTree.patch_subtree (lumina side)
 
 This is the key primitive that makes independent component updates possible. It must:
