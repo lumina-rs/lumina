@@ -162,6 +162,18 @@ pub struct ViewTree {
     pub(super) view_to_node: HashMap<ViewId, NodeId>,
     /// Mapping from stable key to ViewId (for O(1) lookup by key)
     pub(super) key_to_id: HashMap<Cow<'static, str>, ViewId>,
+    /// Mapping from ViewId to its path from the root as a sequence of child
+    /// indices.
+    ///
+    /// Provides O(depth) access from ViewId to the corresponding `View` slot
+    /// without walking the entire tree. Used by `view_at` / `view_at_mut` /
+    /// `parent_of` and by `patch_subtree` to avoid linear DFS scans.
+    ///
+    /// Invariant: for every `(id, path)` entry, descending from `self.root`
+    /// by `path[0]`, `path[1]`, … yields a `View` whose `id() == id`. The
+    /// root view is stored as `id → vec![]`. Maintained by `build_layout_tree`
+    /// (full repopulation) and `patch_subtree` (targeted descendant update).
+    pub(super) view_paths: HashMap<ViewId, Vec<usize>>,
     /// Root node ID
     pub(super) root_node: Option<NodeId>,
     /// Cached text measurements for views with text content
@@ -296,6 +308,7 @@ impl ViewTree {
             layout: Layout::new(),
             view_to_node: HashMap::new(),
             key_to_id: HashMap::new(),
+            view_paths: HashMap::new(),
             root_node: None,
             text_measurements: HashMap::new(),
             // Keyed subtree reuse
@@ -352,6 +365,7 @@ impl ViewTree {
         let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
         self.view_to_node.clear();
         self.key_to_id.clear();
+        self.view_paths.clear();
 
         // Phase 2: Auto-key assignment
         Self::assign_auto_keys(&mut self.root, &mut String::new());
@@ -420,6 +434,15 @@ impl ViewTree {
             self.key_to_id.insert(key, id);
         }
 
+        // Phase 5b: Populate view_paths — maps every ViewId in the tree to
+        // its path (a sequence of child indices) from self.root. Gives
+        // O(depth) id→&View access via `view_at` / `view_at_in` and powers
+        // the O(depth) `patch_subtree` and `find_parent` implementations.
+        {
+            let mut path = Vec::new();
+            populate_view_paths(&self.root, &mut path, &mut self.view_paths);
+        }
+
         // Phase 6: Record visual hashes for scene fragment caching
         self.scene_cache.begin_rebuild();
         super::tree_helpers::record_visual_hashes(&self.root, &mut self.scene_cache, None);
@@ -432,6 +455,9 @@ impl ViewTree {
             .cloned()
             .collect();
         self.scene_cache.finish_rebuild(&live_keys);
+
+        #[cfg(debug_assertions)]
+        self.debug_verify_view_paths();
 
         Ok(())
     }
@@ -606,15 +632,25 @@ impl ViewTree {
         key: &str,
         new_view: View,
     ) -> Result<bool, LayoutError> {
-        // 1. Find the target ViewId
+        // 1. Resolve the target ViewId and its path from the root. The path
+        //    is the load-bearing handle for the entire operation: every
+        //    subsequent descent into `self.root` — read or mutate — walks
+        //    this path in O(depth) instead of scanning the whole tree.
         let target_id = *self
             .key_to_id
             .get(key)
             .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
+        let target_path = self
+            .view_paths
+            .get(&target_id)
+            .cloned()
+            .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
 
-        // 2. Gather data from the old subtree before replacing it.
-        //    Uses find_in (free function) to avoid borrowing `self`.
-        let old_view = find_in(&self.root, target_id)
+        // 2. Gather data from the old subtree. `view_at_in` is the free-fn
+        //    variant of `view_at` that can be called while other ViewTree
+        //    fields are mutably borrowed — the same borrow-splitting trick
+        //    the legacy `find_in` DFS used, but O(depth).
+        let old_view = view_at_in(&self.root, &self.view_paths, target_id)
             .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
         let old_layout_hash = old_view.style.layout_hash();
         let old_children_count = old_view.children.len();
@@ -632,10 +668,22 @@ impl ViewTree {
             .filter_map(|(_, id)| self.view_to_node.get(id).copied())
             .collect();
 
-        // 3. Find the parent and its overflow for Taffy style conversion.
-        let parent_id = self.find_parent(target_id);
+        // 3. Derive the parent and its overflow from `target_path`. If the
+        //    path is empty, the target *is* the root and has no parent.
+        let parent_id = if target_path.is_empty() {
+            None
+        } else {
+            // Descend along all but the last index. O(depth).
+            let mut node = &self.root;
+            for &i in &target_path[..target_path.len() - 1] {
+                node = node.children.get(i).ok_or_else(|| {
+                    LayoutError::KeyNotFound(key.to_owned())
+                })?;
+            }
+            Some(node.id())
+        };
         let parent_overflow = parent_id
-            .and_then(|pid| find_in(&self.root, pid))
+            .and_then(|pid| view_at_in(&self.root, &self.view_paths, pid))
             .map(|v| v.style.overflow)
             .unwrap_or(Overflow::Visible);
 
@@ -645,32 +693,31 @@ impl ViewTree {
             .and_then(|k| k.strip_prefix("__"))
             .map(|s| s.to_owned());
 
-        // 4. Replace the view in the tree
-        let mut replacement = Some(new_view);
-        if !Self::replace_view_by_id(&mut self.root, target_id, &mut replacement) {
-            return Err(LayoutError::KeyNotFound(key.to_owned()));
+        // 4. Prepare the replacement in-place: assign the target id, restore
+        //    the key, and auto-key all descendants. Doing this on the owned
+        //    `replacement` *before* installing it into `self.root` means we
+        //    only need a single mutable descent, and `find_view_mut_recursive`
+        //    disappears entirely.
+        let mut replacement = new_view;
+        replacement.id = target_id;
+
+        // Preserve the old key on the replacement if it doesn't have one
+        if replacement.key.is_none() {
+            if let Some(ref old_k) = old_key {
+                replacement.key = Some(old_k.clone());
+            } else if let Some(ref path) = subtree_path {
+                replacement.key = Some(Cow::Owned(format!("__{}", path)));
+            }
         }
 
-        // Assign the correct key to the new subtree root and auto-key its children
+        // Auto-key children of the replacement subtree
         {
-            let new_subtree = Self::find_view_mut_recursive(&mut self.root, target_id)
-                .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
-
-            // Preserve the old key on the replacement if it doesn't have one
-            if new_subtree.key.is_none() {
-                if let Some(old_k) = old_key.clone() {
-                    new_subtree.key = Some(old_k);
-                } else if let Some(ref path) = subtree_path {
-                    new_subtree.key = Some(Cow::Owned(format!("__{}", path)));
-                }
-            }
-
-            let child_path_prefix = if let Some(ref k) = new_subtree.key {
+            let child_path_prefix = if let Some(ref k) = replacement.key {
                 k.strip_prefix("__").unwrap_or(k.as_ref()).to_owned()
             } else {
                 String::new()
             };
-            for (i, child) in new_subtree.children.iter_mut().enumerate() {
+            for (i, child) in replacement.children.iter_mut().enumerate() {
                 let mut path = child_path_prefix.clone();
                 if !path.is_empty() {
                     path.push('/');
@@ -680,44 +727,76 @@ impl ViewTree {
             }
         }
 
-        // 5. Detect layout change (uses find_in to avoid self borrow)
-        let new_view_ref = find_in(&self.root, target_id)
-            .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
-        let layout_changed = new_view_ref.style.layout_hash() != old_layout_hash
-            || new_view_ref.children.len() != old_children_count;
+        // 5. Install the replacement into the tree slot via `target_path`.
+        //    One mutable descent; no tree-wide scan.
+        if let Some((&last, parent_indices)) = target_path.split_last() {
+            let mut node = &mut self.root;
+            for &i in parent_indices {
+                node = node.children.get_mut(i).ok_or_else(|| {
+                    LayoutError::KeyNotFound(key.to_owned())
+                })?;
+            }
+            let slot = node.children.get_mut(last).ok_or_else(|| {
+                LayoutError::KeyNotFound(key.to_owned())
+            })?;
+            *slot = replacement;
+        } else {
+            // Target is the root view itself.
+            self.root = replacement;
+        }
 
-        // 6. Remove old key mappings for the subtree
+        // 6. Drop stale indices for every id in the old subtree and refresh
+        //    `view_paths` for the new subtree. `key_to_id` and `view_to_node`
+        //    get the same treatment; `view_paths` is dropped here and
+        //    repopulated in the next step so the invariant holds from this
+        //    point forward.
         for (k, id) in &old_subtree_keys_vec {
             self.key_to_id.remove(k);
             self.view_to_node.remove(id);
+            self.view_paths.remove(id);
         }
 
-        // 7. Snapshot old key→node for Taffy reuse, then build new subtree
-        self.old_key_to_node.clear();
-        for (k, _) in &old_subtree_keys_vec {
-            if let Some(pn) = self.persistent_nodes.get(k) {
-                self.old_key_to_node.insert(k.clone(), pn.taffy_node);
-            }
-        }
-
-        let old_persistent = std::mem::take(&mut self.persistent_nodes);
-        let mut new_persistent = HashMap::with_capacity(old_persistent.len());
-        let mut stats = DiffStats::default();
-
-        // Preserve persistent nodes outside the patched subtree
-        for (k, pn) in &old_persistent {
-            if !old_subtree_key_set.contains(k) {
-                new_persistent.insert(k.clone(), pn.clone());
-            }
-        }
-
-        // Build Taffy nodes for the new subtree (borrows self.root immutably,
-        // self.layout/view_to_node/old_key_to_node mutably — no conflict
-        // because find_in is a free function operating on &self.root).
-        let new_root_node = {
-            let subtree = find_in(&self.root, target_id)
+        // 7. Detect layout change, repopulate `view_paths` for the new
+        //    subtree, and snapshot old key→node for Taffy reuse. We do one
+        //    immutable descent to the installed subtree and reuse the
+        //    reference for both the layout-change check and the walk.
+        let (layout_changed, new_root_node) = {
+            let subtree = view_at_path(&self.root, &target_path)
                 .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
-            build_node_recursive_with_reuse(
+
+            let layout_changed = subtree.style.layout_hash() != old_layout_hash
+                || subtree.children.len() != old_children_count;
+
+            // Populate view_paths for every id in the new subtree, with
+            // target_path as the prefix. O(component size).
+            let mut walk_path = target_path.clone();
+            populate_view_paths(subtree, &mut walk_path, &mut self.view_paths);
+
+            // 8. Snapshot old key→node for Taffy reuse, then build Taffy
+            //    nodes for the new subtree. The shared borrow on
+            //    `&self.root` (via `subtree`) coexists with the mutable
+            //    borrows on `self.layout`, `self.view_to_node`,
+            //    `self.old_key_to_node`, and `self.persistent_nodes` via
+            //    disjoint-field borrow splitting.
+            self.old_key_to_node.clear();
+            for (k, _) in &old_subtree_keys_vec {
+                if let Some(pn) = self.persistent_nodes.get(k) {
+                    self.old_key_to_node.insert(k.clone(), pn.taffy_node);
+                }
+            }
+
+            let old_persistent = std::mem::take(&mut self.persistent_nodes);
+            let mut new_persistent = HashMap::with_capacity(old_persistent.len());
+            let mut stats = DiffStats::default();
+
+            // Preserve persistent nodes outside the patched subtree
+            for (k, pn) in &old_persistent {
+                if !old_subtree_key_set.contains(k) {
+                    new_persistent.insert(k.clone(), pn.clone());
+                }
+            }
+
+            let new_root_node = build_node_recursive_with_reuse(
                 subtree,
                 &mut self.layout,
                 &mut self.view_to_node,
@@ -726,29 +805,33 @@ impl ViewTree {
                 &mut new_persistent,
                 &mut stats,
                 parent_overflow,
-            )?
-        };
-        self.persistent_nodes = new_persistent;
-        self.old_key_to_node.clear();
+            )?;
+            self.persistent_nodes = new_persistent;
+            self.old_key_to_node.clear();
 
-        // 8. Update parent's Taffy children list
+            (layout_changed, new_root_node)
+        };
+
+        // 9. Update parent's Taffy children list (or install the new root
+        //    if we replaced the root itself).
         if let Some(parent_vid) = parent_id {
             if let Some(&parent_node) = self.view_to_node.get(&parent_vid) {
-                let child_nodes: Vec<NodeId> = find_in(&self.root, parent_vid)
-                    .map(|pv| {
-                        pv.children
-                            .iter()
-                            .filter_map(|c| self.view_to_node.get(&c.id()).copied())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let child_nodes: Vec<NodeId> =
+                    view_at_in(&self.root, &self.view_paths, parent_vid)
+                        .map(|pv| {
+                            pv.children
+                                .iter()
+                                .filter_map(|c| self.view_to_node.get(&c.id()).copied())
+                                .collect()
+                        })
+                        .unwrap_or_default();
                 self.layout.set_children(parent_node, &child_nodes)?;
             }
         } else {
             self.root_node = Some(new_root_node);
         }
 
-        // 9. Remove orphaned Taffy nodes
+        // 10. Remove orphaned Taffy nodes
         {
             let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
             let mut orphans: Vec<NodeId> = old_subtree_nodes
@@ -774,15 +857,15 @@ impl ViewTree {
             }
         }
 
-        // 10. Collect new keys from the patched subtree
-        if let Some(new_sub) = find_in(&self.root, target_id) {
+        // 11. Collect new keys from the patched subtree
+        if let Some(new_sub) = view_at_in(&self.root, &self.view_paths, target_id) {
             let new_keys = Self::collect_keys_from_view(new_sub);
             for (k, id) in new_keys {
                 self.key_to_id.insert(k, id);
             }
         }
 
-        // 11. Update scene cache for the patched subtree
+        // 12. Update scene cache for the patched subtree
         let stale_keys: Vec<Cow<'static, str>> = old_subtree_key_set
             .iter()
             .filter(|k| !self.key_to_id.contains_key(k.as_ref()))
@@ -794,7 +877,7 @@ impl ViewTree {
             Self::find_key_for_id(&self.key_to_id, pid)
         });
 
-        if let Some(subtree_view) = find_in(&self.root, target_id) {
+        if let Some(subtree_view) = view_at_in(&self.root, &self.view_paths, target_id) {
             self.scene_cache.record_subtree_visual_hashes(
                 subtree_view,
                 parent_key_for_cache.as_ref(),
@@ -802,48 +885,14 @@ impl ViewTree {
         }
         self.scene_cache.propagate_rebuild_dirty();
 
-        // 12. Update continuous animation flag and rebuild counter
+        // 13. Update continuous animation flag and rebuild counter
         self.has_continuous_animations = view_has_continuous_animation(&self.root);
         self.rebuild_counter += 1;
 
+        #[cfg(debug_assertions)]
+        self.debug_verify_view_paths();
+
         Ok(layout_changed)
-    }
-
-    /// Replaces a view with the given ViewId in the tree, returning true if found.
-    ///
-    /// The replacement view gets the same position in the parent's children list.
-    /// The new view's ViewId is set to match the target so subsequent lookups work.
-    fn replace_view_by_id(
-        view: &mut View,
-        target_id: ViewId,
-        replacement: &mut Option<View>,
-    ) -> bool {
-        for child in &mut view.children {
-            if child.id() == target_id {
-                if let Some(mut new_view) = replacement.take() {
-                    new_view.id = target_id;
-                    *child = new_view;
-                    return true;
-                }
-            }
-            if Self::replace_view_by_id(child, target_id, replacement) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Mutable recursive view lookup.
-    fn find_view_mut_recursive(root: &mut View, view_id: ViewId) -> Option<&mut View> {
-        if root.id() == view_id {
-            return Some(root);
-        }
-        for child in &mut root.children {
-            if let Some(found) = Self::find_view_mut_recursive(child, view_id) {
-                return Some(found);
-            }
-        }
-        None
     }
 
     /// Finds the key for a ViewId by reverse lookup in a key→id map.
@@ -855,6 +904,27 @@ impl ViewTree {
             .iter()
             .find(|(_, v)| **v == id)
             .map(|(k, _)| k.clone())
+    }
+
+    /// Debug-only integrity check for the `view_paths` index.
+    ///
+    /// Rewalks `self.root` canonically and asserts that the stored
+    /// `view_paths` map matches. Catches any mismatch — stale entries,
+    /// wrong paths, missing ids, extra ids — at the call site that
+    /// introduced it.
+    ///
+    /// Called from `build_layout_tree` (after full population) and
+    /// `patch_subtree` (after targeted update) under `#[cfg(debug_assertions)]`
+    /// so release builds pay nothing for it.
+    #[cfg(debug_assertions)]
+    fn debug_verify_view_paths(&self) {
+        let mut expected: HashMap<ViewId, Vec<usize>> = HashMap::new();
+        let mut path = Vec::new();
+        populate_view_paths(&self.root, &mut path, &mut expected);
+        debug_assert_eq!(
+            self.view_paths, expected,
+            "view_paths out of sync with tree structure",
+        );
     }
 
     /// Returns the stats from the most recent layout diff.
@@ -2089,20 +2159,40 @@ impl ViewTree {
     /// Finds the parent view of a given view ID.
     ///
     /// Returns the parent's ViewId, or `None` if the view is the root or not found.
+    ///
+    /// O(depth) via the `view_paths` index: drops the last child index from
+    /// the target's path and descends to read the parent's id.
     pub fn find_parent(&self, target_id: ViewId) -> Option<ViewId> {
-        self.find_parent_recursive(&self.root, target_id)
+        let path = self.view_paths.get(&target_id)?;
+        if path.is_empty() {
+            // target is the root — no parent
+            return None;
+        }
+        let mut node = &self.root;
+        for &i in &path[..path.len() - 1] {
+            node = node.children.get(i)?;
+        }
+        Some(node.id())
     }
 
-    fn find_parent_recursive(&self, view: &View, target_id: ViewId) -> Option<ViewId> {
-        for child in &view.children {
-            if child.id() == target_id {
-                return Some(view.id());
-            }
-            if let Some(parent_id) = self.find_parent_recursive(child, target_id) {
-                return Some(parent_id);
-            }
+    /// Returns the view with the given id in O(depth) using the `view_paths`
+    /// index.
+    ///
+    /// Returns `None` if the id is not present in the tree.
+    pub fn view_at(&self, id: ViewId) -> Option<&View> {
+        view_at_in(&self.root, &self.view_paths, id)
+    }
+
+    /// Mutable counterpart of [`view_at`]. O(depth).
+    pub fn view_at_mut(&mut self, id: ViewId) -> Option<&mut View> {
+        // Clone the path locally so we can release the `view_paths` borrow
+        // before taking a mutable borrow on `self.root`.
+        let path = self.view_paths.get(&id)?.clone();
+        let mut node = &mut self.root;
+        for &i in &path {
+            node = node.children.get_mut(i)?;
         }
-        None
+        Some(node)
     }
 
     /// Gets the NodeId for a ViewId.
@@ -2799,20 +2889,53 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
     }
 }
 
-/// Finds a view by ViewId in a view tree without borrowing ViewTree.
+/// Finds a view by ViewId using the `view_paths` index without borrowing
+/// ViewTree.
 ///
 /// This is a free function (not a method) so it can be called while holding
-/// mutable borrows on other ViewTree fields.
-fn find_in(view: &View, target_id: ViewId) -> Option<&View> {
-    if view.id() == target_id {
-        return Some(view);
+/// mutable borrows on other ViewTree fields — the same pattern that the
+/// legacy `find_in` DFS used, but in O(depth) instead of O(tree).
+pub(super) fn view_at_in<'a>(
+    root: &'a View,
+    view_paths: &HashMap<ViewId, Vec<usize>>,
+    target_id: ViewId,
+) -> Option<&'a View> {
+    let path = view_paths.get(&target_id)?;
+    view_at_path(root, path)
+}
+
+/// Descends `root` by the given child indices and returns the resulting view.
+///
+/// Pure path-based descent — no index lookup. Used by `patch_subtree` when
+/// the path is already known (either from `view_paths` or from a split
+/// `(parent_path, last)`). Returns `None` if any index is out of bounds.
+pub(super) fn view_at_path<'a>(root: &'a View, path: &[usize]) -> Option<&'a View> {
+    let mut node = root;
+    for &i in path {
+        node = node.children.get(i)?;
     }
-    for child in &view.children {
-        if let Some(found) = find_in(child, target_id) {
-            return Some(found);
-        }
+    Some(node)
+}
+
+/// Walks `view` and inserts `(view_id → path)` entries into `out` for every
+/// view in the subtree. `path` is the path *to* `view` from the caller's
+/// frame of reference (typically `self.root`).
+///
+/// Used by `build_layout_tree` (full rebuild, starting from `[]`) and
+/// `patch_subtree` (targeted update, starting from the patched subtree's
+/// path). `path` is threaded mutably as scratch space — the recursion
+/// pushes each child index, recurses, then pops.
+pub(super) fn populate_view_paths(
+    view: &View,
+    path: &mut Vec<usize>,
+    out: &mut HashMap<ViewId, Vec<usize>>,
+) {
+    out.insert(view.id(), path.clone());
+    for (i, child) in view.children.iter().enumerate() {
+        path.push(i);
+        populate_view_paths(child, path, out);
+        path.pop();
     }
-    None
 }
 
 /// Recursively checks whether any view in the subtree has a `ContinuousAnimation`.
