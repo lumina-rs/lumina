@@ -313,6 +313,41 @@ impl SceneCache {
     pub fn dirty_count(&self) -> usize {
         self.dirty_keys.len()
     }
+
+    // =========================================================================
+    // Targeted subtree update (used by patch_subtree)
+    // =========================================================================
+
+    /// Records visual hashes for a subtree without clearing global state.
+    ///
+    /// Unlike `begin_rebuild` + `record_visual_hash` + `finish_rebuild` (which
+    /// operate on the full tree), this updates hashes only for the patched
+    /// subtree. Changed keys are marked dirty and propagated to ancestors.
+    ///
+    /// `prev_visual_hashes` is updated in place so the next full rebuild sees
+    /// correct baselines.
+    pub(super) fn record_subtree_visual_hashes(
+        &mut self,
+        view: &crate::api::View,
+        parent_key: Option<&Cow<'static, str>>,
+    ) {
+        super::tree_helpers::record_visual_hashes_into(
+            view,
+            &mut self.dirty_keys,
+            &mut self.prev_visual_hashes,
+            &mut self.parent_key_map,
+            parent_key,
+        );
+    }
+
+    /// Removes cache entries for keys that no longer exist in the tree.
+    pub(super) fn remove_stale_keys(&mut self, stale_keys: &[Cow<'static, str>]) {
+        for key in stale_keys {
+            self.fragments.remove(key);
+            self.prev_visual_hashes.remove(key);
+            self.parent_key_map.remove(key);
+        }
+    }
 }
 
 // =============================================================================

@@ -3998,11 +3998,12 @@ fn auto_key_reuses_taffy_node() {
     let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
-    let auto_key = tree.key_to_id.keys().find(|k| k.starts_with("__")).cloned();
-    assert!(auto_key.is_some(), "View should get auto-key");
+    // Use a specific auto-key (child at path "0" = "__0"), not `find` which
+    // is non-deterministic across HashMap iteration orders.
+    let child_key: Cow<'static, str> = Cow::Borrowed("__0");
+    assert!(tree.key_to_id.contains_key(&child_key), "Child should get auto-key __0");
 
-    let auto_key = auto_key.unwrap();
-    let view_id = tree.key_to_id[&auto_key];
+    let view_id = tree.key_to_id[&child_key];
     let node_id = tree.view_to_node_id(view_id).unwrap();
 
     // Rebuild with same structure — auto-key is stable
@@ -4012,9 +4013,8 @@ fn auto_key_reuses_taffy_node() {
     let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
     tree.set_root(root2).unwrap();
 
-    let auto_key2 = tree.key_to_id.keys().find(|k| k.starts_with("__")).cloned();
-    assert!(auto_key2.is_some(), "Should still have auto-key");
-    let view_id2 = tree.key_to_id[auto_key2.as_ref().unwrap()];
+    assert!(tree.key_to_id.contains_key(&child_key), "Should still have auto-key __0");
+    let view_id2 = tree.key_to_id[&child_key];
     let node_id2 = tree.view_to_node_id(view_id2).unwrap();
     assert_eq!(node_id, node_id2, "Auto-keyed views should reuse Taffy NodeIds");
 }
@@ -7172,4 +7172,189 @@ fn bench_scene_cache_dashboard() {
     eprintln!("Cache entries: {cache_entries}");
     eprintln!("key_to_id entries: {}", tree.key_to_id.len());
     eprintln!("--------------");
+}
+
+// =============================================================================
+// patch_subtree Tests
+// =============================================================================
+
+#[test]
+fn patch_subtree_replaces_keyed_view() {
+    let child = View::new()
+        .key("target")
+        .style(Style::new().width(100.0).height(50.0).background(Color::RED));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Patch with a new view
+    let new_child = View::new()
+        .style(Style::new().width(100.0).height(50.0).background(Color::BLUE));
+    let layout_changed = tree.patch_subtree("target", new_child).unwrap();
+
+    // Layout hash is unchanged (same dimensions), only color changed
+    assert!(!layout_changed, "only visual change, layout should not change");
+
+    // The key should still exist
+    assert!(tree.key_to_id.contains_key("target"));
+}
+
+#[test]
+fn patch_subtree_detects_layout_change() {
+    let child = View::new()
+        .key("target")
+        .style(Style::new().width(100.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Patch with different dimensions
+    let new_child = View::new()
+        .style(Style::new().width(200.0).height(100.0));
+    let layout_changed = tree.patch_subtree("target", new_child).unwrap();
+
+    assert!(layout_changed, "dimensions changed, layout should change");
+}
+
+#[test]
+fn patch_subtree_key_not_found() {
+    let root = View::new().style(Style::new().width(800.0).height(600.0));
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    let result = tree.patch_subtree("nonexistent", View::new());
+    assert!(result.is_err());
+}
+
+#[test]
+fn patch_subtree_preserves_sibling_keys() {
+    let a = View::new().key("a").style(Style::new().width(50.0).height(50.0));
+    let b = View::new().key("b").style(Style::new().width(50.0).height(50.0));
+    let c = View::new().key("c").style(Style::new().width(50.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(a)
+        .child(b)
+        .child(c);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Record sibling Taffy NodeIds
+    let a_node = tree.view_to_node_id(*tree.key_to_id.get("a").unwrap()).unwrap();
+    let c_node = tree.view_to_node_id(*tree.key_to_id.get("c").unwrap()).unwrap();
+
+    // Patch only "b"
+    let new_b = View::new().style(Style::new().width(100.0).height(100.0));
+    tree.patch_subtree("b", new_b).unwrap();
+
+    // Siblings should still exist with same Taffy nodes
+    assert!(tree.key_to_id.contains_key("a"));
+    assert!(tree.key_to_id.contains_key("b"));
+    assert!(tree.key_to_id.contains_key("c"));
+    let a_node2 = tree.view_to_node_id(*tree.key_to_id.get("a").unwrap()).unwrap();
+    let c_node2 = tree.view_to_node_id(*tree.key_to_id.get("c").unwrap()).unwrap();
+    assert_eq!(a_node, a_node2, "sibling a should keep its Taffy node");
+    assert_eq!(c_node, c_node2, "sibling c should keep its Taffy node");
+}
+
+#[test]
+fn patch_subtree_updates_scene_cache_dirty() {
+    let child = View::new()
+        .key("card")
+        .style(Style::new().width(100.0).height(50.0).background(Color::RED));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Generate scene to populate cache
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty);
+
+    // After generation, dirty keys are cleared
+    assert_eq!(tree.scene_cache().dirty_count(), 0);
+
+    // Patch the card with a different color
+    let new_card = View::new()
+        .style(Style::new().width(100.0).height(50.0).background(Color::BLUE));
+    tree.patch_subtree("card", new_card).unwrap();
+
+    // The patched key and its ancestors should be dirty
+    assert!(tree.scene_cache().dirty_count() > 0, "patched subtree should be dirty");
+}
+
+#[test]
+fn patch_subtree_with_children() {
+    // Original: card with two children
+    let title = View::new().key("title").style(Style::new().width(100.0).height(20.0));
+    let body = View::new().key("body").style(Style::new().width(100.0).height(80.0));
+    let card = View::new()
+        .key("card")
+        .style(Style::new().width(100.0).height(100.0))
+        .child(title)
+        .child(body);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(card);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.key_to_id.contains_key("title"));
+    assert!(tree.key_to_id.contains_key("body"));
+    let total_keys_before = tree.key_to_id.len();
+
+    // Patch card: replace children entirely
+    let new_header = View::new().key("header").style(Style::new().width(100.0).height(30.0));
+    let new_content = View::new().key("content").style(Style::new().width(100.0).height(70.0));
+    let new_card = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(new_header)
+        .child(new_content);
+    tree.patch_subtree("card", new_card).unwrap();
+
+    // Old child keys should be gone, new ones present
+    assert!(!tree.key_to_id.contains_key("title"), "old child key should be removed");
+    assert!(!tree.key_to_id.contains_key("body"), "old child key should be removed");
+    assert!(tree.key_to_id.contains_key("header"), "new child key should exist");
+    assert!(tree.key_to_id.contains_key("content"), "new child key should exist");
+    assert!(tree.key_to_id.contains_key("card"), "patched key should still exist");
+
+    // Total keys should be similar (card + 2 children + root + auto-keys)
+    let total_keys_after = tree.key_to_id.len();
+    assert_eq!(total_keys_before, total_keys_after, "same number of keys");
+}
+
+#[test]
+fn patch_subtree_layout_correct_after_compute() {
+    let child = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Verify initial layout
+    let (_, bounds) = tree.view_by_key("box").unwrap();
+    assert_eq!(bounds.width, 100.0);
+    assert_eq!(bounds.height, 50.0);
+
+    // Patch with larger size
+    let new_child = View::new().style(Style::new().width(200.0).height(100.0));
+    let layout_changed = tree.patch_subtree("box", new_child).unwrap();
+    assert!(layout_changed);
+
+    // Recompute layout
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Layout should reflect the new dimensions
+    let (_, bounds2) = tree.view_by_key("box").unwrap();
+    assert_eq!(bounds2.width, 200.0);
+    assert_eq!(bounds2.height, 100.0);
 }

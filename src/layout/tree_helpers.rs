@@ -5,7 +5,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use taffy::NodeId;
 
@@ -774,5 +774,58 @@ pub fn record_visual_hashes(
     let child_parent = current_key.or(parent_key);
     for child in &view.children {
         record_visual_hashes(child, cache, child_parent);
+    }
+}
+
+/// Records visual hashes for a subtree directly into the provided maps.
+///
+/// Unlike [`record_visual_hashes`] which uses `SceneCache::record_visual_hash`
+/// (writing to `next_visual_hashes` for later rotation), this writes directly
+/// into the live `prev_visual_hashes` map. This is used by `patch_subtree`
+/// which updates the cache in place without a full rebuild cycle.
+///
+/// Changed keys are inserted into `dirty_keys`. The caller must propagate
+/// dirty flags to ancestors after this returns.
+pub fn record_visual_hashes_into(
+    view: &View,
+    dirty_keys: &mut HashSet<Cow<'static, str>>,
+    visual_hashes: &mut HashMap<Cow<'static, str>, u64>,
+    parent_key_map: &mut super::scene_cache::ParentKeyMap,
+    parent_key: Option<&Cow<'static, str>>,
+) {
+    let current_key = view.key.as_ref();
+
+    if let Some(key) = current_key {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+        hash_view_visual(view, &mut hasher);
+
+        view.children.len().hash(&mut hasher);
+        for child in &view.children {
+            child.key.hash(&mut hasher);
+        }
+
+        let new_hash = hasher.finish();
+
+        // Compare with existing hash — mark dirty if changed or new
+        match visual_hashes.get(key) {
+            Some(&prev_hash) if prev_hash == new_hash => {}
+            _ => {
+                dirty_keys.insert(key.clone());
+            }
+        }
+        visual_hashes.insert(key.clone(), new_hash);
+
+        if view.animation.is_some() {
+            dirty_keys.insert(key.clone());
+        }
+
+        parent_key_map.insert(key.clone(), parent_key.cloned());
+    }
+
+    let child_parent = current_key.or(parent_key);
+    for child in &view.children {
+        record_visual_hashes_into(child, dirty_keys, visual_hashes, parent_key_map, child_parent);
     }
 }

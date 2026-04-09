@@ -1,6 +1,6 @@
 # Automatic Scene Caching & Granular Rebuild Plan
 
-> **Status:** Phase 1 complete. Phases 2–4 not started.
+> **Status:** Phases 1–2 complete. Phases 3–4 not started.
 >
 > **Goal:** Make scene fragment caching automatic for all views (not just explicitly keyed ones), and introduce sub-tree rebuild granularity so that a signal change doesn't reconstruct the entire view tree.
 
@@ -525,11 +525,11 @@ Phase 1: Automatic Scene Caching (Part 1)              ✅ COMPLETE
   ├── 1c: Extend Taffy reuse to all views            ✅ done
   └── 1d: Benchmark + memory validation              ✅ done
 
-Phase 2: Partial Tree Update (Part 2, Phase B — lumina)
-  ├── 2a: ViewTree.patch_subtree()                   ← the core primitive
-  ├── 2b: Layout change detection + propagation      ← skip layout when only visuals change
-  ├── 2c: Scene cache interaction                    ← invalidate only patched subtree
-  └── 2d: Tests (patch correctness, layout, caching) ← validation
+Phase 2: Partial Tree Update (Part 2, Phase B — lumina)  ✅ COMPLETE
+  ├── 2a: ViewTree.patch_subtree()                   ✅ done
+  ├── 2b: Layout change detection + propagation      ✅ done
+  ├── 2c: Scene cache interaction                    ✅ done
+  └── 2d: Tests (patch correctness, layout, caching) ✅ done (7 tests)
 
 Phase 3: Component Primitive (Part 2, Phase A — lumina-ui)
   ├── 3a: ComponentState + ComponentRegistry         ← data model
@@ -567,13 +567,15 @@ Phases 2–4 are a single coherent feature (component isolation with independent
 - **Note:** Single-widget speedup is 1.7x (not 10-50x) because dirty propagation walks all ancestors to root, requiring O(N) cache lookups for their children. Phase 2's `patch_subtree` will bypass the root-level walk entirely, achieving O(component size) updates.
 
 ### Phase 2 (Partial Tree Update)
-- [ ] `patch_subtree` correctly replaces a keyed subtree without touching siblings
-- [ ] Taffy nodes for patched subtree are diffed (unchanged nodes reused)
-- [ ] Layout recomputation skipped when only visual properties change
-- [ ] Layout propagates correctly when patched subtree changes size
-- [ ] Scene cache invalidated for patched key + descendants only
-- [ ] Interaction state (hover, focus, springs) persists across patches
-- [ ] `key_to_id` map updated correctly for new/changed keys in subtree
+- [x] `patch_subtree` correctly replaces a keyed subtree without touching siblings
+- [x] Taffy nodes for patched subtree are diffed (unchanged nodes reused)
+- [x] Layout recomputation skipped when only visual properties change
+- [x] Layout propagates correctly when patched subtree changes size
+- [x] Scene cache invalidated for patched key + descendants only
+- [x] Interaction state (hover, focus, springs) persists across patches (ViewId preserved)
+- [x] `key_to_id` map updated correctly for new/changed keys in subtree
+- [x] Orphaned Taffy nodes cleaned up after subtree replacement
+- [x] User-provided keys preserved on replacement views without explicit `.key()` call
 
 ### Phase 3 (Component Primitive)
 - [ ] `component()` API available in lumina-ui
