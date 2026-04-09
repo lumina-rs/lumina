@@ -439,6 +439,8 @@ Component Effect fires
 
 Path B is O(component size), completely independent of total tree size.
 
+> **Implementation note (Phase 4d, 2026-04-09):** the current `ViewTree::patch_subtree` does **not** hit O(component size). It walks the full View tree three times via `find_in` / `replace_view_by_id` / `find_view_mut_recursive` to locate the target by `ViewId`, so each partial update is O(3 × total tree). The §4d benchmark measured ~0.13 µs/view of linear walk overhead — see "§4d Benchmark Findings" below for the numbers, the root cause, and the fix path. The architectural pieces (tracking isolation, dirty queue, key→id lookup, scene cache scope) are correct; the bug is purely in `patch_subtree`'s use of DFS where an indexed lookup is needed.
+
 #### Nested Components
 
 Components can nest. When an inner component's signal changes:
@@ -480,7 +482,7 @@ Each layer is scoped to the changed component:
 - **Scene caching** eliminates quad generation for untouched views (~1-5 μs per view)
 - **Content layer RTT** eliminates GPU rendering for unchanged scroll containers
 
-For an OS shell with 1000 views and a clock that ticks every second, the per-tick cost is O(clock subtree) ≈ O(1 view), not O(1000 views).
+For an OS shell with 1000 views and a clock that ticks every second, the per-tick cost is O(clock subtree) ≈ O(1 view), not O(1000 views). *(The Phase 4d benchmark found this is not yet true in practice — see "§4d Benchmark Findings" below. The current per-tick cost at 1000 views is ~129 µs, dominated by `patch_subtree`'s linear tree walks.)*
 
 ### 2.5 App Runner Integration
 
@@ -578,8 +580,10 @@ Phase 4: App Runner Integration (Part 2, Phase C — lumina-ui)
   ├── 4a: Wire ComponentRegistry into frame loop     ✅ done (shipped with Phase 3)
   ├── 4b: Redraw request on component dirty          ✅ done (shipped with Phase 3)
   ├── 4c: Same-frame full + partial ordering         ✅ done (shipped with Phase 3)
-  └── 4d: OS shell benchmark — build the example,   ← self-contained
-          harness, and validation against <50 μs
+  └── 4d: OS shell benchmark                          ✅ harness shipped (lumina-ui benches/component_os_shell.rs)
+                                                      ✗ <50µs target NOT met — see §4d Benchmark
+                                                        Findings below; blocked on lumina ViewTree
+                                                        patch_subtree O(tree) walks
 
 Phase 5: Adoption (lumina-ui + lumina-builder)
   ├── 5a: examples/component_clock.rs                ✅ done — smoke test that ships with the primitive
@@ -725,6 +729,63 @@ This is listed as a Phase 5 task rather than a Phase 4 task because it measures 
 
 ---
 
+## §4d Benchmark Findings (2026-04-09)
+
+The §4d benchmark — `lumina-ui/benches/component_os_shell.rs`, driven against the OS shell topology in `src/example_scenes/component_os_shell.rs` — measured the partial-update path at three sizes (4 / 16 / 64 windows; 11 / 23 / 71 components; 291 / 987 / 3771 views). The numbers contradict the Path B claim in §2.4 ("O(component size), completely independent of total tree size"):
+
+| Bench                                | 4 win    | 16 win   | 64 win   | growth 4→64 |
+|--------------------------------------|----------|----------|----------|-------------|
+| `partial_update/clock` (~4 v)        | 37 µs    | 129 µs   | 508 µs   | **14×**     |
+| `partial_update/window` (~58 v)      | 101 µs   | 195 µs   | 568 µs   | 5.6×        |
+| `full_rebuild` (parent + set_root)   | 304 µs   | 1042 µs  | 5124 µs  | 17×         |
+
+*(Release build, M-series Mac, criterion median over 100 samples per cell.)*
+
+**Both partial-update timings scale linearly with total tree size**, not with component size. The marginal cost per added view is ~0.13 µs across both component shapes — independent of which component fired. That's the load-bearing finding.
+
+### Root cause
+
+`ViewTree::patch_subtree` (`lumina/src/layout/view_tree.rs:604`) calls three full DFS walks of the entire tree per call:
+
+1. `find_in(&self.root, target_id)` (`view_tree.rs:2806`) — locate the old subtree to gather pre-replacement metadata
+2. `Self::replace_view_by_id(&mut self.root, target_id, ...)` (`view_tree.rs:816`) — swap in the new subtree
+3. `Self::find_view_mut_recursive(&mut self.root, target_id)` (`view_tree.rs:837`) — re-key the replacement
+
+Each walk is O(total views). A single `patch_subtree` is therefore O(3 × total tree). At 1000 views that's ~3000 view visits per partial update *before any actual patching happens*. The `key_to_id` map gives O(1) `key → ViewId` lookup, but going from `ViewId` to "which `View` slot in the nested `Vec<View>` tree owns this id" still requires DFS — there is no parent index.
+
+The architectural pieces of the granular-rebuild plan are correct. Tracking isolation works (verified by `parent_effect_does_not_rerun_on_component_owned_signal`). The dirty queue works. The scene cache scope is right. Only `patch_subtree`'s tree-walk implementation is wrong — it's a missing-index issue, not a design issue.
+
+### Win compared to full rebuild
+
+The granular path is still meaningfully faster than the full rebuild even with the linear walks:
+
+| Tree size | partial/window | full_rebuild | speedup |
+|-----------|---------------|--------------|---------|
+| 4 win     | 101 µs        | 304 µs       | 3.0×    |
+| 16 win    | 195 µs        | 1042 µs      | 5.3×    |
+| 64 win    | 568 µs        | 5124 µs      | 9.0×    |
+
+So the primitive isn't useless today — it's a constant-factor improvement that grows modestly with tree size because `full_rebuild` grows steeper than the partial path. But it's not the order-of-magnitude win §2.5 implied, and it does **not** make the per-second clock tick on a 1000-view OS shell free as §2.4 promised.
+
+### Path forward to deliver the original claim
+
+Eliminating the O(tree) walks in `patch_subtree` requires *some* form of `ViewId → location-in-tree` index maintained alongside `key_to_id`. Three options:
+
+1. **`view_id → parent_id` map.** Maintained incrementally on every insert/replace/remove. `find_in` becomes "look up parent, find the child slot by id equality." O(siblings) per step, O(depth × avg-siblings) overall — typically O(20–100) total instead of O(thousands).
+2. **`view_id → path` map.** Stores the full path-from-root as a `Vec<usize>`. O(depth) lookup, slightly more expensive maintenance because moves invalidate descendant paths. Probably the simplest correct implementation.
+3. **Reuse the Taffy parent index via `view_to_node`.** ViewId → NodeId is already there; Taffy maintains parent links on its node tree. Walk Taffy upward to reconstruct the path, then descend into the View tree. Avoids a new index but adds an indirection on every patch.
+
+Any of these is a non-trivial lumina change touching ViewTree maintenance, not isolated to `patch_subtree`. Estimated 200–500 LOC including tests. The §4d benchmark in lumina-ui is the regression baseline for whichever fix is chosen — re-run it after the fix and the numbers should flatten across tree sizes.
+
+### Status
+
+- **Harness:** ✅ shipped (`lumina-ui/benches/component_os_shell.rs`, `lumina-ui/examples/component_os_shell.rs`, `lumina-ui/src/example_scenes/component_os_shell.rs`).
+- **Two new public helpers** for headless / custom-runner partial-update driving: `lumina_ui::component::process_partial_updates` and `lumina_ui::component::sync_components`. The standard `AppRunner` was refactored to call them so the runner and the bench take exactly one code path.
+- **<50 µs target:** ✗ not met. Hit only at clock/4 (37 µs). At the §4d target size (16 windows / 23 components / ~987 views), the realistic per-update cost is 195 µs — 4× the target. At 64 windows it's 568 µs — 11× the target.
+- **Next step:** out of scope for §4d. The decision is whether to (a) accept current performance and revise §2.4/§2.5 prose, (b) schedule the lumina `patch_subtree` index work as a standalone follow-up, or (c) treat §4d as discovering the gap and deferring the fix until a real app surfaces a need. Not decided yet.
+
+---
+
 ## Success Criteria
 
 ### Phase 1 (Automatic Scene Caching)
@@ -763,7 +824,7 @@ This is listed as a Phase 5 task rather than a Phase 4 task because it measures 
 - [x] Partial updates processed before full rebuilds in frame loop (drained from `ComponentRegistry::take_dirty` at the top of `RedrawRequested`, before the `needs_rebuild` branch)
 - [x] Component dirty events wake the event loop (`REDRAW_REQUESTER` thread-local installed in `create_build_effect`, pointed at the active window's `request_redraw`)
 - [x] Full rebuild supersedes pending partial updates (partial patches hit the current tree; a subsequent full `set_root` replaces it entirely with the fresh parent build, which itself re-runs every `component()` call and produces fresh Effects)
-- [ ] OS shell benchmark: build `examples/component_os_shell.rs` (20 components, ~1000 views, independent signals) + run the benchmark harness + validate isolated component update <50 μs regardless of tree size.
+- [~] OS shell benchmark: harness shipped as `examples/component_os_shell.rs` (23 components, ~987 views, independent signals) + `benches/component_os_shell.rs` + scene module shared via `example_scenes`. **The <50 µs target is NOT met** at any realistic size — measured 195 µs at the 16-window target and 568 µs at the 64-window stress size. Root cause is `ViewTree::patch_subtree` doing three O(tree) DFS walks per call; the granular-rebuild architecture itself is sound. See "§4d Benchmark Findings" for the full numbers and the fix path.
 
 ### Phase 5 (Adoption)
 - [x] `examples/component_clock.rs` ships as a minimal smoke test. On-screen `parent builds` / `clock builds` counters make the cache-hit ratio visible without a separate profiler trace; in the steady state `parent builds` stays at 1 while `clock builds` increments once per 100 ms tick (§5a)
