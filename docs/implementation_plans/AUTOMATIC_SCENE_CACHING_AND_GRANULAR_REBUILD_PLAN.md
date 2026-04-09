@@ -745,13 +745,16 @@ The §4d benchmark — `lumina-ui/benches/component_os_shell.rs`, driven against
 
 ### Root cause
 
-`ViewTree::patch_subtree` (`lumina/src/layout/view_tree.rs:604`) calls three full DFS walks of the entire tree per call:
+`ViewTree::patch_subtree` (`lumina/src/layout/view_tree.rs:604`) calls **nine** full DFS walks of the entire tree per call:
 
-1. `find_in(&self.root, target_id)` (`view_tree.rs:2806`) — locate the old subtree to gather pre-replacement metadata
-2. `Self::replace_view_by_id(&mut self.root, target_id, ...)` (`view_tree.rs:816`) — swap in the new subtree
-3. `Self::find_view_mut_recursive(&mut self.root, target_id)` (`view_tree.rs:837`) — re-key the replacement
+- 1× `Self::find_parent(target_id)` (`view_tree.rs:2092`) — locate the parent ViewId
+- 6× `find_in(&self.root, target_id_or_parent_id)` (`view_tree.rs:2806`) — gather old metadata, parent overflow, post-replacement subtree (Taffy diff), parent's child node list, scene cache record, and layout-change detection
+- 1× `Self::replace_view_by_id(&mut self.root, target_id, ...)` (`view_tree.rs:816`) — swap the View slot
+- 1× `Self::find_view_mut_recursive(&mut self.root, target_id)` (`view_tree.rs:837`) — re-key the replacement
 
-Each walk is O(total views). A single `patch_subtree` is therefore O(3 × total tree). At 1000 views that's ~3000 view visits per partial update *before any actual patching happens*. The `key_to_id` map gives O(1) `key → ViewId` lookup, but going from `ViewId` to "which `View` slot in the nested `Vec<View>` tree owns this id" still requires DFS — there is no parent index.
+Each walk is O(total views). A single `patch_subtree` is therefore O(9 × total tree). At 1000 views that's ~9000 view visits per partial update *before any actual patching happens*. The `key_to_id` map gives O(1) `key → ViewId` lookup, but going from `ViewId` to "which `View` slot in the nested `Vec<View>` tree owns this id" still requires DFS — there is no path index.
+
+The same `find_parent` is also called from `view_tree_events.rs` event dispatch (3 callsites) and `tools/inspector.rs` (1 callsite). Event dispatch happens at human input rates so the cost is invisible there, but the fix would benefit those paths too.
 
 The architectural pieces of the granular-rebuild plan are correct. Tracking isolation works (verified by `parent_effect_does_not_rerun_on_component_owned_signal`). The dirty queue works. The scene cache scope is right. Only `patch_subtree`'s tree-walk implementation is wrong — it's a missing-index issue, not a design issue.
 
@@ -767,22 +770,66 @@ The granular path is still meaningfully faster than the full rebuild even with t
 
 So the primitive isn't useless today — it's a constant-factor improvement that grows modestly with tree size because `full_rebuild` grows steeper than the partial path. But it's not the order-of-magnitude win §2.5 implied, and it does **not** make the per-second clock tick on a 1000-view OS shell free as §2.4 promised.
 
-### Path forward to deliver the original claim
+### The fix: `view_paths: HashMap<ViewId, Vec<usize>>`
 
-Eliminating the O(tree) walks in `patch_subtree` requires *some* form of `ViewId → location-in-tree` index maintained alongside `key_to_id`. Three options:
+Add a single new auxiliary index to `ViewTree` storing each view's path from the root as a `Vec<usize>` of child indices. Lookup becomes a direct O(depth) descent — typically <10 steps regardless of tree size:
 
-1. **`view_id → parent_id` map.** Maintained incrementally on every insert/replace/remove. `find_in` becomes "look up parent, find the child slot by id equality." O(siblings) per step, O(depth × avg-siblings) overall — typically O(20–100) total instead of O(thousands).
-2. **`view_id → path` map.** Stores the full path-from-root as a `Vec<usize>`. O(depth) lookup, slightly more expensive maintenance because moves invalidate descendant paths. Probably the simplest correct implementation.
-3. **Reuse the Taffy parent index via `view_to_node`.** ViewId → NodeId is already there; Taffy maintains parent links on its node tree. Walk Taffy upward to reconstruct the path, then descend into the View tree. Avoids a new index but adds an indirection on every patch.
+```rust
+// New field on ViewTree, alongside key_to_id
+view_paths: HashMap<ViewId, Vec<usize>>,
 
-Any of these is a non-trivial lumina change touching ViewTree maintenance, not isolated to `patch_subtree`. Estimated 200–500 LOC including tests. The §4d benchmark in lumina-ui is the regression baseline for whichever fix is chosen — re-run it after the fix and the numbers should flatten across tree sizes.
+fn view_at(&self, id: ViewId) -> Option<&View> {
+    let path = self.view_paths.get(&id)?;
+    let mut node = &self.root;
+    for &i in path {
+        node = node.children.get(i)?;
+    }
+    Some(node)
+}
+
+// Mutable variant clones the path locally to satisfy the borrow checker.
+fn view_at_mut(&mut self, id: ViewId) -> Option<&mut View> {
+    let path = self.view_paths.get(&id)?.clone();
+    let mut node = &mut self.root;
+    for &i in &path {
+        node = node.children.get_mut(i)?;
+    }
+    Some(node)
+}
+```
+
+**Maintenance is bounded by lumina's coarse mutation surface.** The View tree is only mutated in two places: `set_root` (replaces the entire tree) and `patch_subtree` (replaces one keyed subtree). There is no insert-at-index-N or remove-child API that would force cascading sibling-path updates.
+
+- **`set_root`**: walk the new root once, populating `view_paths` for every ViewId. O(tree) — already O(tree), so no new asymptotic cost.
+- **`patch_subtree`**: drop entries for the old subtree's descendants (the old keys are already collected for scene cache invalidation; reuse that walk to also drop paths), then walk the new subtree to populate fresh entries with the patched node's path as the prefix. O(component size) — already paid.
+
+**Replacement at the call sites.** The 9 DFS walks in `patch_subtree` collapse to direct `view_at` / `view_at_mut` calls with the path-indexed helpers. `replace_view_by_id` becomes "descend to parent path, swap the child Vec slot." `find_view_mut_recursive` becomes `view_at_mut`. `find_in` becomes `view_at`.
+
+**`find_parent` becomes O(depth)** by deriving the parent ViewId from the path: drop the last index, descend to that path, read the resulting view's id. This also speeds up the 3 event-dispatch callsites in `view_tree_events.rs` and the 1 inspector callsite, even though those weren't in the perf budget.
+
+### Why not the alternatives
+
+I considered three other shapes before settling on `view_paths`:
+
+- **`view_id → parent_id` map.** Gives you the parent's *id* but not the child *slot* — to get a `&mut View` you'd still descend from root and scan each parent's children Vec for the matching id at each level. O(depth × siblings), not O(depth). On a wide tree the sibling scans dominate.
+- **Reuse Taffy's parent index via `view_to_node`.** Taffy stores `NodeId → parent NodeId`, but lumina has no `NodeId → ViewId` reverse map, and even with one Taffy doesn't store View child indices. Same sibling-scan problem as the parent-id map, plus a new reverse map to maintain anyway.
+- **Per-View `parent: Option<ViewId>` field.** Doesn't help — to read `view.parent` you first have to find the View by id, which is the original O(tree) problem.
+
+`view_paths` is the only structure that delivers true O(depth) access without depending on sibling scans.
+
+### Effort and risk
+
+- **Scope.** ~300–500 LOC including tests. Single new field, single new abstraction (path-indexed access), mechanical replacement at 9 patch_subtree call sites + the event dispatch find_parent calls. Contained to `view_tree.rs` and a handful of touched-by-callers files.
+- **Risk.** Low. The path index is a pure optimization — semantically equivalent to the existing DFS walks. The invariant "`view_paths[id]` is the path to a View whose `id() == id`" is straightforward to test, and a `#[cfg(debug_assertions)]` check that walks the tree comparing `view_paths` against the canonical structure catches any maintenance bug instantly.
+- **Validation.** Re-run `lumina-ui/benches/component_os_shell.rs` after the fix. Both `partial_update/clock` and `partial_update/window` should flatten across the 4/16/64 sweep — the per-view marginal cost should drop from ~0.13 µs to roughly 0 (within noise). The 50 µs target should hit at every size for `partial_update/clock` and at the 16-window target for `partial_update/window`.
 
 ### Status
 
 - **Harness:** ✅ shipped (`lumina-ui/benches/component_os_shell.rs`, `lumina-ui/examples/component_os_shell.rs`, `lumina-ui/src/example_scenes/component_os_shell.rs`).
 - **Two new public helpers** for headless / custom-runner partial-update driving: `lumina_ui::component::process_partial_updates` and `lumina_ui::component::sync_components`. The standard `AppRunner` was refactored to call them so the runner and the bench take exactly one code path.
-- **<50 µs target:** ✗ not met. Hit only at clock/4 (37 µs). At the §4d target size (16 windows / 23 components / ~987 views), the realistic per-update cost is 195 µs — 4× the target. At 64 windows it's 568 µs — 11× the target.
-- **Next step:** out of scope for §4d. The decision is whether to (a) accept current performance and revise §2.4/§2.5 prose, (b) schedule the lumina `patch_subtree` index work as a standalone follow-up, or (c) treat §4d as discovering the gap and deferring the fix until a real app surfaces a need. Not decided yet.
+- **<50 µs target:** ✗ not met today. Hit only at clock/4 (37 µs). At the §4d target size (16 windows / 23 components / ~987 views), the realistic per-update cost is 195 µs — 4× the target. At 64 windows it's 568 µs — 11× the target.
+- **Fix decided:** add `view_paths: HashMap<ViewId, Vec<usize>>` to `ViewTree` (see "The fix" above). The §4d benchmark is the regression baseline that gates merging the fix — re-run after the patch lands and verify both `partial_update/clock` and `partial_update/window` flatten across 4/16/64 windows.
+- **Fix scheduling:** the work belongs in lumina, not lumina-ui, and is a separate change from §4d. Tracked as a follow-up; not blocking anything else in this plan because the architectural pieces of granular rebuild are already correct — the gap is purely in `patch_subtree`'s walk implementation.
 
 ---
 
