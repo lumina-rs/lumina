@@ -123,7 +123,7 @@ impl ViewTree {
 
     /// Returns whether a specific view has an IME handler attached.
     fn view_has_ime_handler(&self, view_id: crate::api::ViewId) -> bool {
-        self.find_view_recursive(&self.root, view_id)
+        self.view_at(view_id)
             .and_then(|view| view.handlers.as_ref())
             .is_some_and(|h| h.on_ime.is_some())
     }
@@ -411,7 +411,7 @@ impl ViewTree {
             return;
         };
 
-        let Some(view) = self.find_view_recursive(&self.root, focused_id) else {
+        let Some(view) = self.view_at(focused_id) else {
             return;
         };
 

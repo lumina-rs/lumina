@@ -144,7 +144,7 @@ impl ViewTree {
         )
             -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult + 'static>>,
     {
-        let view = self.find_view_recursive(&self.root, view_id)?;
+        let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         // Compute local coordinates, view dimensions, and parent dimensions
@@ -189,7 +189,7 @@ impl ViewTree {
         )
             -> Option<&'a Box<dyn Fn(&KeyEvent) -> EventResult + 'static>>,
     {
-        let view = self.find_view_recursive(&self.root, view_id)?;
+        let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         if let Some(ref filter) = handlers.event_filter
@@ -202,7 +202,7 @@ impl ViewTree {
     }
 
     pub(super) fn call_scroll_handler(&self, view_id: ViewId, event: &ScrollEvent) -> Option<EventResult> {
-        let view = self.find_view_recursive(&self.root, view_id)?;
+        let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         if let Some(ref filter) = handlers.event_filter
@@ -215,7 +215,7 @@ impl ViewTree {
     }
 
     pub(super) fn call_magnify_handler(&self, view_id: ViewId, event: &MagnifyEvent) -> Option<EventResult> {
-        let view = self.find_view_recursive(&self.root, view_id)?;
+        let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         if let Some(ref filter) = handlers.event_filter
@@ -237,7 +237,7 @@ impl ViewTree {
             &'a crate::api::EventHandlers,
         ) -> Option<&'a Box<dyn Fn() -> EventResult + 'static>>,
     {
-        let view = self.find_view_recursive(&self.root, view_id)?;
+        let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
         let handler = get_handler(handlers)?;
         Some(handler())
@@ -413,7 +413,7 @@ impl ViewTree {
         self.pointer_down_time = Instant::now();
 
         // Set pressed state by key in external state
-        if let Some(view) = self.find_view_recursive(&self.root, view_id)
+        if let Some(view) = self.view_at(view_id)
             && let Some(key) = view.get_key()
         {
             state.set_pressed(key.to_owned(), true);
@@ -437,7 +437,7 @@ impl ViewTree {
         }
 
         // Set focus by key (fires on_blur/on_focus callbacks)
-        if let Some(view) = self.find_view_recursive(&self.root, view_id)
+        if let Some(view) = self.view_at(view_id)
             && let Some(key) = view.get_key()
         {
             self.change_focus(state, Some(key.to_owned().into()));
@@ -449,7 +449,7 @@ impl ViewTree {
         // We still fire on_pointer_down so clicks work on draggable views.
         if event.button == 0
             && let Some(source) = self
-                .find_view_recursive(&self.root, view_id)
+                .view_at(view_id)
                 .and_then(|v| v.drag_config())
                 .and_then(|dc| dc.source.as_ref())
             {
@@ -485,7 +485,7 @@ impl ViewTree {
 
         // Clear pressed state for the view that was pressed
         if let Some(down_view) = self.pointer_down_view
-            && let Some(view) = self.find_view_recursive(&self.root, down_view)
+            && let Some(view) = self.view_at(down_view)
             && let Some(key) = view.get_key()
         {
             state.set_pressed(key.to_owned(), false);
@@ -561,7 +561,7 @@ impl ViewTree {
         self.update_hover(state, event.x, event.y, &event);
 
         // Update reveal highlight for views with reveal enabled
-        if let Some(view) = self.find_view_recursive(&self.root, view_id)
+        if let Some(view) = self.view_at(view_id)
             && let Some(reveal_color) = view.style.reveal_color
             && let Some(key) = view.get_key()
             && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
@@ -753,7 +753,7 @@ impl ViewTree {
             state.set_focus_visible(true);
             if let Some(next_id) = self.focus_next(state, modifiers.shift) {
                 // Update external state with new focus (fires on_blur/on_focus)
-                if let Some(view) = self.find_view_recursive(&self.root, next_id)
+                if let Some(view) = self.view_at(next_id)
                     && let Some(key) = view.get_key()
                 {
                     self.change_focus(state, Some(key.to_owned().into()));
@@ -785,7 +785,7 @@ impl ViewTree {
             {
                 state.set_focus_visible(true);
                 // Update focus (fires on_blur/on_focus callbacks)
-                if let Some(view) = self.find_view_recursive(&self.root, next_id)
+                if let Some(view) = self.view_at(next_id)
                     && let Some(key) = view.get_key()
                 {
                     self.change_focus(state, Some(key.to_owned().into()));
@@ -905,7 +905,7 @@ impl ViewTree {
         direction: FocusDirection,
     ) -> Option<ViewId> {
         let group = self
-            .find_view_recursive(&self.root, from_id)
+            .view_at(from_id)
             .and_then(|v| v.focus_group.clone())?;
 
         let focusable = self.collect_focusable_views();
@@ -1109,7 +1109,7 @@ impl ViewTree {
     /// }
     /// ```
     pub fn cursor_for_view(&self, view_id: ViewId) -> crate::api::CursorStyle {
-        self.find_view_recursive(&self.root, view_id)
+        self.view_at(view_id)
             .map(|view| view.style.cursor)
             .unwrap_or_default()
     }
@@ -1144,7 +1144,7 @@ impl ViewTree {
     /// Exposed for testing.
     #[cfg(test)]
     pub(super) fn is_focusable(&self, view_id: ViewId) -> bool {
-        self.find_view_recursive(&self.root, view_id)
+        self.view_at(view_id)
             .map(|v| self.is_view_focusable(v))
             .unwrap_or(false)
     }
@@ -1216,7 +1216,7 @@ impl ViewTree {
         }
 
         // Check if this view has a DropTarget that accepts the payload
-        let view = self.find_view_recursive(&self.root, hit_id)?;
+        let view = self.view_at(hit_id)?;
         let drag_config = view.drag_config()?;
         let target = drag_config.target.as_ref()?;
         if (target.accepts)(data) {
@@ -1326,7 +1326,7 @@ impl ViewTree {
 
                 DragAction::Activated { source_id, .. } => {
                     // Fire on_drag_start callback on the source view
-                    if let Some(view) = self.find_view_recursive(&self.root, source_id)
+                    if let Some(view) = self.view_at(source_id)
                         && let Some(dc) = view.drag_config()
                             && let Some(ref handler) = dc.on_drag_start
                                 && let Some(source) = &dc.source {
@@ -1349,7 +1349,7 @@ impl ViewTree {
 
                 DragAction::EnteredTarget { target_id } => {
                     // Set drag_over state
-                    if let Some(view) = self.find_view_recursive(&self.root, target_id) {
+                    if let Some(view) = self.view_at(target_id) {
                         if let Some(key) = view.get_key() {
                             state.set_drag_over(Some(key.to_owned()));
                         }
@@ -1368,7 +1368,7 @@ impl ViewTree {
                     state.set_drag_over(None::<&str>);
 
                     // Fire on_drag_leave callback
-                    if let Some(view) = self.find_view_recursive(&self.root, target_id)
+                    if let Some(view) = self.view_at(target_id)
                         && let Some(dc) = view.drag_config()
                             && let Some(ref handler) = dc.on_drag_leave {
                                 let _ = handler();
@@ -1380,7 +1380,7 @@ impl ViewTree {
                     state.set_drag_over(None::<&str>);
 
                     // Fire on_drop callback on the target
-                    if let Some(view) = self.find_view_recursive(&self.root, target_id)
+                    if let Some(view) = self.view_at(target_id)
                         && let Some(dc) = view.drag_config()
                             && let Some(ref handler) = dc.on_drop {
                                 let _ = handler(data, x, y);
@@ -2867,7 +2867,7 @@ mod tests {
 
         // Verify it wrapped — get the view and check its key
         let next_id = next.unwrap();
-        let next_view = tree.find_view_recursive(tree.root(), next_id);
+        let next_view = tree.view_at(next_id);
         assert!(next_view.is_some());
         assert_eq!(next_view.unwrap().get_key(), Some("btn1"));
     }
@@ -2897,7 +2897,7 @@ mod tests {
         let prev = tree.focus_next(&state, true);
         assert!(prev.is_some());
         let prev_id = prev.unwrap();
-        let prev_view = tree.find_view_recursive(tree.root(), prev_id);
+        let prev_view = tree.view_at(prev_id);
         assert!(prev_view.is_some());
         assert_eq!(prev_view.unwrap().get_key(), Some("btn2"));
     }
@@ -2941,7 +2941,7 @@ mod tests {
         state.set_focused(Some("btn1"));
         let next = tree.focus_next(&state, false);
         assert!(next.is_some());
-        let next_view = tree.find_view_recursive(tree.root(), next.unwrap());
+        let next_view = tree.view_at(next.unwrap());
         assert_eq!(next_view.unwrap().get_key(), Some("btn3"));
     }
 

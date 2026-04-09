@@ -1002,11 +1002,6 @@ impl ViewTree {
         self.content_size(*id)
     }
 
-    /// Finds a view by its ID.
-    pub(crate) fn find_view(&self, view_id: ViewId) -> Option<&View> {
-        self.find_view_recursive(&self.root, view_id)
-    }
-
     // ==========================================================================
     // Layout Computation
     // ==========================================================================
@@ -2137,23 +2132,8 @@ impl ViewTree {
 
     /// Returns the style for a view by its ID.
     pub fn get_style(&self, view_id: ViewId) -> Option<&crate::api::Style> {
-        self.find_view_recursive(&self.root, view_id)
+        self.view_at(view_id)
             .map(|v| &v.style)
-    }
-
-    #[allow(clippy::only_used_in_recursion)]
-    pub(super) fn find_view_recursive<'a>(&'a self, view: &'a View, target_id: ViewId) -> Option<&'a View> {
-        if view.id() == target_id {
-            return Some(view);
-        }
-
-        for child in &view.children {
-            if let Some(found) = self.find_view_recursive(child, target_id) {
-                return Some(found);
-            }
-        }
-
-        None
     }
 
     /// Finds the parent view of a given view ID.
@@ -2216,7 +2196,7 @@ impl ViewTree {
     /// "View" for generic containers or when accessibility is disabled.
     #[cfg(feature = "a11y")]
     pub fn get_type_name(&self, view_id: ViewId) -> String {
-        let Some(view) = self.find_view_recursive(&self.root, view_id) else {
+        let Some(view) = self.view_at(view_id) else {
             return "View".to_string();
         };
 
@@ -2263,7 +2243,7 @@ impl ViewTree {
     /// Gets the display label for a view.
     #[cfg(feature = "a11y")]
     pub fn get_display_label(&self, view_id: ViewId) -> Option<String> {
-        let view = self.find_view_recursive(&self.root, view_id)?;
+        let view = self.view_at(view_id)?;
 
         if let Some(label) = &view.a11y.label {
             return Some(label.clone());
@@ -2410,7 +2390,7 @@ impl ViewTree {
 
     /// Gets a summary of a view's style for display.
     pub fn get_style_summary(&self, view_id: ViewId) -> String {
-        let Some(view) = self.find_view_recursive(&self.root, view_id) else {
+        let Some(view) = self.view_at(view_id) else {
             return format!("View({})", view_id.0);
         };
 
@@ -2445,7 +2425,7 @@ impl ViewTree {
     /// Gets the accessibility attributes for a view (requires `a11y` feature).
     #[cfg(feature = "a11y")]
     pub fn get_a11y(&self, view_id: ViewId) -> Option<&crate::a11y::AccessibilityAttrs> {
-        self.find_view_recursive(&self.root, view_id)
+        self.view_at(view_id)
             .map(|v| &v.a11y)
     }
 

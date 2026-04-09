@@ -164,13 +164,12 @@ fn generate_clipped_scene_recursive(
                     // layer cache, skip the quads/text — the compositor will
                     // blit the cached RTT. Only emit ScrollContainerInfo so
                     // the compositor knows the container exists.
-                    if view.style.overflow == Overflow::Scroll {
-                        if let Some(ref key) = view.key {
-                            if cached_scroll_keys.contains(key.as_ref()) {
-                                scroll_containers.extend(cached.scroll_containers.clone());
-                                return;
-                            }
-                        }
+                    if view.style.overflow == Overflow::Scroll
+                        && let Some(ref key) = view.key
+                        && cached_scroll_keys.contains(key.as_ref())
+                    {
+                        scroll_containers.extend(cached.scroll_containers.clone());
+                        return;
                     }
 
                     // If this keyed view is a scroll container, determine its

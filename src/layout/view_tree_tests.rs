@@ -3573,7 +3573,7 @@ mod drag_drop_tests {
 
         // Find the target view before drag
         let target_id = tree.find_view_by_key("target").unwrap();
-        let target_view = tree.find_view(target_id).unwrap();
+        let target_view = tree.view_at(target_id).unwrap();
 
         // Before drag: effective style has original background
         let style_before = tree.compute_effective_style(target_view, &state);
@@ -3585,7 +3585,7 @@ mod drag_drop_tests {
         tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
 
         // During drag-over: effective style should have drag_over background
-        let target_view = tree.find_view(target_id).unwrap();
+        let target_view = tree.view_at(target_id).unwrap();
         let style_during = tree.compute_effective_style(target_view, &state);
         assert_eq!(style_during.background, drag_over_bg);
 
@@ -3593,7 +3593,7 @@ mod drag_drop_tests {
         tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
 
         // After leaving: back to original
-        let target_view = tree.find_view(target_id).unwrap();
+        let target_view = tree.view_at(target_id).unwrap();
         let style_after = tree.compute_effective_style(target_view, &state);
         assert_eq!(style_after.background, target_bg);
     }
