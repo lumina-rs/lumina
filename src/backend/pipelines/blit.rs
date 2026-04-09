@@ -135,7 +135,17 @@ pub struct MaskedBlitParams<'a> {
 /// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
 /// render targets are resized/recreated.
 pub struct BlitPipeline {
+    /// Sample-and-blend pipeline. Uses alpha blending — composites the source
+    /// texture over whatever is already in the destination. The name "copy"
+    /// is historical; this is really an "over" operator. Use this for
+    /// compositing translucent content into a scene.
     copy_pipeline: wgpu::RenderPipeline,
+    /// Sample-and-replace pipeline. Writes the source texture's RGBA verbatim
+    /// to the destination, ignoring whatever was there. Use this when you
+    /// want a true copy (e.g., the final scene→swapchain blit), where the
+    /// source already contains the fully-composed image and any blending
+    /// would corrupt the alpha channel.
+    opaque_copy_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
@@ -199,9 +209,9 @@ impl BlitPipeline {
             immediate_size: 0,
         });
 
-        // Copy pipeline (no blending)
+        // Sample-and-blend pipeline (alpha-blended "over" operator).
         let copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Blit Copy Pipeline"),
+            label: Some("Blit Copy Pipeline (Alpha Blend)"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -215,6 +225,45 @@ impl BlitPipeline {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Sample-and-replace pipeline (no blending). Writes the source texture's
+        // RGBA verbatim to the destination, ignoring existing content. Used when
+        // the source already contains the fully-composed image and any blending
+        // would corrupt the alpha channel — for example, the final scene→swapchain
+        // blit at the end of the clipped render path.
+        let opaque_copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Blit Copy Pipeline (Opaque Replace)"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_copy"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -265,6 +314,7 @@ impl BlitPipeline {
 
         Self {
             copy_pipeline,
+            opaque_copy_pipeline,
             uniform_buffer,
             uniform_bind_group,
             texture_bind_group_layout,
@@ -536,6 +586,103 @@ impl BlitPipeline {
         }
 
         render_pass.set_pipeline(&self.copy_pipeline);
+        render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+
+    /// Encodes a fullscreen blit using the opaque (non-blending) pipeline.
+    ///
+    /// Identical to [`encode_copy_isolated`](Self::encode_copy_isolated) except
+    /// the destination is overwritten verbatim with the source's RGBA — no
+    /// alpha blending against existing content.
+    ///
+    /// Use this when the source already contains the fully-composed image and
+    /// any blending against the (possibly uninitialized or stale) destination
+    /// would corrupt the result. The canonical case is the final
+    /// scene→swapchain blit at the end of the clipped render path: the scene
+    /// texture holds the finished frame, and the swapchain just needs an exact
+    /// copy of it. The alpha-blended path would re-blend pixels with
+    /// `src.a < 1.0` (e.g. antialiased edges from a masked blit) against the
+    /// destination, darkening edges.
+    pub fn encode_copy_opaque_isolated(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        _queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+    ) {
+        let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
+            (
+                [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32],
+                params.corner_radii,
+            )
+        } else {
+            ([0.0, 0.0, 0.0, 0.0], [0.0; 4])
+        };
+
+        let uniforms = BlitUniforms {
+            tint: params.tint,
+            source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            clip_rect,
+            corner_radii,
+            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
+            viewport_size: [0.0, 0.0],
+            _padding: [0.0; 2],
+        };
+
+        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Blit Opaque Temp Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        let uniform_bind_group_layout = self.opaque_copy_pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Opaque Temp Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: temp_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Blit Copy Pass (Opaque)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some(rect) = params.scissor_rect {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                return;
+            }
+        }
+
+        render_pass.set_pipeline(&self.opaque_copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*bind_group, &[]);
         render_pass.draw(0..3, 0..1);

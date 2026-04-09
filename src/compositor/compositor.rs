@@ -547,6 +547,7 @@ impl Compositor {
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+                clipped_scene_target: None,
                 sdf_mask_write: None,
                 masked_blit: None,
                 alpha_mask_pool: None,
@@ -711,6 +712,7 @@ impl Compositor {
                 sdf_stencil_write: None,
                 sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+                clipped_scene_target: None,
                 sdf_mask_write: None,
                 masked_blit: None,
                 alpha_mask_pool: None,
@@ -990,6 +992,7 @@ impl Compositor {
             sdf_stencil_write: None,
             sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+                clipped_scene_target: None,
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_pool: None,
@@ -1444,6 +1447,7 @@ impl Compositor {
             sdf_stencil_write: None,
             sdf_stencil_test: None,
                 clip_stencil_buffer: None,
+                clipped_scene_target: None,
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_pool: None,
@@ -3357,6 +3361,51 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
+        // Render the entire clipped path into a primary scene render target
+        // instead of the caller's `target` parameter, then blit scene → target
+        // as the final step (see the end of this function).
+        //
+        // Why a separate target instead of `render_targets.scene`: the
+        // auto-backdrop path's scene texture is bucket-rounded for blur sampling
+        // and depends on that rounding for its source-UV math. The clipped path
+        // needs the *opposite* property — exact dimensions matching the
+        // destination — so the final scene→target copy can be a verbatim
+        // pixel-for-pixel write. With bucket rounding, content gets uniformly
+        // stretched (because the SDF shader's NDC mapping uses physical_size
+        // while the GPU viewport defaults to texture size), and the final blit
+        // would have to bilinear-sample the stretched content back, softening
+        // antialiased edges of masked content by ~1 pixel.
+        //
+        // The clipped scene target is allocated lazily (first call) and
+        // recreated when the physical size changes. Same lifecycle as
+        // `clip_stencil_buffer` immediately above.
+        {
+            let device_ref = self.state.stored_device.as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let format = self.state.surface_format.ok_or(CompositorError::NotInitialized)?;
+            let needs_recreate = match &resources.clipped_scene_target {
+                Some(rt) => rt.width != width || rt.height != height || rt.format != format,
+                None => true,
+            };
+            if needs_recreate {
+                resources.clipped_scene_target = Some(
+                    crate::backend::render_targets::RenderTarget::new(
+                        device_ref,
+                        width,
+                        height,
+                        format,
+                        Some("Clipped Scene Target"),
+                    ),
+                );
+            }
+        }
+        let scene_view = self.resources.as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .clipped_scene_target.as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .view.clone();
+
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
@@ -3945,9 +3994,9 @@ impl Compositor {
             );
         }
 
-        // Phase 0b: Render non-scroll main tree quads directly to screen.
+        // Phase 0b: Render non-scroll main tree quads into the scene texture.
         self.render_clipped_quad_groups(
-            encoder, target, &group_ranges, load_op, frame_uniforms_offset,
+            encoder, &scene_view, &group_ranges, load_op, frame_uniforms_offset,
             width, height, scale, time, textures, needs_stencil,
             |gr| gr.overlay_index.is_none() && gr.scroll_container_key.is_none(),
         )?;
@@ -3984,7 +4033,7 @@ impl Compositor {
                                 &device,
                                 &crate::backend::pipelines::BlitPositionedParams {
                                     source: &rtt.view,
-                                    target,
+                                    target: &scene_view,
                                     source_rect: [
                                         px / rtt.width as f32,
                                         py / rtt.height as f32,
@@ -4002,7 +4051,7 @@ impl Compositor {
                     }
         }
         self.draw_clipped_text_phase(
-            &device, encoder, target, &phase_plain_groups[0], &phase_styled_groups[0],
+            &device, encoder, &scene_view, &phase_plain_groups[0], &phase_styled_groups[0],
             &phase_vibrant_groups[0],
             width, height,
         )?;
@@ -4016,7 +4065,7 @@ impl Compositor {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lumina Edit Decoration Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: &scene_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
@@ -4051,16 +4100,55 @@ impl Compositor {
         // Phases 1..N: Per-overlay quads, then overlay text
         for overlay_idx in 0..num_overlays {
             self.render_clipped_quad_groups(
-                encoder, target, &group_ranges, wgpu::LoadOp::Load, frame_uniforms_offset,
+                encoder, &scene_view, &group_ranges, wgpu::LoadOp::Load, frame_uniforms_offset,
                 width, height, scale, time, textures, needs_stencil,
                 |gr| gr.overlay_index == Some(overlay_idx),
             )?;
             self.draw_clipped_text_phase(
-                &device, encoder, target,
+                &device, encoder, &scene_view,
                 &phase_plain_groups[1 + overlay_idx], &phase_styled_groups[1 + overlay_idx],
                 &phase_vibrant_groups[1 + overlay_idx],
                 width, height,
             )?;
+        }
+
+        // =========================================================================
+        // Final blit: scene_tex → caller's target
+        // =========================================================================
+        // The clipped path renders into `scene_view` (an offscreen, sample-able
+        // texture) so that subsequent passes — backdrop blur, vibrant text — can
+        // read the in-progress framebuffer. The caller's `target` (swapchain or
+        // HDR intermediate) only has `RENDER_ATTACHMENT` usage and cannot be
+        // sampled. Copy the finished scene into it now.
+        //
+        // This blit also retroactively fixes a latent bug in the vibrant-text
+        // path (`blit_output_to_scene` previously assumed `target` was sampleable;
+        // it isn't, in non-HDR mode). Now that vibrant text is rendered against
+        // `scene_view` directly, the `blit_output_to_scene` call inside
+        // `draw_clipped_text_phase` becomes a scene-to-scene no-op.
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            // Opaque copy: scene_view holds the fully-composed frame including
+            // any partially-transparent edges from the masked-blit and material
+            // composite paths. The alpha-blended copy path would re-blend those
+            // pixels against the (uninitialized or stale) destination, darkening
+            // antialiased edges. We want a verbatim copy.
+            resources.blit_pipeline.encode_copy_opaque_isolated(
+                encoder,
+                &queue_arc,
+                &device,
+                &crate::backend::pipelines::BlitCopyParams {
+                    source: &scene_view,
+                    target,
+                    source_rect: None,
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                    scissor_rect: None,
+                    corner_radii: [0.0; 4],
+                    clear: false,
+                    viewport_width: width,
+                    viewport_height: height,
+                },
+            );
         }
 
         // =========================================================================
