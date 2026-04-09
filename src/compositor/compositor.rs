@@ -153,11 +153,59 @@ struct ClippedGroupRange {
     alpha_mask: Option<crate::layout::AlphaMaskRegion>,
     stencil_start: u32,
     stencil_count: u32,
-    content_start: u32,
-    content_count: u32,
+    /// Strata for multi-pass backdrop interleaving. A group with no backdrop
+    /// quads has exactly one stratum spanning the group's full content range.
+    /// A group with N backdrop quads at distinct z values is split into N+1
+    /// strata, in z-order: stratum[i]'s content renders, then a backdrop
+    /// sub-pass runs for stratum[i].backdrop_regions, then stratum[i+1]
+    /// renders, and so on. The backdrop quad itself belongs to the stratum
+    /// *after* the boundary it creates, so it draws on top of its own
+    /// composited blur (its border, shadow, and glass_fill_color render via
+    /// the regular SDF pipeline after the composite has placed the blurred
+    /// backdrop). The final stratum's `backdrop_regions` is always empty.
+    strata: Vec<Stratum>,
     overlay_index: Option<usize>,
     /// Key of the scroll container this group belongs to, for RTT routing.
     scroll_container_key: Option<String>,
+}
+
+/// One stratum within a `ClippedGroupRange`. See `ClippedGroupRange::strata`
+/// for the layering rules.
+#[derive(Debug, Clone)]
+struct Stratum {
+    /// Start index into `scaled_quad_buffer` for this stratum's content.
+    start: u32,
+    /// Number of instances in this stratum's content range.
+    count: u32,
+    /// Backdrop regions whose composite runs *after* this stratum's content
+    /// has rendered and *before* the next stratum begins. Empty for the
+    /// final stratum, and for every stratum of a backdrop-free group.
+    backdrop_regions: Vec<crate::compositor::backdrop::BackdropRegion>,
+}
+
+impl ClippedGroupRange {
+    /// Returns true when this group has at least one backdrop region across
+    /// all strata. Used for cheap dispatch decisions in the rendering loops
+    /// (single-stratum groups can use the existing batched fast path).
+    #[allow(dead_code)] // wired up in the next slice
+    fn has_backdrop(&self) -> bool {
+        self.strata.iter().any(|s| !s.backdrop_regions.is_empty())
+    }
+
+    /// Returns the start index of this group's content range. For
+    /// single-stratum groups this is the start of the only stratum;
+    /// equivalent to the legacy `content_start` field.
+    fn content_start(&self) -> u32 {
+        self.strata.first().map_or(0, |s| s.start)
+    }
+
+    /// Returns the total instance count across all strata in this group.
+    /// Equivalent to the legacy `content_count` field. Strata are
+    /// guaranteed contiguous, so summing counts equals
+    /// `last.start + last.count - first.start`.
+    fn content_count(&self) -> u32 {
+        self.strata.iter().map(|s| s.count).sum()
+    }
 }
 
 /// Returns true if two `AlphaMaskRegion` values describe the same mask shape.
@@ -3450,7 +3498,10 @@ impl Compositor {
                 stencil_count = 0;
             }
 
-            // Add content instances
+            // Add content instances. Builds a single Stratum spanning the
+            // group's full content range; future slices split this into
+            // multiple strata when backdrop quads are present, with backdrop
+            // sub-passes interleaved between them.
             let content_start = self.state.scaled_quad_buffer.len() as u32;
             self.state.scaled_quad_buffer.extend(instances.iter().map(|q| {
                 let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
@@ -3470,8 +3521,11 @@ impl Compositor {
                 alpha_mask: alpha_mask.clone(),
                 stencil_start,
                 stencil_count,
-                content_start,
-                content_count,
+                strata: vec![Stratum {
+                    start: content_start,
+                    count: content_count,
+                    backdrop_regions: Vec::new(),
+                }],
                 overlay_index: *overlay_index,
                 scroll_container_key: scroll_key.clone(),
             });
@@ -4256,7 +4310,7 @@ impl Compositor {
 
             // Collect eligible alpha-mask group indices (filtered, non-empty, valid mask).
             let eligible: Vec<usize> = group_ranges.iter().enumerate()
-                .filter(|(_, gr)| filter(gr) && gr.has_alpha_mask && gr.content_count > 0 && gr.alpha_mask.is_some())
+                .filter(|(_, gr)| filter(gr) && gr.has_alpha_mask && gr.content_count() > 0 && gr.alpha_mask.is_some())
                 .filter(|(_, gr)| {
                     gr.alpha_mask.as_ref().is_some_and(|m| {
                         let w = (m.bounds[2] * scale).ceil() as u32;
@@ -4470,8 +4524,8 @@ impl Compositor {
                 tracing::debug!(
                     stencil_start = gr.stencil_start,
                     stencil_count = gr.stencil_count,
-                    content_start = gr.content_start,
-                    content_count = gr.content_count,
+                    content_start = gr.content_start(),
+                    content_count = gr.content_count(),
                     clip_rect = ?gr.clip_rect,
                     stencil_buf = ?(ds.width, ds.height),
                     viewport = ?(width, height),
@@ -4567,8 +4621,8 @@ impl Compositor {
                     crate::compositor::texture_batching::draw_textured_instances(
                         &mut content_pass,
                         &self.state.scaled_quad_buffer,
-                        gr.content_start,
-                        gr.content_count,
+                        gr.content_start(),
+                        gr.content_count(),
                         &resources.materials,
                         textures,
                         None,
@@ -4686,8 +4740,8 @@ impl Compositor {
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut rtt_pass,
                                 &self.state.scaled_quad_buffer,
-                                content_gr.content_start,
-                                content_gr.content_count,
+                                content_gr.content_start(),
+                                content_gr.content_count(),
                                 &resources.materials,
                                 textures,
                                 None,
@@ -4821,8 +4875,8 @@ impl Compositor {
                     crate::compositor::texture_batching::draw_textured_instances(
                         &mut render_pass,
                         &self.state.scaled_quad_buffer,
-                        batch_gr.content_start,
-                        batch_gr.content_count,
+                        batch_gr.content_start(),
+                        batch_gr.content_count(),
                         &resources.materials,
                         textures,
                         None,
@@ -6438,8 +6492,8 @@ fn render_clipped_quad_groups_to_target(
         crate::compositor::texture_batching::draw_textured_instances(
             &mut render_pass,
             scaled_quad_buffer,
-            gr.content_start,
-            gr.content_count,
+            gr.content_start(),
+            gr.content_count(),
             &resources.materials,
             textures,
             None,
