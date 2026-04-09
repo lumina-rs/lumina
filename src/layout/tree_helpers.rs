@@ -315,10 +315,9 @@ pub fn build_node_recursive_with_reuse(
 
     let style_hash = view.style.layout_hash();
 
-    // Check for reusable node (user-provided keys only)
+    // Check for reusable node
     if let Some(ref key) = view.key
-        && !key.starts_with("__")
-            && let Some(old_node) = old_key_to_node.remove(key) {
+        && let Some(old_node) = old_key_to_node.remove(key) {
                 let mut style_changed = false;
                 let mut children_changed = false;
 
@@ -366,7 +365,7 @@ pub fn build_node_recursive_with_reuse(
                 return Ok(old_node);
             }
 
-    // Create path: no reusable node found (or unkeyed/auto-keyed view)
+    // Create path: no reusable node found
     let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
     let node = if child_nodes.is_empty() {
         layout.create_node(taffy_style)?
@@ -377,14 +376,13 @@ pub fn build_node_recursive_with_reuse(
     stats.nodes_created += 1;
 
     // Record persistent state for keyed views
-    if let Some(ref key) = view.key
-        && !key.starts_with("__") {
-            new_persistent.insert(key.clone(), PersistentNode {
-                taffy_node: node,
-                style_hash,
-                child_node_ids: child_nodes,
-            });
-        }
+    if let Some(ref key) = view.key {
+        new_persistent.insert(key.clone(), PersistentNode {
+            taffy_node: node,
+            style_hash,
+            child_node_ids: child_nodes,
+        });
+    }
 
     view_to_node.insert(view.id(), node);
     Ok(node)
@@ -443,10 +441,9 @@ pub fn build_node_with_text_recursive_with_reuse(
         hasher.finish()
     };
 
-    // Check for reusable node (user-provided keys only)
+    // Check for reusable node
     if let Some(ref key) = view.key
-        && !key.starts_with("__")
-            && let Some(old_node) = old_key_to_node.remove(key) {
+        && let Some(old_node) = old_key_to_node.remove(key) {
                 let mut style_changed = false;
                 let mut children_changed = false;
 
@@ -531,14 +528,13 @@ pub fn build_node_with_text_recursive_with_reuse(
 
     stats.nodes_created += 1;
 
-    if let Some(ref key) = view.key
-        && !key.starts_with("__") {
-            new_persistent.insert(key.clone(), PersistentNode {
-                taffy_node: node,
-                style_hash,
-                child_node_ids: child_nodes,
-            });
-        }
+    if let Some(ref key) = view.key {
+        new_persistent.insert(key.clone(), PersistentNode {
+            taffy_node: node,
+            style_hash,
+            child_node_ids: child_nodes,
+        });
+    }
 
     view_to_node.insert(view.id(), node);
     Ok(node)
@@ -727,46 +723,20 @@ pub fn hash_view_visual_pub(view: &View, hasher: &mut impl std::hash::Hasher) {
     hash_view_visual(view, hasher);
 }
 
-/// Recursively hashes the visual state of all unkeyed descendants.
-///
-/// Keyed children are excluded — they have their own cache entries and
-/// propagate dirty flags through the parent-key map. But unkeyed children
-/// are part of the parent key's cached fragment, so their styles, text,
-/// structure, and animations must be reflected in the parent's hash.
-///
-/// Returns `true` if any descendant (or the children themselves) has a
-/// continuous animation — the caller must force-dirty the key in that case
-/// since time-dependent output changes every frame.
-fn hash_unkeyed_children(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
-    use std::hash::Hash;
-
-    let mut has_animation = view.animation.is_some();
-    view.children.len().hash(hasher);
-    for child in &view.children {
-        if child.key.is_some() {
-            // Keyed children are handled by their own cache entries.
-            // Hash the key itself to detect structural reordering.
-            child.key.hash(hasher);
-        } else {
-            hash_view_visual(child, hasher);
-            has_animation |= hash_unkeyed_children(child, hasher);
-        }
-    }
-    has_animation
-}
-
 /// Walks the view tree to record visual hashes and parent-key relationships
 /// into the scene cache.
 ///
 /// This is a lightweight O(N) pass that runs after `build_layout_tree`. It:
-/// 1. Computes `visual_hash()` for each keyed view — including its entire
-///    unkeyed subtree — and compares with the previous frame to detect
-///    style/structure changes (marking dirty keys).
+/// 1. Computes a visual hash for each keyed view and compares with the
+///    previous frame to detect style/structure changes (marking dirty keys).
 /// 2. Builds a `key → nearest_keyed_ancestor` map for dirty propagation.
-/// 3. Force-marks keys dirty when continuous animations exist anywhere in
-///    the keyed subtree, since time-dependent output changes every frame.
+/// 3. Force-marks keys dirty when continuous animations exist, since
+///    time-dependent output changes every frame.
 ///
-/// Both user keys and auto-keys participate in scene caching.
+/// With universal auto-keying, every view has its own key and cache entry.
+/// Each view's hash covers only its own visual state plus children structure
+/// (count + keys). Child visual changes are detected by their own hashes
+/// and propagated to ancestors via the parent-key map.
 pub fn record_visual_hashes(
     view: &View,
     cache: &mut super::scene_cache::SceneCache,
@@ -775,21 +745,25 @@ pub fn record_visual_hashes(
     let current_key = view.key.as_ref();
 
     if let Some(key) = current_key {
-        let has_animation = {
-            use std::hash::Hasher;
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hash_view_visual(view, &mut hasher);
-            let has_animation = hash_unkeyed_children(view, &mut hasher);
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
-            // Record the hash — this detects style/structure changes
-            cache.record_visual_hash(key.clone(), hasher.finish());
+        // Hash this view's own visual state (style + text content)
+        hash_view_visual(view, &mut hasher);
 
-            has_animation
-        };
+        // Hash children structure (count + keys) to detect additions,
+        // removals, and reordering. Each child has its own cache entry,
+        // so we only need structural identity, not visual state.
+        view.children.len().hash(&mut hasher);
+        for child in &view.children {
+            child.key.hash(&mut hasher);
+        }
 
-        // Continuous animations are time-dependent: their cached output is
-        // stale every frame regardless of whether the hash changed.
-        if has_animation {
+        cache.record_visual_hash(key.clone(), hasher.finish());
+
+        // Continuous animations are time-dependent: force-dirty so the
+        // cached output is regenerated every frame.
+        if view.animation.is_some() {
             cache.force_dirty(key.clone());
         }
 

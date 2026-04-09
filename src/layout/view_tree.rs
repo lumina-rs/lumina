@@ -474,7 +474,7 @@ impl ViewTree {
     /// from tree position (e.g., `"__0/2/1"`) so they're stable across rebuilds
     /// as long as the tree structure doesn't change.
     fn assign_auto_keys(view: &mut View, path: &mut String) {
-        if view.key.is_none() && view.is_interactive() {
+        if view.key.is_none() {
             view.key = Some(Cow::Owned(format!("__{}", path)));
         }
 
@@ -1045,6 +1045,12 @@ impl ViewTree {
     /// fragments with baked-in clip rects from the old viewport.
     pub fn scene_cache_is_empty(&self) -> bool {
         self.scene_cache.fragments.is_empty()
+    }
+
+    /// Returns a reference to the scene cache for test inspection.
+    #[cfg(test)]
+    pub fn scene_cache(&self) -> &super::scene_cache::SceneCache {
+        &self.scene_cache
     }
 
     /// Clears all cached scene fragments.

@@ -1530,14 +1530,16 @@ mod tests {
     }
 
     #[test]
-    fn scroll_without_key_inherits_parent_scroll_key() {
-        // A keyless Overflow::Scroll view should inherit current_scroll_key
+    fn nested_scroll_container_gets_own_scroll_key() {
+        // With universal auto-keying, every scroll container has a key and
+        // becomes a proper scroll container. Text inside a nested scroll
+        // container gets the inner container's key, not the outer one.
         let text_child = View::new()
             .style(Style::new().width(80.0).height(20.0))
             .text("Inherited")
             .font_size(12.0)
             .text_overflow(TextOverflow::Wrap { max_lines: None });
-        let keyless_scroll = View::new()
+        let inner_scroll = View::new()
             .style(
                 Style::new()
                     .width(150.0)
@@ -1553,17 +1555,19 @@ mod tests {
                     .height(200.0)
                     .overflow(Overflow::Scroll),
             )
-            .child(keyless_scroll);
+            .child(inner_scroll);
         let root = View::new()
             .style(Style::new().width(400.0).height(400.0))
             .child(outer);
         let tree = make_tree_with_text(root, 400.0, 400.0);
         let items = generate_clipped_positioned_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
-        assert_eq!(
-            items[0].scroll_container_key.as_deref(),
-            Some("parent-scroll"),
-            "keyless Overflow::Scroll should inherit parent's scroll key"
+        // Inner scroll container gets auto-key "__0/0" (path: root→outer→inner)
+        // and text is assigned to that container, not the outer one.
+        let scroll_key = items[0].scroll_container_key.as_deref().unwrap();
+        assert!(
+            scroll_key.starts_with("__"),
+            "nested scroll container should have auto-key, got: {scroll_key}"
         );
     }
 }

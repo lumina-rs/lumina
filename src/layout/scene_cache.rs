@@ -307,6 +307,12 @@ impl SceneCache {
     pub fn is_empty(&self) -> bool {
         self.fragments.is_empty()
     }
+
+    /// Returns the number of currently dirty keys.
+    #[cfg(test)]
+    pub fn dirty_count(&self) -> usize {
+        self.dirty_keys.len()
+    }
 }
 
 // =============================================================================

@@ -3988,35 +3988,35 @@ fn keyed_node_remove_old_key() {
 }
 
 #[test]
-fn auto_key_excluded_from_reuse() {
-    // Create an interactive view without user key — gets auto-key
+fn auto_key_reuses_taffy_node() {
+    // With universal auto-keying, auto-keyed views participate in Taffy
+    // node reuse — same structural position yields same auto-key, so the
+    // Taffy node is reused instead of recreated.
     let child = View::new()
         .style(Style::new().width(50.0).height(50.0))
         .on_click(|| {});
     let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
-    // Find the auto-keyed view
     let auto_key = tree.key_to_id.keys().find(|k| k.starts_with("__")).cloned();
-    assert!(auto_key.is_some(), "Interactive view should get auto-key");
+    assert!(auto_key.is_some(), "View should get auto-key");
 
     let auto_key = auto_key.unwrap();
     let view_id = tree.key_to_id[&auto_key];
     let node_id = tree.view_to_node_id(view_id).unwrap();
 
-    // Rebuild with same structure
+    // Rebuild with same structure — auto-key is stable
     let child2 = View::new()
         .style(Style::new().width(50.0).height(50.0))
         .on_click(|| {});
     let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
     tree.set_root(root2).unwrap();
 
-    // Auto-keyed view should NOT reuse NodeId (auto-keys are excluded from reuse)
     let auto_key2 = tree.key_to_id.keys().find(|k| k.starts_with("__")).cloned();
     assert!(auto_key2.is_some(), "Should still have auto-key");
     let view_id2 = tree.key_to_id[auto_key2.as_ref().unwrap()];
     let node_id2 = tree.view_to_node_id(view_id2).unwrap();
-    assert_ne!(node_id, node_id2, "Auto-keyed views should NOT reuse Taffy NodeIds");
+    assert_eq!(node_id, node_id2, "Auto-keyed views should reuse Taffy NodeIds");
 }
 
 #[test]
@@ -6975,4 +6975,201 @@ fn text_measurement_cache_pruned_on_removal() {
         2,
         "cache should only contain entries for current text views"
     );
+}
+
+// =============================================================================
+// Scene Cache Benchmarks
+// =============================================================================
+
+/// Builds a dashboard-like view tree with the given number of cards.
+/// Each card has a background, a title bar, and a content area —
+/// 4 views per card plus the grid container and root = 4*N + 2 total views.
+fn build_dashboard(card_count: usize) -> View {
+    let mut cards = Vec::with_capacity(card_count);
+    for i in 0..card_count {
+        let title_bar = View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .height(32.0)
+                .background(Color::srgb(0.2, 0.3, 0.5))
+        });
+        let content = View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .flex_grow(1.0)
+                .background(Color::srgb(0.15, 0.15, 0.18))
+        });
+        let card = View::new()
+            .key(format!("card-{i}"))
+            .with_style(|s| {
+                s.width(200.0)
+                    .height(150.0)
+                    .corner_radii([8.0; 4])
+                    .background(Color::srgb(0.1, 0.1, 0.12))
+            })
+            .child(title_bar)
+            .child(content);
+        cards.push(card);
+    }
+    let grid = View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .gap(16.0)
+        })
+        .children(cards);
+    View::new()
+        .with_style(|s| s.width(1920.0).height(1080.0))
+        .child(grid)
+}
+
+/// Measures scene generation time for a large dashboard.
+///
+/// Frame 1 (cold): all views are new, no cache hits.
+/// Frame 2+ (warm): identical tree, all views should be cache hits.
+///
+/// Run with: cargo test --features testing --lib -- bench_scene_cache --nocapture
+#[test]
+fn bench_scene_cache_dashboard() {
+    use web_time::Instant;
+
+    let card_count = 125; // 3*125 + 2 = 377 views (card + title_bar + content each)
+    let dashboard = build_dashboard(card_count);
+    let total_views = card_count * 3 + 2; // root + grid + 3 views per card
+
+    let mut tree = ViewTree::new(dashboard).expect("tree");
+    tree.compute_layout(1920.0, 1080.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Verify all views got keys (universal auto-keying)
+    let keyed_count = tree.key_to_id.len();
+    assert_eq!(
+        keyed_count, total_views,
+        "all {total_views} views should have keys, got {keyed_count}"
+    );
+
+    // Frame 1: cold cache — everything is dirty
+    let empty_cache = std::collections::HashSet::new();
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+    let quads_frame1 = scene1.quad_groups.iter().map(|g| g.quads.len()).sum::<usize>();
+    let cached_after_frame1 = tree.scene_cache().cached_count();
+
+    assert!(
+        cached_after_frame1 >= total_views,
+        "cache should have at least {total_views} entries, got {cached_after_frame1}"
+    );
+
+    // Rebuild with identical tree to populate prev_visual_hashes
+    let dashboard2 = build_dashboard(card_count);
+    tree.set_root(dashboard2).unwrap();
+    tree.compute_layout(1920.0, 1080.0).unwrap();
+
+    // Frame 2: warm cache — nothing changed, all should be cache hits
+    let dirty_before_frame2 = tree.scene_cache().dirty_count();
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+    let quads_frame2 = scene2.quad_groups.iter().map(|g| g.quads.len()).sum::<usize>();
+
+    assert_eq!(
+        dirty_before_frame2, 0,
+        "no keys should be dirty when tree is identical"
+    );
+    assert_eq!(
+        quads_frame1, quads_frame2,
+        "cache-hit frame should produce same quad count"
+    );
+
+    // Now benchmark: measure warm-cache scene generation over many iterations
+    let iterations = 200;
+
+    // Rebuild each frame with identical tree (simulates steady state)
+    let mut times = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let d = build_dashboard(card_count);
+        tree.set_root(d).unwrap();
+        tree.compute_layout(1920.0, 1080.0).unwrap();
+
+        let start = Instant::now();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        times.push(start.elapsed());
+    }
+
+    times.sort();
+    let median = times[iterations / 2];
+    let p95 = times[(iterations as f64 * 0.95) as usize];
+    let total: std::time::Duration = times.iter().sum();
+    let avg = total / iterations as u32;
+
+    eprintln!("--- Scene Cache Benchmark: {total_views} views, {card_count} cards ---");
+    eprintln!("Cached fragments: {cached_after_frame1}");
+    eprintln!("Quads per frame: {quads_frame1}");
+    eprintln!("Iterations: {iterations}");
+    eprintln!("Avg:    {:>7.1}µs", avg.as_nanos() as f64 / 1000.0);
+    eprintln!("Median: {:>7.1}µs", median.as_nanos() as f64 / 1000.0);
+    eprintln!("P95:    {:>7.1}µs", p95.as_nanos() as f64 / 1000.0);
+    eprintln!("---");
+
+    // Benchmark: single-widget change (change one card's style)
+    let mut single_change_times = Vec::with_capacity(iterations);
+    for i in 0..iterations {
+        let mut d = build_dashboard(card_count);
+        // Mutate one card's background color
+        let target = &mut d.children[0].children[i % card_count];
+        target.style = target.style.clone().background(Color::srgb(1.0, 0.0, 0.0));
+        tree.set_root(d).unwrap();
+        tree.compute_layout(1920.0, 1080.0).unwrap();
+
+        let start = Instant::now();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        single_change_times.push(start.elapsed());
+    }
+
+    single_change_times.sort();
+    let sc_median = single_change_times[iterations / 2];
+    let sc_p95 = single_change_times[(iterations as f64 * 0.95) as usize];
+    let sc_total: std::time::Duration = single_change_times.iter().sum();
+    let sc_avg = sc_total / iterations as u32;
+
+    eprintln!("--- Single-Widget Change: 1/{total_views} views dirty ---");
+    eprintln!("Avg:    {:>7.1}µs", sc_avg.as_nanos() as f64 / 1000.0);
+    eprintln!("Median: {:>7.1}µs", sc_median.as_nanos() as f64 / 1000.0);
+    eprintln!("P95:    {:>7.1}µs", sc_p95.as_nanos() as f64 / 1000.0);
+    eprintln!("---");
+
+    // Benchmark: cold cache (no caching — baseline for comparison)
+    let mut cold_times = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let d = build_dashboard(card_count);
+        // Fresh tree each iteration — no previous hashes, everything is dirty
+        let mut fresh_tree = ViewTree::new(d).expect("tree");
+        fresh_tree.compute_layout(1920.0, 1080.0).unwrap();
+
+        let start = Instant::now();
+        let _ = fresh_tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        cold_times.push(start.elapsed());
+    }
+
+    cold_times.sort();
+    let cold_median = cold_times[iterations / 2];
+    let cold_p95 = cold_times[(iterations as f64 * 0.95) as usize];
+    let cold_total: std::time::Duration = cold_times.iter().sum();
+    let cold_avg = cold_total / iterations as u32;
+
+    eprintln!("--- Cold Cache (baseline, no caching): {total_views} views ---");
+    eprintln!("Avg:    {:>7.1}µs", cold_avg.as_nanos() as f64 / 1000.0);
+    eprintln!("Median: {:>7.1}µs", cold_median.as_nanos() as f64 / 1000.0);
+    eprintln!("P95:    {:>7.1}µs", cold_p95.as_nanos() as f64 / 1000.0);
+    eprintln!("---");
+
+    // Summary
+    let speedup_no_change = cold_median.as_nanos() as f64 / median.as_nanos() as f64;
+    let speedup_single = cold_median.as_nanos() as f64 / sc_median.as_nanos() as f64;
+    eprintln!("--- Speedup (median) ---");
+    eprintln!("No change: {speedup_no_change:.1}x faster than cold");
+    eprintln!("1-widget:  {speedup_single:.1}x faster than cold");
+    eprintln!("------------------------");
+
+    // Memory: estimate cache size
+    let cache_entries = tree.scene_cache().cached_count();
+    eprintln!("--- Memory ---");
+    eprintln!("Cache entries: {cache_entries}");
+    eprintln!("key_to_id entries: {}", tree.key_to_id.len());
+    eprintln!("--------------");
 }
