@@ -3877,7 +3877,10 @@ impl Compositor {
             sorted
         };
 
-        // Phase 0a: Render scroll container content to RTT when fresh content exists.
+        // Allocate scroll container RTT targets up front. The actual rendering
+        // happens AFTER the main tree (Phase 0b below) so that scroll-internal
+        // backdrop quads can sample scene_tex with the main tree already drawn.
+        // Allocation here is just texture acquisition — no GPU work yet.
         //
         // A scroll container has fresh content if it has fresh quad groups in
         // group_ranges OR fresh text in scroll_text_phases. Text-only containers
@@ -3908,7 +3911,36 @@ impl Compositor {
             // No fresh content: subtree was skipped, cached RTT is still valid
         }
 
-        // Render each fresh scroll container to its RTT.
+        // Log text cache stats for this frame (after all text accumulation, before rendering)
+        #[cfg(feature = "text")]
+        {
+            let cache_stats = self.state.text_instance_cache.frame_stats();
+            tracing::debug!(
+                hits = cache_stats.hits,
+                misses = cache_stats.misses,
+                stale = cache_stats.stale_misses,
+                new = cache_stats.misses - cache_stats.stale_misses,
+                entries = cache_stats.entries,
+                "text cache"
+            );
+        }
+
+        // Phase 0a: Render non-scroll main tree quads into the scene texture.
+        //
+        // Phase ordering note: main tree renders BEFORE scroll RTTs so that
+        // scroll-internal backdrop quads can sample scene_tex (which now
+        // contains main tree content). The scroll RTT blits then composite the
+        // scroll content over the main tree at their final screen positions.
+        self.render_clipped_quad_groups(
+            encoder, &scene_view, &group_ranges, load_op, frame_uniforms_offset,
+            width, height, scale, time, textures, needs_stencil,
+            |gr| gr.overlay_index.is_none() && gr.scroll_container_key.is_none(),
+        )?;
+
+        // Phase 0b: Render each fresh scroll container into its own RTT.
+        // Backdrop quads inside a scroll subtree (added in a later slice) will
+        // sample scene_tex via run_backdrop_sub_pass — that's why this has to
+        // happen after Phase 0a, not before.
         for (key, target) in &scroll_rtt_targets {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             let key_ref = key.clone();
@@ -3980,30 +4012,10 @@ impl Compositor {
                 resources.blit_pipeline.clear_bind_group_cache();
             }
 
-        // Log text cache stats for this frame (after all text accumulation, before rendering)
-        #[cfg(feature = "text")]
-        {
-            let cache_stats = self.state.text_instance_cache.frame_stats();
-            tracing::debug!(
-                hits = cache_stats.hits,
-                misses = cache_stats.misses,
-                stale = cache_stats.stale_misses,
-                new = cache_stats.misses - cache_stats.stale_misses,
-                entries = cache_stats.entries,
-                "text cache"
-            );
-        }
-
-        // Phase 0b: Render non-scroll main tree quads into the scene texture.
-        self.render_clipped_quad_groups(
-            encoder, &scene_view, &group_ranges, load_op, frame_uniforms_offset,
-            width, height, scale, time, textures, needs_stencil,
-            |gr| gr.overlay_index.is_none() && gr.scroll_container_key.is_none(),
-        )?;
-
-        // Phase 0c: Blit scroll container textures to screen.
-        // Cache entries own their target via Arc, so both fresh and cached
-        // containers have a live texture to blit from.
+        // Phase 0c: Blit scroll container textures into the scene texture
+        // over the main tree at their final screen positions. Cache entries own
+        // their target via Arc, so both fresh and cached containers have a live
+        // texture to blit from.
         for key in &scroll_keys {
             if let Some(entry) = self.content_layer_cache.get(key)
                 && let Some(ref rtt) = entry.target
