@@ -1,6 +1,6 @@
 # Automatic Scene Caching & Granular Rebuild Plan
 
-> **Status:** Phases 1–3 complete. Phase 4 app-runner wiring landed with Phase 3. Phase 4 benchmark remaining, blocked on adoption (see Adoption section) — no `component()` callsites exist yet in lumina-ui examples or lumina-builder exports, so the feature delivers nothing user-visible until consumers adopt it.
+> **Status:** Phases 1–3 complete. Phase 4 app-runner wiring landed with Phase 3; Phase 4d (OS shell benchmark) remaining. Phase 5 (Adoption) defines the consumption sites in lumina-ui and lumina-builder that turn the primitive into user-visible benefit — currently no `component()` callsites exist in either repo.
 >
 > **Goal:** Make scene fragment caching automatic for all views (not just explicitly keyed ones), and introduce sub-tree rebuild granularity so that a signal change doesn't reconstruct the entire view tree.
 
@@ -578,13 +578,15 @@ Phase 4: App Runner Integration (Part 2, Phase C — lumina-ui)
   ├── 4a: Wire ComponentRegistry into frame loop     ✅ done (shipped with Phase 3)
   ├── 4b: Redraw request on component dirty          ✅ done (shipped with Phase 3)
   ├── 4c: Same-frame full + partial ordering         ✅ done (shipped with Phase 3)
-  └── 4d: OS shell simulation benchmark              ← blocked on adoption (see Adoption)
+  └── 4d: OS shell benchmark — build the example,   ← self-contained; Phase 5 (devtools dogfood)
+          harness, and validation against <50 μs      should land first for measurement hygiene
 
-Phase 5: Adoption
-  ├── 5a: lumina-ui examples (clock + OS shell)      ← callsites that exercise the primitive
-  ├── 5b: lumina-ui devtools dogfood (inspector/profiler) ← isolate high-frequency panels
-  ├── 5c: lumina-builder screen-level wrapping        ← emit component() per screen in exporter
-  └── 5d: lumina-builder repeater wrapping            ← emit component() per item in repeater export
+Phase 5: Adoption (lumina-ui + lumina-builder)
+  ├── 5a: examples/component_clock.rs                ← smoke test that ships with the primitive
+  ├── 5b: lumina-ui devtools dogfood                 ← wrap inspector properties + profiler timeline
+  ├── 5c: lumina-builder screen-level wrapping        ← emit component() per screen in the exporter
+  ├── 5d: lumina-builder repeater wrapping            ← emit component() per item in repeater export
+  └── 5e: lumina-builder benchmark                    ← follows 5c+5d; measures real exported output
 ```
 
 **Why Phase 2 before Phase 3:** `patch_subtree` is a lumina primitive with no lumina-ui dependency. It can be built and tested in isolation against ViewTree directly. The Component primitive in lumina-ui *consumes* `patch_subtree` — building it first means the Component implementation is straightforward wiring rather than co-developing two systems.
@@ -604,15 +606,21 @@ Phases 1–3 shipped the machinery for granular rebuild end to end — universal
 - **lumina-ui** has zero `component()` callsites. Every example and every devtools panel (inspector, profiler) builds its UI under the host app's single build `Effect`, so every signal change rebuilds the whole tree. The primitive is exported from the prelude but nothing in-repo calls it.
 - **lumina-builder** never emits `component()` from its code generator. §1.5 of the builder plan generates per-screen `{name}_view(state: &AppState) -> View` functions called directly from a top-level dispatch closure; every signal read anywhere in the active screen registers on the outer app `Effect`. The clock pathology from §2.2 of this plan is the default behavior of every builder-exported app today.
 
-Until at least one real consumer adopts the primitive, Phase 4d's benchmark criteria have nothing realistic to measure — the "OS shell benchmark" and "lumina-builder benchmark" both assume test subjects that don't exist.
+### Relationship to Phase 4
 
-### 5a. lumina-ui examples
+Phase 4d (the OS shell benchmark) is self-contained: building `examples/component_os_shell.rs` as the test subject, the benchmark harness, and running it are all part of Phase 4d itself — there's no "Phase 5 blocks Phase 4" dependency there.
 
-Two examples. Each ships with a profiler trace (attached to the PR) showing parent rebuild count vs. component rebuild count under the driving signal. A step is not complete until the ratio is visibly correct.
+The interaction is more subtle:
+- **5b (devtools dogfood) should land before 4d** for *measurement hygiene*, not for correctness. The profiler panel ticks every frame; if its own tree rebuilds in full on each tick, its cost is baked into every number it reports. Isolating the profiler's timeline (§5b) is how Phase 4d's reported numbers become trustworthy. This is a "do it first" recommendation, not a hard block — Phase 4d could run without it and note the measurement bias in the results.
+- **5c + 5d + 5e (lumina-builder adoption + benchmark)** is cross-repo adoption work that stands on its own. It's listed here as Phase 5e rather than Phase 4e because the exporter changes live in a different repo and the benchmark measures a different question (does real exported output benefit?). This genuinely follows adoption because the test subject — a builder-exported app — doesn't have a meaningful form until the exporter emits components.
 
-**`examples/component_clock.rs`** — minimal two-panel layout: a static description on the left, a clock ticking every 100 ms inside `component("clock", ...)` on the right. With the profiler panel enabled, the parent rebuild counter stays at 1 while the clock's patch counter increments every tick. Smoke test for "does the primitive actually work end to end."
+### 5a. `examples/component_clock.rs` (smoke test)
 
-**`examples/component_os_shell.rs`** — the OS-shell scenario from §2.2 at realistic scale: a clock, 8 tray indicators, 20 window-chrome cards, a notification center, each wrapped in its own `component()`, each driven by independent signals firing at independent frequencies (clock at 1 Hz, battery at 0.1 Hz, network throughput at 10 Hz, etc.). Serves as Phase 4d's OS-shell benchmark subject: per-signal updates must stay under 50 μs regardless of total view count.
+A minimal two-panel layout: a static description on the left, a clock ticking every 100 ms inside `component("clock", ...)` on the right. With the profiler panel enabled, the parent rebuild counter stays at 1 while the clock's patch counter increments every tick.
+
+This is the "does the primitive actually work end to end" smoke test that ships with the public API. It is not Phase 4d's benchmark subject — Phase 4d owns `examples/component_os_shell.rs`, which is the realistic topology. The clock example is the minimal demo for documentation purposes and for developers reading the lumina-ui prelude who want to see one working call site.
+
+Ships with a profiler trace (attached to the PR) showing parent rebuild count vs. component rebuild count under the driving signal. A step is not complete until the ratio is visibly correct.
 
 ### 5b. lumina-ui devtools dogfood
 
@@ -688,25 +696,19 @@ When `RepeaterBinding.key` is `None`, fall back to the loop index (less stable a
 
 *Why this is the right granularity:* repeaters are already structural boundaries in the builder. Each item has a stable identity (by design — without it, diffing can't track items across collection changes). Emitting a component at each iteration aligns the reactive boundary with an existing conceptual boundary, so users never have to think about it.
 
+### 5e. lumina-builder benchmark
+
+After §5c and §5d land in the exporter, verify that a real builder-exported app observes the benefit. Pick a representative project from the builder's sample set — the criterion is "a screen containing at least one repeater-heavy list and at least one live indicator" — export it, run it, and measure with the profiler panel.
+
+**Assertion:** changing one item's state in the repeated list produces a partial patch scoped to that item's component (observable via the profiler's rebuild counts), not a full screen rebuild. A live indicator in the screen (e.g. a clock or status badge) ticks without triggering the parent screen's rebuild counter.
+
+This is listed as a Phase 5 task rather than a Phase 4 task because it measures cross-repo adoption output. The test subject literally cannot exist before the exporter changes — it's not an example someone writes as part of the benchmark, it's whatever the builder emits from a specific project. Its dependency on 5c/5d is structural, not logistical.
+
 ### What's intentionally out of scope
 
 - **Per-widget "reactive boundary" inspector toggles.** The builder's aesthetic is that structural boundaries map to structural features. Screens and repeaters are already structural. Exposing a general-purpose "mark as reactive boundary" toggle on every widget introduces a user-facing concept that requires judgment (when do I use it? what are the tradeoffs?) and encourages ad-hoc performance tuning at design time. If a specific exported app benchmarks poorly at a specific non-structural widget, extend the exporter's rules — don't push the decision onto users.
 - **Static analysis of signal/binding graphs to predict rebuild patterns.** The builder sees property bindings, not signal identities. It cannot tell at design time which signals will fire frequently. Static "thundering herd" lints would necessarily overreach or underreach. Runtime profiling (lumina-builder's Phase 5 Live Connect, deferred) is where leftover pathologies get surfaced as *observed* rebuild counts, not predicted ones.
 - **Widget-level `component()` wrapping inside lumina-ui's widgets.** Widgets are individual views with their own interaction state; they are not independent rebuild scopes. A slider does not own a signal that fires independently of its parent. `component()` is an application-level primitive, not a widget-composition primitive.
-
-### How adoption unblocks Phase 4d
-
-Phase 4's remaining success criteria:
-
-- *OS shell benchmark: 1000-view tree, isolated component update <50 μs regardless of tree size*
-- *lumina-builder benchmark: inspector property change updates only inspector component*
-
-Both need test subjects that don't exist today. With §5a–5d in place:
-
-- The OS shell benchmark runs against `examples/component_os_shell.rs`. The benchmark harness drives each of its signal sources and asserts the <50 μs target per isolated update under the profiler.
-- The builder benchmark runs against a specific builder-exported app — a screen containing a repeater-heavy list and a live indicator, exported with 5c+5d in place — and asserts that changing one item's state updates only that item's component, observable via profiler rebuild counts.
-
-Phase 4d's remaining work after adoption lands is: run the benchmarks, validate the numbers, investigate any discrepancy the profiler surfaces.
 
 ---
 
@@ -748,17 +750,16 @@ Phase 4d's remaining work after adoption lands is: run the benchmarks, validate 
 - [x] Partial updates processed before full rebuilds in frame loop (drained from `ComponentRegistry::take_dirty` at the top of `RedrawRequested`, before the `needs_rebuild` branch)
 - [x] Component dirty events wake the event loop (`REDRAW_REQUESTER` thread-local installed in `create_build_effect`, pointed at the active window's `request_redraw`)
 - [x] Full rebuild supersedes pending partial updates (partial patches hit the current tree; a subsequent full `set_root` replaces it entirely with the fresh parent build, which itself re-runs every `component()` call and produces fresh Effects)
-- [ ] OS shell benchmark: 1000-view tree, isolated component update <50 μs regardless of tree size — **blocked on §5a (`examples/component_os_shell.rs`)**
-- [ ] lumina-builder benchmark: inspector property change updates only inspector component — **blocked on §5c + §5d (exporter changes)**
+- [ ] OS shell benchmark: build `examples/component_os_shell.rs` (20 components, ~1000 views, independent signals) + run the benchmark harness + validate isolated component update <50 μs regardless of tree size. Recommended to land §5b (profiler dogfood) first for measurement hygiene.
 
 ### Phase 5 (Adoption)
-- [ ] `examples/component_clock.rs` ships with a profiler trace showing parent rebuild count stays at 1 under a 100 ms clock tick (§5a)
-- [ ] `examples/component_os_shell.rs` ships with a profiler trace showing each signal source rebuilds only its owning component (§5a)
+- [ ] `examples/component_clock.rs` ships as a minimal smoke test, with a profiler trace showing parent rebuild count stays at 1 under a 100 ms clock tick (§5a)
 - [ ] `InspectorPanel` property-panel body wrapped in `component("inspector.properties", ...)` — selection changes no longer rebuild the element browser (§5b)
 - [ ] `ProfilerPanel` timeline bar wrapped in `component("profiler.timeline", ...)` — the profiler's own per-frame updates don't contaminate its measurements (§5b)
 - [ ] lumina-builder exporter wraps each screen in `component("screen.{name}", ...)` at the top-level dispatch match (§5c)
 - [ ] lumina-builder exporter wraps each repeater iteration in `component("{item_var}.{key}", ...)` using `RepeaterBinding.key` as stable identity (§5d)
-- [ ] An existing builder-exported app re-exports cleanly after the exporter changes, with scene caches and interaction state surviving the re-export (key-stability invariant)
+- [ ] An existing builder-exported app re-exports cleanly after the exporter changes, with scene caches and interaction state surviving the re-export (key-stability invariant) (§5c + §5d)
+- [ ] lumina-builder benchmark: a representative builder-exported app is measured under the profiler; changing one item's state patches only that item's component, and a live indicator in the screen ticks without triggering the parent screen's rebuild counter (§5e)
 
 ---
 
