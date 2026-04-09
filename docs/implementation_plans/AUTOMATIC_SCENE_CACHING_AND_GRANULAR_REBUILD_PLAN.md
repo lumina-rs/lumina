@@ -1,6 +1,6 @@
 # Automatic Scene Caching & Granular Rebuild Plan
 
-> **Status:** Phases 1–2 complete. Phases 3–4 not started.
+> **Status:** Phases 1–3 complete. Phase 4 app-runner wiring landed with Phase 3; OS-shell benchmark remaining.
 >
 > **Goal:** Make scene fragment caching automatic for all views (not just explicitly keyed ones), and introduce sub-tree rebuild granularity so that a signal change doesn't reconstruct the entire view tree.
 
@@ -299,40 +299,46 @@ When `chart_data` changes, only the chart component rebuilds. The parent closure
 
 #### Lifecycle
 
-**First call (during initial build):**
-1. Run `build_fn()` → get View
-2. Create Effect wrapping `build_fn`, tracking dependencies
-3. Store ComponentState in thread-local registry keyed by component key
-4. Mark `installed = false` (will be set after first `set_root()`)
-5. Return the built View with the component's key applied
+> **Implementation note:** The lifecycle below reflects the landed design. It differs from the plan's original sketch in two places:
+>
+> 1. **No cached-View fast path on parent rebuild.** `View` is not `Clone` (it holds `Box<dyn Fn>` handlers and `Box<dyn Any>` user data), so a "return the previous View directly" path is not expressible. Instead, every parent rebuild drops the prior `Effect` and creates a fresh one, which runs `build_fn` once synchronously under its own tracking scope. The extra closure invocation per component per parent rebuild is the cost; parent rebuilds are rare by design, so this is acceptable.
+> 2. **The Effect *does* re-run `build_fn` on signal changes.** It has to, because lumina's reactive runtime re-subscribes by re-reading signals inside the Effect's callback. The Effect stashes the new `View` in the component's `pending_view` slot; the frame loop takes it via `take_pending_view` and calls `patch_subtree`. The app runner never calls `build_fn` itself.
+>
+> Tracking isolation for the nested Effect is automatic: `EffectInner::run` saves and restores `CURRENT_EFFECT`, so signals read inside the component's Effect register only on the inner effect, never on the parent's.
 
-**After first `set_root()`:**
-1. All ComponentState entries whose keys appear in the ViewTree are marked `installed = true`
-2. From this point forward, their Effects trigger partial tree updates instead of full rebuilds
+**Call to `component(key, build_fn)` (initial build or parent rebuild):**
+1. Construct a fresh `Effect` whose callback runs `build_fn()` under a RAII widget-key scope, stashes the resulting `View` in the component's `pending_view` slot, and (on non-first runs) flips the dirty bit + requests a redraw.
+2. `Effect::new` runs the callback once synchronously under the new effect's tracking scope. This populates `pending_view` with the initial `View`.
+3. Insert a new `ComponentState` into the thread-local registry keyed by the component key, replacing (and dropping) any prior state for the same key. Dropping the prior state drops its `Effect`, releasing all of its signal subscriptions.
+4. Take the stashed `View` from `pending_view` and return it with the component's stable key applied.
+
+**After each `set_root()` (`sync_with_tree`):**
+1. For every entry in the registry, check whether its key is present in the new tree via `ViewTree::id_for_key` (a plain HashMap lookup — `view_by_key` is not used here because bounds aren't computed yet).
+2. Entries whose keys are present are marked `installed = true`.
+3. Entries whose keys are absent are dropped, which drops their `Effect`s and releases all subscriptions.
 
 **Component signal changes (steady state):**
-1. Signal notifies the Component's Effect
-2. Effect sets `dirty = true` on the ComponentState
-3. Effect does NOT re-run `build_fn` immediately
-4. Effect notifies the app runner that component `key` needs a partial update
-5. On next frame, the app runner:
-   - Runs `build_fn()` for the dirty component → gets new View subtree
-   - Calls `ViewTree::patch_subtree(key, new_view)` → replaces only that subtree
-   - Scene cache marks the component's key (and descendants) dirty
-   - Compositor renders the changed region
+1. Signal fires the component's `Effect`.
+2. The callback runs `build_fn()` under the component's widget-key scope, stashes the new `View` in `pending_view`, flips `dirty = true`, and calls the installed redraw requester.
+3. On the next `RedrawRequested`, the app runner drains `take_dirty()`:
+   - For each dirty installed component, it takes the stashed `View` and calls `tree.patch_subtree(key, new_view)`.
+   - Scene cache invalidation and Taffy reuse flow from `patch_subtree` (Phase 2).
+   - The main layout pass that follows picks up any size changes.
+
+**Component signal changes before installation:**
+- If a signal fires before the component has been observed in the tree (e.g. set from within the parent build closure), `take_dirty` gates on `installed` and returns an empty list. The most recent `View` stays in `pending_view` and is picked up on the first frame after the component is marked installed.
 
 **Parent signal changes:**
-1. Parent's Effect fires → full build closure re-runs
-2. Component calls check their dirty flags:
-   - Clean → return cached View (O(1), no closure execution)
-   - Dirty → re-run build closure, return fresh View
-3. Full `set_root()` processes the complete tree (Components that returned cached Views get Taffy reuse + scene cache hits)
+1. Parent's build `Effect` fires → full build closure re-runs.
+2. Each `component(key, build_fn)` call drops the prior `ComponentState` for that key (dropping its `Effect`) and creates a fresh one. The fresh Effect runs `build_fn` once under its own tracking scope and stashes a new `View`.
+3. `component()` returns that `View` (with the component key applied). The parent's tree is built normally around it.
+4. `set_root` installs the complete tree. `sync_with_tree` marks all present components as installed again.
+5. Any partial updates queued from the component's previous Effect are superseded by the full rebuild.
 
 **Component removed (parent restructures):**
-1. After `set_root()`, component keys not present in new tree are detected
-2. Their Effects are dropped (no more notifications)
-3. Their ComponentState entries are cleaned up
-4. Scene cache entries for their keys are evicted
+1. After `set_root()`, `sync_with_tree` drops registry entries whose keys are no longer present.
+2. Dropping a `ComponentState` drops its `Effect`, which releases all signal subscriptions.
+3. Scene cache entries for their keys are evicted via `patch_subtree`/`set_root` on the lumina side.
 
 #### ViewTree.patch_subtree (lumina side)
 
@@ -531,16 +537,17 @@ Phase 2: Partial Tree Update (Part 2, Phase B — lumina)  ✅ COMPLETE
   ├── 2c: Scene cache interaction                    ✅ done
   └── 2d: Tests (patch correctness, layout, caching) ✅ done (7 tests)
 
-Phase 3: Component Primitive (Part 2, Phase A — lumina-ui)
-  ├── 3a: ComponentState + ComponentRegistry         ← data model
-  ├── 3b: component() function                       ← user API
-  ├── 3c: Lifecycle cleanup (Effect drop, stale keys)← correctness
-  └── 3d: Tests (independent rebuild, nested, mixed) ← validation
+Phase 3: Component Primitive (Part 2, Phase A — lumina-ui)   ✅ COMPLETE
+  ├── 3a: ComponentState + ComponentRegistry         ✅ done
+  ├── 3b: component() function                       ✅ done
+  ├── 3c: Lifecycle cleanup (Effect drop, stale keys)✅ done
+  ├── 3d: Widget-key scoping (per-component RAII)    ✅ done (added during implementation)
+  └── 3e: Tests (independent rebuild, nested, mixed) ✅ done (20 tests)
 
 Phase 4: App Runner Integration (Part 2, Phase C — lumina-ui)
-  ├── 4a: Wire ComponentRegistry into frame loop     ← partial updates before full rebuilds
-  ├── 4b: Redraw request on component dirty          ← wake event loop
-  ├── 4c: Same-frame full + partial ordering         ← correctness
+  ├── 4a: Wire ComponentRegistry into frame loop     ✅ done (shipped with Phase 3)
+  ├── 4b: Redraw request on component dirty          ✅ done (shipped with Phase 3)
+  ├── 4c: Same-frame full + partial ordering         ✅ done (shipped with Phase 3)
   └── 4d: OS shell simulation benchmark              ← validation at scale
 ```
 
@@ -578,17 +585,18 @@ Phases 2–4 are a single coherent feature (component isolation with independent
 - [x] User-provided keys preserved on replacement views without explicit `.key()` call
 
 ### Phase 3 (Component Primitive)
-- [ ] `component()` API available in lumina-ui
-- [ ] Independent rebuild verified: changing component A's signal doesn't run component B's build or the parent build
-- [ ] Cached component returns View in <1 μs
-- [ ] Nested components: inner change doesn't touch outer, outer change caches inner
-- [ ] Component lifecycle cleanup verified (no leaked Effects or stale state)
-- [ ] Components work correctly when parent also rebuilds in the same frame
+- [x] `component()` API available in lumina-ui (`lumina_ui::component` + `prelude::component`)
+- [x] Independent rebuild verified: changing component A's signal doesn't run component B's build or the parent build (`independent_components_rebuild_independently`)
+- [x] Nested components: inner signal change doesn't re-run outer build; outer signal change drops + recreates inner's Effect (`nested_components_isolate_tracking`)
+- [x] Component lifecycle cleanup verified: dropped `ComponentState` drops its `Effect`, which releases all subscriptions (`evicted_component_effect_stops_firing`, `re_registering_same_key_drops_prior_effect`)
+- [x] Components work correctly when parent also rebuilds in the same frame: partial updates run first in the frame loop, then the full rebuild supersedes via `set_root` (architectural ordering; tested by `end_to_end_patch_subtree_flow`)
+- [x] Widget-key scoping: stateful widgets (`slider`, `text_input`, `text_area`, `number_input`) inside a component get keys prefixed with the component key via a RAII `ComponentScopeGuard`. Partial and full rebuild paths produce identical widget keys, so hover/focus/animation state survives `patch_subtree`. (`partial_and_full_rebuild_produce_same_keys`, `widget_keys_inside_component_are_stable_across_partial_rebuild`)
+- **Note:** The plan's original "cached component returns View in <1 μs" fast path on parent rebuild is not implemented — `View` is not `Clone` (holds `Box<dyn Fn>` and `Box<dyn Any>`), so the cache-return path is not expressible. Instead, every parent rebuild drops the prior `Effect` and creates a fresh one, running `build_fn` once synchronously. The steady-state signal-change path (the common case) is unaffected: it still patches the subtree independently of the parent.
 
 ### Phase 4 (App Runner Integration)
-- [ ] Partial updates processed before full rebuilds in frame loop
-- [ ] Component dirty events wake the event loop
-- [ ] Full rebuild supersedes pending partial updates
+- [x] Partial updates processed before full rebuilds in frame loop (drained from `ComponentRegistry::take_dirty` at the top of `RedrawRequested`, before the `needs_rebuild` branch)
+- [x] Component dirty events wake the event loop (`REDRAW_REQUESTER` thread-local installed in `create_build_effect`, pointed at the active window's `request_redraw`)
+- [x] Full rebuild supersedes pending partial updates (partial patches hit the current tree; a subsequent full `set_root` replaces it entirely with the fresh parent build, which itself re-runs every `component()` call and produces fresh Effects)
 - [ ] OS shell benchmark: 1000-view tree, isolated component update <50 μs regardless of tree size
 - [ ] lumina-builder benchmark: inspector property change updates only inspector component
 
