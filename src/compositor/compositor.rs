@@ -3245,10 +3245,20 @@ impl Compositor {
             // Set per-instance clip_rect for fragment-shader clipping.
             // This replaces hardware scissor rects which depend on knowing
             // the actual render target size (unreliable on macOS during resize).
+            //
+            // Alpha-mask groups are rendered via RTT where viewport_offset shifts
+            // the coordinate system so clip_position.xy is in RTT-local space.
+            // Screen-space clip_rect values don't match that space, so we use
+            // the sentinel (no clipping) — the RTT path applies its own scissor
+            // rects that correctly transform clip_rect to RTT coordinates.
             let scale = self.state.scale_factor;
-            let phys_clip = match group.clip_rect {
-                Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
-                None => [0.0, 0.0, 100_000.0, 100_000.0],
+            let phys_clip = if group.alpha_mask.is_some() {
+                [0.0, 0.0, 100_000.0, 100_000.0]
+            } else {
+                match group.clip_rect {
+                    Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+                    None => [0.0, 0.0, 100_000.0, 100_000.0],
+                }
             };
             for inst in &mut instances {
                 inst.clip_rect = phys_clip;

@@ -7084,3 +7084,84 @@ fn animated_keys_cleared_when_animation_removed() {
         "spinner should not be dirty after animation removed"
     );
 }
+
+#[test]
+fn overlay_hover_sets_hovered_state() {
+    use crate::api::Transition;
+    use crate::layout::OverlayLayer;
+    use crate::layout::types::RenderTransform;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    // Main tree: 800x600 background
+    let mut tree = ViewTree::new(
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Track on_mouse_enter calls via shared counter
+    let enter_count = Rc::new(Cell::new(0u32));
+    let enter_index = Rc::new(Cell::new(Option::<usize>::None));
+
+    let mut items = Vec::new();
+    for i in 0..3 {
+        let count = enter_count.clone();
+        let idx = enter_index.clone();
+        items.push(
+            View::new()
+                .key(format!("item-{i}"))
+                .style(Style::new().width(200.0).height(40.0))
+                .background(Color::srgb(0.2, 0.2, 0.2))
+                .on_click(|| {})
+                .on_mouse_enter(move |_: &PointerEvent| {
+                    count.set(count.get() + 1);
+                    idx.set(Some(i));
+                    EventResult::Propagate
+                }),
+        );
+    }
+
+    let overlay_content = View::new()
+        .style(Style::new().width(200.0).column())
+        .children(items);
+
+    let mut overlay_tree = ViewTree::new(overlay_content).unwrap();
+    overlay_tree.compute_layout(800.0, 600.0).unwrap();
+    overlay_tree.set_transform(RenderTransform::with_offset(50.0, 100.0));
+
+    let mut state = InteractionContext::new();
+    state.init_animations_from_tree(&tree, Transition::INSTANT);
+    state.init_animations_from_tree(&overlay_tree, Transition::INSTANT);
+
+    tree.set_overlay(OverlayLayer::new("dropdown", overlay_tree).blocks_pointer(true));
+
+    // Move mouse to item-1 (y = 100 + 40 + 10 = 150, within item-1's y range: 140..180)
+    let move_event = PointerEvent {
+        x: 100.0,
+        y: 150.0,
+        local_x: 0.0,
+        local_y: 0.0,
+        button: 0,
+        click_count: 0,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+        buttons_down: 0,
+        view_width: 0.0,
+        view_height: 0.0,
+        parent_width: 0.0,
+        parent_height: 0.0,
+    };
+
+    let handled = tree.handle_pointer_event(&mut state, move_event, PointerEventKind::Move);
+    assert!(handled, "Pointer move should be handled by overlay");
+    assert_eq!(
+        state.hovered().map(|s| s.to_string()),
+        Some("item-1".to_string()),
+        "item-1 should be hovered after pointer move"
+    );
+    assert_eq!(enter_count.get(), 1, "on_mouse_enter should have fired exactly once");
+    assert_eq!(enter_index.get(), Some(1), "on_mouse_enter should have fired for item 1");
+}
