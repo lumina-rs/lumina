@@ -538,6 +538,10 @@ pub enum LayoutError {
     /// but the compositor was not initialized with text support.
     #[error("Text measurer not available - ensure compositor has text support enabled")]
     TextMeasurerNotAvailable,
+
+    /// The specified key was not found in the view tree.
+    #[error("Key not found in view tree: {0}")]
+    KeyNotFound(String),
 }
 
 #[cfg(test)]

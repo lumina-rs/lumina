@@ -3988,35 +3988,35 @@ fn keyed_node_remove_old_key() {
 }
 
 #[test]
-fn auto_key_excluded_from_reuse() {
-    // Create an interactive view without user key — gets auto-key
+fn auto_key_reuses_taffy_node() {
+    // With universal auto-keying, auto-keyed views participate in Taffy
+    // node reuse — same structural position yields same auto-key, so the
+    // Taffy node is reused instead of recreated.
     let child = View::new()
         .style(Style::new().width(50.0).height(50.0))
         .on_click(|| {});
     let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
-    // Find the auto-keyed view
-    let auto_key = tree.key_to_id.keys().find(|k| k.starts_with("__")).cloned();
-    assert!(auto_key.is_some(), "Interactive view should get auto-key");
+    // Use a specific auto-key (child at path "0" = "__0"), not `find` which
+    // is non-deterministic across HashMap iteration orders.
+    let child_key: Cow<'static, str> = Cow::Borrowed("__0");
+    assert!(tree.key_to_id.contains_key(&child_key), "Child should get auto-key __0");
 
-    let auto_key = auto_key.unwrap();
-    let view_id = tree.key_to_id[&auto_key];
+    let view_id = tree.key_to_id[&child_key];
     let node_id = tree.view_to_node_id(view_id).unwrap();
 
-    // Rebuild with same structure
+    // Rebuild with same structure — auto-key is stable
     let child2 = View::new()
         .style(Style::new().width(50.0).height(50.0))
         .on_click(|| {});
     let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
     tree.set_root(root2).unwrap();
 
-    // Auto-keyed view should NOT reuse NodeId (auto-keys are excluded from reuse)
-    let auto_key2 = tree.key_to_id.keys().find(|k| k.starts_with("__")).cloned();
-    assert!(auto_key2.is_some(), "Should still have auto-key");
-    let view_id2 = tree.key_to_id[auto_key2.as_ref().unwrap()];
+    assert!(tree.key_to_id.contains_key(&child_key), "Should still have auto-key __0");
+    let view_id2 = tree.key_to_id[&child_key];
     let node_id2 = tree.view_to_node_id(view_id2).unwrap();
-    assert_ne!(node_id, node_id2, "Auto-keyed views should NOT reuse Taffy NodeIds");
+    assert_eq!(node_id, node_id2, "Auto-keyed views should reuse Taffy NodeIds");
 }
 
 #[test]
@@ -7164,4 +7164,386 @@ fn overlay_hover_sets_hovered_state() {
     );
     assert_eq!(enter_count.get(), 1, "on_mouse_enter should have fired exactly once");
     assert_eq!(enter_index.get(), Some(1), "on_mouse_enter should have fired for item 1");
+}
+
+// =============================================================================
+// Scene Cache Benchmarks
+// =============================================================================
+
+/// Builds a dashboard-like view tree with the given number of cards.
+/// Each card has a background, a title bar, and a content area —
+/// 4 views per card plus the grid container and root = 4*N + 2 total views.
+fn build_dashboard(card_count: usize) -> View {
+    let mut cards = Vec::with_capacity(card_count);
+    for i in 0..card_count {
+        let title_bar = View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .height(32.0)
+                .background(Color::srgb(0.2, 0.3, 0.5))
+        });
+        let content = View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .flex_grow(1.0)
+                .background(Color::srgb(0.15, 0.15, 0.18))
+        });
+        let card = View::new()
+            .key(format!("card-{i}"))
+            .with_style(|s| {
+                s.width(200.0)
+                    .height(150.0)
+                    .corner_radii([8.0; 4])
+                    .background(Color::srgb(0.1, 0.1, 0.12))
+            })
+            .child(title_bar)
+            .child(content);
+        cards.push(card);
+    }
+    let grid = View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .gap(16.0)
+        })
+        .children(cards);
+    View::new()
+        .with_style(|s| s.width(1920.0).height(1080.0))
+        .child(grid)
+}
+
+/// Measures scene generation time for a large dashboard.
+///
+/// Frame 1 (cold): all views are new, no cache hits.
+/// Frame 2+ (warm): identical tree, all views should be cache hits.
+///
+/// Run with: cargo test --features testing --lib -- bench_scene_cache --nocapture
+#[test]
+fn bench_scene_cache_dashboard() {
+    use web_time::Instant;
+
+    let card_count = 125; // 3*125 + 2 = 377 views (card + title_bar + content each)
+    let dashboard = build_dashboard(card_count);
+    let total_views = card_count * 3 + 2; // root + grid + 3 views per card
+
+    let mut tree = ViewTree::new(dashboard).expect("tree");
+    tree.compute_layout(1920.0, 1080.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Verify all views got keys (universal auto-keying)
+    let keyed_count = tree.key_to_id.len();
+    assert_eq!(
+        keyed_count, total_views,
+        "all {total_views} views should have keys, got {keyed_count}"
+    );
+
+    // Frame 1: cold cache — everything is dirty
+    let empty_cache = std::collections::HashSet::new();
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+    let quads_frame1 = scene1.quad_groups.iter().map(|g| g.quads.len()).sum::<usize>();
+    let cached_after_frame1 = tree.scene_cache().cached_count();
+
+    assert!(
+        cached_after_frame1 >= total_views,
+        "cache should have at least {total_views} entries, got {cached_after_frame1}"
+    );
+
+    // Rebuild with identical tree to populate prev_visual_hashes
+    let dashboard2 = build_dashboard(card_count);
+    tree.set_root(dashboard2).unwrap();
+    tree.compute_layout(1920.0, 1080.0).unwrap();
+
+    // Frame 2: warm cache — nothing changed, all should be cache hits
+    let dirty_before_frame2 = tree.scene_cache().dirty_count();
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+    let quads_frame2 = scene2.quad_groups.iter().map(|g| g.quads.len()).sum::<usize>();
+
+    assert_eq!(
+        dirty_before_frame2, 0,
+        "no keys should be dirty when tree is identical"
+    );
+    assert_eq!(
+        quads_frame1, quads_frame2,
+        "cache-hit frame should produce same quad count"
+    );
+
+    // Now benchmark: measure warm-cache scene generation over many iterations
+    let iterations = 200;
+
+    // Rebuild each frame with identical tree (simulates steady state)
+    let mut times = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let d = build_dashboard(card_count);
+        tree.set_root(d).unwrap();
+        tree.compute_layout(1920.0, 1080.0).unwrap();
+
+        let start = Instant::now();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        times.push(start.elapsed());
+    }
+
+    times.sort();
+    let median = times[iterations / 2];
+    let p95 = times[(iterations as f64 * 0.95) as usize];
+    let total: std::time::Duration = times.iter().sum();
+    let avg = total / iterations as u32;
+
+    eprintln!("--- Scene Cache Benchmark: {total_views} views, {card_count} cards ---");
+    eprintln!("Cached fragments: {cached_after_frame1}");
+    eprintln!("Quads per frame: {quads_frame1}");
+    eprintln!("Iterations: {iterations}");
+    eprintln!("Avg:    {:>7.1}µs", avg.as_nanos() as f64 / 1000.0);
+    eprintln!("Median: {:>7.1}µs", median.as_nanos() as f64 / 1000.0);
+    eprintln!("P95:    {:>7.1}µs", p95.as_nanos() as f64 / 1000.0);
+    eprintln!("---");
+
+    // Benchmark: single-widget change (change one card's style)
+    let mut single_change_times = Vec::with_capacity(iterations);
+    for i in 0..iterations {
+        let mut d = build_dashboard(card_count);
+        // Mutate one card's background color
+        let target = &mut d.children[0].children[i % card_count];
+        target.style = target.style.clone().background(Color::srgb(1.0, 0.0, 0.0));
+        tree.set_root(d).unwrap();
+        tree.compute_layout(1920.0, 1080.0).unwrap();
+
+        let start = Instant::now();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        single_change_times.push(start.elapsed());
+    }
+
+    single_change_times.sort();
+    let sc_median = single_change_times[iterations / 2];
+    let sc_p95 = single_change_times[(iterations as f64 * 0.95) as usize];
+    let sc_total: std::time::Duration = single_change_times.iter().sum();
+    let sc_avg = sc_total / iterations as u32;
+
+    eprintln!("--- Single-Widget Change: 1/{total_views} views dirty ---");
+    eprintln!("Avg:    {:>7.1}µs", sc_avg.as_nanos() as f64 / 1000.0);
+    eprintln!("Median: {:>7.1}µs", sc_median.as_nanos() as f64 / 1000.0);
+    eprintln!("P95:    {:>7.1}µs", sc_p95.as_nanos() as f64 / 1000.0);
+    eprintln!("---");
+
+    // Benchmark: cold cache (no caching — baseline for comparison)
+    let mut cold_times = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let d = build_dashboard(card_count);
+        // Fresh tree each iteration — no previous hashes, everything is dirty
+        let mut fresh_tree = ViewTree::new(d).expect("tree");
+        fresh_tree.compute_layout(1920.0, 1080.0).unwrap();
+
+        let start = Instant::now();
+        let _ = fresh_tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        cold_times.push(start.elapsed());
+    }
+
+    cold_times.sort();
+    let cold_median = cold_times[iterations / 2];
+    let cold_p95 = cold_times[(iterations as f64 * 0.95) as usize];
+    let cold_total: std::time::Duration = cold_times.iter().sum();
+    let cold_avg = cold_total / iterations as u32;
+
+    eprintln!("--- Cold Cache (baseline, no caching): {total_views} views ---");
+    eprintln!("Avg:    {:>7.1}µs", cold_avg.as_nanos() as f64 / 1000.0);
+    eprintln!("Median: {:>7.1}µs", cold_median.as_nanos() as f64 / 1000.0);
+    eprintln!("P95:    {:>7.1}µs", cold_p95.as_nanos() as f64 / 1000.0);
+    eprintln!("---");
+
+    // Summary
+    let speedup_no_change = cold_median.as_nanos() as f64 / median.as_nanos() as f64;
+    let speedup_single = cold_median.as_nanos() as f64 / sc_median.as_nanos() as f64;
+    eprintln!("--- Speedup (median) ---");
+    eprintln!("No change: {speedup_no_change:.1}x faster than cold");
+    eprintln!("1-widget:  {speedup_single:.1}x faster than cold");
+    eprintln!("------------------------");
+
+    // Memory: estimate cache size
+    let cache_entries = tree.scene_cache().cached_count();
+    eprintln!("--- Memory ---");
+    eprintln!("Cache entries: {cache_entries}");
+    eprintln!("key_to_id entries: {}", tree.key_to_id.len());
+    eprintln!("--------------");
+}
+
+// =============================================================================
+// patch_subtree Tests
+// =============================================================================
+
+#[test]
+fn patch_subtree_replaces_keyed_view() {
+    let child = View::new()
+        .key("target")
+        .style(Style::new().width(100.0).height(50.0).background(Color::RED));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Patch with a new view
+    let new_child = View::new()
+        .style(Style::new().width(100.0).height(50.0).background(Color::BLUE));
+    let layout_changed = tree.patch_subtree("target", new_child).unwrap();
+
+    // Layout hash is unchanged (same dimensions), only color changed
+    assert!(!layout_changed, "only visual change, layout should not change");
+
+    // The key should still exist
+    assert!(tree.key_to_id.contains_key("target"));
+}
+
+#[test]
+fn patch_subtree_detects_layout_change() {
+    let child = View::new()
+        .key("target")
+        .style(Style::new().width(100.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Patch with different dimensions
+    let new_child = View::new()
+        .style(Style::new().width(200.0).height(100.0));
+    let layout_changed = tree.patch_subtree("target", new_child).unwrap();
+
+    assert!(layout_changed, "dimensions changed, layout should change");
+}
+
+#[test]
+fn patch_subtree_key_not_found() {
+    let root = View::new().style(Style::new().width(800.0).height(600.0));
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    let result = tree.patch_subtree("nonexistent", View::new());
+    assert!(result.is_err());
+}
+
+#[test]
+fn patch_subtree_preserves_sibling_keys() {
+    let a = View::new().key("a").style(Style::new().width(50.0).height(50.0));
+    let b = View::new().key("b").style(Style::new().width(50.0).height(50.0));
+    let c = View::new().key("c").style(Style::new().width(50.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(a)
+        .child(b)
+        .child(c);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Record sibling Taffy NodeIds
+    let a_node = tree.view_to_node_id(*tree.key_to_id.get("a").unwrap()).unwrap();
+    let c_node = tree.view_to_node_id(*tree.key_to_id.get("c").unwrap()).unwrap();
+
+    // Patch only "b"
+    let new_b = View::new().style(Style::new().width(100.0).height(100.0));
+    tree.patch_subtree("b", new_b).unwrap();
+
+    // Siblings should still exist with same Taffy nodes
+    assert!(tree.key_to_id.contains_key("a"));
+    assert!(tree.key_to_id.contains_key("b"));
+    assert!(tree.key_to_id.contains_key("c"));
+    let a_node2 = tree.view_to_node_id(*tree.key_to_id.get("a").unwrap()).unwrap();
+    let c_node2 = tree.view_to_node_id(*tree.key_to_id.get("c").unwrap()).unwrap();
+    assert_eq!(a_node, a_node2, "sibling a should keep its Taffy node");
+    assert_eq!(c_node, c_node2, "sibling c should keep its Taffy node");
+}
+
+#[test]
+fn patch_subtree_updates_scene_cache_dirty() {
+    let child = View::new()
+        .key("card")
+        .style(Style::new().width(100.0).height(50.0).background(Color::RED));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Generate scene to populate cache
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty);
+
+    // After generation, dirty keys are cleared
+    assert_eq!(tree.scene_cache().dirty_count(), 0);
+
+    // Patch the card with a different color
+    let new_card = View::new()
+        .style(Style::new().width(100.0).height(50.0).background(Color::BLUE));
+    tree.patch_subtree("card", new_card).unwrap();
+
+    // The patched key and its ancestors should be dirty
+    assert!(tree.scene_cache().dirty_count() > 0, "patched subtree should be dirty");
+}
+
+#[test]
+fn patch_subtree_with_children() {
+    // Original: card with two children
+    let title = View::new().key("title").style(Style::new().width(100.0).height(20.0));
+    let body = View::new().key("body").style(Style::new().width(100.0).height(80.0));
+    let card = View::new()
+        .key("card")
+        .style(Style::new().width(100.0).height(100.0))
+        .child(title)
+        .child(body);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(card);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.key_to_id.contains_key("title"));
+    assert!(tree.key_to_id.contains_key("body"));
+    let total_keys_before = tree.key_to_id.len();
+
+    // Patch card: replace children entirely
+    let new_header = View::new().key("header").style(Style::new().width(100.0).height(30.0));
+    let new_content = View::new().key("content").style(Style::new().width(100.0).height(70.0));
+    let new_card = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(new_header)
+        .child(new_content);
+    tree.patch_subtree("card", new_card).unwrap();
+
+    // Old child keys should be gone, new ones present
+    assert!(!tree.key_to_id.contains_key("title"), "old child key should be removed");
+    assert!(!tree.key_to_id.contains_key("body"), "old child key should be removed");
+    assert!(tree.key_to_id.contains_key("header"), "new child key should exist");
+    assert!(tree.key_to_id.contains_key("content"), "new child key should exist");
+    assert!(tree.key_to_id.contains_key("card"), "patched key should still exist");
+
+    // Total keys should be similar (card + 2 children + root + auto-keys)
+    let total_keys_after = tree.key_to_id.len();
+    assert_eq!(total_keys_before, total_keys_after, "same number of keys");
+}
+
+#[test]
+fn patch_subtree_layout_correct_after_compute() {
+    let child = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Verify initial layout
+    let (_, bounds) = tree.view_by_key("box").unwrap();
+    assert_eq!(bounds.width, 100.0);
+    assert_eq!(bounds.height, 50.0);
+
+    // Patch with larger size
+    let new_child = View::new().style(Style::new().width(200.0).height(100.0));
+    let layout_changed = tree.patch_subtree("box", new_child).unwrap();
+    assert!(layout_changed);
+
+    // Recompute layout
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Layout should reflect the new dimensions
+    let (_, bounds2) = tree.view_by_key("box").unwrap();
+    assert_eq!(bounds2.width, 200.0);
+    assert_eq!(bounds2.height, 100.0);
 }

@@ -474,7 +474,7 @@ impl ViewTree {
     /// from tree position (e.g., `"__0/2/1"`) so they're stable across rebuilds
     /// as long as the tree structure doesn't change.
     fn assign_auto_keys(view: &mut View, path: &mut String) {
-        if view.key.is_none() && view.is_interactive() {
+        if view.key.is_none() {
             view.key = Some(Cow::Owned(format!("__{}", path)));
         }
 
@@ -591,6 +591,259 @@ impl ViewTree {
         }
 
         Ok(())
+    }
+
+    /// Replaces the subtree rooted at `key` with a new View.
+    ///
+    /// Only the affected subtree is processed. The rest of the tree
+    /// (Taffy nodes, scene cache, interaction state) is untouched.
+    ///
+    /// Returns `Ok(true)` if layout properties changed (caller should call
+    /// `compute_layout`), `Ok(false)` if only visual properties changed
+    /// (scene cache invalidation is sufficient).
+    pub fn patch_subtree(
+        &mut self,
+        key: &str,
+        new_view: View,
+    ) -> Result<bool, LayoutError> {
+        // 1. Find the target ViewId
+        let target_id = *self
+            .key_to_id
+            .get(key)
+            .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
+
+        // 2. Gather data from the old subtree before replacing it.
+        //    Uses find_in (free function) to avoid borrowing `self`.
+        let old_view = find_in(&self.root, target_id)
+            .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
+        let old_layout_hash = old_view.style.layout_hash();
+        let old_children_count = old_view.children.len();
+        let old_key = old_view.key.clone();
+        let mut old_subtree_keys_vec = Vec::new();
+        Self::collect_keys_recursive(old_view, &mut old_subtree_keys_vec);
+        let old_subtree_key_set: HashSet<Cow<'static, str>> = old_subtree_keys_vec
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        // Collect old Taffy NodeIds from the subtree for orphan cleanup
+        let old_subtree_nodes: HashSet<NodeId> = old_subtree_keys_vec
+            .iter()
+            .filter_map(|(_, id)| self.view_to_node.get(id).copied())
+            .collect();
+
+        // 3. Find the parent and its overflow for Taffy style conversion.
+        let parent_id = self.find_parent(target_id);
+        let parent_overflow = parent_id
+            .and_then(|pid| find_in(&self.root, pid))
+            .map(|v| v.style.overflow)
+            .unwrap_or(Overflow::Visible);
+
+        // Extract the auto-key path prefix for re-keying the new subtree
+        let subtree_path = old_key
+            .as_deref()
+            .and_then(|k| k.strip_prefix("__"))
+            .map(|s| s.to_owned());
+
+        // 4. Replace the view in the tree
+        let mut replacement = Some(new_view);
+        if !Self::replace_view_by_id(&mut self.root, target_id, &mut replacement) {
+            return Err(LayoutError::KeyNotFound(key.to_owned()));
+        }
+
+        // Assign the correct key to the new subtree root and auto-key its children
+        {
+            let new_subtree = Self::find_view_mut_recursive(&mut self.root, target_id)
+                .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
+
+            // Preserve the old key on the replacement if it doesn't have one
+            if new_subtree.key.is_none() {
+                if let Some(old_k) = old_key.clone() {
+                    new_subtree.key = Some(old_k);
+                } else if let Some(ref path) = subtree_path {
+                    new_subtree.key = Some(Cow::Owned(format!("__{}", path)));
+                }
+            }
+
+            let child_path_prefix = if let Some(ref k) = new_subtree.key {
+                k.strip_prefix("__").unwrap_or(k.as_ref()).to_owned()
+            } else {
+                String::new()
+            };
+            for (i, child) in new_subtree.children.iter_mut().enumerate() {
+                let mut path = child_path_prefix.clone();
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(&i.to_string());
+                Self::assign_auto_keys(child, &mut path);
+            }
+        }
+
+        // 5. Detect layout change (uses find_in to avoid self borrow)
+        let new_view_ref = find_in(&self.root, target_id)
+            .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
+        let layout_changed = new_view_ref.style.layout_hash() != old_layout_hash
+            || new_view_ref.children.len() != old_children_count;
+
+        // 6. Remove old key mappings for the subtree
+        for (k, id) in &old_subtree_keys_vec {
+            self.key_to_id.remove(k);
+            self.view_to_node.remove(id);
+        }
+
+        // 7. Snapshot old key→node for Taffy reuse, then build new subtree
+        self.old_key_to_node.clear();
+        for (k, _) in &old_subtree_keys_vec {
+            if let Some(pn) = self.persistent_nodes.get(k) {
+                self.old_key_to_node.insert(k.clone(), pn.taffy_node);
+            }
+        }
+
+        let old_persistent = std::mem::take(&mut self.persistent_nodes);
+        let mut new_persistent = HashMap::with_capacity(old_persistent.len());
+        let mut stats = DiffStats::default();
+
+        // Preserve persistent nodes outside the patched subtree
+        for (k, pn) in &old_persistent {
+            if !old_subtree_key_set.contains(k) {
+                new_persistent.insert(k.clone(), pn.clone());
+            }
+        }
+
+        // Build Taffy nodes for the new subtree (borrows self.root immutably,
+        // self.layout/view_to_node/old_key_to_node mutably — no conflict
+        // because find_in is a free function operating on &self.root).
+        let new_root_node = {
+            let subtree = find_in(&self.root, target_id)
+                .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
+            build_node_recursive_with_reuse(
+                subtree,
+                &mut self.layout,
+                &mut self.view_to_node,
+                &mut self.old_key_to_node,
+                &old_persistent,
+                &mut new_persistent,
+                &mut stats,
+                parent_overflow,
+            )?
+        };
+        self.persistent_nodes = new_persistent;
+        self.old_key_to_node.clear();
+
+        // 8. Update parent's Taffy children list
+        if let Some(parent_vid) = parent_id {
+            if let Some(&parent_node) = self.view_to_node.get(&parent_vid) {
+                let child_nodes: Vec<NodeId> = find_in(&self.root, parent_vid)
+                    .map(|pv| {
+                        pv.children
+                            .iter()
+                            .filter_map(|c| self.view_to_node.get(&c.id()).copied())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.layout.set_children(parent_node, &child_nodes)?;
+            }
+        } else {
+            self.root_node = Some(new_root_node);
+        }
+
+        // 9. Remove orphaned Taffy nodes
+        {
+            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
+            let mut orphans: Vec<NodeId> = old_subtree_nodes
+                .into_iter()
+                .filter(|n| !live.contains(n))
+                .collect();
+
+            while !orphans.is_empty() {
+                let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
+                let mut deferred = Vec::new();
+                for node in orphans {
+                    let parent_is_orphan = self
+                        .layout
+                        .parent(node)
+                        .is_some_and(|p| orphan_set.contains(&p));
+                    if parent_is_orphan {
+                        deferred.push(node);
+                    } else {
+                        let _ = self.layout.remove_node(node);
+                    }
+                }
+                orphans = deferred;
+            }
+        }
+
+        // 10. Collect new keys from the patched subtree
+        if let Some(new_sub) = find_in(&self.root, target_id) {
+            let new_keys = Self::collect_keys_from_view(new_sub);
+            for (k, id) in new_keys {
+                self.key_to_id.insert(k, id);
+            }
+        }
+
+        // 11. Update scene cache for the patched subtree
+        let stale_keys: Vec<Cow<'static, str>> = old_subtree_key_set
+            .iter()
+            .filter(|k| !self.key_to_id.contains_key(k.as_ref()))
+            .cloned()
+            .collect();
+        self.scene_cache.remove_stale_keys(&stale_keys);
+
+        let parent_key_for_cache = parent_id.and_then(|pid| {
+            Self::find_key_for_id(&self.key_to_id, pid)
+        });
+
+        if let Some(subtree_view) = find_in(&self.root, target_id) {
+            self.scene_cache.record_subtree_visual_hashes(
+                subtree_view,
+                parent_key_for_cache.as_ref(),
+            );
+        }
+        self.scene_cache.propagate_rebuild_dirty();
+
+        // 12. Update continuous animation flag and rebuild counter
+        self.has_continuous_animations = view_has_continuous_animation(&self.root);
+        self.rebuild_counter += 1;
+
+        Ok(layout_changed)
+    }
+
+    /// Replaces a view with the given ViewId in the tree, returning true if found.
+    ///
+    /// The replacement view gets the same position in the parent's children list.
+    /// The new view's ViewId is set to match the target so subsequent lookups work.
+    fn replace_view_by_id(
+        view: &mut View,
+        target_id: ViewId,
+        replacement: &mut Option<View>,
+    ) -> bool {
+        for child in &mut view.children {
+            if child.id() == target_id {
+                if let Some(mut new_view) = replacement.take() {
+                    new_view.id = target_id;
+                    *child = new_view;
+                    return true;
+                }
+            }
+            if Self::replace_view_by_id(child, target_id, replacement) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Mutable recursive view lookup.
+    fn find_view_mut_recursive(root: &mut View, view_id: ViewId) -> Option<&mut View> {
+        if root.id() == view_id {
+            return Some(root);
+        }
+        for child in &mut root.children {
+            if let Some(found) = Self::find_view_mut_recursive(child, view_id) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// Finds the key for a ViewId by reverse lookup in a key→id map.
@@ -1045,6 +1298,12 @@ impl ViewTree {
     /// fragments with baked-in clip rects from the old viewport.
     pub fn scene_cache_is_empty(&self) -> bool {
         self.scene_cache.fragments.is_empty()
+    }
+
+    /// Returns a reference to the scene cache for test inspection.
+    #[cfg(test)]
+    pub fn scene_cache(&self) -> &super::scene_cache::SceneCache {
+        &self.scene_cache
     }
 
     /// Clears all cached scene fragments.
@@ -2538,6 +2797,22 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
         }
         None
     }
+}
+
+/// Finds a view by ViewId in a view tree without borrowing ViewTree.
+///
+/// This is a free function (not a method) so it can be called while holding
+/// mutable borrows on other ViewTree fields.
+fn find_in(view: &View, target_id: ViewId) -> Option<&View> {
+    if view.id() == target_id {
+        return Some(view);
+    }
+    for child in &view.children {
+        if let Some(found) = find_in(child, target_id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Recursively checks whether any view in the subtree has a `ContinuousAnimation`.
