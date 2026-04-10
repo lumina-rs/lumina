@@ -1,6 +1,6 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–4 complete, Slice 5 up next)
+**Status:** IN PROGRESS (Slices 1–5 complete, Slice 6 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices
@@ -12,14 +12,14 @@ The implementation is broken into small, independently-verifiable slices. Each s
 - [x] **Slice 1** — Render clipped path into a sample-able scene target. New `CompositorResources.clipped_scene_target` (exact-size, lazy). New `BlitPipeline::opaque_copy_pipeline` (`BlendState::REPLACE`) for the final scene→target blit. Side-effect: fixes latent vibrant-text-in-clipped-path crash at `compositor.rs:4933`. → **`1088da0`**
 - [x] **Slice 2** — Phase reorder: scroll RTT rendering now happens *after* main tree rendering. Prerequisite for scroll-internal backdrop quads sampling scene_tex with main tree content drawn. → **`6e1383e`**
 - [x] **Slice 3** — Multi-stratum data model. `ClippedGroupRange.content_start/content_count` → `strata: Vec<Stratum>`. Default behavior unchanged (single stratum per group, empty `backdrop_regions`). `content_start()` / `content_count()` / `has_backdrop()` accessors. → **`ba1e489`**
-- [x] **Slice 4** — `run_backdrop_sub_pass` primitive + `BackdropCompositeTarget` enum in `compositor/render/backdrop_subpass.rs`. Orchestrates blit-to-blur-pool → blur ping-pong → composite-to-target for one stratum's worth of backdrop regions. Supports three target variants today: `Scene` (plain + scissor-clipped, with intersect logic), `AlphaMaskRtt` (with screen→RTT coordinate translation), `ScrollRtt` (full-screen-sized, no translation). Stencil-tested `Scene` is a recognized variant but returns an explicit error until Slice 6 wires the stencil composite pipeline. Dead code at this stage — caller is added in Slice 5. Includes 6 unit tests for the coordinate-translation helpers (`subtract_origin`, `intersect_scissor`). → **`<hash>`**
+- [x] **Slice 4** — `run_backdrop_sub_pass` primitive + `BackdropCompositeTarget` enum in `compositor/render/backdrop_subpass.rs`. Orchestrates blit-to-blur-pool → blur ping-pong → composite-to-target for one stratum's worth of backdrop regions. Supports three target variants today: `Scene` (plain + scissor-clipped, with intersect logic), `AlphaMaskRtt` (with screen→RTT coordinate translation), `ScrollRtt` (full-screen-sized, no translation). Stencil-tested `Scene` is a recognized variant but returns an explicit error until Slice 6 wires the stencil composite pipeline. Dead code at this stage — caller is added in Slice 5. Includes 6 unit tests for the coordinate-translation helpers (`subtract_origin`, `intersect_scissor`). → **`b0f5af5`**
+- [x] **Slice 5** — Per-stratum rendering for plain (non-stencil, non-mask) groups. Stratum accumulation splits `scaled_quad_buffer` at backdrop-quad z-boundaries (corrected from plan pseudocode: first backdrop always creates a boundary; regions assigned to the just-closed stratum via `last_mut`, no post-loop fixup needed). `build_material_uniforms` helper in `backdrop_subpass.rs` for upfront uniform preparation. Cross-group batching breaks on `has_backdrop()`. `clipped_backdrop.rs` golden: checkerboard behind `glass_clear()`, auto-path control + clipped-path under test. 9 unit tests for `compute_stratum_boundaries`. → ****
 
 ### In progress
 
-- [ ] **Slice 5** — Per-stratum rendering for plain (non-stencil, non-mask) groups, including stratum accumulation (splitting scaled_quad_buffer at backdrop-quad z-boundaries) and cross-group batching break on `strata.len() > 1`. Adds `clipped_backdrop_panel.rs` golden.
+- [ ] **Slice 6**
 
-### Pending
-- [ ] **Slice 6** — Stencil-test composite variant: `MaterialPipeline.opaque_copy_pipeline_stencil` + `encode_composite_with_region_index_stencil`. Dead code at this stage.
+### Pending — Stencil-test composite variant: `MaterialPipeline.opaque_copy_pipeline_stencil` + `encode_composite_with_region_index_stencil`. Dead code at this stage.
 - [ ] **Slice 7** — Wire stencil-clipped groups to walk strata and call `run_backdrop_sub_pass` with `Scene { stencil_test: Some(..) }`. Adds `clipped_backdrop_stencil.rs` golden.
 - [ ] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Adds `clipped_backdrop_alpha_mask.rs` golden.
 - [ ] **Slice 9** — Wire `render_clipped_quad_groups_to_target` (scroll RTT path) to walk strata and call `run_backdrop_sub_pass` with `ScrollRtt` target. Adds `clipped_backdrop_scroll.rs` golden.
@@ -32,6 +32,7 @@ The implementation is broken into small, independently-verifiable slices. Each s
 - The slices are ordered so each one compiles cleanly and the full golden suite still passes before the next one starts. If you land something that breaks existing goldens, you've either (a) introduced a regression or (b) discovered a case the previous slice missed — investigate before moving on.
 - The "pre-existing baseline" of failing goldens on `main` is 11 tests. Any count other than 11 after your slice is a signal. The exact names are in `git stash` + test runs early in the PR history; the pattern is: 8 × `text::*` (Inter font bundling) + `overflow_clip::golden_viewtree_overflow_rounded` + 2 × `sdf_vs_alpha_mask_aa::*`.
 - `glass_comparison.rs`, `vibrant_text.rs`, and `backdrop_text.rs` are **snapshot generators**, not regression tests — their `save_image(...)` call is unconditional, so every test run will show their goldens as modified. Revert with `git checkout -- tests/golden/{glass_comparison,vibrant_text,backdrop_text}/` before committing.
+- **Commit hash workflow**: each slice's commit message should be self-contained, but the plan's "Complete" entry needs the hash *after* the commit lands. Resolve this by writing the plan update for slice N (marking it complete with its hash) into slice N+1's commit, alongside the new code for slice N+1. The current slice's plan entry stays in "In progress" until the next slice ships.
 
 ## Problem
 

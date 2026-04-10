@@ -779,3 +779,104 @@ fn alpha_masks_mismatch_shape() {
     let b = make_mask([10.0, 20.0, 100.0, 50.0], [5.0; 4], 1.0);
     assert!(!super::alpha_masks_match(&a, &b));
 }
+
+// ---------------------------------------------------------------------------
+// Stratum boundary accumulator tests
+// ---------------------------------------------------------------------------
+
+use super::{QuadBackdropInfo, compute_stratum_boundaries};
+
+fn q(is_backdrop: bool, z: f32) -> QuadBackdropInfo {
+    QuadBackdropInfo { is_backdrop, original_z: z }
+}
+
+/// Zero backdrops → single stratum spanning all quads, no regions.
+#[test]
+fn strata_zero_backdrops() {
+    let quads = [q(false, 1.0), q(false, 2.0), q(false, 3.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata, vec![(0, 3, 0)]);
+}
+
+/// One backdrop in the middle splits into two strata:
+/// stratum 0 = content before backdrop (with 1 region for the blur composite),
+/// stratum 1 = backdrop quad + content after (no regions, SDF draws on top).
+#[test]
+fn strata_one_backdrop_middle() {
+    let quads = [q(false, 1.0), q(false, 2.0), q(true, 3.0), q(false, 4.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 2);
+    assert_eq!(strata[0], (0, 2, 1));
+    assert_eq!(strata[1], (2, 2, 0));
+}
+
+/// Two backdrops at the same z merge into one boundary.
+#[test]
+fn strata_two_backdrops_same_z() {
+    let quads = [q(false, 1.0), q(true, 2.0), q(true, 2.0), q(false, 3.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 2);
+    assert_eq!(strata[0], (0, 1, 2)); // content before, 2 merged regions
+    assert_eq!(strata[1], (1, 3, 0)); // both backdrops + trailing content
+}
+
+/// Two backdrops at distinct z → three strata.
+#[test]
+fn strata_two_backdrops_distinct_z() {
+    let quads = [q(false, 1.0), q(true, 2.0), q(false, 3.0), q(true, 4.0), q(false, 5.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 3);
+    assert_eq!(strata[0], (0, 1, 1)); // content before z=2 backdrop
+    assert_eq!(strata[1], (1, 2, 1)); // z=2 quad + middle content, z=4's region
+    assert_eq!(strata[2], (3, 2, 0)); // z=4 quad + trailing content
+}
+
+/// First quad is a backdrop → stratum 0 has count=0 (empty content, blur runs
+/// first), stratum 1 has the backdrop quad + following content.
+#[test]
+fn strata_backdrop_is_first_quad() {
+    let quads = [q(true, 1.0), q(false, 2.0), q(false, 3.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 2);
+    assert_eq!(strata[0], (0, 0, 1)); // empty, 1 region
+    assert_eq!(strata[1], (0, 3, 0)); // backdrop + content
+}
+
+/// Last quad is a backdrop → two strata.
+#[test]
+fn strata_backdrop_is_last_quad() {
+    let quads = [q(false, 1.0), q(false, 2.0), q(true, 3.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 2);
+    assert_eq!(strata[0], (0, 2, 1)); // content before, 1 region
+    assert_eq!(strata[1], (2, 1, 0)); // backdrop quad only
+}
+
+/// Every quad is a backdrop at distinct z → N+1 strata (empty first + one per quad).
+#[test]
+fn strata_every_quad_is_backdrop() {
+    let quads = [q(true, 1.0), q(true, 2.0), q(true, 3.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 4);
+    assert_eq!(strata[0], (0, 0, 1)); // empty, z=1 region
+    assert_eq!(strata[1], (0, 1, 1)); // z=1 quad, z=2 region
+    assert_eq!(strata[2], (1, 1, 1)); // z=2 quad, z=3 region
+    assert_eq!(strata[3], (2, 1, 0)); // z=3 quad, no regions
+}
+
+/// Empty group → single stratum with zero count.
+#[test]
+fn strata_empty_group() {
+    let strata = compute_stratum_boundaries(&[]);
+    assert_eq!(strata, vec![(0, 0, 0)]);
+}
+
+/// All backdrops at the same z → two strata: one with all regions, one with all quads.
+#[test]
+fn strata_all_backdrops_same_z() {
+    let quads = [q(true, 1.0), q(true, 1.0), q(true, 1.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(strata.len(), 2);
+    assert_eq!(strata[0], (0, 0, 3)); // empty, 3 merged regions
+    assert_eq!(strata[1], (0, 3, 0)); // all 3 backdrop quads
+}

@@ -181,13 +181,17 @@ struct Stratum {
     /// has rendered and *before* the next stratum begins. Empty for the
     /// final stratum, and for every stratum of a backdrop-free group.
     backdrop_regions: Vec<crate::compositor::backdrop::BackdropRegion>,
+    /// Pre-allocated region indices from `prepare_region_uniforms`. Parallel
+    /// to `backdrop_regions`: `region_indices[i]` is the validated uniform
+    /// slot for `backdrop_regions[i]`. Populated once per frame in the
+    /// upfront preparation step; empty until then.
+    region_indices: Vec<crate::backend::pipelines::RegionIndex>,
 }
 
 impl ClippedGroupRange {
     /// Returns true when this group has at least one backdrop region across
     /// all strata. Used for cheap dispatch decisions in the rendering loops
     /// (single-stratum groups can use the existing batched fast path).
-    #[allow(dead_code)] // wired up in the next slice
     fn has_backdrop(&self) -> bool {
         self.strata.iter().any(|s| !s.backdrop_regions.is_empty())
     }
@@ -206,6 +210,65 @@ impl ClippedGroupRange {
     fn content_count(&self) -> u32 {
         self.strata.iter().map(|s| s.count).sum()
     }
+}
+
+/// Describes one quad's backdrop classification for stratum splitting.
+/// Used by [`compute_stratum_boundaries`] to decide where strata split.
+#[derive(Debug, Clone, Copy)]
+struct QuadBackdropInfo {
+    /// Whether this quad is a backdrop quad (material or flag).
+    is_backdrop: bool,
+    /// Original (pre-normalization) z value, used for boundary detection.
+    original_z: f32,
+}
+
+/// Computes stratum boundary indices from a sequence of quad backdrop
+/// classifications. Returns a list of `(start, count, backdrop_region_count)`
+/// tuples, one per stratum. The final stratum always has
+/// `backdrop_region_count == 0`.
+///
+/// This is the pure-logic core of the accumulator in `render_clipped_quads`.
+/// It is extracted here so the edge-case-rich boundary logic can be tested
+/// directly without GPU resources.
+///
+/// **Splitting rule:** every backdrop quad creates a z-boundary. The content
+/// before it closes into a stratum, and the backdrop quad starts the next one.
+/// Multiple backdrops at the same z merge into one boundary (sibling cards
+/// that blur the same source). The backdrop's region is assigned to the
+/// stratum *it closed* (via `last_mut`), so the composite runs after that
+/// stratum's content renders. The backdrop quad's own SDF (glass fill, border)
+/// then renders in the subsequent stratum, on top of the composite.
+fn compute_stratum_boundaries(quads: &[QuadBackdropInfo]) -> Vec<(u32, u32, u32)> {
+    if quads.is_empty() {
+        return vec![(0, 0, 0)];
+    }
+
+    let mut strata: Vec<(u32, u32, u32)> = Vec::new();
+    let mut current_start: u32 = 0;
+    let mut last_backdrop_z: Option<f32> = None;
+
+    for (i, info) in quads.iter().enumerate() {
+        if info.is_backdrop {
+            let here = i as u32;
+            let is_new_boundary = last_backdrop_z.map_or(true, |z| z < info.original_z);
+
+            if is_new_boundary {
+                // Close the current stratum (content up to this point).
+                strata.push((current_start, here - current_start, 0));
+                current_start = here;
+            }
+
+            // This region belongs to the stratum we just closed.
+            strata.last_mut().unwrap().2 += 1;
+            last_backdrop_z = Some(info.original_z);
+        }
+    }
+
+    // Close the final stratum — always has 0 regions.
+    let final_end = quads.len() as u32;
+    strata.push((current_start, final_end - current_start, 0));
+
+    strata
 }
 
 /// Returns true if two `AlphaMaskRegion` values describe the same mask shape.
@@ -3498,21 +3561,83 @@ impl Compositor {
                 stencil_count = 0;
             }
 
-            // Add content instances. Builds a single Stratum spanning the
-            // group's full content range; future slices split this into
-            // multiple strata when backdrop quads are present, with backdrop
-            // sub-passes interleaved between them.
-            let content_start = self.state.scaled_quad_buffer.len() as u32;
-            self.state.scaled_quad_buffer.extend(instances.iter().map(|q| {
+            // Walk instances (already z-sorted by view_tree_scene.rs) and build
+            // strata, splitting at backdrop-quad z-boundaries. Each backdrop
+            // quad creates a boundary: the content before it closes into a
+            // stratum (which gets the backdrop's region), and the backdrop
+            // quad starts the next stratum (so its SDF draws on top of the
+            // composite). Multiple backdrops at the same z merge into one
+            // boundary. See `compute_stratum_boundaries` for the pure-logic
+            // equivalent and its unit tests.
+            let group_start = self.state.scaled_quad_buffer.len() as u32;
+            let mut current_stratum_start = group_start;
+            let mut strata = Vec::<Stratum>::new();
+            let mut last_backdrop_z: Option<f32> = None;
+
+            let resources_ref = self.resources.as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+
+            for q in instances.iter() {
                 let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
                 scaled.position[2] = if max_z > 0.0 {
                     (q.position[2] / max_z) * 0.999 + 0.0005
                 } else {
                     0.5
                 };
-                scaled
-            }));
-            let content_count = self.state.scaled_quad_buffer.len() as u32 - content_start;
+
+                let material = resources_ref.materials.get(scaled.material_id);
+                let has_material_backdrop = material
+                    .map(|m| m.backdrop_blur_enabled != 0)
+                    .unwrap_or(false);
+                let has_flag_backdrop = scaled.has_backdrop();
+
+                if has_material_backdrop || has_flag_backdrop {
+                    let here = self.state.scaled_quad_buffer.len() as u32;
+                    let is_new_boundary = last_backdrop_z.map_or(true, |z| z < q.position[2]);
+
+                    if is_new_boundary {
+                        // Close the current stratum (content up to this point).
+                        strata.push(Stratum {
+                            start: current_stratum_start,
+                            count: here - current_stratum_start,
+                            backdrop_regions: Vec::new(),
+                            region_indices: Vec::new(),
+                        });
+                        current_stratum_start = here;
+                    }
+
+                    // Build the BackdropRegion and assign it to the just-closed
+                    // stratum. The composite runs after that stratum's content
+                    // renders, before the next stratum (which starts with this
+                    // backdrop quad) begins.
+                    let config = material
+                        .map(crate::compositor::config::BackdropConfig::from_material)
+                        .unwrap_or(self.state.backdrop_config);
+                    let region = crate::compositor::backdrop::BackdropRegion::new_rounded_shape(
+                        scaled.position[0], scaled.position[1],
+                        scaled.size[0], scaled.size[1],
+                        scaled.radii, config, scaled.shape_type(),
+                    )
+                    .with_polygon(scaled.polygon_id, scaled.vertex_count());
+
+                    // Safe: we just pushed a stratum above (or one existed from
+                    // a previous backdrop at the same z).
+                    strata.last_mut().unwrap().backdrop_regions.push(region);
+
+                    last_backdrop_z = Some(q.position[2]);
+                }
+
+                self.state.scaled_quad_buffer.push(scaled);
+            }
+
+            // Close the final stratum — always has empty regions.
+            let final_end = self.state.scaled_quad_buffer.len() as u32;
+            strata.push(Stratum {
+                start: current_stratum_start,
+                count: final_end - current_stratum_start,
+                backdrop_regions: Vec::new(),
+                region_indices: Vec::new(),
+            });
 
             group_ranges.push(ClippedGroupRange {
                 clip_rect: *clip_rect,
@@ -3521,11 +3646,7 @@ impl Compositor {
                 alpha_mask: alpha_mask.clone(),
                 stencil_start,
                 stencil_count,
-                strata: vec![Stratum {
-                    start: content_start,
-                    count: content_count,
-                    backdrop_regions: Vec::new(),
-                }],
+                strata,
                 overlay_index: *overlay_index,
                 scroll_container_key: scroll_key.clone(),
             });
@@ -3617,6 +3738,62 @@ impl Compositor {
             time,
         ).with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms);
+
+        // =========================================================================
+        // Upfront backdrop uniform preparation — one call per frame
+        // =========================================================================
+        // Collect all backdrop regions across all group_ranges / strata in
+        // document order, build MaterialUniforms for each, and call
+        // prepare_region_uniforms exactly once. The returned RegionIndex values
+        // are distributed back to the strata in the same order.
+        //
+        // Why upfront: prepare_region_uniforms resets the dynamic uniform buffer
+        // on every call (queue.write_buffer is immediate but render passes are
+        // deferred). Calling it more than once per frame would invalidate earlier
+        // sub-passes' indices.
+        {
+            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            if let Some(ref material_pipeline) = resources.material_pipeline {
+                // Count total regions so we can pre-allocate.
+                let total_regions: usize = group_ranges.iter()
+                    .flat_map(|gr| gr.strata.iter())
+                    .map(|s| s.backdrop_regions.len())
+                    .sum();
+
+                if total_regions > 0 {
+                    let (source_w, source_h) = self.state.physical_size;
+
+                    let uniforms: Vec<_> = group_ranges.iter()
+                        .flat_map(|gr| gr.strata.iter())
+                        .flat_map(|s| s.backdrop_regions.iter())
+                        .map(|region| {
+                            crate::compositor::render::backdrop_subpass::build_material_uniforms(
+                                region, scale, (source_w, source_h), time,
+                            )
+                        })
+                        .collect();
+
+                    match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                        Ok(indices) => {
+                            // Distribute indices back to strata in the same order.
+                            let mut idx_iter = indices.into_iter();
+                            for gr in &mut group_ranges {
+                                for stratum in &mut gr.strata {
+                                    let n = stratum.backdrop_regions.len();
+                                    stratum.region_indices = idx_iter.by_ref().take(n).collect();
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            return Err(CompositorError::TooManyBackdropRegions {
+                                requested: e.requested,
+                                capacity: e.capacity,
+                            });
+                        }
+                    }
+                }
+            }
+        }
 
         // Create render pass with optional clear
         let load_op = match clear_color {
@@ -4808,13 +4985,103 @@ impl Compositor {
                 }
 
                 gi += 1;
+            } else if !gr.has_stencil && !gr.has_alpha_mask && gr.has_backdrop() {
+                // --- Multi-stratum plain group: per-stratum dispatch ---
+                // This group has backdrop quads and must be processed standalone
+                // (not batched) because backdrop sub-passes interleave between
+                // stratum content draws.
+                // Only the first stratum (or the first stratum with content) uses
+                // the original load_op (which may clear). Subsequent strata must
+                // load to preserve content from earlier strata and backdrop
+                // composites between them.
+                let mut stratum_load_op = if surface_cleared { wgpu::LoadOp::Load } else { load_op };
+                surface_cleared = true;
+
+                for stratum in &gr.strata {
+                    // Render this stratum's content into the target.
+                    if stratum.count > 0 {
+                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Lumina Clipped Backdrop Stratum Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: target,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: stratum_load_op,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+
+                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                        render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut render_pass,
+                            &self.state.scaled_quad_buffer,
+                            stratum.start,
+                            stratum.count,
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                        drop(render_pass);
+                        stratum_load_op = wgpu::LoadOp::Load;
+                    }
+
+                    // Run backdrop sub-pass for this stratum's regions.
+                    if !stratum.backdrop_regions.is_empty() {
+                        let clip_rect_phys = gr.clip_rect.map(|[x, y, w, h]| {
+                            [(x * scale) as u32, (y * scale) as u32,
+                             (w * scale).ceil() as u32, (h * scale).ceil() as u32]
+                        });
+
+                        let device_arc = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                        let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let source_view = resources.clipped_scene_target.as_ref()
+                            .ok_or(CompositorError::NotInitialized)?.view.clone();
+                        let (source_w, source_h) = self.state.physical_size;
+
+                        crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
+                            resources,
+                            &device_arc,
+                            &queue_arc,
+                            encoder,
+                            &stratum.backdrop_regions,
+                            &stratum.region_indices,
+                            &source_view,
+                            (source_w, source_h),
+                            crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Scene {
+                                view: target,
+                                physical_dims: (width, height),
+                                clip_rect: clip_rect_phys,
+                                stencil_test: None,
+                            },
+                            time,
+                            scale,
+                        )?;
+                    }
+                }
+
+                gi += 1;
             } else if !gr.has_stencil && !gr.has_alpha_mask {
                 // --- Non-stencil group: batch consecutive non-stencil groups into one pass ---
                 let run_start = gi;
                 gi += 1;
-                // Advance past groups until we hit a filtered-in stencil/alpha-mask group
+                // Advance past groups until we hit a stencil/alpha-mask/backdrop group
                 while gi < group_ranges.len() {
-                    if filter(&group_ranges[gi]) && (group_ranges[gi].has_stencil || group_ranges[gi].has_alpha_mask) {
+                    let next = &group_ranges[gi];
+                    if filter(next) && (next.has_stencil || next.has_alpha_mask || next.has_backdrop()) {
                         break;
                     }
                     gi += 1;

@@ -39,10 +39,8 @@
 //!   targeting. Adaptive can be added later by mirroring the executor's
 //!   `composite_region_adaptive` branch.
 
-#![allow(dead_code)] // wired into the per-group rendering loop in Slice 5
-
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, KawasePipeline, RegionIndex,
+    BlitCopyParams, BlurPassParams, KawasePipeline, MaterialUniforms, RegionIndex,
 };
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::BlurAlgorithm;
@@ -52,6 +50,92 @@ use crate::compositor::resources::CompositorResources;
 
 use super::composite::composite_region_standard;
 use super::params::CompositeGeometry;
+
+/// Builds a [`MaterialUniforms`] for one backdrop region.
+///
+/// This is the clipped-path equivalent of the inner loop body at
+/// `compositor/render/mod.rs:1515-1531`. It produces the same uniform
+/// data so the Gaussian/Kawase blur + composite produce identical output
+/// to the auto-path for the same region geometry and material config.
+///
+/// Called once per region during the upfront preparation step. The returned
+/// uniforms are collected into a `Vec` and passed to
+/// [`MaterialPipeline::prepare_region_uniforms`] exactly once per frame.
+pub(crate) fn build_material_uniforms(
+    region: &BackdropRegion,
+    scale: f32,
+    source_dims_physical: (u32, u32),
+    time: f32,
+) -> MaterialUniforms {
+    let config = &region.config;
+    let (source_w, source_h) = source_dims_physical;
+    let logical_width = source_w as f32 / scale;
+    let logical_height = source_h as f32 / scale;
+
+    let expanded = ExpandedRect::new(region.rect, config.blur_radius, (logical_width, logical_height));
+
+    let (rx, ry, rw, rh) = region.bounds();
+    let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
+    let physical_rect = [
+        physical_rect_f[0] as u32,
+        physical_rect_f[1] as u32,
+        physical_rect_f[2].ceil() as u32,
+        physical_rect_f[3].ceil() as u32,
+    ];
+
+    // Displacement-expanded scissor for the composite pass.
+    let scissor_rect = if config.displacement_strength > 0.001 {
+        let effective_strength = config.displacement_strength.max(config.displacement_edge_strength);
+        let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
+        let region_size = rw.max(rh);
+        let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
+        let padding = displacement_padding * scale;
+        let sx = (physical_rect_f[0] - padding).max(0.0);
+        let sy = (physical_rect_f[1] - padding).max(0.0);
+        let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(source_w as f32);
+        let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(source_h as f32);
+        [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
+    } else {
+        physical_rect
+    };
+
+    let scissor_rect_f = [
+        scissor_rect[0] as f32, scissor_rect[1] as f32,
+        scissor_rect[2] as f32, scissor_rect[3] as f32,
+    ];
+    let adjusted_source_rect = expanded
+        .adjusted_source_rect_for_scissor(scissor_rect_f, (source_w as f32, source_h as f32));
+
+    let physical_corner_radii = [
+        region.corner_radii[0] * scale,
+        region.corner_radii[1] * scale,
+        region.corner_radii[2] * scale,
+        region.corner_radii[3] * scale,
+    ];
+
+    let composite_uv = expanded.composite_uv_rect();
+
+    let mut uniform = MaterialUniforms::from_config(
+        config.tint.into(), config.vibrancy, config.brightness,
+        config.noise_intensity, config.linear_space, config.noise_stable,
+        config.blue_noise, time,
+    );
+    uniform.source_rect = adjusted_source_rect;
+    uniform.clip_rect = [
+        physical_rect[0] as f32, physical_rect[1] as f32,
+        physical_rect[2] as f32, physical_rect[3] as f32,
+    ];
+    uniform.corner_radii = physical_corner_radii;
+    uniform.corner_smoothing = [config.corner_smoothing, config.displacement_edge_strength, 0.0, 0.0];
+    uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
+    uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
+    uniform.shape_type = region.shape_type as f32;
+    uniform.polygon_id = region.polygon_id as f32;
+    uniform.vertex_count = region.vertex_count as f32;
+    uniform.glass_fill_color = config.glass_fill_color.into();
+    uniform.glass_tint_color = config.glass_tint_color.into();
+    uniform
+}
 
 /// Where the composite step of a backdrop sub-pass should write its output.
 ///

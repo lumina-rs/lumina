@@ -95,3 +95,6 @@ mod sdf_vs_alpha_mask_aa;
 
 #[path = "visual/interior_fill.rs"]
 mod interior_fill;
+
+#[path = "visual/clipped_backdrop.rs"]
+mod clipped_backdrop;
