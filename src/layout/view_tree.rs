@@ -2612,6 +2612,21 @@ impl ViewTree {
         self.continuous_animation_count > 0
     }
 
+    /// Clears the scene cache's dirty key set.
+    ///
+    /// In production, this happens implicitly at the end of every frame
+    /// when `generate_clipped_scene` consumes the dirty set for cache
+    /// invalidation and then calls `clear_dirty`. Custom event loops or
+    /// headless harnesses that call [`patch_subtree`](Self::patch_subtree)
+    /// without rendering must call this explicitly once per simulated
+    /// frame — otherwise `dirty_keys` accumulates entries from the
+    /// initial build and `propagate_rebuild_dirty` walks the entire
+    /// stale set on every subsequent patch, producing an O(tree)
+    /// artifact that doesn't exist in real frame loops.
+    pub fn clear_scene_cache_dirty(&mut self) {
+        self.scene_cache.clear_dirty();
+    }
+
     /// Returns true if any scroll offset has changed since the last scene generation.
     ///
     /// Used by the renderer to bypass content layer caches when scroll
