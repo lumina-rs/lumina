@@ -1,6 +1,6 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–3 complete, Slice 4 up next)
+**Status:** IN PROGRESS (Slices 1–4 complete, Slice 5 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices
@@ -12,14 +12,13 @@ The implementation is broken into small, independently-verifiable slices. Each s
 - [x] **Slice 1** — Render clipped path into a sample-able scene target. New `CompositorResources.clipped_scene_target` (exact-size, lazy). New `BlitPipeline::opaque_copy_pipeline` (`BlendState::REPLACE`) for the final scene→target blit. Side-effect: fixes latent vibrant-text-in-clipped-path crash at `compositor.rs:4933`. → **`1088da0`**
 - [x] **Slice 2** — Phase reorder: scroll RTT rendering now happens *after* main tree rendering. Prerequisite for scroll-internal backdrop quads sampling scene_tex with main tree content drawn. → **`6e1383e`**
 - [x] **Slice 3** — Multi-stratum data model. `ClippedGroupRange.content_start/content_count` → `strata: Vec<Stratum>`. Default behavior unchanged (single stratum per group, empty `backdrop_regions`). `content_start()` / `content_count()` / `has_backdrop()` accessors. → **`ba1e489`**
+- [x] **Slice 4** — `run_backdrop_sub_pass` primitive + `BackdropCompositeTarget` enum in `compositor/render/backdrop_subpass.rs`. Orchestrates blit-to-blur-pool → blur ping-pong → composite-to-target for one stratum's worth of backdrop regions. Supports three target variants today: `Scene` (plain + scissor-clipped, with intersect logic), `AlphaMaskRtt` (with screen→RTT coordinate translation), `ScrollRtt` (full-screen-sized, no translation). Stencil-tested `Scene` is a recognized variant but returns an explicit error until Slice 6 wires the stencil composite pipeline. Dead code at this stage — caller is added in Slice 5. Includes 6 unit tests for the coordinate-translation helpers (`subtract_origin`, `intersect_scissor`). → **`<hash>`**
 
 ### In progress
 
-- [ ] **Slice 4** — `run_backdrop_sub_pass` primitive + `BackdropCompositeTarget` enum. Orchestrates blit-to-blur-pool → blur ping-pong → composite-to-target for a stratum's backdrop regions. Supports five target variants: plain scene, scissor-clipped scene, stencil-tested scene, alpha-mask RTT (with coordinate offset), scroll RTT. Dead code at this stage — wired into the per-group rendering loop by Slice 5.
+- [ ] **Slice 5** — Per-stratum rendering for plain (non-stencil, non-mask) groups, including stratum accumulation (splitting scaled_quad_buffer at backdrop-quad z-boundaries) and cross-group batching break on `strata.len() > 1`. Adds `clipped_backdrop_panel.rs` golden.
 
 ### Pending
-
-- [ ] **Slice 5** — Per-stratum rendering for plain (non-stencil, non-mask) groups, including stratum accumulation (splitting scaled_quad_buffer at backdrop-quad z-boundaries) and cross-group batching break on `strata.len() > 1`. Adds `clipped_backdrop_panel.rs` golden.
 - [ ] **Slice 6** — Stencil-test composite variant: `MaterialPipeline.opaque_copy_pipeline_stencil` + `encode_composite_with_region_index_stencil`. Dead code at this stage.
 - [ ] **Slice 7** — Wire stencil-clipped groups to walk strata and call `run_backdrop_sub_pass` with `Scene { stencil_test: Some(..) }`. Adds `clipped_backdrop_stencil.rs` golden.
 - [ ] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Adds `clipped_backdrop_alpha_mask.rs` golden.

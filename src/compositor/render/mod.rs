@@ -7,6 +7,7 @@
 #[cfg(feature = "text")]
 pub(crate) mod text_helpers;
 
+mod backdrop_subpass;
 mod composite;
 mod plan;
 

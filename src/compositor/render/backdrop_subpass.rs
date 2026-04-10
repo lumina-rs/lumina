@@ -1,0 +1,591 @@
+//! Per-stratum backdrop sub-pass orchestration for the clipped rendering path.
+//!
+//! The auto-backdrop path (`compositor/render/mod.rs::render_with_auto_backdrop`)
+//! uses a plan-driven executor that walks `RenderStep`s sequentially. The
+//! clipped rendering path is structured differently: it renders directly via
+//! per-group passes (stencil-clipped, alpha-mask-RTT, scroll-RTT, plain), and
+//! cannot easily reuse the plan executor.
+//!
+//! This module provides [`run_backdrop_sub_pass`], a self-contained primitive
+//! that the clipped path can call between strata to encode the
+//! blit→blur→composite cycle for one stratum's worth of backdrop regions.
+//! It targets either the main scene texture or one of the RTT contexts the
+//! clipped path uses (alpha-mask RTT, scroll RTT), with the geometry
+//! translated into the target's local coordinate space at the call site.
+//!
+//! # Calling contract
+//!
+//! The caller must have already prepared the per-region uniforms via
+//! [`MaterialPipeline::prepare_region_uniforms`] and pass the resulting
+//! [`RegionIndex`] values into this function. The reason this isn't done
+//! inside the sub-pass: `prepare_region_uniforms` resets the dynamic uniform
+//! buffer and the region allocator on every call, which would invalidate the
+//! data from any previous sub-pass that hasn't been GPU-executed yet (recall
+//! that wgpu render passes are deferred until submit, while
+//! `queue.write_buffer` is immediate). The clipped path will collect *all*
+//! backdrop regions across *all* strata up front, prepare uniforms once, and
+//! then dispatch each stratum's sub-pass with its slice of pre-allocated
+//! indices.
+//!
+//! # What it doesn't handle yet
+//!
+//! - **Stencil-tested composite** for backdrop quads inside stencil-clipped
+//!   groups: requires a stencil-test variant of the material composite
+//!   pipeline (added in Slice 6 of the plan). Until then, calling this with
+//!   `BackdropCompositeTarget::Scene { stencil_test: Some(..), .. }` returns
+//!   an error.
+//! - **Adaptive vibrancy** (temporal blending). The standard composite path
+//!   covers `Material::glass_regular_dark()` and the demo cases the plan is
+//!   targeting. Adaptive can be added later by mirroring the executor's
+//!   `composite_region_adaptive` branch.
+
+#![allow(dead_code)] // wired into the per-group rendering loop in Slice 5
+
+use crate::backend::pipelines::{
+    BlitCopyParams, BlurPassParams, KawasePipeline, RegionIndex,
+};
+use crate::compositor::backdrop::BackdropRegion;
+use crate::compositor::BlurAlgorithm;
+use crate::compositor::error::CompositorError;
+use crate::compositor::region_blur_pool::ExpandedRect;
+use crate::compositor::resources::CompositorResources;
+
+use super::composite::composite_region_standard;
+use super::params::CompositeGeometry;
+
+/// Where the composite step of a backdrop sub-pass should write its output.
+///
+/// The sub-pass *samples* from the same source (the in-progress scene texture)
+/// regardless of variant — only the destination and the coordinate translation
+/// change. See module docs for the calling contract.
+pub(crate) enum BackdropCompositeTarget<'a> {
+    /// Composite into the scene texture (the clipped path's primary render
+    /// target). Used for plain groups and scissor-clipped groups.
+    ///
+    /// `clip_rect` is the group's existing scissor in physical pixels, when
+    /// present. The composite's effective scissor will be the intersection of
+    /// the displacement-expanded region rect and this clip rect.
+    ///
+    /// `stencil_test` opts into the stencil-tested composite pipeline used by
+    /// stencil-clipped groups, where the composite must be clipped to the
+    /// arbitrary stencil shape so the blurred region doesn't spill outside the
+    /// clip. Unwired until Slice 6.
+    Scene {
+        view: &'a wgpu::TextureView,
+        physical_dims: (u32, u32),
+        clip_rect: Option<[u32; 4]>,
+        stencil_test: Option<StencilTestParams<'a>>,
+    },
+    /// Composite into an alpha-mask group's RTT. The RTT is sized to the mask
+    /// region; quad coordinates inside it are translated by `rtt_origin` so
+    /// that screen-space addressing maps correctly. The masked-blit pass that
+    /// follows applies the mask shape, so this composite doesn't need any
+    /// additional shape clipping beyond the backdrop region's own corner
+    /// radii.
+    AlphaMaskRtt {
+        view: &'a wgpu::TextureView,
+        rtt_dims: (u32, u32),
+        rtt_origin: (u32, u32),
+    },
+    /// Composite into a scroll container's RTT. Scroll RTTs are full-screen
+    /// sized and use screen-space coordinates, so no translation is needed —
+    /// the composite is identical to the `Scene` case but writes into the
+    /// scroll RTT instead. The scroll RTT will later be blitted onto the
+    /// scene texture at the scroll container's position by Phase 0c.
+    ScrollRtt {
+        view: &'a wgpu::TextureView,
+        physical_dims: (u32, u32),
+    },
+}
+
+/// Stencil parameters for a stencil-tested composite. Unwired until the
+/// stencil composite pipeline variant lands in Slice 6.
+pub(crate) struct StencilTestParams<'a> {
+    pub depth_stencil_view: &'a wgpu::TextureView,
+    pub stencil_reference: u32,
+}
+
+/// Encodes one stratum's worth of backdrop blit→blur→composite work.
+///
+/// `regions` and `indices` must have the same length and correspond
+/// element-wise: `indices[i]` is the validated `RegionIndex` whose dynamic
+/// uniform slot already holds the data for `regions[i]`. The caller is
+/// responsible for having called [`MaterialPipeline::prepare_region_uniforms`]
+/// with all of the frame's backdrop regions before invoking this function for
+/// the first stratum, and for routing the right slice of the resulting
+/// indices to each subsequent sub-pass call.
+///
+/// `source_view` is the texture this sub-pass samples from. For the clipped
+/// path that's `clipped_scene_target` after the strata before this one have
+/// been rendered. `source_dims_physical` is its size in physical pixels.
+///
+/// `scale_factor` is the compositor's HiDPI scale (`physical_size /
+/// logical_size`). Region positions and corner radii are in logical pixels;
+/// this function multiplies through to physical pixels for the GPU passes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_backdrop_sub_pass(
+    resources: &mut CompositorResources,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    regions: &[BackdropRegion],
+    indices: &[RegionIndex],
+    source_view: &wgpu::TextureView,
+    source_dims_physical: (u32, u32),
+    target: BackdropCompositeTarget<'_>,
+    _time: f32,
+    scale_factor: f32,
+) -> Result<(), CompositorError> {
+    if regions.is_empty() {
+        return Ok(());
+    }
+    if regions.len() != indices.len() {
+        return Err(CompositorError::RenderFailed(format!(
+            "run_backdrop_sub_pass: {} regions vs {} indices — caller must \
+             pre-allocate one index per region via prepare_region_uniforms",
+            regions.len(),
+            indices.len(),
+        )));
+    }
+
+    // Stencil-tested composite is unwired until Slice 6. Fail loudly so the
+    // caller knows to gate on it instead of silently producing wrong output.
+    if let BackdropCompositeTarget::Scene {
+        stencil_test: Some(_),
+        ..
+    } = &target
+    {
+        return Err(CompositorError::RenderFailed(
+            "run_backdrop_sub_pass: stencil-tested composite is not yet \
+             implemented (Slice 6). Stencil-clipped groups must wait for \
+             the stencil composite pipeline variant."
+                .into(),
+        ));
+    }
+
+    let (source_w_phys, source_h_phys) = source_dims_physical;
+    let logical_width = source_w_phys as f32 / scale_factor;
+    let logical_height = source_h_phys as f32 / scale_factor;
+
+    for (region, region_index) in regions.iter().zip(indices.iter()) {
+        encode_one_region(
+            resources,
+            device,
+            queue,
+            encoder,
+            region,
+            *region_index,
+            source_view,
+            source_dims_physical,
+            (logical_width, logical_height),
+            &target,
+            scale_factor,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Encodes the blit/blur/composite cycle for a single backdrop region.
+///
+/// Pulled out of [`run_backdrop_sub_pass`] for readability — the loop body
+/// would otherwise dwarf the orchestration logic.
+#[allow(clippy::too_many_arguments)]
+fn encode_one_region(
+    resources: &mut CompositorResources,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    region: &BackdropRegion,
+    region_index: RegionIndex,
+    source_view: &wgpu::TextureView,
+    source_dims_physical: (u32, u32),
+    logical_size: (f32, f32),
+    target: &BackdropCompositeTarget<'_>,
+    scale_factor: f32,
+) -> Result<(), CompositorError> {
+    let config = &region.config;
+    let region_pool_index = region_index.index();
+
+    let (source_w_phys, source_h_phys) = source_dims_physical;
+
+    // Expanded rect in *logical* pixels: the region rect plus blur padding,
+    // clamped to the logical viewport. This drives both the source UV (what
+    // sub-rect of the scene we copy into the blur target) and the composite
+    // UV (where in the blurred texture the original region's content lives).
+    let expanded = ExpandedRect::new(region.rect, config.blur_radius, logical_size);
+
+    // Source UV rect in [0, 1] of the source texture (the scene). Since both
+    // the rendered scene and this UV calculation use the *logical* viewport
+    // as the denominator, this maps correctly even if the texture is bucket-
+    // rounded — the auto path's blur sampling relies on the same property.
+    let source_uv = expanded.source_uv_rect(logical_size);
+
+    // ----- Pass 1: Blit scene region into the blur pool ---------------------
+    //
+    // The blur pool slot is indexed by the region's position in the
+    // pre-allocated batch. Each region gets its own (blur_a, blur_b)
+    // ping-pong pair from the pool — that's the whole reason the pool
+    // exists, so multiple backdrop regions can blur concurrently without
+    // stomping on each other.
+    let (blur_a_view, blur_b_view, blur_w, blur_h) = {
+        let pool = resources
+            .region_blur_pool
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let (w, h) = pool.size();
+        (
+            pool.blur_a_view(region_pool_index).clone(),
+            pool.blur_b_view(region_pool_index).clone(),
+            w,
+            h,
+        )
+    };
+
+    resources.blit_pipeline.encode_copy_isolated(
+        encoder,
+        queue,
+        device,
+        &BlitCopyParams {
+            source: source_view,
+            target: &blur_a_view,
+            viewport_width: blur_w,
+            viewport_height: blur_h,
+            tint: [1.0, 1.0, 1.0, 1.0],
+            clear: true,
+            scissor_rect: None,
+            source_rect: Some(source_uv),
+            corner_radii: [0.0; 4],
+        },
+    );
+
+    // ----- Pass 2: Apply blur in place via ping-pong ------------------------
+    //
+    // Mirrors the auto-path's algorithm dispatch in `executor.rs::Effect::Blur`:
+    // Gaussian uses two-pass H/V if the pipeline is initialized, otherwise
+    // (and for Kawase/DualFilter) we fall through to Kawase. The
+    // result-in-A/result-in-B distinction matters because the composite
+    // samples the texture that the blur ended up in.
+    let result_in_a = match config.algorithm {
+        BlurAlgorithm::Gaussian => {
+            if let Some(ref blur_pipeline) = resources.blur_pipeline {
+                blur_pipeline.encode_horizontal_pass(
+                    encoder,
+                    queue,
+                    device,
+                    &BlurPassParams {
+                        source: &blur_a_view,
+                        target: &blur_b_view,
+                        width: blur_w,
+                        height: blur_h,
+                        sigma: config.blur_radius,
+                    },
+                );
+                blur_pipeline.encode_vertical_pass(
+                    encoder,
+                    queue,
+                    device,
+                    &BlurPassParams {
+                        source: &blur_b_view,
+                        target: &blur_a_view,
+                        width: blur_w,
+                        height: blur_h,
+                        sigma: config.blur_radius,
+                    },
+                );
+                true // H: A→B, V: B→A → result in A
+            } else {
+                kawase_fallback(
+                    resources,
+                    encoder,
+                    device,
+                    &blur_a_view,
+                    &blur_b_view,
+                    blur_w,
+                    blur_h,
+                    config.blur_radius,
+                    config.linear_space,
+                )
+            }
+        }
+        BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => kawase_fallback(
+            resources,
+            encoder,
+            device,
+            &blur_a_view,
+            &blur_b_view,
+            blur_w,
+            blur_h,
+            config.blur_radius,
+            config.linear_space,
+        ),
+    };
+
+    // ----- Pass 3: Composite blurred region into the target ----------------
+    //
+    // Geometry is computed in physical pixels and then translated into the
+    // target's local coordinate space if the target is an RTT. For Scene and
+    // ScrollRtt the translation is a no-op (both use screen-space).
+    let geometry = compute_composite_geometry(region, scale_factor, source_w_phys, source_h_phys, &expanded);
+    let (target_view, target_dims, geometry) = translate_for_target(target, geometry);
+
+    composite_region_standard(
+        resources,
+        target_dims,
+        device,
+        queue,
+        encoder,
+        target_view,
+        region_index,
+        result_in_a,
+        config,
+        geometry,
+    )?;
+
+    Ok(())
+}
+
+/// Encodes the Kawase blur passes and returns whether the result lives in A.
+///
+/// Extracted because both the explicit Kawase/DualFilter cases and the
+/// Gaussian fallback (when no Gaussian pipeline is initialized) need the
+/// same encode sequence.
+#[allow(clippy::too_many_arguments)]
+fn kawase_fallback(
+    resources: &CompositorResources,
+    encoder: &mut wgpu::CommandEncoder,
+    device: &wgpu::Device,
+    blur_a: &wgpu::TextureView,
+    blur_b: &wgpu::TextureView,
+    blur_w: u32,
+    blur_h: u32,
+    radius: f32,
+    linear_space: bool,
+) -> bool {
+    if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
+        let iterations = KawasePipeline::radius_to_iterations(radius);
+        kawase_pipeline.encode_blur_isolated(
+            encoder,
+            device,
+            blur_a,
+            blur_b,
+            blur_w,
+            blur_h,
+            iterations,
+            linear_space,
+        )
+    } else {
+        tracing::warn!(
+            "run_backdrop_sub_pass: no blur pipeline available — backdrop \
+             will composite from the unblurred scene region"
+        );
+        true // Result stays in A (the unblurred copy from pass 1)
+    }
+}
+
+/// Builds the composite geometry for a region in *screen-space* (no target
+/// translation yet). The output is fed through [`translate_for_target`] which
+/// adjusts for RTT-local coordinates when needed.
+///
+/// Mirrors the auto-path's `prepare_region_uniforms` math in
+/// `compositor/render/mod.rs:1470-1531`. Worth keeping in sync with that
+/// site if the auto-path's geometry rules change — both paths must produce
+/// the same composite output for the SSIM > 0.97 parity test in Slice 11.
+fn compute_composite_geometry(
+    region: &BackdropRegion,
+    scale: f32,
+    source_w_phys: u32,
+    source_h_phys: u32,
+    expanded: &ExpandedRect,
+) -> CompositeGeometry {
+    let config = &region.config;
+    let (rx, ry, rw, rh) = region.bounds();
+
+    let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
+    let physical_rect = [
+        physical_rect_f[0] as u32,
+        physical_rect_f[1] as u32,
+        physical_rect_f[2].ceil() as u32,
+        physical_rect_f[3].ceil() as u32,
+    ];
+
+    // When displacement is enabled, the lens may pull in pixels from outside
+    // the original region rect — expand the scissor to match the maximum
+    // possible UV displacement so we don't clip the lens edge.
+    let scissor_rect = if config.displacement_strength > 0.001 {
+        let effective_strength = config
+            .displacement_strength
+            .max(config.displacement_edge_strength);
+        let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
+        let region_size = rw.max(rh);
+        let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
+        let padding = displacement_padding * scale;
+
+        let sx = (physical_rect_f[0] - padding).max(0.0);
+        let sy = (physical_rect_f[1] - padding).max(0.0);
+        let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(source_w_phys as f32);
+        let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(source_h_phys as f32);
+        [
+            sx as u32,
+            sy as u32,
+            (sr - sx).ceil() as u32,
+            (sb - sy).ceil() as u32,
+        ]
+    } else {
+        physical_rect
+    };
+
+    let scissor_rect_f = [
+        scissor_rect[0] as f32,
+        scissor_rect[1] as f32,
+        scissor_rect[2] as f32,
+        scissor_rect[3] as f32,
+    ];
+    let adjusted_source_rect = expanded
+        .adjusted_source_rect_for_scissor(scissor_rect_f, (source_w_phys as f32, source_h_phys as f32));
+
+    let physical_corner_radii = [
+        region.corner_radii[0] * scale,
+        region.corner_radii[1] * scale,
+        region.corner_radii[2] * scale,
+        region.corner_radii[3] * scale,
+    ];
+
+    CompositeGeometry {
+        source_rect: adjusted_source_rect,
+        scissor_rect,
+        physical_rect,
+        corner_radii: physical_corner_radii,
+    }
+}
+
+/// Translates a screen-space [`CompositeGeometry`] into the target's local
+/// coordinate space. Returns the texture view, the target's dimensions
+/// (in physical pixels), and the translated geometry.
+///
+/// For [`BackdropCompositeTarget::Scene`] and
+/// [`BackdropCompositeTarget::ScrollRtt`], no translation is needed — both
+/// targets use screen-space addressing. For
+/// [`BackdropCompositeTarget::AlphaMaskRtt`], `physical_rect.xy` and
+/// `scissor_rect.xy` are subtracted by `rtt_origin` so the composite lands
+/// at the right pixel within the smaller mask RTT.
+///
+/// The Scene case also intersects the displacement-expanded scissor with
+/// the group's `clip_rect` (if any), so a backdrop quad inside a
+/// scissor-clipped group doesn't bleed past its parent's clip.
+fn translate_for_target<'a>(
+    target: &BackdropCompositeTarget<'a>,
+    geometry: CompositeGeometry,
+) -> (&'a wgpu::TextureView, (u32, u32), CompositeGeometry) {
+    match target {
+        BackdropCompositeTarget::Scene {
+            view,
+            physical_dims,
+            clip_rect,
+            stencil_test: _,
+        } => {
+            let scissor = if let Some(clip) = clip_rect {
+                intersect_scissor(geometry.scissor_rect, *clip)
+            } else {
+                geometry.scissor_rect
+            };
+            let translated = CompositeGeometry {
+                scissor_rect: scissor,
+                ..geometry
+            };
+            (view, *physical_dims, translated)
+        }
+        BackdropCompositeTarget::AlphaMaskRtt {
+            view,
+            rtt_dims,
+            rtt_origin,
+        } => {
+            let (ox, oy) = *rtt_origin;
+            let translated = CompositeGeometry {
+                physical_rect: subtract_origin(geometry.physical_rect, (ox, oy)),
+                scissor_rect: subtract_origin(geometry.scissor_rect, (ox, oy)),
+                ..geometry
+            };
+            (view, *rtt_dims, translated)
+        }
+        BackdropCompositeTarget::ScrollRtt {
+            view,
+            physical_dims,
+        } => (view, *physical_dims, geometry),
+    }
+}
+
+/// Subtracts an origin from a `[x, y, w, h]` rect, clamping at zero so the
+/// returned rect stays inside the target's coordinate space. Width and height
+/// are unchanged — only the position is translated.
+fn subtract_origin(rect: [u32; 4], origin: (u32, u32)) -> [u32; 4] {
+    let (ox, oy) = origin;
+    [rect[0].saturating_sub(ox), rect[1].saturating_sub(oy), rect[2], rect[3]]
+}
+
+/// Returns the intersection of two `[x, y, w, h]` rects in physical pixels.
+/// If they don't overlap, the result has zero width or height.
+fn intersect_scissor(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let ax2 = a[0].saturating_add(a[2]);
+    let ay2 = a[1].saturating_add(a[3]);
+    let bx2 = b[0].saturating_add(b[2]);
+    let by2 = b[1].saturating_add(b[3]);
+
+    let x = a[0].max(b[0]);
+    let y = a[1].max(b[1]);
+    let x2 = ax2.min(bx2);
+    let y2 = ay2.min(by2);
+
+    if x2 <= x || y2 <= y {
+        [x, y, 0, 0]
+    } else {
+        [x, y, x2 - x, y2 - y]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtract_origin_translates_position() {
+        assert_eq!(subtract_origin([100, 50, 200, 80], (40, 20)), [60, 30, 200, 80]);
+    }
+
+    #[test]
+    fn subtract_origin_clamps_at_zero() {
+        assert_eq!(subtract_origin([10, 5, 200, 80], (40, 20)), [0, 0, 200, 80]);
+    }
+
+    #[test]
+    fn intersect_scissor_full_overlap() {
+        // a fully inside b
+        assert_eq!(
+            intersect_scissor([10, 10, 50, 50], [0, 0, 100, 100]),
+            [10, 10, 50, 50]
+        );
+    }
+
+    #[test]
+    fn intersect_scissor_partial_overlap() {
+        // a's bottom-right corner inside b
+        assert_eq!(
+            intersect_scissor([0, 0, 60, 60], [40, 40, 100, 100]),
+            [40, 40, 20, 20]
+        );
+    }
+
+    #[test]
+    fn intersect_scissor_no_overlap() {
+        // a entirely to the left of b
+        let result = intersect_scissor([0, 0, 30, 30], [50, 50, 30, 30]);
+        assert!(result[2] == 0 || result[3] == 0, "expected empty rect, got {result:?}");
+    }
+
+    #[test]
+    fn intersect_scissor_touching_edges_is_empty() {
+        // a's right edge exactly meets b's left edge — no interior overlap
+        let result = intersect_scissor([0, 0, 50, 50], [50, 0, 50, 50]);
+        assert!(result[2] == 0 || result[3] == 0, "expected empty rect, got {result:?}");
+    }
+}
