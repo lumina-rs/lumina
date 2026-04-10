@@ -1,7 +1,38 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Slices 1–3 complete, Slice 4 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
+
+## Slices
+
+The implementation is broken into small, independently-verifiable slices. Each slice lands as one commit with the existing golden suite passing (the 11 pre-existing failures on `main` — 8 text/font from Inter bundling, 3 unrelated — are tracked as baseline; no slice should introduce or resolve them). Update this section on every commit: move the slice to "Complete" with its hash, and move the next one to "In Progress".
+
+### Complete
+
+- [x] **Slice 1** — Render clipped path into a sample-able scene target. New `CompositorResources.clipped_scene_target` (exact-size, lazy). New `BlitPipeline::opaque_copy_pipeline` (`BlendState::REPLACE`) for the final scene→target blit. Side-effect: fixes latent vibrant-text-in-clipped-path crash at `compositor.rs:4933`. → **`1088da0`**
+- [x] **Slice 2** — Phase reorder: scroll RTT rendering now happens *after* main tree rendering. Prerequisite for scroll-internal backdrop quads sampling scene_tex with main tree content drawn. → **`6e1383e`**
+- [x] **Slice 3** — Multi-stratum data model. `ClippedGroupRange.content_start/content_count` → `strata: Vec<Stratum>`. Default behavior unchanged (single stratum per group, empty `backdrop_regions`). `content_start()` / `content_count()` / `has_backdrop()` accessors. → **`ba1e489`**
+
+### In progress
+
+- [ ] **Slice 4** — `run_backdrop_sub_pass` primitive + `BackdropCompositeTarget` enum. Orchestrates blit-to-blur-pool → blur ping-pong → composite-to-target for a stratum's backdrop regions. Supports five target variants: plain scene, scissor-clipped scene, stencil-tested scene, alpha-mask RTT (with coordinate offset), scroll RTT. Dead code at this stage — wired into the per-group rendering loop by Slice 5.
+
+### Pending
+
+- [ ] **Slice 5** — Per-stratum rendering for plain (non-stencil, non-mask) groups, including stratum accumulation (splitting scaled_quad_buffer at backdrop-quad z-boundaries) and cross-group batching break on `strata.len() > 1`. Adds `clipped_backdrop_panel.rs` golden.
+- [ ] **Slice 6** — Stencil-test composite variant: `MaterialPipeline.opaque_copy_pipeline_stencil` + `encode_composite_with_region_index_stencil`. Dead code at this stage.
+- [ ] **Slice 7** — Wire stencil-clipped groups to walk strata and call `run_backdrop_sub_pass` with `Scene { stencil_test: Some(..) }`. Adds `clipped_backdrop_stencil.rs` golden.
+- [ ] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Adds `clipped_backdrop_alpha_mask.rs` golden.
+- [ ] **Slice 9** — Wire `render_clipped_quad_groups_to_target` (scroll RTT path) to walk strata and call `run_backdrop_sub_pass` with `ScrollRtt` target. Adds `clipped_backdrop_scroll.rs` golden.
+- [ ] **Slice 10** — Nested glass + overlay goldens: `clipped_backdrop_nested.rs` (multi-stratum within one group — the test that justifies the multi-stratum decision), `clipped_backdrop_overlay.rs`, `clipped_backdrop_cascade_groups.rs`.
+- [ ] **Slice 11** — Extend `tests/visual/glass_comparison.rs` with SSIM > 0.97 parity assertion between `render_with_auto_backdrop` and `render_clipped_quads` for `Material::glass_regular_dark()`.
+- [ ] **Slice 12** — Manual verification in `<workspace>/lumina-ui-glass-theme`: `cargo run --example widgets_demo`, ⌘D × 5 to Glass theme, visually confirm panels and menus show real Gaussian blur and lens displacement over the indigo→orange wallpaper.
+
+### Notes for anyone picking this up
+
+- The slices are ordered so each one compiles cleanly and the full golden suite still passes before the next one starts. If you land something that breaks existing goldens, you've either (a) introduced a regression or (b) discovered a case the previous slice missed — investigate before moving on.
+- The "pre-existing baseline" of failing goldens on `main` is 11 tests. Any count other than 11 after your slice is a signal. The exact names are in `git stash` + test runs early in the PR history; the pattern is: 8 × `text::*` (Inter font bundling) + `overflow_clip::golden_viewtree_overflow_rounded` + 2 × `sdf_vs_alpha_mask_aa::*`.
+- `glass_comparison.rs`, `vibrant_text.rs`, and `backdrop_text.rs` are **snapshot generators**, not regression tests — their `save_image(...)` call is unconditional, so every test run will show their goldens as modified. Revert with `git checkout -- tests/golden/{glass_comparison,vibrant_text,backdrop_text}/` before committing.
 
 ## Problem
 
