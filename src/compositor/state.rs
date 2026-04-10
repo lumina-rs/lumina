@@ -683,7 +683,11 @@ impl SortedRenderData {
 ///     .vibrant(VibrantTextConfig::default())
 ///     .queue();
 /// ```
-#[cfg(feature = "text")]
+///
+/// Always available — this is a plain POD config type with no cosmic-text
+/// dependency. It's referenced from `PositionedText` in `layout::types`,
+/// which is built unconditionally, so gating the struct would cascade
+/// across the whole layout module for no benefit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VibrantTextConfig {
     /// Primary color used for dark backgrounds (usually white/light).
@@ -701,7 +705,6 @@ pub struct VibrantTextConfig {
     pub contrast_boost: f32,
 }
 
-#[cfg(feature = "text")]
 impl Default for VibrantTextConfig {
     fn default() -> Self {
         Self {
@@ -714,7 +717,6 @@ impl Default for VibrantTextConfig {
     }
 }
 
-#[cfg(feature = "text")]
 impl VibrantTextConfig {
     /// Creates a new VibrantTextConfig with custom colors.
     pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {

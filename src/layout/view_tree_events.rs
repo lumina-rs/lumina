@@ -1323,15 +1323,13 @@ impl ViewTree {
 
         for action in actions {
             match action {
-
                 DragAction::Activated { source_id, .. } => {
                     // Fire on_drag_start callback on the source view
                     if let Some(view) = self.view_at(source_id)
                         && let Some(dc) = view.drag_config()
-                            && let Some(ref handler) = dc.on_drag_start
-                                && let Some(source) = &dc.source {
-                                    let _ = handler(&source.data);
-                                }
+                    {
+                        dc.fire_on_drag_start();
+                    }
                     // Cursor change to Grabbing is handled by the cursor system
                     // via the interaction state — the source view's cursor will
                     // remain as set, but the framework can override via CursorStyle.
@@ -1348,50 +1346,39 @@ impl ViewTree {
                 }
 
                 DragAction::EnteredTarget { target_id } => {
-                    // Set drag_over state
+                    // Look up once, use for both drag_over state and handler dispatch.
                     if let Some(view) = self.view_at(target_id) {
                         if let Some(key) = view.get_key() {
                             state.set_drag_over(Some(key.to_owned()));
                         }
-
-                        // Fire on_drag_enter callback
                         if let Some(dc) = view.drag_config()
-                            && let Some(ref handler) = dc.on_drag_enter
-                                && let Some(drag) = &self.drag_interaction {
-                                    let _ = handler(drag.data());
-                                }
+                            && let Some(drag) = &self.drag_interaction
+                        {
+                            dc.fire_on_drag_enter(drag.data());
+                        }
                     }
                 }
 
                 DragAction::LeftTarget { target_id } => {
-                    // Clear drag_over state
                     state.set_drag_over(None::<&str>);
-
-                    // Fire on_drag_leave callback
                     if let Some(view) = self.view_at(target_id)
                         && let Some(dc) = view.drag_config()
-                            && let Some(ref handler) = dc.on_drag_leave {
-                                let _ = handler();
-                            }
+                    {
+                        dc.fire_on_drag_leave();
+                    }
                 }
 
                 DragAction::Dropped { target_id, data, x, y } => {
-                    // Clear drag_over state
                     state.set_drag_over(None::<&str>);
-
-                    // Fire on_drop callback on the target
                     if let Some(view) = self.view_at(target_id)
                         && let Some(dc) = view.drag_config()
-                            && let Some(ref handler) = dc.on_drop {
-                                let _ = handler(data, x, y);
-                            }
-
-                    // Restore cursor
+                    {
+                        dc.fire_on_drop(data, x, y);
+                    }
                     state.clear_cursor_override();
                 }
 
                 DragAction::Cancelled => {
-                    // Clear drag_over state and restore cursor
                     state.set_drag_over(None::<&str>);
                     state.clear_cursor_override();
                 }

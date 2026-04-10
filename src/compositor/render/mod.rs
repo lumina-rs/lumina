@@ -468,6 +468,7 @@ impl Compositor {
         // Partition queued text by z relative to backdrop threshold.
         // Text above the backdrop must render sharp on top (Foreground layer),
         // while text below gets blurred with the background.
+        #[cfg(feature = "text")]
         if min_backdrop_z < f32::MAX {
             for text in &mut self.state.queued_text {
                 if text.z_index > min_backdrop_z {
@@ -480,6 +481,7 @@ impl Compositor {
         let total_quads = (background_quads.len() + foreground_quads.len()) as u32;
         if let Some(ref mut tracker) = self.frame_tracker {
             tracker.add_quads(total_quads);
+            #[cfg(feature = "text")]
             tracker.add_text_regions(self.state.queued_text.len() as u32);
         }
 

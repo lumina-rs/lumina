@@ -3228,7 +3228,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         };
 
         #[cfg(not(feature = "text"))]
-        let rtt_composites: Vec<crate::compositor::request::RttComposite> = Vec::new();
+        let rtt_composites: Vec<crate::compositor::RttComposite> = Vec::new();
 
         // Use internal cursor if none explicitly set (late-latching)
         let cursor = self.cursor.unwrap_or(&self.renderer.cursor);

@@ -80,9 +80,9 @@ pub use request::{
     AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
     RenderRequest, RttComposite,
 };
-pub use state::DeltaUploadStats;
+pub use state::{DeltaUploadStats, VibrantTextConfig};
 #[cfg(feature = "text")]
-pub use state::{TextHitCache, VibrantTextConfig};
+pub use state::TextHitCache;
 #[cfg(feature = "debug-overlay")]
 pub use debug_overlay::DebugOverlayMode;
 pub use diagnostics::{trace_quad_upload, trace_text_upload, QuadUploadSummary, TextUploadSummary};
