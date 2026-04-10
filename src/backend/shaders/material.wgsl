@@ -778,39 +778,43 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
 // smoothing: 0.0 = standard rounded rect, 0.6 = squircle (iOS), 1.0 = superellipse
 //
-// G2/G3 Continuity: Standard rounded rects have curvature discontinuities where
-// straight edges meet circular arcs. This causes diagonal artifacts in lens effects.
-// For smoothing >= 0.5, we use PURE superellipse (no blending) for true G2+ continuity.
+// Uses Lp-norm in the corner region of the standard rounded box SDF.
+// At n=2 (smoothing=0), Lp norm = L2 = length() → circular arc corners (standard).
+// At n>2, corners become superellipse-shaped with G2+ curvature continuity:
+// the curvature at the flat-edge-to-corner junction is zero, matching the
+// flat edge, so there is no curvature discontinuity.
+//
+// Properties preserved from sd_rounded_box:
+// - Per-corner radii (r parameter controls each corner independently)
+// - Flat edges remain perfectly flat (Lp norm degenerates to |x| on axes)
+// - True SDF behavior (distances correct, gradients well-behaved)
 fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f32) -> f32 {
-    // If no smoothing, use standard rounded box
     if smoothing <= 0.0 {
         return sd_rounded_box(p, b, r);
     }
 
-    // Calculate superellipse exponent
-    // Formula: n = 2 + 8*s² matches Apple/Figma squircle at s=0.6 (gives n≈5)
-    // Reference: https://grida.co/docs/math/superellipse
+    // Select per-corner radius (same logic as sd_rounded_box)
+    var radii = r;
+    if p.x > 0.0 {
+        radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z);
+    }
+    if p.y > 0.0 {
+        radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x);
+    }
+    let radius = radii.x;
+
+    let q = abs(p) - b + vec2<f32>(radius);
+
+    // Lp norm exponent: n=2 gives circular corners (L2 = length),
+    // higher n gives squircle corners with G2+ curvature continuity.
+    // At s=0.6: n ≈ 4.88 (Apple/Figma squircle). At s=1.0: n = 10.
     let n = 2.0 + 8.0 * smoothing * smoothing;
 
-    // Normalize position relative to box size
-    let np = abs(p) / max(b, vec2<f32>(0.001));
+    // Corner region: use Lp norm instead of L2 (length)
+    let qm = max(q, vec2<f32>(0.0));
+    let corner_dist = pow(pow(qm.x, n) + pow(qm.y, n), 1.0 / n);
 
-    // Superellipse implicit equation: (x/a)^n + (y/b)^n = 1
-    // Distance approximation based on superellipse
-    let se = pow(pow(np.x, n) + pow(np.y, n), 1.0 / n) - 1.0;
-    let se_dist = se * min(b.x, b.y);
-
-    // For smoothing >= 0.5, use PURE superellipse for true G2+ continuity
-    // This eliminates diagonal artifacts in lens effects
-    if smoothing >= 0.5 {
-        return se_dist;
-    }
-
-    // For low smoothing (0 < s < 0.5), blend for gradual transition
-    // Remap 0..0.5 to 0..1 for smooth blend
-    let blend = smoothing * 2.0;
-    let standard = sd_rounded_box(p, b, r);
-    return mix(standard, se_dist, blend);
+    return min(max(q.x, q.y), 0.0) + corner_dist - radius;
 }
 
 // Signed distance function for an ellipse (copied from sdf.wgsl)

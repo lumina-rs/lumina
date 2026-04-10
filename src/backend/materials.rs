@@ -1329,6 +1329,7 @@ impl Material {
         backdrop.tint = Color::WHITE.with_alpha(0.85);
 
         Self::new()
+            .corner_smoothing(0.6)
             .backdrop_blur(backdrop)
             .specular(0.25, 20.0)
             .fresnel(0.3)
@@ -1360,6 +1361,7 @@ impl Material {
         backdrop.tint = Color::WHITE.with_alpha(0.85);
 
         Self::new()
+            .corner_smoothing(0.6)
             .backdrop_blur(backdrop)
             .specular(0.25, 20.0)
             .fresnel(0.3)
@@ -1391,6 +1393,7 @@ impl Material {
         backdrop.tint = Color::WHITE.with_alpha(0.25);
 
         Self::new()
+            .corner_smoothing(0.6)
             .backdrop_blur(backdrop)
             .specular(0.15, 24.0)
             .fresnel(0.5)
