@@ -7548,6 +7548,127 @@ fn patch_subtree_layout_correct_after_compute() {
     assert_eq!(bounds2.height, 100.0);
 }
 
+// === Animation counter delta tests ===
+//
+// `patch_subtree` maintains `continuous_animation_count` as a delta against
+// the patched subtree, instead of walking the whole tree. These tests pin the
+// invariant for the four interesting transitions: add, remove, stable, and
+// nested-under-patched-root.
+
+#[test]
+fn patch_subtree_adds_animation_to_static_subtree() {
+    use crate::api::ContinuousAnimation;
+    let target = View::new().key("target").style(Style::new().width(50.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(target);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(!tree.has_continuous_animations());
+
+    // Patch the target with an animated replacement
+    let animated = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    tree.patch_subtree("target", animated).unwrap();
+    assert!(tree.has_continuous_animations(), "patch should have introduced an animation");
+}
+
+#[test]
+fn patch_subtree_removes_animation_from_animated_subtree() {
+    use crate::api::ContinuousAnimation;
+    let target = View::new()
+        .key("target")
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(target);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(tree.has_continuous_animations());
+
+    // Patch the animated target with a static replacement
+    let still = View::new().style(Style::new().width(50.0).height(50.0));
+    tree.patch_subtree("target", still).unwrap();
+    assert!(!tree.has_continuous_animations(), "patch should have removed the only animation");
+}
+
+#[test]
+fn patch_subtree_keeps_count_when_swapping_animated_for_animated() {
+    use crate::api::ContinuousAnimation;
+    let target = View::new()
+        .key("target")
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    // A second animation lives outside the patched subtree to verify the
+    // delta is applied against the cached count, not recomputed from scratch.
+    let elsewhere = View::new()
+        .key("elsewhere")
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Pulse { frequency: 1.0, min: 0.0, max: 1.0 });
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(target)
+        .child(elsewhere);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(tree.has_continuous_animations());
+
+    // Replace `target` with a different animated view — count should be stable.
+    let replacement = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Pulse { frequency: 1.0, min: 0.0, max: 1.0 });
+    tree.patch_subtree("target", replacement).unwrap();
+    assert!(
+        tree.has_continuous_animations(),
+        "swapping one animation for another should leave the count positive",
+    );
+
+    // Now remove `target`'s animation — `elsewhere` should keep the count alive.
+    let still = View::new().style(Style::new().width(50.0).height(50.0));
+    tree.patch_subtree("target", still).unwrap();
+    assert!(
+        tree.has_continuous_animations(),
+        "elsewhere is still animated, so the count must remain positive",
+    );
+
+    // Finally, remove the still-animated `elsewhere` — count should reach zero.
+    let elsewhere_static = View::new().style(Style::new().width(50.0).height(50.0));
+    tree.patch_subtree("elsewhere", elsewhere_static).unwrap();
+    assert!(
+        !tree.has_continuous_animations(),
+        "all animations gone, count must drop to zero",
+    );
+}
+
+#[test]
+fn patch_subtree_counts_nested_animations_in_replacement_subtree() {
+    use crate::api::ContinuousAnimation;
+    let container = View::new().key("container").style(Style::new().width(200.0).height(200.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(container);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(!tree.has_continuous_animations());
+
+    // Replace `container` with a non-animated container that holds two
+    // animated descendants. The delta must walk the *new* subtree, not just
+    // inspect the root view of the patch.
+    let spinner_a = View::new()
+        .style(Style::new().width(20.0).height(20.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    let spinner_b = View::new()
+        .style(Style::new().width(20.0).height(20.0))
+        .animate(ContinuousAnimation::Rotate(2.0));
+    let new_container = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(spinner_a)
+        .child(spinner_b);
+    tree.patch_subtree("container", new_container).unwrap();
+
+    // Two animations were introduced; the boolean accessor should now be true,
+    // and the debug invariant inside patch_subtree would have caught a bad delta.
+    assert!(tree.has_continuous_animations());
+}
+
 // =============================================================================
 // view_paths Index Tests
 // =============================================================================

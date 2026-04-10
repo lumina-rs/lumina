@@ -264,10 +264,14 @@ pub struct ViewTree {
     /// Clean subtrees reuse cached output, skipping full subtree traversal.
     scene_cache: super::scene_cache::SceneCache,
 
-    /// Whether any view in the current tree has a `ContinuousAnimation`.
-    /// Computed during `set_root()` — used to bypass content layer caches
-    /// when time-dependent animations exist in the tree.
-    has_continuous_animations: bool,
+    /// Number of views in the current tree that have a `ContinuousAnimation`.
+    ///
+    /// Maintained incrementally: initialized by `ViewTree::new` and `set_root`
+    /// from a single full walk, then adjusted by `patch_subtree` via the
+    /// (new − old) animation count of the patched subtree. This avoids the
+    /// O(total tree) walk that would otherwise run on every partial update.
+    /// `has_continuous_animations()` returns `count > 0`.
+    continuous_animation_count: usize,
 
     /// Set when any scroll offset changes this frame. Cleared after scene
     /// generation. Used by the renderer to bypass content layer caches so
@@ -302,7 +306,7 @@ impl ViewTree {
     pub fn new(root: View) -> Result<Self, LayoutError> {
         let _span = tracing::debug_span!("ViewTree::new").entered();
         let now = Instant::now();
-        let has_animations = view_has_continuous_animation(&root);
+        let initial_animation_count = count_continuous_animations(&root);
         let mut tree = Self {
             root,
             layout: Layout::new(),
@@ -342,7 +346,7 @@ impl ViewTree {
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
             rebuild_counter: 0,
             scene_cache: super::scene_cache::SceneCache::new(),
-            has_continuous_animations: has_animations,
+            continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
             // Overlay system
             overlays: Vec::new(),
@@ -581,7 +585,7 @@ impl ViewTree {
 
         // Rebuild with new root
         self.root = root;
-        self.has_continuous_animations = view_has_continuous_animation(&self.root);
+        self.continuous_animation_count = count_continuous_animations(&self.root);
         self.build_layout_tree()?;
 
         // Restore captured_view by key
@@ -655,17 +659,12 @@ impl ViewTree {
         let old_layout_hash = old_view.style.layout_hash();
         let old_children_count = old_view.children.len();
         let old_key = old_view.key.clone();
+        let old_subtree_animation_count = count_continuous_animations(old_view);
         let mut old_subtree_keys_vec = Vec::new();
         Self::collect_keys_recursive(old_view, &mut old_subtree_keys_vec);
         let old_subtree_key_set: HashSet<Cow<'static, str>> = old_subtree_keys_vec
             .iter()
             .map(|(k, _)| k.clone())
-            .collect();
-
-        // Collect old Taffy NodeIds from the subtree for orphan cleanup
-        let old_subtree_nodes: HashSet<NodeId> = old_subtree_keys_vec
-            .iter()
-            .filter_map(|(_, id)| self.view_to_node.get(id).copied())
             .collect();
 
         // 3. Derive the parent and its overflow from `target_path`. If the
@@ -778,36 +777,35 @@ impl ViewTree {
             //    borrows on `self.layout`, `self.view_to_node`,
             //    `self.old_key_to_node`, and `self.persistent_nodes` via
             //    disjoint-field borrow splitting.
+            //
+            //    Surgical extraction: drain only the patched subtree's
+            //    persistent entries out of `self.persistent_nodes` into a
+            //    local `reuse_persistent`. Everything else stays put. The
+            //    builder reads `reuse_persistent` as the reuse source and
+            //    writes new entries directly back into
+            //    `self.persistent_nodes`, so the cost is O(component size),
+            //    not O(total tree).
             self.old_key_to_node.clear();
+            let mut reuse_persistent: HashMap<Cow<'static, str>, PersistentNode> =
+                HashMap::with_capacity(old_subtree_keys_vec.len());
             for (k, _) in &old_subtree_keys_vec {
-                if let Some(pn) = self.persistent_nodes.get(k) {
+                if let Some(pn) = self.persistent_nodes.remove(k) {
                     self.old_key_to_node.insert(k.clone(), pn.taffy_node);
+                    reuse_persistent.insert(k.clone(), pn);
                 }
             }
 
-            let old_persistent = std::mem::take(&mut self.persistent_nodes);
-            let mut new_persistent = HashMap::with_capacity(old_persistent.len());
             let mut stats = DiffStats::default();
-
-            // Preserve persistent nodes outside the patched subtree
-            for (k, pn) in &old_persistent {
-                if !old_subtree_key_set.contains(k) {
-                    new_persistent.insert(k.clone(), pn.clone());
-                }
-            }
-
             let new_root_node = build_node_recursive_with_reuse(
                 subtree,
                 &mut self.layout,
                 &mut self.view_to_node,
                 &mut self.old_key_to_node,
-                &old_persistent,
-                &mut new_persistent,
+                &reuse_persistent,
+                &mut self.persistent_nodes,
                 &mut stats,
                 parent_overflow,
             )?;
-            self.persistent_nodes = new_persistent;
-            self.old_key_to_node.clear();
 
             (layout_changed, new_root_node)
         };
@@ -831,12 +829,19 @@ impl ViewTree {
             self.root_node = Some(new_root_node);
         }
 
-        // 10. Remove orphaned Taffy nodes
+        // 10. Remove orphaned Taffy nodes.
+        //
+        //    Whatever's left in `self.old_key_to_node` after the build is
+        //    exactly the orphan set: every patched-subtree key was inserted
+        //    at step 8, and the builder drained each one it reused. Drain
+        //    here both empties the field for the next call and yields the
+        //    orphan NodeIds in O(component size) — no full-tree scan of
+        //    `view_to_node.values()`.
         {
-            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-            let mut orphans: Vec<NodeId> = old_subtree_nodes
-                .into_iter()
-                .filter(|n| !live.contains(n))
+            let mut orphans: Vec<NodeId> = self
+                .old_key_to_node
+                .drain()
+                .map(|(_, n)| n)
                 .collect();
 
             while !orphans.is_empty() {
@@ -885,12 +890,31 @@ impl ViewTree {
         }
         self.scene_cache.propagate_rebuild_dirty();
 
-        // 13. Update continuous animation flag and rebuild counter
-        self.has_continuous_animations = view_has_continuous_animation(&self.root);
+        // 13. Update continuous animation count via subtree delta and bump
+        //     the rebuild counter. The old subtree's animation count was
+        //     captured in step 2 from `old_view`; here we walk only the
+        //     replacement subtree (O(component size)) and apply the delta
+        //     to the cached count, avoiding the O(total tree) walk that
+        //     was on the partial-update hot path.
+        let new_subtree_animation_count =
+            view_at_in(&self.root, &self.view_paths, target_id)
+                .map(count_continuous_animations)
+                .unwrap_or(0);
+        self.continuous_animation_count = self
+            .continuous_animation_count
+            .saturating_sub(old_subtree_animation_count)
+            + new_subtree_animation_count;
         self.rebuild_counter += 1;
 
         #[cfg(debug_assertions)]
-        self.debug_verify_view_paths();
+        {
+            self.debug_verify_view_paths();
+            debug_assert_eq!(
+                self.continuous_animation_count,
+                count_continuous_animations(&self.root),
+                "continuous_animation_count out of sync with tree after patch_subtree",
+            );
+        }
 
         Ok(layout_changed)
     }
@@ -2585,7 +2609,7 @@ impl ViewTree {
     /// frame without triggering a view tree rebuild.
     #[inline]
     pub fn has_continuous_animations(&self) -> bool {
-        self.has_continuous_animations
+        self.continuous_animation_count > 0
     }
 
     /// Returns true if any scroll offset has changed since the last scene generation.
@@ -2918,12 +2942,17 @@ pub(super) fn populate_view_paths(
     }
 }
 
-/// Recursively checks whether any view in the subtree has a `ContinuousAnimation`.
-fn view_has_continuous_animation(view: &View) -> bool {
-    if view.animation.is_some() {
-        return true;
+/// Recursively counts views in the subtree that have a `ContinuousAnimation`.
+///
+/// Used by `ViewTree::new` and `set_root` for fresh initialization, and by
+/// `patch_subtree` for both old/new subtree counts (to apply a delta to the
+/// cached `continuous_animation_count`) and as a debug invariant check.
+fn count_continuous_animations(view: &View) -> usize {
+    let mut count = if view.animation.is_some() { 1 } else { 0 };
+    for child in &view.children {
+        count += count_continuous_animations(child);
     }
-    view.children.iter().any(view_has_continuous_animation)
+    count
 }
 
 #[cfg(test)]
