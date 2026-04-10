@@ -7,7 +7,8 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::backend::pipelines::{
-    BlitCopyParams, MaterialCompositeParams, RegionIndex, TemporalCompositeParams,
+    BlitCopyParams, MaterialCompositeParams, RegionIndex, StencilCompositeParams,
+    TemporalCompositeParams,
 };
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
@@ -100,6 +101,74 @@ pub(super) fn composite_region_standard(
                 source_rect: Some(geometry.source_rect),
                 corner_radii: geometry.corner_radii,
             },
+        );
+    }
+
+    Ok(())
+}
+
+/// Composites a region using the stencil-tested (non-adaptive) path.
+///
+/// Identical to [`composite_region_standard`] except the composite render pass
+/// includes a stencil attachment that clips output to the stencil shape. Used
+/// for backdrop blur inside stencil-clipped groups where the blurred region
+/// must not spill outside the clip boundary.
+///
+/// Note: Uniforms must be prepared via `prepare_region_uniforms()` before calling this.
+/// The `region_index` must be from the same `prepare_region_uniforms()` call.
+/// `ensure_stencil_variants()` must have been called on the material pipeline.
+pub(super) fn composite_region_standard_stencil(
+    resources: &CompositorResources,
+    physical_size: (u32, u32),
+    device: &wgpu::Device,
+    _queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    output: &wgpu::TextureView,
+    region_index: RegionIndex,
+    blur_result_in_a: bool,
+    config: &BackdropConfig,
+    geometry: CompositeGeometry,
+    stencil: &StencilCompositeParams<'_>,
+) -> Result<(), CompositorError> {
+    let pool = resources
+        .region_blur_pool
+        .as_ref()
+        .ok_or(CompositorError::NotInitialized)?;
+
+    let pool_index = region_index.index();
+    let blur_result_view = if blur_result_in_a {
+        pool.blur_a_view(pool_index)
+    } else {
+        pool.blur_b_view(pool_index)
+    };
+
+    let (width, height) = physical_size;
+
+    if let Some(ref material_pipeline) = resources.material_pipeline {
+        material_pipeline.encode_composite_with_region_index_stencil(
+            encoder,
+            device,
+            region_index,
+            &MaterialCompositeParams {
+                source: blur_result_view,
+                target: output,
+                viewport_width: width,
+                viewport_height: height,
+                tint: config.tint.into(),
+                clear: false,
+                vibrancy: config.vibrancy,
+                brightness: config.brightness,
+                noise_intensity: config.noise_intensity,
+                linear_space: config.linear_space,
+                stable_noise: config.noise_stable,
+                blue_noise: config.blue_noise,
+                time: 0.0,
+                scissor_rect: Some(geometry.scissor_rect),
+                corner_radii: geometry.corner_radii,
+                displacement_shape: config.displacement_shape,
+            },
+            geometry.source_rect,
+            stencil,
         );
     }
 

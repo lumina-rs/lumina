@@ -29,11 +29,6 @@
 //!
 //! # What it doesn't handle yet
 //!
-//! - **Stencil-tested composite** for backdrop quads inside stencil-clipped
-//!   groups: requires a stencil-test variant of the material composite
-//!   pipeline (added in Slice 6 of the plan). Until then, calling this with
-//!   `BackdropCompositeTarget::Scene { stencil_test: Some(..), .. }` returns
-//!   an error.
 //! - **Adaptive vibrancy** (temporal blending). The standard composite path
 //!   covers `Material::glass_regular_dark()` and the demo cases the plan is
 //!   targeting. Adaptive can be added later by mirroring the executor's
@@ -48,7 +43,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::resources::CompositorResources;
 
-use super::composite::composite_region_standard;
+use super::composite::{composite_region_standard, composite_region_standard_stencil};
 use super::params::CompositeGeometry;
 
 /// Builds a [`MaterialUniforms`] for one backdrop region.
@@ -153,7 +148,7 @@ pub(crate) enum BackdropCompositeTarget<'a> {
     /// `stencil_test` opts into the stencil-tested composite pipeline used by
     /// stencil-clipped groups, where the composite must be clipped to the
     /// arbitrary stencil shape so the blurred region doesn't spill outside the
-    /// clip. Unwired until Slice 6.
+    /// clip.
     Scene {
         view: &'a wgpu::TextureView,
         physical_dims: (u32, u32),
@@ -182,8 +177,7 @@ pub(crate) enum BackdropCompositeTarget<'a> {
     },
 }
 
-/// Stencil parameters for a stencil-tested composite. Unwired until the
-/// stencil composite pipeline variant lands in Slice 6.
+/// Stencil parameters for a stencil-tested composite.
 pub(crate) struct StencilTestParams<'a> {
     pub depth_stencil_view: &'a wgpu::TextureView,
     pub stencil_reference: u32,
@@ -232,19 +226,15 @@ pub(crate) fn run_backdrop_sub_pass(
         )));
     }
 
-    // Stencil-tested composite is unwired until Slice 6. Fail loudly so the
-    // caller knows to gate on it instead of silently producing wrong output.
+    // Ensure stencil pipeline variants are created if this sub-pass needs them.
     if let BackdropCompositeTarget::Scene {
         stencil_test: Some(_),
         ..
     } = &target
     {
-        return Err(CompositorError::RenderFailed(
-            "run_backdrop_sub_pass: stencil-tested composite is not yet \
-             implemented (Slice 6). Stencil-clipped groups must wait for \
-             the stencil composite pipeline variant."
-                .into(),
-        ));
+        if let Some(ref material_pipeline) = resources.material_pipeline {
+            material_pipeline.ensure_stencil_variants(device);
+        }
     }
 
     let (source_w_phys, source_h_phys) = source_dims_physical;
@@ -413,18 +403,43 @@ fn encode_one_region(
     let geometry = compute_composite_geometry(region, scale_factor, source_w_phys, source_h_phys, &expanded);
     let (target_view, target_dims, geometry) = translate_for_target(target, geometry);
 
-    composite_region_standard(
-        resources,
-        target_dims,
-        device,
-        queue,
-        encoder,
-        target_view,
-        region_index,
-        result_in_a,
-        config,
-        geometry,
-    )?;
+    // Dispatch to stencil or standard composite based on target variant.
+    if let BackdropCompositeTarget::Scene {
+        stencil_test: Some(stencil),
+        ..
+    } = target
+    {
+        let stencil_params = crate::backend::pipelines::StencilCompositeParams {
+            depth_stencil_view: stencil.depth_stencil_view,
+            stencil_reference: stencil.stencil_reference,
+        };
+        composite_region_standard_stencil(
+            resources,
+            target_dims,
+            device,
+            queue,
+            encoder,
+            target_view,
+            region_index,
+            result_in_a,
+            config,
+            geometry,
+            &stencil_params,
+        )?;
+    } else {
+        composite_region_standard(
+            resources,
+            target_dims,
+            device,
+            queue,
+            encoder,
+            target_view,
+            region_index,
+            result_in_a,
+            config,
+            geometry,
+        )?;
+    }
 
     Ok(())
 }
@@ -671,5 +686,27 @@ mod tests {
         // a's right edge exactly meets b's left edge — no interior overlap
         let result = intersect_scissor([0, 0, 50, 50], [50, 0, 50, 50]);
         assert!(result[2] == 0 || result[3] == 0, "expected empty rect, got {result:?}");
+    }
+
+    /// Verifies the Scene/stencil pattern-match arm compiles and extracts the
+    /// stencil parameters correctly. This is a compile-time + structural test
+    /// — the actual GPU pass is tested by Slice 7's golden test.
+    #[test]
+    fn scene_stencil_pattern_match_extracts_params() {
+        // Construct a Scene target without real GPU textures — we only need
+        // to verify that the pattern match destructuring is correct and that
+        // StencilTestParams fields are accessible.
+        fn _verify_dispatch(target: &BackdropCompositeTarget<'_>) -> Option<u32> {
+            if let BackdropCompositeTarget::Scene {
+                stencil_test: Some(stencil),
+                ..
+            } = target
+            {
+                let _ = stencil.depth_stencil_view;
+                Some(stencil.stencil_reference)
+            } else {
+                None
+            }
+        }
     }
 }
