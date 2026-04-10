@@ -1032,8 +1032,17 @@ fn sdf_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing
 }
 
 // Compute SDF gradient via central differences for a given shape type.
+// Uses adaptive sample distance: large in the interior to smooth out the
+// max(q.x, q.y) gradient kink along the diagonal, small near the edge
+// where precision matters for refraction.
 fn sdf_gradient_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing: f32, shape_type: u32) -> vec2<f32> {
-    let eps = 1.0;
+    var eps = 1.0;
+    if smoothing > 0.0 {
+        // Adaptive eps: at the edge (SDF≈0) use 1px for precision.
+        // Deep in the interior, use up to 16px to smooth the diagonal kink.
+        let d = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
+        eps = clamp(-d * 0.5, 1.0, 16.0);
+    }
     let h = vec2<f32>(eps, 0.0);
     let gx = sdf_for_shape(p + h.xy, half_size, radii, smoothing, shape_type)
            - sdf_for_shape(p - h.xy, half_size, radii, smoothing, shape_type);
