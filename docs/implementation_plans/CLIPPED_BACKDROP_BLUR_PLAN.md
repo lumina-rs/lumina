@@ -1,6 +1,6 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–8 complete, Slice 9 up next)
+**Status:** IN PROGRESS (Slices 1–9 complete, Slice 10 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices
@@ -17,11 +17,11 @@ The implementation is broken into small, independently-verifiable slices. Each s
 - [x] **Slice 6** — Stencil-test composite variant. `OnceCell`-based lazy `dynamic_material_pipeline_stencil` + `dynamic_copy_pipeline_stencil` on `MaterialPipeline`, created via `ensure_stencil_variants`. `encode_composite_with_region_index_stencil` mirrors the non-stencil encode with `depth_stencil_attachment` and `set_stencil_reference`. `StencilCompositeParams` struct. `composite_region_standard_stencil` in `composite.rs`. `run_backdrop_sub_pass` now dispatches to the stencil path when `BackdropCompositeTarget::Scene { stencil_test: Some(..) }` and calls `ensure_stencil_variants` upfront. Dead code at this stage — wired in Slice 7. → **`e5c7834`**
 - [x] **Slice 7** — Wire stencil-clipped groups to walk strata and call `run_backdrop_sub_pass` with `Scene { stencil_test: Some(..) }`. Restructured stencil-clipped content pass: resource borrows scoped per-pass so immutable content draws and mutable backdrop sub-passes alternate cleanly. Stencil buffer persists across all strata (never cleared between stratum boundaries). `clipped_backdrop_stencil.rs` golden: checkerboard + `glass_clear()` panel inside ellipse stencil clip. → **`88d5ce2`**
 
-- [x] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Restructured coalesced RTT pass: when any group has backdrop regions, per-stratum rendering drops and recreates the RTT pass around backdrop sub-passes (encoder must be free for the sub-pass). Non-backdrop groups retain the single-pass fast path. RTT views cloned upfront so immutable resources borrow releases before `&mut` for sub-passes. `clipped_backdrop_alpha_mask.rs` golden: checkerboard + `glass_clear()` panel inside rounded-rect alpha mask. → ****
+- [x] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Restructured coalesced RTT pass: when any group has backdrop regions, per-stratum rendering drops and recreates the RTT pass around backdrop sub-passes (encoder must be free for the sub-pass). Non-backdrop groups retain the single-pass fast path. RTT views cloned upfront so immutable resources borrow releases before `&mut` for sub-passes. `clipped_backdrop_alpha_mask.rs` golden: checkerboard + `glass_clear()` panel inside rounded-rect alpha mask. → **`b14cf43`**
+
+- [x] **Slice 9** — Wire Phase 0b scroll RTT loop to walk strata per group and call `run_backdrop_sub_pass` with `ScrollRtt` target. When any group in a scroll container has backdrop regions, the batched `render_clipped_quad_groups_to_target` path is replaced with per-stratum rendering: each stratum's content draws into the scroll RTT, then its backdrop sub-pass runs sourcing from `scene_tex`. Non-backdrop scroll containers retain the single-pass batch path. `clipped_backdrop_scroll.rs` golden: checkerboard + `glass_clear()` panel inside scroll container. → ****
 
 ### In progress
-
-- [ ] **Slice 9** — Wire `render_clipped_quad_groups_to_target` (scroll RTT path) to walk strata and call `run_backdrop_sub_pass` with `ScrollRtt` target. Adds `clipped_backdrop_scroll.rs` golden.
 - [ ] **Slice 10** — Nested glass + overlay goldens: `clipped_backdrop_nested.rs` (multi-stratum within one group — the test that justifies the multi-stratum decision), `clipped_backdrop_overlay.rs`, `clipped_backdrop_cascade_groups.rs`.
 - [ ] **Slice 11** — Extend `tests/visual/glass_comparison.rs` with SSIM > 0.97 parity assertion between `render_with_auto_backdrop` and `render_clipped_quads` for `Material::glass_regular_dark()`.
 - [ ] **Slice 12** — Manual verification in `<workspace>/lumina-ui-glass-theme`: `cargo run --example widgets_demo`, ⌘D × 5 to Glass theme, visually confirm panels and menus show real Gaussian blur and lens displacement over the indigo→orange wallpaper.
