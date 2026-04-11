@@ -33,6 +33,8 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
 use crate::compositor::state::CachedPlanType;
+#[cfg(not(feature = "text"))]
+use crate::compositor::state::SortedRenderData;
 use crate::compositor::Compositor;
 
 impl Compositor {
@@ -806,7 +808,7 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         {
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, instances)
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, &mut resources.styles, instances)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
@@ -1109,21 +1111,18 @@ impl Compositor {
 
         // Non-text feature path
         #[cfg(not(feature = "text"))]
-        let (render_data, text_ranges) = {
-            use crate::compositor::state::SortedRenderData;
-            use std::collections::HashMap;
-
-            let render_data = SortedRenderData::from_items(instances, Vec::new());
+        let render_data = {
+            let render_data = SortedRenderData::from_quads(instances);
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
             self.state.scale_and_upload_to_buffer_with_z_range(
                 queue,
                 &mut resources.background_buffer,
+                &mut resources.styles,
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
             ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
-            (render_data, text_ranges)
+            render_data
         };
 
         // Build and execute render plan (with caching)
@@ -1410,15 +1409,10 @@ impl Compositor {
         };
 
         #[cfg(not(feature = "text"))]
-        let (render_data, text_ranges) = {
-            use crate::compositor::state::SortedRenderData;
-            use std::collections::HashMap;
-
+        let render_data = {
             let mut all_quads = instances.to_vec();
             all_quads.extend_from_slice(foreground_instances);
-            let render_data = SortedRenderData::from_items(&all_quads, Vec::new());
-            let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
-            (render_data, text_ranges)
+            SortedRenderData::from_quads(&all_quads)
         };
 
         // Upload unified quads to background_buffer (used by executor's render_content)
@@ -1816,19 +1810,17 @@ impl Compositor {
 
         // Non-text feature path
         #[cfg(not(feature = "text"))]
-        let (render_data, text_ranges) = {
-            use crate::compositor::state::SortedRenderData;
-            use std::collections::HashMap;
-
+        let render_data = {
             // Combine all quads
             let mut all_quads = instances.to_vec();
             all_quads.extend_from_slice(foreground_instances);
 
-            let render_data = SortedRenderData::from_items(&all_quads, Vec::new());
+            let render_data = SortedRenderData::from_quads(&all_quads);
             let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
             self.state.scale_and_upload_to_buffer_with_z_range(
                 queue,
                 &mut resources.background_buffer,
+                &mut resources.styles,
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
@@ -1841,11 +1833,10 @@ impl Compositor {
                     let (x, y, w, h) = region.bounds();
                     QuadInstance::new().at(x, y).size(w, h).color(region.config.solid_fallback_color).corner_radii(region.corner_radii)
                 }).collect();
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &solid_quads)
+            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &mut resources.styles, &solid_quads)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            let text_ranges: HashMap<usize, TextBatchRange> = HashMap::new();
-            (render_data, text_ranges)
+            render_data
         };
 
         // Count solid regions for the plan

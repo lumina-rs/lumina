@@ -1,6 +1,6 @@
 # Support text-less builds end-to-end (`embedded-minimal`)
 
-**Status:** Proposed
+**Status:** In progress (Direction B — Phases 1–3 complete, Phase 4 deferred)
 **Blocks:** Nothing load-bearing. The WASM build with default features works today.
 **Corrects:** `FIND_VIEW_RECURSIVE_RETIREMENT_PLAN.md` — that plan's WASM validation command was wrong.
 
@@ -136,78 +136,94 @@ and quad work so deeply that surgical cfg gates aren't enough — the
 text pipeline needs to be extracted into helper methods that can be
 compiled out wholesale.
 
-### Partial progress already landed
+### Progress log
 
-Commit on `fix-followup-issues` contains:
+#### Commit 1 (52b50f9) — initial fixes
+
 1. **`VibrantTextConfig` ungated** (`compositor/state.rs`, `compositor/mod.rs`).
-   It's a plain POD with 5 `f32` fields and zero cosmic-text dependency.
-   This eliminates the need to cfg-gate ~30 `vibrant: None` construction
-   sites across the codebase. *One of the best leverage moves discovered
-   during the attempt.*
-2. **`backend/renderer.rs:3231`** — the broken `crate::compositor::request::RttComposite`
-   private-path reference in the `#[cfg(not(feature = "text"))]` fallback
-   stub is fixed to use the public re-export.
-3. **`plans.rs` and `executor.rs`** — the top-level `SortedRenderData`
-   imports are now gated.
-4. **`compositor/render/mod.rs:472-484`** — the `queued_text` mutation loop
-   in `update_backdrop_layers` is gated.
+   Plain POD with 5 `f32` fields and zero cosmic-text dependency.
+   Eliminates the need to cfg-gate ~30 `vibrant: None` construction
+   sites across the codebase.
+2. **`backend/renderer.rs:3231`** — broken `crate::compositor::request::RttComposite`
+   private-path reference fixed to use the public re-export.
+3. **`plans.rs` and `executor.rs`** — `SortedRenderData` imports gated.
+4. **`compositor/render/mod.rs:472-484`** — `queued_text` mutation loop
+   in `update_backdrop_layers` gated.
 5. **`compositor/compositor.rs:1937, 3196`** — two `tracker.add_text_regions`
-   sites in `render_to_view` and `render_clipped_quads` are gated.
+   sites gated.
+6. **`backend/renderer.rs`** — `Frame` POD fields ungated (`view_tree_quads`,
+   `accumulated_quads`, `used_view_tree`, `used_add_view_tree`).
 
-### Remaining work (for a fresh session)
+#### Session 2 (2026-04-10) — SortedRenderData decoupling (Phases 1–3)
 
-The bulk of the work is in three files:
+Reduced no-text errors from 57 → 45. The approach: decouple the
+plan/execute render pipeline from text so embedded builds retain
+backdrop blur, feedback, and texture compositing.
 
-**`compositor/compositor.rs` (hardest)**
-- Lines ~3556–4089 of `render_clipped_quads`: the text accumulation,
-  z-normalization, buffer upload, and draw phases. This block is
-  interleaved with quad work that must continue to function without
-  text. The cleanest fix is to extract the entire text pipeline into a
-  `#[cfg(feature = "text")]` helper method on `Compositor`
-  (e.g., `run_clipped_text_phases`) that the main function calls when
-  text is enabled, and skip in the no-text path. This is a 400–500
-  line refactor of the function itself.
-- Lines ~3575 (VibrantTextConfig type alias): already works now.
+**Phase 1: `compositor/state.rs` — ungate core types**
+- Extracted `LayerOffsets` struct + `compute_layer_offsets()` helper
+  (shared z-offset arithmetic, ~65 lines).
+- `RenderBatch` enum ungated; only `Text`/`VibrantText` variants
+  remain `#[cfg(feature = "text")]`. Match arms in `min_z()` similarly
+  gated.
+- `SortedRenderData` struct + impl block ungated.
+- Added `from_quads(&[QuadInstance]) -> Self` — quad-only constructor
+  with zero cosmic-text dependency (~90 lines). Uses
+  `compute_layer_offsets` for identical offset arithmetic.
+- `from_items` refactored to use `compute_layer_offsets`, kept
+  text-gated.
+- `select_batches` kept text-gated (depends on `TextBatchRange`/`BatchRef`).
+- 6 new tests: `from_quads_empty`, `from_quads_single_batch_same_material`,
+  `from_quads_different_materials_split_batches`, `from_quads_sorts_by_z`,
+  `from_quads_layer_offsets_separate_bg_fg`,
+  `from_quads_matches_from_items_with_empty_text` (equivalence proof).
 
-**`compositor/render/mod.rs`**
-- `render_simple` (lines ~559–625 and ~928–1007): text path already
-  gated with `#[cfg(feature = "text")]` but uses `TextBatchRange` in
-  the non-text fallback path as a hashmap value type. Either ungate
-  `TextBatchRange` or use a different placeholder.
-- `render_with_feedback` / `render_with_solid_backdrop` (lines
-  ~1287–1420): similar structure, similar fix needed.
+**Phase 2: `executor.rs`, `plans.rs` — ungate imports**
+- `SortedRenderData` import ungated in both files.
+- `RenderBatch` import ungated in executor.rs.
 
-**`backend/renderer.rs`**
-- The `Frame<'r, 'window>` struct has `view_tree_quads`,
-  `accumulated_quads`, `used_view_tree`, `used_add_view_tree` all
-  cfg-gated to `text`. These are POD fields (`Option<Vec<Quad>>`, `bool`)
-  with no cosmic-text dependency — the gate is conservative and
-  probably wrong. **Ungating these four fields** is likely the
-  correct fix, eliminating the `view_tree_quads` errors at lines
-  ~1591, ~2238, ~2308, ~2318 in one shot.
+**Phase 3: `render/mod.rs` — fix no-text fallback blocks**
+- All 3 `#[cfg(not(feature = "text"))]` blocks (render_feedback,
+  render_with_backdrop, render_with_backdrop_regions) updated:
+  `from_items(quads, Vec::new())` → `from_quads(quads)`, dead
+  `TextBatchRange` HashMap removed, `text_ranges` tuple element removed.
+- Fixed `scale_and_upload_to_buffer` / `_with_z_range` calls at 4 sites
+  (missing `styles` arg added post-StyleBuffer refactor).
+- Added module-level `SortedRenderData` import gated to no-text builds.
 
-### Revised line-count estimate
+**Validation:** 3322 tests pass (6 new), clippy clean, default build clean.
 
-| Area | Lines touched |
+### Remaining work — Phase 4 (deferred)
+
+**Blocked on:** `clipped-backdrop-blur` branch merging to main. That
+branch restructures `render_clipped_quads` with multi-stratum rendering,
+phase reordering, and backdrop sub-passes — 22 diff hunks spanning the
+same lines where the text pipeline cfg-gating needs to happen. Doing
+Phase 4 now would create unresolvable merge conflicts.
+
+**45 remaining errors**, all in `compositor/compositor.rs`:
+
+| Category | Count |
 |---|---:|
-| Already landed (partial) | ~15 |
-| `compositor.rs::render_clipped_quads` extraction | ~400–500 |
-| `render/mod.rs` text path gating | ~60 |
-| `backend/renderer.rs` Frame field ungating | ~15 |
-| Cascading fixes revealed after the above | ~50 unknown |
-| **Total** | **~540–640** |
+| `scaled_text_buffer` / `scaled_styled_text_buffer` / `scaled_vibrant_text_buffer` field access | 25 |
+| `clamp_text_instances` method | 3 |
+| `draw_clipped_text_phase` method | 2 |
+| `text_helpers` module resolution | 2 |
+| `queued_text` field access | 1 |
+| `QueuedText` type | 1 |
+| `text_instance_buffer` / `styled_text_instance_buffer` / `vibrant_text_instance_buffer` | 3 |
+| Type annotations needed (inference failures from missing text path) | 2 |
+| Unused `RenderBatch` import in executor.rs | 1 |
+| **Total** | **45** |
 
-### Recommendation for next session
-
-Start by ungating the Frame fields in `backend/renderer.rs` (15 lines,
-probably eliminates 4+ errors in one edit). Then tackle `render/mod.rs`
-(~60 lines, fairly mechanical). Leave `render_clipped_quads` for last
-— it's the most involved, and you want the other files already clean
-so cascading errors are easier to attribute.
+**Approach for Phase 4 (post-merge):** Wrap the text pipeline section of
+`render_clipped_quads` (~500 lines) in `#[cfg(feature = "text")]`. The
+exact line numbers will shift after the clipped-backdrop-blur changes,
+but the pattern is the same: everything from `queued_text` extraction
+through the final `draw_clipped_text_phase` call.
 
 The CI job to exercise `cargo check --no-default-features --features "testing"`
-should be added in the same PR so the fix doesn't immediately rot
-again.
+should be added once Phase 4 lands so the fix doesn't rot again.
 
 ## The fix
 

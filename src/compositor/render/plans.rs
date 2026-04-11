@@ -12,7 +12,6 @@
 
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::region_blur_pool::ExpandedRect;
-#[cfg(feature = "text")]
 use crate::compositor::state::SortedRenderData;
 use crate::compositor::Compositor;
 

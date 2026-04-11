@@ -37,7 +37,6 @@ use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::state::BlurCacheEntry;
-#[cfg(feature = "text")]
 use crate::compositor::state::SortedRenderData;
 use crate::compositor::Compositor;
 use crate::engine::DamageRegion;
@@ -45,7 +44,6 @@ use crate::layout::Rect;
 
 #[cfg(feature = "text")]
 use crate::compositor::render::TextBatchRange;
-#[cfg(feature = "text")]
 use crate::compositor::state::RenderBatch;
 
 use super::{simple, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
