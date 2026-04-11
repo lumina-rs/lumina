@@ -56,11 +56,30 @@ use super::params::CompositeGeometry;
 /// Called once per region during the upfront preparation step. The returned
 /// uniforms are collected into a `Vec` and passed to
 /// [`MaterialPipeline::prepare_region_uniforms`] exactly once per frame.
+/// Coordinate transform for regions compositing into an alpha-mask RTT.
+///
+/// The material composite shader uses `in.position.xy` (pool-texture pixels)
+/// against `clip_rect` (normally screen pixels). When the composite targets
+/// an alpha-mask RTT, the clip_rect must be translated and scaled to match
+/// the pool-texture coordinate space so the shader's SDF masking and
+/// displacement compute correct local UVs.
+///
+/// The transform is: `pool_pixel = (screen_pixel - origin) * scale`
+/// where `origin` is `(mask_x, mask_y)` in physical pixels and `scale`
+/// is `(tex_w / mask_w, tex_h / mask_h)`.
+pub(crate) struct RttCoordinateTransform {
+    /// Alpha-mask origin in physical pixels: `(mask_x, mask_y)`.
+    pub origin: (f32, f32),
+    /// Pool-texture / mask-dimension ratio: `(tex_w/mask_w, tex_h/mask_h)`.
+    pub pool_scale: (f32, f32),
+}
+
 pub(crate) fn build_material_uniforms(
     region: &BackdropRegion,
     scale: f32,
     source_dims_physical: (u32, u32),
     time: f32,
+    rtt_transform: Option<&RttCoordinateTransform>,
 ) -> MaterialUniforms {
     let config = &region.config;
     let (source_w, source_h) = source_dims_physical;
@@ -129,6 +148,33 @@ pub(crate) fn build_material_uniforms(
     uniform.vertex_count = region.vertex_count as f32;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.glass_tint_color = config.glass_tint_color.into();
+
+    // For alpha-mask RTT targets, transform clip_rect and corner_radii from
+    // screen-space physical pixels to pool-texture pixel coordinates. The
+    // material shader's in.position.xy is in pool-texture space, so all
+    // coordinate-dependent uniform fields must match that space.
+    if let Some(xform) = rtt_transform {
+        let (ox, oy) = xform.origin;
+        let (sx, sy) = xform.pool_scale;
+        uniform.clip_rect = [
+            (uniform.clip_rect[0] - ox) * sx,
+            (uniform.clip_rect[1] - oy) * sy,
+            uniform.clip_rect[2] * sx,
+            uniform.clip_rect[3] * sy,
+        ];
+        // Scale corner_radii to match the pool-texture coordinate space.
+        // Use the geometric mean of the two axes; the visual difference
+        // from non-square pool scaling is negligible and matches the SDF
+        // content's own stretching in the same pool texture.
+        let rs = (sx * sy).sqrt();
+        uniform.corner_radii = [
+            uniform.corner_radii[0] * rs,
+            uniform.corner_radii[1] * rs,
+            uniform.corner_radii[2] * rs,
+            uniform.corner_radii[3] * rs,
+        ];
+    }
+
     uniform
 }
 
@@ -155,16 +201,20 @@ pub(crate) enum BackdropCompositeTarget<'a> {
         clip_rect: Option<[u32; 4]>,
         stencil_test: Option<StencilTestParams<'a>>,
     },
-    /// Composite into an alpha-mask group's RTT. The RTT is sized to the mask
-    /// region; quad coordinates inside it are translated by `rtt_origin` so
-    /// that screen-space addressing maps correctly. The masked-blit pass that
-    /// follows applies the mask shape, so this composite doesn't need any
-    /// additional shape clipping beyond the backdrop region's own corner
-    /// radii.
+    /// Composite into an alpha-mask group's RTT. Coordinates are translated
+    /// from screen-space to pool-texture pixel space: first subtract
+    /// `rtt_origin` (mask_x, mask_y), then scale by `pool_scale`
+    /// (tex_w/mask_w, tex_h/mask_h). The pool texture may be larger than
+    /// the mask dimensions due to power-of-2 rounding.
+    ///
+    /// `rtt_dims` must be the pool texture dimensions `(tex_w, tex_h)`,
+    /// not the mask dimensions, so the composite viewport matches the
+    /// actual attachment size.
     AlphaMaskRtt {
         view: &'a wgpu::TextureView,
         rtt_dims: (u32, u32),
         rtt_origin: (u32, u32),
+        pool_scale: (f32, f32),
     },
     /// Composite into a scroll container's RTT. Scroll RTTs are full-screen
     /// sized and use screen-space coordinates, so no translation is needed —
@@ -598,11 +648,13 @@ fn translate_for_target<'a>(
             view,
             rtt_dims,
             rtt_origin,
+            pool_scale,
         } => {
             let (ox, oy) = *rtt_origin;
+            let (sx, sy) = *pool_scale;
             let translated = CompositeGeometry {
-                physical_rect: subtract_origin(geometry.physical_rect, (ox, oy)),
-                scissor_rect: subtract_origin(geometry.scissor_rect, (ox, oy)),
+                physical_rect: translate_and_scale(geometry.physical_rect, (ox, oy), (sx, sy)),
+                scissor_rect: translate_and_scale(geometry.scissor_rect, (ox, oy), (sx, sy)),
                 ..geometry
             };
             (view, *rtt_dims, translated)
@@ -617,9 +669,25 @@ fn translate_for_target<'a>(
 /// Subtracts an origin from a `[x, y, w, h]` rect, clamping at zero so the
 /// returned rect stays inside the target's coordinate space. Width and height
 /// are unchanged — only the position is translated.
+///
+/// Used by `ScrollRtt` (Slice 9) and tested below.
+#[allow(dead_code)]
 fn subtract_origin(rect: [u32; 4], origin: (u32, u32)) -> [u32; 4] {
     let (ox, oy) = origin;
     [rect[0].saturating_sub(ox), rect[1].saturating_sub(oy), rect[2], rect[3]]
+}
+
+/// Translates a rect by subtracting `origin`, then scales by `pool_scale`.
+/// Used for alpha-mask RTT targets where pool textures are power-of-2 rounded
+/// and larger than the mask dimensions.
+fn translate_and_scale(rect: [u32; 4], origin: (u32, u32), pool_scale: (f32, f32)) -> [u32; 4] {
+    let (ox, oy) = origin;
+    let (sx, sy) = pool_scale;
+    let x = (rect[0].saturating_sub(ox) as f32 * sx) as u32;
+    let y = (rect[1].saturating_sub(oy) as f32 * sy) as u32;
+    let w = (rect[2] as f32 * sx).ceil() as u32;
+    let h = (rect[3] as f32 * sy).ceil() as u32;
+    [x, y, w, h]
 }
 
 /// Returns the intersection of two `[x, y, w, h]` rects in physical pixels.

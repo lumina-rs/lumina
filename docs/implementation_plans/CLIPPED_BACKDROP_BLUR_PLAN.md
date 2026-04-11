@@ -1,6 +1,6 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–7 complete, Slice 8 up next)
+**Status:** IN PROGRESS (Slices 1–8 complete, Slice 9 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices
@@ -15,13 +15,12 @@ The implementation is broken into small, independently-verifiable slices. Each s
 - [x] **Slice 4** — `run_backdrop_sub_pass` primitive + `BackdropCompositeTarget` enum in `compositor/render/backdrop_subpass.rs`. Orchestrates blit-to-blur-pool → blur ping-pong → composite-to-target for one stratum's worth of backdrop regions. Supports three target variants today: `Scene` (plain + scissor-clipped, with intersect logic), `AlphaMaskRtt` (with screen→RTT coordinate translation), `ScrollRtt` (full-screen-sized, no translation). Stencil-tested `Scene` is a recognized variant but returns an explicit error until Slice 6 wires the stencil composite pipeline. Dead code at this stage — caller is added in Slice 5. Includes 6 unit tests for the coordinate-translation helpers (`subtract_origin`, `intersect_scissor`). → **`b0f5af5`**
 - [x] **Slice 5** — Per-stratum rendering for plain (non-stencil, non-mask) groups. Stratum accumulation splits `scaled_quad_buffer` at backdrop-quad z-boundaries (corrected from plan pseudocode: first backdrop always creates a boundary; regions assigned to the just-closed stratum via `last_mut`, no post-loop fixup needed). `build_material_uniforms` helper in `backdrop_subpass.rs` for upfront uniform preparation. Cross-group batching breaks on `has_backdrop()`. `clipped_backdrop.rs` golden: checkerboard behind `glass_clear()`, auto-path control + clipped-path under test. 9 unit tests for `compute_stratum_boundaries`. → **`a5eaa07`**
 - [x] **Slice 6** — Stencil-test composite variant. `OnceCell`-based lazy `dynamic_material_pipeline_stencil` + `dynamic_copy_pipeline_stencil` on `MaterialPipeline`, created via `ensure_stencil_variants`. `encode_composite_with_region_index_stencil` mirrors the non-stencil encode with `depth_stencil_attachment` and `set_stencil_reference`. `StencilCompositeParams` struct. `composite_region_standard_stencil` in `composite.rs`. `run_backdrop_sub_pass` now dispatches to the stencil path when `BackdropCompositeTarget::Scene { stencil_test: Some(..) }` and calls `ensure_stencil_variants` upfront. Dead code at this stage — wired in Slice 7. → **`e5c7834`**
-- [x] **Slice 7** — Wire stencil-clipped groups to walk strata and call `run_backdrop_sub_pass` with `Scene { stencil_test: Some(..) }`. Restructured stencil-clipped content pass: resource borrows scoped per-pass so immutable content draws and mutable backdrop sub-passes alternate cleanly. Stencil buffer persists across all strata (never cleared between stratum boundaries). `clipped_backdrop_stencil.rs` golden: checkerboard + `glass_clear()` panel inside ellipse stencil clip. → ****
+- [x] **Slice 7** — Wire stencil-clipped groups to walk strata and call `run_backdrop_sub_pass` with `Scene { stencil_test: Some(..) }`. Restructured stencil-clipped content pass: resource borrows scoped per-pass so immutable content draws and mutable backdrop sub-passes alternate cleanly. Stencil buffer persists across all strata (never cleared between stratum boundaries). `clipped_backdrop_stencil.rs` golden: checkerboard + `glass_clear()` panel inside ellipse stencil clip. → **`88d5ce2`**
+
+- [x] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Restructured coalesced RTT pass: when any group has backdrop regions, per-stratum rendering drops and recreates the RTT pass around backdrop sub-passes (encoder must be free for the sub-pass). Non-backdrop groups retain the single-pass fast path. RTT views cloned upfront so immutable resources borrow releases before `&mut` for sub-passes. `clipped_backdrop_alpha_mask.rs` golden: checkerboard + `glass_clear()` panel inside rounded-rect alpha mask. → ****
 
 ### In progress
 
-- [ ] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Adds `clipped_backdrop_alpha_mask.rs` golden.
-
-### Pending
 - [ ] **Slice 9** — Wire `render_clipped_quad_groups_to_target` (scroll RTT path) to walk strata and call `run_backdrop_sub_pass` with `ScrollRtt` target. Adds `clipped_backdrop_scroll.rs` golden.
 - [ ] **Slice 10** — Nested glass + overlay goldens: `clipped_backdrop_nested.rs` (multi-stratum within one group — the test that justifies the multi-stratum decision), `clipped_backdrop_overlay.rs`, `clipped_backdrop_cascade_groups.rs`.
 - [ ] **Slice 11** — Extend `tests/visual/glass_comparison.rs` with SSIM > 0.97 parity assertion between `render_with_auto_backdrop` and `render_clipped_quads` for `Material::glass_regular_dark()`.

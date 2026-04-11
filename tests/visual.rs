@@ -101,3 +101,6 @@ mod clipped_backdrop;
 
 #[path = "visual/clipped_backdrop_stencil.rs"]
 mod clipped_backdrop_stencil;
+
+#[path = "visual/clipped_backdrop_alpha_mask.rs"]
+mod clipped_backdrop_alpha_mask;
