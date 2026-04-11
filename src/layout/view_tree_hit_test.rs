@@ -322,7 +322,7 @@ pub fn interactive_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
 /// or `None` if no interactive view was hit or it has no key.
 pub fn interactive_key_at(tree: &ViewTree, x: f32, y: f32) -> Option<&str> {
     let view_id = interactive_view_at(tree, x, y)?;
-    let view = tree.find_view(view_id)?;
+    let view = tree.view_at(view_id)?;
     view.get_key()
 }
 

@@ -191,7 +191,7 @@ impl ViewTree {
     ///
     /// Returns `None` if the view is not found in the tree.
     pub fn snapshot_of(&self, view_id: ViewId) -> Option<WidgetSnapshot> {
-        let view = self.find_view(view_id)?;
+        let view = self.view_at(view_id)?;
         Some(self.snapshot_view(view))
     }
 

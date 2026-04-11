@@ -655,13 +655,13 @@ impl Inspector {
             .get_display_label(view_id)
             .unwrap_or_else(|| format!("View {:?}", view_id));
         let children_count = view_tree
-            .find_view(view_id)
+            .view_at(view_id)
             .map(|v| v.child_views().len())
             .unwrap_or(0);
         let path = view_tree.get_view_path(view_id);
 
         // Extract style data
-        let view = view_tree.find_view(view_id);
+        let view = view_tree.view_at(view_id);
         let style_data = view_tree.get_style(view_id).map(extract_style_data);
         let text_info = view.and_then(extract_text_data);
         let a11y = view.and_then(extract_a11y_data);

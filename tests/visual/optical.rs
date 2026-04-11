@@ -4,6 +4,7 @@
 //! - Specular highlights with Fresnel rim lighting
 //! - Inset shadows for physical depth
 //! - Material presets (liquid_glass, holographic, machined_metal, etc.)
+//! - Corner smoothing (squircle) SDF correctness
 
 use crate::common::GradientTestHarness;
 use lumina::api::Color;
@@ -947,6 +948,203 @@ fn golden_optical_material_gallery() {
                 b: 0.22,
                 a: 1.0,
             },
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Corner Smoothing SDF Diagnostic Tests
+// =============================================================================
+//
+// These tests expose specific bugs in sd_rounded_box_smooth:
+//
+// 1. Corner radius is ignored when smoothing >= 0.5 — the pure superellipse
+//    path discards the `r` parameter entirely.
+//
+// 2. The "SDF" is actually a scaled implicit function (not a true distance
+//    field), so distances are wrong for non-square shapes and AA is uneven.
+//
+// 3. The shape is a full superellipse (bowed sides) instead of a rounded rect
+//    with smoothly curved corners (Apple-style continuous corners).
+
+/// Diagnostic: corner radius has no effect at smoothing=0.6.
+///
+/// Two shapes with identical smoothing but radii 15px vs 50px are placed
+/// side-by-side. In the current (broken) implementation they look identical
+/// because the superellipse path ignores `r`. After the fix, the left shape
+/// should have noticeably tighter corners than the right.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_squircle_radius_ignored() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(500, 300))
+        .expect("Failed to create harness");
+
+    // Both use smoothing=0.6 but very different radii
+    let small_radius = Material::new()
+        .corner_smoothing(0.6)
+        .border(2.0, Color::srgba(0.8, 0.2, 0.2, 0.9))
+        .build();
+    let large_radius = Material::new()
+        .corner_smoothing(0.6)
+        .border(2.0, Color::srgba(0.2, 0.2, 0.8, 0.9))
+        .build();
+
+    let small_id = harness.add_custom_material(small_radius);
+    let large_id = harness.add_custom_material(large_radius);
+    harness.sync().expect("sync failed");
+
+    let quads = [
+        // Left: radius 15 (should be tight corners)
+        QuadInstance::new()
+            .at(25.0, 50.0)
+            .size(200.0, 200.0)
+            .color(Color::srgb(0.95, 0.90, 0.90))
+            .material(small_id)
+            .corner_radii([15.0; 4]),
+        // Right: radius 50 (should be very rounded corners)
+        QuadInstance::new()
+            .at(275.0, 50.0)
+            .size(200.0, 200.0)
+            .color(Color::srgb(0.90, 0.90, 0.95))
+            .material(large_id)
+            .corner_radii([50.0; 4]),
+    ];
+
+    let result = harness
+        .render_and_compare(
+            "optical/squircle_radius_ignored",
+            &quads,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Diagnostic: wide rectangle with smoothing shows bowed sides.
+///
+/// A 440x100 pill shape with smoothing=0.6 vs the same shape with
+/// smoothing=0.0. The broken superellipse makes the long sides visibly
+/// bow outward, and the `min(b.x, b.y)` distance scaling is wrong for
+/// non-square aspect ratios (distances along the long axis are compressed).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_squircle_aspect_ratio() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(500, 350))
+        .expect("Failed to create harness");
+
+    let standard = Material::new()
+        .corner_smoothing(0.0)
+        .border(2.0, Color::srgba(0.2, 0.4, 0.8, 0.9))
+        .build();
+    let squircle = Material::new()
+        .corner_smoothing(0.6)
+        .border(2.0, Color::srgba(0.8, 0.2, 0.3, 0.9))
+        .build();
+
+    let standard_id = harness.add_custom_material(standard);
+    let squircle_id = harness.add_custom_material(squircle);
+    harness.sync().expect("sync failed");
+
+    let quads = [
+        // Top: wide pill, standard corners (correct flat sides)
+        QuadInstance::new()
+            .at(30.0, 25.0)
+            .size(440.0, 100.0)
+            .color(Color::srgb(0.85, 0.90, 0.95))
+            .material(standard_id)
+            .corner_radii([40.0; 4]),
+        // Middle: wide pill, squircle (bowed sides visible here)
+        QuadInstance::new()
+            .at(30.0, 150.0)
+            .size(440.0, 100.0)
+            .color(Color::srgb(0.95, 0.88, 0.88))
+            .material(squircle_id)
+            .corner_radii([40.0; 4]),
+        // Bottom: even wider to exaggerate (440x60)
+        QuadInstance::new()
+            .at(30.0, 275.0)
+            .size(440.0, 60.0)
+            .color(Color::srgb(0.95, 0.93, 0.85))
+            .material(squircle_id)
+            .corner_radii([25.0; 4]),
+    ];
+
+    let result = harness
+        .render_and_compare(
+            "optical/squircle_aspect_ratio",
+            &quads,
+            wgpu::Color::WHITE,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Diagnostic: per-corner radii are lost with smoothing.
+///
+/// A shape with asymmetric corner radii (large top-left, small others)
+/// at smoothing=0.0 vs smoothing=0.6. The standard version clearly shows
+/// one big corner and three small ones. The smoothed version loses this
+/// distinction because the superellipse has no per-corner radius concept.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_squircle_asymmetric_radii() {
+    let mut harness = pollster::block_on(GradientTestHarness::new(500, 300))
+        .expect("Failed to create harness");
+
+    let standard = Material::new()
+        .corner_smoothing(0.0)
+        .border(2.0, Color::srgba(0.2, 0.5, 0.3, 0.9))
+        .build();
+    let squircle = Material::new()
+        .corner_smoothing(0.6)
+        .border(2.0, Color::srgba(0.5, 0.2, 0.5, 0.9))
+        .build();
+
+    let standard_id = harness.add_custom_material(standard);
+    let squircle_id = harness.add_custom_material(squircle);
+    harness.sync().expect("sync failed");
+
+    // Asymmetric: big top-left (50), small others (10)
+    let radii = [50.0, 10.0, 10.0, 10.0];
+
+    let quads = [
+        // Left: standard — clearly shows one big corner, three small
+        QuadInstance::new()
+            .at(25.0, 50.0)
+            .size(200.0, 200.0)
+            .color(Color::srgb(0.88, 0.95, 0.90))
+            .material(standard_id)
+            .corner_radii(radii),
+        // Right: squircle — per-corner distinction is lost
+        QuadInstance::new()
+            .at(275.0, 50.0)
+            .size(200.0, 200.0)
+            .color(Color::srgb(0.93, 0.88, 0.95))
+            .material(squircle_id)
+            .corner_radii(radii),
+    ];
+
+    let result = harness
+        .render_and_compare(
+            "optical/squircle_asymmetric_radii",
+            &quads,
+            wgpu::Color::WHITE,
         )
         .expect("Render failed");
 

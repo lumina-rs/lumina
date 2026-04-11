@@ -1587,13 +1587,9 @@ impl<'window> Renderer<'window> {
             cursor: None, // None means use renderer's internal cursor
             texture: None,
             texture_id: None,
-            #[cfg(feature = "text")]
             view_tree_quads: None,
-            #[cfg(feature = "text")]
             accumulated_quads: None,
-            #[cfg(feature = "text")]
             used_view_tree: false,
-            #[cfg(feature = "text")]
             used_add_view_tree: false,
             #[cfg(feature = "text")]
             extra_text_instances: None,
@@ -1990,18 +1986,14 @@ pub struct Frame<'r, 'window> {
     texture: Option<&'r wgpu::BindGroup>,
     /// Texture ID for deferred bind group lookup (avoids borrow conflicts)
     texture_id: Option<crate::api::TextureId>,
-    /// Owned quads from ViewTree (feature-gated to avoid allocation when not used)
-    #[cfg(feature = "text")]
+    /// Owned quads from ViewTree
     view_tree_quads: Option<Vec<Quad>>,
     /// Accumulated quads from multiple ViewTrees and quads() calls.
     /// Used when building layered UIs with multiple trees.
-    #[cfg(feature = "text")]
     accumulated_quads: Option<Vec<Quad>>,
     /// Tracks whether view_tree() was called (for debug assert)
-    #[cfg(feature = "text")]
     used_view_tree: bool,
     /// Tracks whether add_view_tree() was called (for debug assert)
-    #[cfg(feature = "text")]
     used_add_view_tree: bool,
     /// Additional text instances (e.g., from IME preedit rendering)
     #[cfg(feature = "text")]
@@ -3228,7 +3220,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         };
 
         #[cfg(not(feature = "text"))]
-        let rtt_composites: Vec<crate::compositor::request::RttComposite> = Vec::new();
+        let rtt_composites: Vec<crate::compositor::RttComposite> = Vec::new();
 
         // Use internal cursor if none explicitly set (late-latching)
         let cursor = self.cursor.unwrap_or(&self.renderer.cursor);

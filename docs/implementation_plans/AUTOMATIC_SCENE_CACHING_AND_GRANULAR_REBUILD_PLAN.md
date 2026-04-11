@@ -1,6 +1,6 @@
 # Automatic Scene Caching & Granular Rebuild Plan
 
-> **Status:** Phases 1–3 complete. Phase 4 app-runner wiring landed with Phase 3; Phase 4d (OS shell benchmark) remaining. Phase 5 (Adoption) defines the consumption sites in lumina-ui and lumina-builder that turn the primitive into user-visible benefit — currently no `component()` callsites exist in either repo.
+> **Status:** Phases 1–3 complete. Phase 4 app-runner wiring landed with Phase 3; Phase 4d (OS shell benchmark) remaining. Phase 5a (`examples/component_clock.rs` smoke test) has shipped — it's the only `component()` callsite anywhere in lumina-ui. Phase 5b (devtools dogfood) was **rejected** on architectural grounds after auditing the panel implementations — see the §5b note below for the reasoning. lumina-builder's exporter still doesn't emit `component()` at all, so the remaining Phase 5 work is the cross-repo builder adoption (5c–5e).
 >
 > **Goal:** Make scene fragment caching automatic for all views (not just explicitly keyed ones), and introduce sub-tree rebuild granularity so that a signal change doesn't reconstruct the entire view tree.
 
@@ -439,6 +439,8 @@ Component Effect fires
 
 Path B is O(component size), completely independent of total tree size.
 
+> **Implementation note (Phase 4d, corrected 2026-04-10):** validated by the §4d benchmark. After the lumina-side fixes (`view_paths`, `persistent_nodes` in-place, orphan set subtraction, animation counter) and the bench methodology correction, `partial_update/clock` measures 2–4 µs at any tree size (4/16/64 windows). See "§4d Benchmark Findings" below for the full numbers.
+
 #### Nested Components
 
 Components can nest. When an inner component's signal changes:
@@ -480,7 +482,7 @@ Each layer is scoped to the changed component:
 - **Scene caching** eliminates quad generation for untouched views (~1-5 μs per view)
 - **Content layer RTT** eliminates GPU rendering for unchanged scroll containers
 
-For an OS shell with 1000 views and a clock that ticks every second, the per-tick cost is O(clock subtree) ≈ O(1 view), not O(1000 views).
+For an OS shell with 1000 views and a clock that ticks every second, the per-tick cost is O(clock subtree) ≈ O(1 view), not O(1000 views). *(Validated by the §4d benchmark: `partial_update/clock` measures 2–4 µs at 291–3771 views. See "§4d Benchmark Findings" below.)*
 
 ### 2.5 App Runner Integration
 
@@ -578,12 +580,13 @@ Phase 4: App Runner Integration (Part 2, Phase C — lumina-ui)
   ├── 4a: Wire ComponentRegistry into frame loop     ✅ done (shipped with Phase 3)
   ├── 4b: Redraw request on component dirty          ✅ done (shipped with Phase 3)
   ├── 4c: Same-frame full + partial ordering         ✅ done (shipped with Phase 3)
-  └── 4d: OS shell benchmark — build the example,   ← self-contained; Phase 5 (devtools dogfood)
-          harness, and validation against <50 μs      should land first for measurement hygiene
+  └── 4d: OS shell benchmark                          ✅ done — harness shipped + <50µs target met
+                                                        for clock-sized components (2–4 µs); window
+                                                        (67–71 µs) is O(component), not O(tree)
 
 Phase 5: Adoption (lumina-ui + lumina-builder)
-  ├── 5a: examples/component_clock.rs                ← smoke test that ships with the primitive
-  ├── 5b: lumina-ui devtools dogfood                 ← wrap inspector properties + profiler timeline
+  ├── 5a: examples/component_clock.rs                ✅ done — smoke test that ships with the primitive
+  ├── 5b: lumina-ui devtools dogfood                 ✗ rejected — see §5b note (architectural mismatch)
   ├── 5c: lumina-builder screen-level wrapping        ← emit component() per screen in the exporter
   ├── 5d: lumina-builder repeater wrapping            ← emit component() per item in repeater export
   └── 5e: lumina-builder benchmark                    ← follows 5c+5d; measures real exported output
@@ -603,32 +606,45 @@ Phases 1–3 shipped the machinery for granular rebuild end to end — universal
 
 ### The adoption gap
 
-- **lumina-ui** has zero `component()` callsites. Every example and every devtools panel (inspector, profiler) builds its UI under the host app's single build `Effect`, so every signal change rebuilds the whole tree. The primitive is exported from the prelude but nothing in-repo calls it.
+- **lumina-ui** has exactly one `component()` callsite — `examples/component_clock.rs` (the §5a smoke test). The devtools panels (inspector, profiler) do *not* build under the host app's build `Effect` at all: each manages its own `ViewTree` as an overlay and is rebuilt imperatively from `update()` every frame. They are not natural consumers of `component()` (see §5b). The primitive is exercised by the demo but nothing real in-repo consumes it.
 - **lumina-builder** never emits `component()` from its code generator. §1.5 of the builder plan generates per-screen `{name}_view(state: &AppState) -> View` functions called directly from a top-level dispatch closure; every signal read anywhere in the active screen registers on the outer app `Effect`. The clock pathology from §2.2 of this plan is the default behavior of every builder-exported app today.
 
 ### Relationship to Phase 4
 
-Phase 4d (the OS shell benchmark) is self-contained: building `examples/component_os_shell.rs` as the test subject, the benchmark harness, and running it are all part of Phase 4d itself — there's no "Phase 5 blocks Phase 4" dependency there.
+Phase 4d (the OS shell benchmark) is fully self-contained: it builds its own test subject (`examples/component_os_shell.rs`), runs its own harness, and does not depend on the visual `ProfilerPanel` for measurement (the panel is an interactive debugging UI, not a benchmarking tool). Nothing in Phase 5 blocks Phase 4d.
 
-The interaction is more subtle:
-- **5b (devtools dogfood) should land before 4d** for *measurement hygiene*, not for correctness. The profiler panel ticks every frame; if its own tree rebuilds in full on each tick, its cost is baked into every number it reports. Isolating the profiler's timeline (§5b) is how Phase 4d's reported numbers become trustworthy. This is a "do it first" recommendation, not a hard block — Phase 4d could run without it and note the measurement bias in the results.
-- **5c + 5d + 5e (lumina-builder adoption + benchmark)** is cross-repo adoption work that stands on its own. It's listed here as Phase 5e rather than Phase 4e because the exporter changes live in a different repo and the benchmark measures a different question (does real exported output benefit?). This genuinely follows adoption because the test subject — a builder-exported app — doesn't have a meaningful form until the exporter emits components.
+**5c + 5d + 5e (lumina-builder adoption + benchmark)** is cross-repo adoption work that stands on its own. It's listed here as Phase 5e rather than Phase 4e because the exporter changes live in a different repo and the benchmark measures a different question (does real exported output benefit?). This genuinely follows adoption because the test subject — a builder-exported app — doesn't have a meaningful form until the exporter emits components.
 
-### 5a. `examples/component_clock.rs` (smoke test)
+### 5a. `examples/component_clock.rs` (smoke test) ✅ shipped
 
-A minimal two-panel layout: a static description on the left, a clock ticking every 100 ms inside `component("clock", ...)` on the right. With the profiler panel enabled, the parent rebuild counter stays at 1 while the clock's patch counter increments every tick.
+Two-panel layout: a static description on the left, a `Signal<f32>` advanced by 0.1 every 100 ms via `on_interval` inside `component("clock", ...)` on the right. The clock panel displays the current time plus two on-screen counters — `parent builds` and `clock builds` — so the cache-hit ratio is visible without a separate profiler trace. In the steady state `parent builds` stays at 1 while `clock builds` increments once per tick.
 
 This is the "does the primitive actually work end to end" smoke test that ships with the public API. It is not Phase 4d's benchmark subject — Phase 4d owns `examples/component_os_shell.rs`, which is the realistic topology. The clock example is the minimal demo for documentation purposes and for developers reading the lumina-ui prelude who want to see one working call site.
 
-Ships with a profiler trace (attached to the PR) showing parent rebuild count vs. component rebuild count under the driving signal. A step is not complete until the ratio is visibly correct.
+**Implementation notes worth preserving:**
+- Uses `on_interval` rather than `on_tick`. `on_tick` only fires while the event loop is already awake for some other reason; a clock built on it would freeze as soon as no other activity is keeping the loop alive. `on_interval` schedules a `ControlFlow::WaitUntil` from `about_to_wait` so the runner sleeps exactly long enough for the next deadline and wakes itself to fire the callback. Validating this primitive was a side benefit of building the demo.
+- The build counters are `Rc<Cell<u32>>`, not `Signal<u32>`. Reading a `Signal` inside the parent build closure would register a dependency and force a full rebuild on every tick — defeating the entire point of the demo. The counters are display-only state, deliberately outside the reactive graph.
+- The parent build closure deliberately reads no ticking signals at all. Anything that pulls `time` into the parent's tracking scope would silently break the "parent builds: 1" invariant.
 
-### 5b. lumina-ui devtools dogfood
+### 5b. lumina-ui devtools dogfood ✗ rejected
 
-Two sites inside lumina-ui itself. Both are high-leverage because the devtools panels tick every frame (profiler) or on every selection change (inspector), and either would contaminate their own measurements if not isolated.
+The original §5b proposed wrapping the inspector's property panel body in `component("inspector.properties", ...)` and the profiler's timeline bar in `component("profiler.timeline", ...)`. After auditing the actual panel implementations (`src/tools/inspector_panel.rs`, `src/tools/profiler_panel.rs`), this is not feasible without first restructuring either the panels or the component primitive itself.
 
-**Wrap the inspector's property panel body in `component("inspector.properties", ...)`** (`src/tools/inspector.rs`). The `InspectorPanel` currently rebuilds its full tree (element-tree browser + property panel chrome + property panel body) on every selection change. Wrapping only the property panel body patches that subtree; the element browser and panel chrome are cache hits.
+**Architectural mismatch.** The original §5b assumed both panels are built inside the host app's `.build(|cx| ...)` closure, where `component()` would naturally compose with the build `Effect`. They are not. Each panel:
 
-**Wrap the profiler's timeline bar in `component("profiler.timeline", ...)`** (`src/tools/profiler.rs`). The profiler's timeline updates every frame while its summary header updates rarely. Isolating the timeline is a prerequisite for Phase 4d's benchmark numbers to be trustworthy — without it, the profiler's own build cost is baked into every measurement it reports.
+1. Owns its own `ViewTree` as an overlay on the host tree (`OVERLAY_KEY = "__inspector_panel"` / `"__profiler_panel"`).
+2. Is updated imperatively by the runner via `panel.update(tree, ...)` once per frame, *after* the host build/rebuild has completed (`src/app.rs:1535`, `src/app.rs:1542`).
+3. Rebuilds its overlay every frame inside `update()` and applies via `overlay_tree.set_root(...)` on its own tree. There is no `Effect` tracking signal dependencies for the overlay build at all.
+
+**Why dropping `component()` into `build_overlay_view()` would silently break.** The component primitive's dirty queue is drained by the app runner against the host `view_tree` only (`src/app.rs:1518`). If `component("inspector.properties", ...)` were called inside `build_overlay_view()`, the component would register in the global registry, the effect would fire on signal changes, dirty would surface, and the runner would call `tree.patch_subtree("inspector.properties", view)` on the *host* tree — which doesn't contain that key, because it lives in the inspector's separate overlay tree. Result: `KeyNotFound` logged every selection change, and the overlay tree (which actually owns the key) is never patched. There is also no parent build `Effect` for the overlay build to be tracking-isolated *from*.
+
+**Paths that would have unblocked this**, all out of scope:
+
+1. *Make the component primitive tree-aware.* Components would register an owning `ViewTree`; the runner would dispatch each dirty key to its registered tree. Smallest change to the panels but largest change to the most load-bearing primitive in lumina-ui — and adds a tree-identity concept for the benefit of two callers.
+2. *Move the panels into the host build closure.* They would become normal user-space widgets composed into the user's tree, and `component()` would compose naturally. Would require solving the self-inspection problem the overlay-tree architecture was built to avoid.
+3. *Reinvent the component primitive locally inside each panel.* A panel-private effect + dirty list + per-overlay-tree `patch_subtree`. Functionally equivalent to (1) but duplicated for two callers.
+
+None of these is justified by the §5b goal. The devtools panels are not the highest-leverage adoption sites — the lumina-builder exporter changes (§5c–5e) are, because they affect every app exported by the builder. The devtools panels affect only developers debugging their own apps, and they have no bearing on the §4d benchmark, which uses its own harness rather than the visual `ProfilerPanel`.
 
 ### 5c. lumina-builder: wrap each screen in a component
 
@@ -712,6 +728,56 @@ This is listed as a Phase 5 task rather than a Phase 4 task because it measures 
 
 ---
 
+## §4d Benchmark Findings (2026-04-09, corrected 2026-04-10)
+
+### Final results
+
+After the full fix cycle — `view_paths` index (`dbdad27`), `find_view_recursive` retirement (`685b885`), persistent_nodes / orphan / animation counter cleanup (`c0a7aa4`), and bench methodology fix (lumina-ui `3440590`) — the partial-update path is **genuinely O(component size)** and independent of total tree size:
+
+| Bench                                | 4 win    | 16 win   | 64 win   | growth 4→64 |
+|--------------------------------------|----------|----------|----------|-------------|
+| `partial_update/clock` (~4 v)        | 2.4 µs   | 2.8 µs   | 4.1 µs   | 1.7×        |
+| `partial_update/window` (~58 v)      | 67 µs    | 67 µs    | 71 µs    | 1.06×       |
+| `full_rebuild` (parent + set_root)   | 308 µs   | 1043 µs  | 5087 µs  | 17×         |
+
+*(Release build, M-series Mac, criterion median over 100 samples per cell.)*
+
+The §4d target (<50 µs for an isolated component update regardless of tree size) is met comfortably for clock-sized components (2–4 µs, 12–20× headroom) and slightly missed for window-sized components (67–71 µs, ~1.4× over). The window cost is dominated by legitimate per-component-view patch work (~1.1 µs per view in the patched subtree), not by any tree-wide operation.
+
+### What went wrong along the way
+
+The initial §4d benchmark showed `partial_update/clock/64` at **508 µs** — more than 10× the target. This was attributed to O(tree) DFS walks in `patch_subtree`, which led to the `view_paths` index, the `persistent_nodes` in-place mutation, and the other lumina-side fixes. Those were all correct and useful, but the dominant cost (~270 µs of the 508 µs at 64 windows) turned out to be a **benchmark methodology artifact**, not a real production cost.
+
+**The artifact:** `ViewTree::new` populates the scene cache's `dirty_keys` with every keyed view in the tree (correct — everything is "new" relative to no prior cached state). In production, the renderer's `generate_clipped_scene` clears `dirty_keys` at the end of every frame. The bench never calls render, so `dirty_keys` accumulated ~3771 stale entries and `propagate_rebuild_dirty` walked them all on every subsequent patch — O(total tree) per call that only exists in the headless harness.
+
+Phase-level instrumentation confirmed this: with the stale `dirty_keys`, phase `11d_propagate_dirty` consumed 271 µs at 64 windows (99.4% of the total). With a per-iteration `clear_scene_cache_dirty` call (mirroring what production does), the same phase dropped to 0.3 µs.
+
+**Lesson:** headless benchmarks that skip the render path must mirror the per-frame housekeeping that the render path performs. The fix was a new permanent lumina API (`ViewTree::clear_scene_cache_dirty`, commit `ca9d86f`) that wraps the same `scene_cache.clear_dirty()` the renderer calls. The bench now calls it after every iteration.
+
+### What the lumina fixes actually delivered
+
+The O(tree) operations that the lumina fixes addressed *were real* — they just weren't the dominant cost in the broken bench, so their impact was invisible until the methodology artifact was removed. With the artifact gone:
+
+| Fix | What it removed | Approximate saving at clock/64 |
+|---|---|---|
+| `view_paths` (`dbdad27`) | 9 DFS walks per patch | ~20–30 µs (cheap, heavily optimized by compiler) |
+| `persistent_nodes` in-place (`c0a7aa4`) | Full-map clone per patch | ~150 µs |
+| Orphan set subtraction (`c0a7aa4`) | `view_to_node.values().collect()` | ~100 µs |
+| Animation counter (`c0a7aa4`) | Full-tree DFS | ~20 µs |
+| Bench dirty_keys clear (`3440590`) | Stale `propagate_rebuild_dirty` | ~270 µs |
+| **Total** | | ~570 µs → 4.1 µs |
+
+All five were necessary. The first four removed real O(tree) work from `patch_subtree`. The fifth fixed the bench so the measurement was trustworthy.
+
+### Status
+
+- **Harness:** ✅ shipped and **correct** (lumina-ui `benches/component_os_shell.rs`, `examples/component_os_shell.rs`, `src/example_scenes/component_os_shell.rs`).
+- **Two public helpers** for headless partial-update driving: `lumina_ui::component::process_partial_updates` and `lumina_ui::component::sync_components`. Plus `lumina::ViewTree::clear_scene_cache_dirty` for headless harnesses that skip the render path.
+- **<50 µs target:** ✅ met for clock-sized components (2–4 µs, 12–20× headroom). Window-sized components (67–71 µs) are slightly over but scale constant in tree size — the ~1.1 µs/view is legitimate per-patched-view work, not a tree-wide operation.
+- **All lumina fixes shipped:** `view_paths` (`dbdad27`), `find_view_recursive` retirement (`685b885`), `persistent_nodes` / orphans / animation counter (`c0a7aa4`), `clear_scene_cache_dirty` API (`ca9d86f`). No follow-up work needed — the plan's central claim is validated.
+
+---
+
 ## Success Criteria
 
 ### Phase 1 (Automatic Scene Caching)
@@ -750,12 +816,12 @@ This is listed as a Phase 5 task rather than a Phase 4 task because it measures 
 - [x] Partial updates processed before full rebuilds in frame loop (drained from `ComponentRegistry::take_dirty` at the top of `RedrawRequested`, before the `needs_rebuild` branch)
 - [x] Component dirty events wake the event loop (`REDRAW_REQUESTER` thread-local installed in `create_build_effect`, pointed at the active window's `request_redraw`)
 - [x] Full rebuild supersedes pending partial updates (partial patches hit the current tree; a subsequent full `set_root` replaces it entirely with the fresh parent build, which itself re-runs every `component()` call and produces fresh Effects)
-- [ ] OS shell benchmark: build `examples/component_os_shell.rs` (20 components, ~1000 views, independent signals) + run the benchmark harness + validate isolated component update <50 μs regardless of tree size. Recommended to land §5b (profiler dogfood) first for measurement hygiene.
+- [x] OS shell benchmark: harness shipped as `examples/component_os_shell.rs` (23 components, ~987 views, independent signals) + `benches/component_os_shell.rs` + scene module shared via `example_scenes`. **<50 µs target met** for clock-sized components (2–4 µs) after the lumina-side fixes + bench methodology correction. Window-sized components (67–71 µs) are slightly over but scale O(component size), not O(tree). See "§4d Benchmark Findings" for the full numbers and the journey.
 
 ### Phase 5 (Adoption)
-- [ ] `examples/component_clock.rs` ships as a minimal smoke test, with a profiler trace showing parent rebuild count stays at 1 under a 100 ms clock tick (§5a)
-- [ ] `InspectorPanel` property-panel body wrapped in `component("inspector.properties", ...)` — selection changes no longer rebuild the element browser (§5b)
-- [ ] `ProfilerPanel` timeline bar wrapped in `component("profiler.timeline", ...)` — the profiler's own per-frame updates don't contaminate its measurements (§5b)
+- [x] `examples/component_clock.rs` ships as a minimal smoke test. On-screen `parent builds` / `clock builds` counters make the cache-hit ratio visible without a separate profiler trace; in the steady state `parent builds` stays at 1 while `clock builds` increments once per 100 ms tick (§5a)
+- ~~`InspectorPanel` property-panel body wrapped in `component("inspector.properties", ...)`~~ — **rejected**, see §5b note
+- ~~`ProfilerPanel` timeline bar wrapped in `component("profiler.timeline", ...)`~~ — **rejected**, see §5b note
 - [ ] lumina-builder exporter wraps each screen in `component("screen.{name}", ...)` at the top-level dispatch match (§5c)
 - [ ] lumina-builder exporter wraps each repeater iteration in `component("{item_var}.{key}", ...)` using `RepeaterBinding.key` as stable identity (§5d)
 - [ ] An existing builder-exported app re-exports cleanly after the exporter changes, with scene caches and interaction state surviving the re-export (key-stability invariant) (§5c + §5d)

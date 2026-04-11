@@ -281,7 +281,14 @@ pub struct PhysicsRecorder {
     /// Spring metadata (names, config) - allocated once at registration.
     registry: Vec<SpringInfo>,
     /// Pre-allocated ring buffer of frames.
-    frames: Box<[PhysicsFrame; MAX_FRAMES]>,
+    ///
+    /// Stored as `Box<[PhysicsFrame]>` rather than `Box<[PhysicsFrame; MAX_FRAMES]>`
+    /// because the latter cannot be infallibly constructed without going through
+    /// either `unsafe` (forbidden crate-wide) or `Box::new(<array>)` (which
+    /// materializes the ~4.3MB array on the stack first, blowing the test thread
+    /// stack). All accesses use `% MAX_FRAMES` modulo so runtime bounds checks
+    /// are guaranteed to succeed.
+    frames: Box<[PhysicsFrame]>,
     /// Current write position in ring buffer.
     write_index: usize,
     /// Total frames recorded (may exceed MAX_FRAMES).
@@ -306,17 +313,16 @@ impl PhysicsRecorder {
 
     /// Create a new recorder with custom config.
     pub fn with_config(config: RecorderConfig) -> Self {
-        // Allocate frames directly on the heap to avoid stack overflow
-        // (PhysicsFrame is large, MAX_FRAMES is 2400, total ~4.3MB)
-        // The try_into cannot fail: we create exactly MAX_FRAMES elements.
-        let frames: Vec<PhysicsFrame> = (0..MAX_FRAMES).map(|_| PhysicsFrame::default()).collect();
-        let frames: Box<[PhysicsFrame; MAX_FRAMES]> = frames
-            .into_boxed_slice()
-            .try_into()
-            .unwrap_or_else(|_: Box<[PhysicsFrame]>| {
-                // Cannot happen: Vec is constructed with exactly MAX_FRAMES elements above
-                Box::new(std::array::from_fn(|_| PhysicsFrame::default()))
-            });
+        // Build the ring buffer on the heap via Vec → Box<[T]>. This avoids
+        // materializing the ~4.3MB `[PhysicsFrame; MAX_FRAMES]` on the stack
+        // (which overflowed the default 2MB test thread stack) and sidesteps
+        // the fallible `try_into::<Box<[T; N]>>()` conversion that previously
+        // required a dead `Box::new(std::array::from_fn(...))` branch — whose
+        // mere presence reserved stack space for the oversized array.
+        let frames: Box<[PhysicsFrame]> = (0..MAX_FRAMES)
+            .map(|_| PhysicsFrame::default())
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
 
         Self {
             registry: Vec::new(),

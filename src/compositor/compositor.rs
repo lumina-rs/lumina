@@ -2049,6 +2049,7 @@ impl Compositor {
         // Start frame capture tracker
         let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
         tracker.add_quads(quads.len() as u32);
+        #[cfg(feature = "text")]
         tracker.add_text_regions(self.state.queued_text.len() as u32);
         tracker.set_render_target_count(1);
         self.frame_tracker = Some(tracker);
@@ -3308,6 +3309,7 @@ impl Compositor {
         let total_quads: u32 = groups.iter().map(|g| g.quads.len() as u32).sum();
         let mut tracker = crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
         tracker.add_quads(total_quads);
+        #[cfg(feature = "text")]
         tracker.add_text_regions(self.state.queued_text.len() as u32);
         self.frame_tracker = Some(tracker);
         use crate::api::{Quad, Style};

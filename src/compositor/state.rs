@@ -121,6 +121,77 @@ pub fn normalize_z(z: f32, min_z: f32, max_z: f32) -> f32 {
     }
 }
 
+/// Per-layer z-offsets for clean Background < Foreground < Overlay separation.
+///
+/// Computed from quad z-indices to ensure layers don't overlap in z-space.
+/// Used by both `from_quads` and `from_items` to apply identical offset arithmetic.
+struct LayerOffsets {
+    /// Offset to add to Foreground quad z-indices.
+    fg_offset: f32,
+    /// Offset to add to Overlay quad z-indices (on top of fg_offset).
+    overlay_offset: f32,
+    /// Minimum z-index of Foreground quads (used for text layer promotion in `from_items`).
+    fg_min: f32,
+}
+
+/// Computes per-layer z-offsets from quad z-indices.
+///
+/// Ensures Background quads have z < Foreground quads have z < Overlay quads
+/// by computing the necessary offsets when layers overlap.
+fn compute_layer_offsets(quads: &[QuadInstance]) -> LayerOffsets {
+    let bg_max = quads
+        .iter()
+        .filter(|q| q.render_layer() == RenderLayer::Background)
+        .map(|q| q.position[2])
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    let fg_min = quads
+        .iter()
+        .filter(|q| q.render_layer() == RenderLayer::Foreground)
+        .map(|q| q.position[2])
+        .fold(f32::INFINITY, f32::min);
+
+    let fg_max = quads
+        .iter()
+        .filter(|q| q.render_layer() == RenderLayer::Foreground)
+        .map(|q| q.position[2])
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    let overlay_min = quads
+        .iter()
+        .filter(|q| q.render_layer() == RenderLayer::Overlay)
+        .map(|q| q.position[2])
+        .fold(f32::INFINITY, f32::min);
+
+    let fg_offset = if !fg_min.is_infinite() && !bg_max.is_infinite() && fg_min <= bg_max {
+        bg_max - fg_min + 1.0
+    } else {
+        0.0
+    };
+
+    let adjusted_fg_max = if fg_offset > 0.0 && !fg_max.is_infinite() {
+        fg_max + fg_offset
+    } else if !fg_max.is_infinite() {
+        fg_max
+    } else if !bg_max.is_infinite() {
+        bg_max
+    } else {
+        0.0
+    };
+
+    let overlay_offset = if !overlay_min.is_infinite() && overlay_min <= adjusted_fg_max {
+        adjusted_fg_max - overlay_min + 1.0
+    } else {
+        0.0
+    };
+
+    LayerOffsets {
+        fg_offset,
+        overlay_offset,
+        fg_min,
+    }
+}
+
 /// A batch of consecutive render items of the same type.
 ///
 /// Items are grouped into batches to minimize pipeline switches during rendering.
@@ -128,7 +199,6 @@ pub fn normalize_z(z: f32, min_z: f32, max_z: f32) -> f32 {
 /// - `QuadBatch { start: 0, count: 2 }` (indices into sorted_quads)
 /// - `TextBatch([Text(z=30)])`
 /// - `QuadBatch { start: 2, count: 1 }`
-#[cfg(feature = "text")]
 pub enum RenderBatch {
     /// Range of consecutive quads in the sorted buffer.
     /// Uses instance ranges for efficient GPU rendering without multiple uploads.
@@ -139,12 +209,14 @@ pub enum RenderBatch {
         count: u32,
     },
     /// A batch of consecutive non-vibrant text items.
+    #[cfg(feature = "text")]
     Text(Vec<QueuedText>),
     /// A batch of consecutive vibrant (backdrop-adaptive) text items.
     ///
     /// Vibrant text requires special handling: before rendering each batch,
     /// the current output must be blitted to the scene texture so the shader
     /// can sample the correct backdrop for luminance-adaptive coloring.
+    #[cfg(feature = "text")]
     VibrantText(Vec<QueuedText>),
     /// An offscreen-rendered ViewTree texture to composite.
     ///
@@ -185,7 +257,6 @@ pub enum RenderBatch {
     },
 }
 
-#[cfg(feature = "text")]
 impl RenderBatch {
     /// Returns the minimum z-index for this batch.
     ///
@@ -195,8 +266,12 @@ impl RenderBatch {
     pub fn min_z(&self) -> f32 {
         match self {
             RenderBatch::Quads { .. } => f32::MAX, // Use batch_min_z for quads
+            #[cfg(feature = "text")]
             RenderBatch::Text(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
-            RenderBatch::VibrantText(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
+            #[cfg(feature = "text")]
+            RenderBatch::VibrantText(texts) => {
+                texts.first().map(|t| t.z_index).unwrap_or(f32::MAX)
+            }
             RenderBatch::TextureQuad { z_index, .. } => *z_index,
             RenderBatch::ForeignTextureQuad { z_index, .. } => *z_index,
         }
@@ -207,7 +282,6 @@ impl RenderBatch {
 ///
 /// Contains all quads in a single sorted buffer (for one GPU upload) plus
 /// batches that reference ranges into that buffer or own text items.
-#[cfg(feature = "text")]
 pub struct SortedRenderData {
     /// All quads sorted by z-index, ready for single buffer upload.
     pub sorted_quads: Vec<QuadInstance>,
@@ -219,8 +293,106 @@ pub struct SortedRenderData {
     pub max_z: f32,
 }
 
-#[cfg(feature = "text")]
 impl SortedRenderData {
+    /// Creates sorted render data from quads only (no text interleaving).
+    ///
+    /// This is the quad-only equivalent of `from_items` — it applies the same
+    /// per-layer z-offset arithmetic to ensure clean Background < Foreground < Overlay
+    /// separation, then sorts and batches quads for efficient GPU upload.
+    ///
+    /// Available without the `text` feature for embedded/minimal builds that
+    /// need backdrop blur, feedback effects, and texture compositing.
+    pub fn from_quads(quads: &[QuadInstance]) -> Self {
+        // Debug validation
+        #[cfg(debug_assertions)]
+        for quad in quads {
+            if quad.has_backdrop() && quad.render_layer() == RenderLayer::Background {
+                debug_assert!(
+                    false,
+                    "Quad has needs_backdrop but RenderLayer::Background. \
+                     Use .needs_backdrop() which automatically sets Foreground layer, \
+                     or explicitly set .layer(RenderLayer::Foreground)."
+                );
+            }
+        }
+
+        let offsets = compute_layer_offsets(quads);
+
+        // Collect quads with adjusted z-indices
+        let mut sorted_quads: Vec<QuadInstance> = Vec::with_capacity(quads.len());
+        for quad in quads {
+            let mut adjusted = *quad;
+            match quad.render_layer() {
+                RenderLayer::Background => {}
+                RenderLayer::Foreground => {
+                    adjusted.position[2] += offsets.fg_offset;
+                }
+                RenderLayer::Overlay => {
+                    adjusted.position[2] += offsets.fg_offset + offsets.overlay_offset;
+                }
+            }
+            sorted_quads.push(adjusted);
+        }
+
+        // Sort by (layer, z-index)
+        sorted_quads.sort_by(|a, b| {
+            let layer_cmp = (a.render_layer() as u8).cmp(&(b.render_layer() as u8));
+            if layer_cmp != std::cmp::Ordering::Equal {
+                return layer_cmp;
+            }
+            a.position[2]
+                .partial_cmp(&b.position[2])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        // Compute min/max z
+        let (min_z, max_z) = {
+            let mut min = f32::INFINITY;
+            let mut max = f32::NEG_INFINITY;
+            for q in &sorted_quads {
+                let z = q.position[2];
+                min = min.min(z);
+                max = max.max(z);
+            }
+            (
+                if min.is_infinite() { 0.0 } else { min },
+                if max.is_infinite() { 0.0 } else { max },
+            )
+        };
+
+        // Build batches
+        let mut batches: Vec<RenderBatch> = Vec::new();
+        for (i, q) in sorted_quads.iter().enumerate() {
+            let can_extend =
+                if let Some(RenderBatch::Quads { start, count }) = batches.last() {
+                    sorted_quads
+                        .get((*start + *count - 1) as usize)
+                        .map(|prev| prev.material_id == q.material_id)
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+
+            if can_extend {
+                if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
+                    *count += 1;
+                }
+            } else {
+                batches.push(RenderBatch::Quads {
+                    start: i as u32,
+                    count: 1,
+                });
+            }
+        }
+
+        Self {
+            sorted_quads,
+            batches,
+            min_z,
+            max_z,
+        }
+    }
+
     /// Creates sorted render data from quads and text items using painter's algorithm.
     ///
     /// Items are sorted by (layer, z-index) for correct layer separation. Quads in
@@ -241,6 +413,7 @@ impl SortedRenderData {
     ///
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
+    #[cfg(feature = "text")]
     pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>) -> Self {
         // =========================================================================
         // Debug validation: Check for layer/backdrop consistency
@@ -262,57 +435,7 @@ impl SortedRenderData {
         // =========================================================================
         // Step 1: Calculate per-layer z-offsets to ensure clean layer separation
         // =========================================================================
-        // This eliminates the duplicated z-offset logic that was in render_with_backdrop
-        // and render_with_solid_backdrop. The RenderLayer on each quad determines
-        // which layer it belongs to, and we offset to ensure:
-        // - All Background quads have z < threshold
-        // - All Foreground quads have z >= threshold
-        // - All Overlay quads have z >= overlay_threshold
-
-        // Find z-range per layer
-        let bg_max = quads.iter()
-            .filter(|q| q.render_layer() == RenderLayer::Background)
-            .map(|q| q.position[2])
-            .fold(f32::NEG_INFINITY, f32::max);
-
-        let fg_min = quads.iter()
-            .filter(|q| q.render_layer() == RenderLayer::Foreground)
-            .map(|q| q.position[2])
-            .fold(f32::INFINITY, f32::min);
-
-        let fg_max = quads.iter()
-            .filter(|q| q.render_layer() == RenderLayer::Foreground)
-            .map(|q| q.position[2])
-            .fold(f32::NEG_INFINITY, f32::max);
-
-        let overlay_min = quads.iter()
-            .filter(|q| q.render_layer() == RenderLayer::Overlay)
-            .map(|q| q.position[2])
-            .fold(f32::INFINITY, f32::min);
-
-        // Calculate offsets needed for clean layer separation
-        let fg_offset = if !fg_min.is_infinite() && !bg_max.is_infinite() && fg_min <= bg_max {
-            bg_max - fg_min + 1.0
-        } else {
-            0.0
-        };
-
-        // Foreground max after offset
-        let adjusted_fg_max = if fg_offset > 0.0 && !fg_max.is_infinite() {
-            fg_max + fg_offset
-        } else if !fg_max.is_infinite() {
-            fg_max
-        } else if !bg_max.is_infinite() {
-            bg_max // Use bg_max as base for overlay offset if no foreground
-        } else {
-            0.0
-        };
-
-        let overlay_offset = if !overlay_min.is_infinite() && overlay_min <= adjusted_fg_max {
-            adjusted_fg_max - overlay_min + 1.0
-        } else {
-            0.0
-        };
+        let offsets = compute_layer_offsets(quads);
 
         // =========================================================================
         // Step 2: Collect items with adjusted z-indices
@@ -324,10 +447,10 @@ impl SortedRenderData {
             match quad.render_layer() {
                 RenderLayer::Background => {} // No adjustment
                 RenderLayer::Foreground => {
-                    adjusted.position[2] += fg_offset;
+                    adjusted.position[2] += offsets.fg_offset;
                 }
                 RenderLayer::Overlay => {
-                    adjusted.position[2] += fg_offset + overlay_offset;
+                    adjusted.position[2] += offsets.fg_offset + offsets.overlay_offset;
                 }
             }
             items.push(RenderItem::Quad(adjusted));
@@ -338,17 +461,20 @@ impl SortedRenderData {
         // of backdrop blur effects, not get captured as background content.
         for mut t in text {
             // Auto-promote background text above the foreground threshold
-            if !fg_min.is_infinite() && t.z_index >= fg_min && t.render_layer == RenderLayer::Background {
+            if !offsets.fg_min.is_infinite()
+                && t.z_index >= offsets.fg_min
+                && t.render_layer == RenderLayer::Background
+            {
                 t.render_layer = RenderLayer::Foreground;
             }
             // Apply z-offset based on final render layer
             match t.render_layer {
                 RenderLayer::Background => {} // No adjustment
                 RenderLayer::Foreground => {
-                    t.z_index += fg_offset;
+                    t.z_index += offsets.fg_offset;
                 }
                 RenderLayer::Overlay => {
-                    t.z_index += fg_offset + overlay_offset;
+                    t.z_index += offsets.fg_offset + offsets.overlay_offset;
                 }
             }
             items.push(RenderItem::Text(t));
@@ -537,6 +663,9 @@ impl SortedRenderData {
 
     /// Selects batches matching a content selector.
     ///
+    /// Requires the `text` feature — text batches need `TextBatchRange` for
+    /// buffer range lookup, and the return type uses `BatchRef`.
+    ///
     /// Returns `BatchRef`s with pre-computed buffer ranges for text batches.
     /// The `text_ranges` map should be populated during the text accumulation
     /// phase before any render passes begin.
@@ -565,6 +694,7 @@ impl SortedRenderData {
     ///
     /// Returns `TextRangeError` if a Text or VibrantText batch has no corresponding
     /// entry in `text_ranges`. This indicates incomplete text accumulation.
+    #[cfg(feature = "text")]
     pub fn select_batches<'a>(
         &'a self,
         selector: &ContentSelector,
@@ -683,7 +813,11 @@ impl SortedRenderData {
 ///     .vibrant(VibrantTextConfig::default())
 ///     .queue();
 /// ```
-#[cfg(feature = "text")]
+///
+/// Always available — this is a plain POD config type with no cosmic-text
+/// dependency. It's referenced from `PositionedText` in `layout::types`,
+/// which is built unconditionally, so gating the struct would cascade
+/// across the whole layout module for no benefit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VibrantTextConfig {
     /// Primary color used for dark backgrounds (usually white/light).
@@ -701,7 +835,6 @@ pub struct VibrantTextConfig {
     pub contrast_boost: f32,
 }
 
-#[cfg(feature = "text")]
 impl Default for VibrantTextConfig {
     fn default() -> Self {
         Self {
@@ -714,7 +847,6 @@ impl Default for VibrantTextConfig {
     }
 }
 
-#[cfg(feature = "text")]
 impl VibrantTextConfig {
     /// Creates a new VibrantTextConfig with custom colors.
     pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {
@@ -2345,4 +2477,173 @@ mod tests {
 
     // Delta upload tests moved to resources.rs (Phase 7: Damage-Gated Buffer Uploads).
     // The compute_dirty_ranges logic and InstanceBuffer::upload_delta live there now.
+
+    // =========================================================================
+    // from_quads / from_items equivalence tests
+    // =========================================================================
+
+    #[test]
+    fn from_quads_empty() {
+        let result = SortedRenderData::from_quads(&[]);
+        assert!(result.sorted_quads.is_empty());
+        assert!(result.batches.is_empty());
+        assert_eq!(result.min_z, 0.0);
+        assert_eq!(result.max_z, 0.0);
+    }
+
+    #[test]
+    fn from_quads_single_batch_same_material() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0),
+            QuadInstance::new().at(10.0, 0.0).size(10.0, 10.0).z(10.0),
+            QuadInstance::new().at(20.0, 0.0).size(10.0, 10.0).z(15.0),
+        ];
+        let result = SortedRenderData::from_quads(&quads);
+        assert_eq!(result.sorted_quads.len(), 3);
+        // All same material_id (0) → single batch
+        assert_eq!(result.batches.len(), 1);
+        match &result.batches[0] {
+            RenderBatch::Quads { start, count } => {
+                assert_eq!(*start, 0);
+                assert_eq!(*count, 3);
+            }
+            _ => panic!("expected Quads batch"),
+        }
+        assert!((result.min_z - 5.0).abs() < 0.01);
+        assert!((result.max_z - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn from_quads_different_materials_split_batches() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(1.0).material(0),
+            QuadInstance::new().at(10.0, 0.0).size(10.0, 10.0).z(2.0).material(1),
+            QuadInstance::new().at(20.0, 0.0).size(10.0, 10.0).z(3.0).material(0),
+        ];
+        let result = SortedRenderData::from_quads(&quads);
+        assert_eq!(result.sorted_quads.len(), 3);
+        // Different material_ids → split into 3 batches
+        assert_eq!(result.batches.len(), 3);
+    }
+
+    #[test]
+    fn from_quads_sorts_by_z() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(30.0),
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(10.0),
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(20.0),
+        ];
+        let result = SortedRenderData::from_quads(&quads);
+        assert!((result.sorted_quads[0].position[2] - 10.0).abs() < 0.01);
+        assert!((result.sorted_quads[1].position[2] - 20.0).abs() < 0.01);
+        assert!((result.sorted_quads[2].position[2] - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn from_quads_layer_offsets_separate_bg_fg() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(3.0)
+                .layer(RenderLayer::Foreground),
+        ];
+        let result = SortedRenderData::from_quads(&quads);
+        // Foreground z=3 should be offset above Background z=5
+        let bg_z = result.sorted_quads.iter()
+            .find(|q| q.render_layer() == RenderLayer::Background)
+            .unwrap()
+            .position[2];
+        let fg_z = result.sorted_quads.iter()
+            .find(|q| q.render_layer() == RenderLayer::Foreground)
+            .unwrap()
+            .position[2];
+        assert!(fg_z > bg_z, "Foreground z ({fg_z}) should be above Background z ({bg_z})");
+    }
+
+    /// Proves from_quads produces identical output to from_items with empty text.
+    #[cfg(feature = "text")]
+    #[test]
+    fn from_quads_matches_from_items_with_empty_text() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new().at(10.0, 0.0).size(20.0, 20.0).z(3.0)
+                .layer(RenderLayer::Foreground),
+            QuadInstance::new().at(30.0, 0.0).size(15.0, 15.0).z(100.0)
+                .layer(RenderLayer::Overlay),
+            QuadInstance::new().at(40.0, 0.0).size(5.0, 5.0).z(1.0)
+                .layer(RenderLayer::Background),
+        ];
+
+        let from_quads_result = SortedRenderData::from_quads(&quads);
+        let from_items_result = SortedRenderData::from_items(&quads, Vec::new());
+
+        // Same min/max z
+        assert!(
+            (from_quads_result.min_z - from_items_result.min_z).abs() < f32::EPSILON,
+            "min_z mismatch: from_quads={}, from_items={}",
+            from_quads_result.min_z,
+            from_items_result.min_z,
+        );
+        assert!(
+            (from_quads_result.max_z - from_items_result.max_z).abs() < f32::EPSILON,
+            "max_z mismatch: from_quads={}, from_items={}",
+            from_quads_result.max_z,
+            from_items_result.max_z,
+        );
+
+        // Same sorted quads
+        assert_eq!(
+            from_quads_result.sorted_quads.len(),
+            from_items_result.sorted_quads.len(),
+            "sorted_quads length mismatch"
+        );
+        for (i, (a, b)) in from_quads_result
+            .sorted_quads
+            .iter()
+            .zip(from_items_result.sorted_quads.iter())
+            .enumerate()
+        {
+            assert!(
+                (a.position[2] - b.position[2]).abs() < f32::EPSILON,
+                "quad {i} z mismatch: from_quads={}, from_items={}",
+                a.position[2],
+                b.position[2],
+            );
+            assert_eq!(
+                a.material_id, b.material_id,
+                "quad {i} material_id mismatch"
+            );
+        }
+
+        // Same batch structure
+        assert_eq!(
+            from_quads_result.batches.len(),
+            from_items_result.batches.len(),
+            "batch count mismatch"
+        );
+        for (i, (a, b)) in from_quads_result
+            .batches
+            .iter()
+            .zip(from_items_result.batches.iter())
+            .enumerate()
+        {
+            match (a, b) {
+                (
+                    RenderBatch::Quads {
+                        start: s1,
+                        count: c1,
+                    },
+                    RenderBatch::Quads {
+                        start: s2,
+                        count: c2,
+                    },
+                ) => {
+                    assert_eq!(s1, s2, "batch {i} start mismatch");
+                    assert_eq!(c1, c2, "batch {i} count mismatch");
+                }
+                _ => panic!("batch {i} type mismatch"),
+            }
+        }
+    }
 }

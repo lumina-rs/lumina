@@ -97,30 +97,44 @@ pub fn sd_rounded_box(p: [f32; 2], b: [f32; 2], r: [f32; 4]) -> f32 {
     qx.max(qy).min(0.0) + outer - radius
 }
 
-/// Signed distance to a rounded rectangle with smoothing (squircle blend).
+/// Signed distance to a rounded rectangle with corner smoothing (squircle).
 ///
-/// Mirror of `sd_rounded_box_smooth` in `sdf.wgsl`. Parameters:
+/// Mirror of `sd_rounded_box_smooth` in `sdf.wgsl`. Uses Lp-norm in the
+/// corner region: at n=2 (smoothing=0) this is L2 = circular arc corners;
+/// at n>2 corners become superellipse-shaped with G2+ curvature continuity.
+///
+/// Parameters:
 /// - `p`: point relative to element center
 /// - `b`: half-extents (half width, half height)
 /// - `r`: corner radii `[top-left, top-right, bottom-right, bottom-left]`
-/// - `smoothing`: 0.0 = standard rounded rect, 0.5+ = superellipse, 1.0 = full superellipse
+/// - `smoothing`: 0.0 = standard rounded rect, 0.6 = squircle (iOS), 1.0 = superellipse
 pub fn sd_rounded_box_smooth(p: [f32; 2], b: [f32; 2], r: [f32; 4], smoothing: f32) -> f32 {
     if smoothing <= 0.0 {
         return sd_rounded_box(p, b, r);
     }
-    let n = 2.0 + 8.0 * smoothing * smoothing;
-    let bx = b[0].max(0.001);
-    let by = b[1].max(0.001);
-    let npx = p[0].abs() / bx;
-    let npy = p[1].abs() / by;
-    let se = (npx.powf(n) + npy.powf(n)).powf(1.0 / n) - 1.0;
-    let se_dist = se * b[0].min(b[1]);
-    if smoothing >= 0.5 {
-        return se_dist;
+
+    // Select per-corner radius (same logic as sd_rounded_box)
+    let mut radii = r;
+    if p[0] > 0.0 {
+        radii = [radii[1], radii[0], radii[3], radii[2]];
     }
-    let blend = smoothing * 2.0;
-    let standard = sd_rounded_box(p, b, r);
-    standard * (1.0 - blend) + se_dist * blend
+    if p[1] > 0.0 {
+        radii = [radii[3], radii[2], radii[1], radii[0]];
+    }
+    let radius = radii[0];
+
+    let qx = p[0].abs() - b[0] + radius;
+    let qy = p[1].abs() - b[1] + radius;
+
+    // Lp norm exponent: n=2 → circular, higher → squircle with G2+ continuity
+    let n = 2.0 + 8.0 * smoothing * smoothing;
+
+    // Corner region: Lp norm instead of L2 (sqrt(x²+y²))
+    let qmx = qx.max(0.0);
+    let qmy = qy.max(0.0);
+    let corner_dist = (qmx.powf(n) + qmy.powf(n)).powf(1.0 / n);
+
+    qx.max(qy).min(0.0) + corner_dist - radius
 }
 
 /// Signed distance to an ellipse (approximation).

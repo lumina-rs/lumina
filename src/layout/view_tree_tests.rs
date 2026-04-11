@@ -3573,7 +3573,7 @@ mod drag_drop_tests {
 
         // Find the target view before drag
         let target_id = tree.find_view_by_key("target").unwrap();
-        let target_view = tree.find_view(target_id).unwrap();
+        let target_view = tree.view_at(target_id).unwrap();
 
         // Before drag: effective style has original background
         let style_before = tree.compute_effective_style(target_view, &state);
@@ -3585,7 +3585,7 @@ mod drag_drop_tests {
         tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
 
         // During drag-over: effective style should have drag_over background
-        let target_view = tree.find_view(target_id).unwrap();
+        let target_view = tree.view_at(target_id).unwrap();
         let style_during = tree.compute_effective_style(target_view, &state);
         assert_eq!(style_during.background, drag_over_bg);
 
@@ -3593,7 +3593,7 @@ mod drag_drop_tests {
         tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
 
         // After leaving: back to original
-        let target_view = tree.find_view(target_id).unwrap();
+        let target_view = tree.view_at(target_id).unwrap();
         let style_after = tree.compute_effective_style(target_view, &state);
         assert_eq!(style_after.background, target_bg);
     }
@@ -7546,4 +7546,351 @@ fn patch_subtree_layout_correct_after_compute() {
     let (_, bounds2) = tree.view_by_key("box").unwrap();
     assert_eq!(bounds2.width, 200.0);
     assert_eq!(bounds2.height, 100.0);
+}
+
+// === Animation counter delta tests ===
+//
+// `patch_subtree` maintains `continuous_animation_count` as a delta against
+// the patched subtree, instead of walking the whole tree. These tests pin the
+// invariant for the four interesting transitions: add, remove, stable, and
+// nested-under-patched-root.
+
+#[test]
+fn patch_subtree_adds_animation_to_static_subtree() {
+    use crate::api::ContinuousAnimation;
+    let target = View::new().key("target").style(Style::new().width(50.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(target);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(!tree.has_continuous_animations());
+
+    // Patch the target with an animated replacement
+    let animated = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    tree.patch_subtree("target", animated).unwrap();
+    assert!(tree.has_continuous_animations(), "patch should have introduced an animation");
+}
+
+#[test]
+fn patch_subtree_removes_animation_from_animated_subtree() {
+    use crate::api::ContinuousAnimation;
+    let target = View::new()
+        .key("target")
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(target);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(tree.has_continuous_animations());
+
+    // Patch the animated target with a static replacement
+    let still = View::new().style(Style::new().width(50.0).height(50.0));
+    tree.patch_subtree("target", still).unwrap();
+    assert!(!tree.has_continuous_animations(), "patch should have removed the only animation");
+}
+
+#[test]
+fn patch_subtree_keeps_count_when_swapping_animated_for_animated() {
+    use crate::api::ContinuousAnimation;
+    let target = View::new()
+        .key("target")
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    // A second animation lives outside the patched subtree to verify the
+    // delta is applied against the cached count, not recomputed from scratch.
+    let elsewhere = View::new()
+        .key("elsewhere")
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Pulse { frequency: 1.0, min: 0.0, max: 1.0 });
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(target)
+        .child(elsewhere);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(tree.has_continuous_animations());
+
+    // Replace `target` with a different animated view — count should be stable.
+    let replacement = View::new()
+        .style(Style::new().width(50.0).height(50.0))
+        .animate(ContinuousAnimation::Pulse { frequency: 1.0, min: 0.0, max: 1.0 });
+    tree.patch_subtree("target", replacement).unwrap();
+    assert!(
+        tree.has_continuous_animations(),
+        "swapping one animation for another should leave the count positive",
+    );
+
+    // Now remove `target`'s animation — `elsewhere` should keep the count alive.
+    let still = View::new().style(Style::new().width(50.0).height(50.0));
+    tree.patch_subtree("target", still).unwrap();
+    assert!(
+        tree.has_continuous_animations(),
+        "elsewhere is still animated, so the count must remain positive",
+    );
+
+    // Finally, remove the still-animated `elsewhere` — count should reach zero.
+    let elsewhere_static = View::new().style(Style::new().width(50.0).height(50.0));
+    tree.patch_subtree("elsewhere", elsewhere_static).unwrap();
+    assert!(
+        !tree.has_continuous_animations(),
+        "all animations gone, count must drop to zero",
+    );
+}
+
+#[test]
+fn patch_subtree_counts_nested_animations_in_replacement_subtree() {
+    use crate::api::ContinuousAnimation;
+    let container = View::new().key("container").style(Style::new().width(200.0).height(200.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(container);
+    let mut tree = ViewTree::new(root).expect("tree");
+    assert!(!tree.has_continuous_animations());
+
+    // Replace `container` with a non-animated container that holds two
+    // animated descendants. The delta must walk the *new* subtree, not just
+    // inspect the root view of the patch.
+    let spinner_a = View::new()
+        .style(Style::new().width(20.0).height(20.0))
+        .animate(ContinuousAnimation::Rotate(1.0));
+    let spinner_b = View::new()
+        .style(Style::new().width(20.0).height(20.0))
+        .animate(ContinuousAnimation::Rotate(2.0));
+    let new_container = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(spinner_a)
+        .child(spinner_b);
+    tree.patch_subtree("container", new_container).unwrap();
+
+    // Two animations were introduced; the boolean accessor should now be true,
+    // and the debug invariant inside patch_subtree would have caught a bad delta.
+    assert!(tree.has_continuous_animations());
+}
+
+// =============================================================================
+// view_paths Index Tests
+// =============================================================================
+//
+// The `view_paths: HashMap<ViewId, Vec<usize>>` index is the load-bearing
+// structure for O(depth) id→&View access inside `patch_subtree`, `find_parent`,
+// `view_at`, and `view_at_mut`. If any mutation path fails to maintain it,
+// lookups return stale views, `find_parent` climbs the wrong branch, and the
+// debug invariant in `build_layout_tree` / `patch_subtree` fires. The
+// proptests elsewhere in this file cover random-tree equivalence; these
+// focused tests pin the exact contract.
+
+/// Canonical rewalk of the tree — mirrors the private `debug_verify_view_paths`
+/// so these tests don't depend on the `#[cfg(debug_assertions)]` guard.
+fn canonical_view_paths(view: &View) -> std::collections::HashMap<ViewId, Vec<usize>> {
+    fn walk(
+        view: &View,
+        path: &mut Vec<usize>,
+        out: &mut std::collections::HashMap<ViewId, Vec<usize>>,
+    ) {
+        out.insert(view.id(), path.clone());
+        for (i, child) in view.children.iter().enumerate() {
+            path.push(i);
+            walk(child, path, out);
+            path.pop();
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    let mut path = Vec::new();
+    walk(view, &mut path, &mut out);
+    out
+}
+
+#[test]
+fn view_paths_populated_for_every_view_after_construction() {
+    let leaf_a = View::new().key("a");
+    let leaf_b = View::new().key("b");
+    let branch = View::new().key("branch").child(leaf_a).child(leaf_b);
+    let root = View::new().child(branch);
+    let tree = ViewTree::new(root).expect("tree");
+
+    let expected = canonical_view_paths(tree.root());
+    assert_eq!(
+        tree.view_paths, expected,
+        "view_paths must match canonical walk after ViewTree::new",
+    );
+    // Four views total: root, branch, leaf_a, leaf_b.
+    assert_eq!(tree.view_paths.len(), 4);
+}
+
+#[test]
+fn view_paths_root_maps_to_empty_path() {
+    let tree = ViewTree::new(View::new()).expect("tree");
+    let root_id = tree.root().id();
+    assert_eq!(
+        tree.view_paths.get(&root_id).map(Vec::as_slice),
+        Some(&[][..]),
+        "root view must map to an empty path",
+    );
+}
+
+#[test]
+fn view_at_returns_view_at_path() {
+    let leaf = View::new().key("leaf");
+    let target = View::new().key("target").child(leaf);
+    let middle = View::new().child(target);
+    let root = View::new().child(middle);
+    let tree = ViewTree::new(root).expect("tree");
+
+    let target_id = *tree.key_to_id.get("target").unwrap();
+    let view = tree.view_at(target_id).expect("target view present");
+    assert_eq!(view.id(), target_id);
+    // The descent reached the *target*, not a view above it — so it still
+    // owns its single child.
+    assert_eq!(view.children.len(), 1);
+    assert_eq!(view.children[0].key.as_deref(), Some("leaf"));
+}
+
+#[test]
+fn view_at_returns_none_for_unknown_id() {
+    let tree = ViewTree::new(View::new()).expect("tree");
+    // ViewId is generated monotonically; a very high value will not exist.
+    let ghost = ViewId(u64::MAX);
+    assert!(tree.view_at(ghost).is_none());
+}
+
+#[test]
+fn view_at_mut_permits_mutation() {
+    let target = View::new().key("target");
+    let root = View::new().child(target);
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    let target_id = *tree.key_to_id.get("target").unwrap();
+    {
+        let view = tree.view_at_mut(target_id).expect("target view present");
+        // Mutate something observable through the public API.
+        view.style = Style::new().width(200.0).height(50.0);
+    }
+    // The mutation is visible through a fresh immutable view_at lookup.
+    let view = tree.view_at(target_id).unwrap();
+    // Layout hash should now reflect the 200x50 dimensions — ie, different
+    // from an unstyled view.
+    assert_ne!(view.style.layout_hash(), Style::new().layout_hash());
+}
+
+#[test]
+fn find_parent_uses_view_paths_index() {
+    let child = View::new().key("child");
+    let parent = View::new().key("parent").child(child);
+    let root = View::new().child(parent);
+    let tree = ViewTree::new(root).expect("tree");
+
+    let child_id = *tree.key_to_id.get("child").unwrap();
+    let parent_id = *tree.key_to_id.get("parent").unwrap();
+    assert_eq!(tree.find_parent(child_id), Some(parent_id));
+    // Root has no parent.
+    assert_eq!(tree.find_parent(tree.root().id()), None);
+}
+
+#[test]
+fn view_paths_repopulated_after_set_root() {
+    let old_leaf = View::new().key("old");
+    let mut tree = ViewTree::new(View::new().child(old_leaf)).expect("tree");
+    let old_root_id = tree.root().id();
+
+    // Rebuild with a completely different tree.
+    let new_leaf_a = View::new().key("new_a");
+    let new_leaf_b = View::new().key("new_b");
+    let new_root = View::new().child(new_leaf_a).child(new_leaf_b);
+    tree.set_root(new_root).expect("set_root");
+
+    let expected = canonical_view_paths(tree.root());
+    assert_eq!(tree.view_paths, expected);
+    // The old root id is no longer in the tree or the index.
+    assert!(!tree.view_paths.contains_key(&old_root_id));
+    // Exactly three views: root, new_a, new_b.
+    assert_eq!(tree.view_paths.len(), 3);
+}
+
+#[test]
+fn view_paths_updated_after_patch_subtree() {
+    // Build a tree where the target has two children we can track.
+    let old_a = View::new().key("old_a");
+    let old_b = View::new().key("old_b");
+    let target = View::new().key("target").child(old_a).child(old_b);
+    let root = View::new().child(target);
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    let target_id = *tree.key_to_id.get("target").unwrap();
+    let target_path_before = tree.view_paths.get(&target_id).cloned();
+    let old_a_id = *tree.key_to_id.get("old_a").unwrap();
+    let old_b_id = *tree.key_to_id.get("old_b").unwrap();
+
+    // Patch with a new subtree containing three children.
+    let new_x = View::new().key("new_x");
+    let new_y = View::new().key("new_y");
+    let new_z = View::new().key("new_z");
+    let replacement = View::new().child(new_x).child(new_y).child(new_z);
+    tree.patch_subtree("target", replacement).unwrap();
+
+    // Old descendant ids are purged from view_paths.
+    assert!(!tree.view_paths.contains_key(&old_a_id));
+    assert!(!tree.view_paths.contains_key(&old_b_id));
+
+    // target_id is still present and its path is unchanged (it keeps its
+    // slot in the parent's children Vec).
+    assert_eq!(tree.view_paths.get(&target_id).cloned(), target_path_before);
+
+    // view_paths as a whole equals the canonical walk of the updated tree.
+    let expected = canonical_view_paths(tree.root());
+    assert_eq!(tree.view_paths, expected);
+
+    // New descendants are discoverable via view_at through the index.
+    let new_x_id = *tree.key_to_id.get("new_x").unwrap();
+    let new_y_id = *tree.key_to_id.get("new_y").unwrap();
+    let new_z_id = *tree.key_to_id.get("new_z").unwrap();
+    assert!(tree.view_at(new_x_id).is_some());
+    assert!(tree.view_at(new_y_id).is_some());
+    assert!(tree.view_at(new_z_id).is_some());
+}
+
+#[test]
+fn view_paths_holds_through_nested_patches() {
+    // Root → outer → inner. Patch outer, then patch inner's new slot.
+    let inner = View::new().key("inner");
+    let outer = View::new().key("outer").child(inner);
+    let root = View::new().child(outer);
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    // First patch: replace outer with a subtree that re-creates "inner".
+    let new_inner = View::new().key("inner");
+    let new_outer = View::new().child(new_inner);
+    tree.patch_subtree("outer", new_outer).unwrap();
+
+    // Canonical invariant after first patch.
+    assert_eq!(tree.view_paths, canonical_view_paths(tree.root()));
+
+    // Second patch: replace inner via its key.
+    let deeper = View::new().key("deeper");
+    let inner_replacement = View::new().child(deeper);
+    tree.patch_subtree("inner", inner_replacement).unwrap();
+
+    // Canonical invariant still holds.
+    assert_eq!(tree.view_paths, canonical_view_paths(tree.root()));
+
+    // And the deeper view is reachable in O(depth).
+    let deeper_id = *tree.key_to_id.get("deeper").unwrap();
+    assert!(tree.view_at(deeper_id).is_some());
+}
+
+#[test]
+fn view_paths_patch_root_replaces_entire_index() {
+    // Edge case: patching a keyed root view swaps self.root entirely.
+    let root = View::new().key("root_key").child(View::new().key("child"));
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    let replacement = View::new()
+        .key("root_key")
+        .child(View::new().key("new_child"));
+    tree.patch_subtree("root_key", replacement).unwrap();
+
+    assert_eq!(tree.view_paths, canonical_view_paths(tree.root()));
+    assert!(tree.key_to_id.contains_key("new_child"));
+    assert!(!tree.key_to_id.contains_key("child"));
 }

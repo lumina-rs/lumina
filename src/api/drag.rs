@@ -312,6 +312,42 @@ impl DragConfig {
             on_drag_leave: None,
         }
     }
+
+    /// Fires the `on_drag_start` handler with this config's source data.
+    ///
+    /// No-op if either `on_drag_start` is unset or no `source` is present
+    /// (an empty handler slot on a view that isn't a drag source is a
+    /// malformed-but-tolerated state).
+    pub(crate) fn fire_on_drag_start(&self) {
+        if let Some(ref handler) = self.on_drag_start
+            && let Some(source) = &self.source
+        {
+            let _ = handler(&source.data);
+        }
+    }
+
+    /// Fires the `on_drag_enter` handler with the dragged payload. No-op if
+    /// the handler is unset.
+    pub(crate) fn fire_on_drag_enter(&self, data: &DragData) {
+        if let Some(ref handler) = self.on_drag_enter {
+            let _ = handler(data);
+        }
+    }
+
+    /// Fires the `on_drag_leave` handler. No-op if the handler is unset.
+    pub(crate) fn fire_on_drag_leave(&self) {
+        if let Some(ref handler) = self.on_drag_leave {
+            let _ = handler();
+        }
+    }
+
+    /// Fires the `on_drop` handler with the dropped payload and drop point.
+    /// No-op if the handler is unset.
+    pub(crate) fn fire_on_drop(&self, data: DragData, x: f32, y: f32) {
+        if let Some(ref handler) = self.on_drop {
+            let _ = handler(data, x, y);
+        }
+    }
 }
 
 impl std::fmt::Debug for DragConfig {
