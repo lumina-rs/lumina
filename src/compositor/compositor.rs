@@ -4690,27 +4690,25 @@ impl Compositor {
                     surface_cleared = true;
                 }
 
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let stencil_write = resources.sdf_stencil_write.as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("stencil write pipeline not initialized".into()))?;
-                let stencil_test = resources.sdf_stencil_test.as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("stencil test pipeline not initialized".into()))?;
-                let ds = resources.clip_stencil_buffer.as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
-
-                tracing::debug!(
-                    stencil_start = gr.stencil_start,
-                    stencil_count = gr.stencil_count,
-                    content_start = gr.content_start(),
-                    content_count = gr.content_count(),
-                    clip_rect = ?gr.clip_rect,
-                    stencil_buf = ?(ds.width, ds.height),
-                    viewport = ?(width, height),
-                    "Stencil clip group rendering"
-                );
-
                 // Pass 1: Clear stencil and write clip shapes
                 {
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let stencil_write = resources.sdf_stencil_write.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("stencil write pipeline not initialized".into()))?;
+                    let ds = resources.clip_stencil_buffer.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
+
+                    tracing::debug!(
+                        stencil_start = gr.stencil_start,
+                        stencil_count = gr.stencil_count,
+                        content_start = gr.content_start(),
+                        content_count = gr.content_count(),
+                        clip_rect = ?gr.clip_rect,
+                        stencil_buf = ?(ds.width, ds.height),
+                        viewport = ?(width, height),
+                        "Stencil clip group rendering"
+                    );
+
                     #[cfg(feature = "gpu-profiler")]
                     let query = self.gpu_timestamps.as_ref()
                         .map(|ts| ts.begin_pass_query("clipped_stencil_write", encoder));
@@ -4757,8 +4755,101 @@ impl Compositor {
                     }
                 }
 
-                // Pass 2: Render content with stencil test
-                {
+                if gr.has_backdrop() {
+                    // Per-stratum rendering with interleaved backdrop sub-passes.
+                    // The stencil buffer persists across all strata — written once
+                    // in Pass 1 above, never cleared between stratum boundaries.
+                    for stratum in &gr.strata {
+                        if stratum.count > 0 {
+                            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                            let stencil_test = resources.sdf_stencil_test.as_ref()
+                                .ok_or_else(|| CompositorError::RenderFailed("stencil test pipeline not initialized".into()))?;
+                            let ds = resources.clip_stencil_buffer.as_ref()
+                                .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
+
+                            let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Lumina Stencil Backdrop Stratum Pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: target,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+
+                            content_pass.set_pipeline(stencil_test.pipeline());
+                            content_pass.set_stencil_reference(stencil_test.stencil_reference());
+                            content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                            content_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                            content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                            content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+                            crate::compositor::texture_batching::draw_textured_instances(
+                                &mut content_pass,
+                                &self.state.scaled_quad_buffer,
+                                stratum.start,
+                                stratum.count,
+                                &resources.materials,
+                                textures,
+                                None,
+                                resources.sdf_pipeline.dummy_texture_bind_group(),
+                            );
+                            drop(content_pass);
+                        }
+
+                        if !stratum.backdrop_regions.is_empty() {
+                            let clip_rect_phys = gr.clip_rect.map(|[x, y, w, h]| {
+                                [(x * scale) as u32, (y * scale) as u32,
+                                 (w * scale).ceil() as u32, (h * scale).ceil() as u32]
+                            });
+
+                            let device_arc = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
+                            let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
+                            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                            let stencil_view = resources.clip_stencil_buffer.as_ref()
+                                .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?.view.clone();
+                            let source_view = resources.clipped_scene_target.as_ref()
+                                .ok_or(CompositorError::NotInitialized)?.view.clone();
+                            let (source_w, source_h) = self.state.physical_size;
+
+                            crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
+                                resources,
+                                &device_arc,
+                                &queue_arc,
+                                encoder,
+                                &stratum.backdrop_regions,
+                                &stratum.region_indices,
+                                &source_view,
+                                (source_w, source_h),
+                                crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Scene {
+                                    view: target,
+                                    physical_dims: (width, height),
+                                    clip_rect: clip_rect_phys,
+                                    stencil_test: Some(crate::compositor::render::backdrop_subpass::StencilTestParams {
+                                        depth_stencil_view: &stencil_view,
+                                        stencil_reference: 1,
+                                    }),
+                                },
+                                time,
+                                scale,
+                            )?;
+                        }
+                    }
+                } else {
+                    // Pass 2: Render content with stencil test (single-shot, no backdrop)
+                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let stencil_test = resources.sdf_stencil_test.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("stencil test pipeline not initialized".into()))?;
+                    let ds = resources.clip_stencil_buffer.as_ref()
+                        .ok_or_else(|| CompositorError::RenderFailed("clip stencil buffer not initialized".into()))?;
+
                     #[cfg(feature = "gpu-profiler")]
                     let query = self.gpu_timestamps.as_ref()
                         .map(|ts| ts.begin_pass_query("clipped_stencil_test", encoder));

@@ -98,3 +98,6 @@ mod interior_fill;
 
 #[path = "visual/clipped_backdrop.rs"]
 mod clipped_backdrop;
+
+#[path = "visual/clipped_backdrop_stencil.rs"]
+mod clipped_backdrop_stencil;
