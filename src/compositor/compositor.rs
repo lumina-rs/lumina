@@ -3667,14 +3667,19 @@ impl Compositor {
                     let config = material
                         .map(crate::compositor::config::BackdropConfig::from_material)
                         .unwrap_or(self.state.backdrop_config);
-                    // Extract Z rotation from quaternion [x, y, z, w]
-                    let rotation = 2.0 * scaled.rotation[2].atan2(scaled.rotation[3]);
+                    // Build the region from the un-scaled quad (logical pixels).
+                    // `build_material_uniforms` multiplies `region.bounds()` by
+                    // `scale` itself when producing the physical clip/scissor/
+                    // physical rects — feeding already-scaled values here would
+                    // double-scale the composite on HiDPI displays and render
+                    // it offset from the SDF quad it was meant to overlay.
+                    let rotation = 2.0 * q.rotation[2].atan2(q.rotation[3]);
                     let region = crate::compositor::backdrop::BackdropRegion::new_rounded_shape(
-                        scaled.position[0], scaled.position[1],
-                        scaled.size[0], scaled.size[1],
-                        scaled.radii, config, scaled.shape_type(),
+                        q.position[0], q.position[1],
+                        q.size[0], q.size[1],
+                        q.radii, config, q.shape_type(),
                     )
-                    .with_polygon(scaled.polygon_id, scaled.vertex_count())
+                    .with_polygon(q.polygon_id, q.vertex_count())
                     .with_rotation(rotation);
 
                     // Safe: we just pushed a stratum above (or one existed from
