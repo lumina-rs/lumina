@@ -53,7 +53,7 @@ pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
-    TemporalCompositeParams,
+    StencilCompositeParams, TemporalCompositeParams,
 };
 pub use region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};

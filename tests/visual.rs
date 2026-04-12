@@ -95,3 +95,24 @@ mod sdf_vs_alpha_mask_aa;
 
 #[path = "visual/interior_fill.rs"]
 mod interior_fill;
+
+#[path = "visual/clipped_backdrop.rs"]
+mod clipped_backdrop;
+
+#[path = "visual/clipped_backdrop_stencil.rs"]
+mod clipped_backdrop_stencil;
+
+#[path = "visual/clipped_backdrop_alpha_mask.rs"]
+mod clipped_backdrop_alpha_mask;
+
+#[path = "visual/clipped_backdrop_scroll.rs"]
+mod clipped_backdrop_scroll;
+
+#[path = "visual/clipped_backdrop_nested.rs"]
+mod clipped_backdrop_nested;
+
+#[path = "visual/clipped_backdrop_overlay.rs"]
+mod clipped_backdrop_overlay;
+
+#[path = "visual/clipped_backdrop_cascade_groups.rs"]
+mod clipped_backdrop_cascade_groups;

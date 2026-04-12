@@ -355,3 +355,64 @@ fn golden_glass_comparison_clear_tinted() {
         Material::glass_clear().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
     );
 }
+
+/// SSIM parity: auto-path vs clipped-path for glass_regular_dark.
+///
+/// Renders the same scene through both `render_with_auto_backdrop` and
+/// `render_clipped_quads`, then asserts SSIM > 0.97. This validates that the
+/// clipped path's backdrop blur implementation produces visually equivalent
+/// output to the established auto-path.
+#[test]
+#[ignore = "requires GPU backend"]
+fn glass_parity_auto_vs_clipped() {
+    use lumina::layout::ClippedQuadGroup;
+    use lumina::testing::{compute_ssim, CompositorTestHarness};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+
+    // Background content + glass panel with glass_regular_dark
+    let mut quads = background_quads();
+    quads.push(
+        Quad::new()
+            .at(200.0, 340.0)
+            .size(200.0, 120.0)
+            .z(1.0)
+            .with_style(
+                Style::new()
+                    .background(Color::TRANSPARENT)
+                    .corner_radius(60.0)
+                    .with_material(Material::glass_regular_dark()),
+            ),
+    );
+
+    // Reference: auto-backdrop path
+    let auto_pixels = harness
+        .render_auto_backdrop(&quads, wgpu::Color::WHITE, 0.0)
+        .expect("Auto-backdrop render failed");
+
+    // Under test: clipped path (single unclipped group)
+    let groups = vec![ClippedQuadGroup {
+        clip_rect: None,
+        clip_shapes: vec![],
+        alpha_mask: None,
+        quads,
+        overlay_index: None,
+        scroll_container_key: None,
+    }];
+    let clipped_pixels = harness
+        .render_clipped_groups(&groups, wgpu::Color::WHITE)
+        .expect("Clipped render failed");
+
+    // Save both for visual inspection
+    save_image("parity_auto", &auto_pixels);
+    save_image("parity_clipped", &clipped_pixels);
+
+    let ssim = compute_ssim(&auto_pixels, &clipped_pixels, W, H);
+    println!("SSIM(auto, clipped) = {ssim:.6}");
+
+    assert!(
+        ssim > 0.97,
+        "Auto-path vs clipped-path SSIM {ssim:.4} is below 0.97 threshold"
+    );
+}

@@ -20,7 +20,7 @@
 //!   render each region with dynamic buffer offsets. This avoids the uniform
 //!   race condition where all regions would use the last-written values.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
@@ -308,6 +308,18 @@ pub struct TemporalCompositeParams<'a> {
     pub adaptive_config: &'a AdaptiveVibrancyConfig,
 }
 
+/// Parameters for a stencil-tested composite operation.
+///
+/// Used when compositing backdrop blur into a stencil-clipped region, where
+/// the composite must be clipped to the stencil shape to prevent the blurred
+/// area from spilling outside the clip boundary.
+pub struct StencilCompositeParams<'a> {
+    /// The depth/stencil texture view to test against.
+    pub depth_stencil_view: &'a wgpu::TextureView,
+    /// The stencil reference value to compare against.
+    pub stencil_reference: u32,
+}
+
 /// Pipeline for material compositing.
 ///
 /// # Performance: Bind Group Caching
@@ -365,6 +377,20 @@ pub struct MaterialPipeline {
     dynamic_temporal_pipeline: wgpu::RenderPipeline,
     /// Allocator for validated region indices.
     region_allocator: RefCell<RegionIndexAllocator>,
+
+    // === Stencil-test composite variants (lazy) ===
+    /// Stencil-test variant of the dynamic material composite pipeline.
+    /// Created lazily on first use via `ensure_stencil_variants`.
+    dynamic_material_pipeline_stencil: OnceCell<wgpu::RenderPipeline>,
+    /// Stencil-test variant of the dynamic copy composite pipeline.
+    /// Created lazily on first use via `ensure_stencil_variants`.
+    dynamic_copy_pipeline_stencil: OnceCell<wgpu::RenderPipeline>,
+    /// Stored for lazy pipeline creation (stencil variants).
+    dynamic_pipeline_layout: wgpu::PipelineLayout,
+    /// Stored for lazy pipeline creation (stencil variants).
+    shader: wgpu::ShaderModule,
+    /// Stored for lazy pipeline creation (stencil variants).
+    target_format: wgpu::TextureFormat,
 }
 
 impl MaterialPipeline {
@@ -902,6 +928,12 @@ impl MaterialPipeline {
             dynamic_copy_pipeline,
             dynamic_temporal_pipeline,
             region_allocator: RefCell::new(RegionIndexAllocator::new(max_regions)),
+            // Stencil variants (lazy)
+            dynamic_material_pipeline_stencil: OnceCell::new(),
+            dynamic_copy_pipeline_stencil: OnceCell::new(),
+            dynamic_pipeline_layout,
+            shader,
+            target_format,
         }
     }
 
@@ -1538,6 +1570,199 @@ impl MaterialPipeline {
         let _ = source_rect; // Consumed during prepare_region_uniforms
     }
 
+    /// Ensures the stencil-test pipeline variants are created.
+    ///
+    /// Lazily creates `dynamic_material_pipeline_stencil` and
+    /// `dynamic_copy_pipeline_stencil` on first call. Subsequent calls are
+    /// no-ops. The stencil state uses `Equal` comparison with `read_mask: 0xFF`
+    /// and `write_mask: 0x00` (test only, no writes).
+    pub fn ensure_stencil_variants(&self, device: &wgpu::Device) {
+        let stencil_state = wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Stencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState {
+                front: wgpu::StencilFaceState {
+                    compare: wgpu::CompareFunction::Equal,
+                    fail_op: wgpu::StencilOperation::Keep,
+                    depth_fail_op: wgpu::StencilOperation::Keep,
+                    pass_op: wgpu::StencilOperation::Keep,
+                },
+                back: wgpu::StencilFaceState {
+                    compare: wgpu::CompareFunction::Equal,
+                    fail_op: wgpu::StencilOperation::Keep,
+                    depth_fail_op: wgpu::StencilOperation::Keep,
+                    pass_op: wgpu::StencilOperation::Keep,
+                },
+                read_mask: 0xFF,
+                write_mask: 0x00,
+            },
+            bias: wgpu::DepthBiasState::default(),
+        };
+
+        self.dynamic_material_pipeline_stencil.get_or_init(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Material Dynamic Composite Pipeline (Stencil)"),
+                layout: Some(&self.dynamic_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs_material"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(stencil_state.clone()),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+
+        self.dynamic_copy_pipeline_stencil.get_or_init(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Material Dynamic Copy Pipeline (Stencil)"),
+                layout: Some(&self.dynamic_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs_copy"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(stencil_state),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+    }
+
+    /// Encodes a stencil-tested composite pass for a specific region using
+    /// dynamic uniform offsets.
+    ///
+    /// Identical to [`encode_composite_with_region_index`](Self::encode_composite_with_region_index)
+    /// except the render pass includes a stencil attachment that clips the
+    /// composite to the stencil shape. Must call
+    /// [`ensure_stencil_variants`](Self::ensure_stencil_variants) before this.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds will panic if `region_index` is stale (from a previous
+    /// `prepare_region_uniforms` call), or if stencil variants have not been
+    /// initialized via `ensure_stencil_variants`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_composite_with_region_index_stencil(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        region_index: RegionIndex,
+        params: &MaterialCompositeParams<'_>,
+        source_rect: [f32; 4],
+        stencil: &StencilCompositeParams<'_>,
+    ) {
+        let index = self.region_allocator.borrow().validate_unchecked(region_index);
+        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
+            return;
+        };
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Material Composite Pass (Dynamic, Stencil)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: stencil.depth_stencil_view,
+                depth_ops: None,
+                stencil_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        render_pass.set_stencil_reference(stencil.stencil_reference);
+
+        if let Some(rect) = params.scissor_rect {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+                render_pass.set_scissor_rect(x, y, w, h);
+            } else {
+                return;
+            }
+        }
+
+        let material_pipeline_stencil = self.dynamic_material_pipeline_stencil.get()
+            .expect("ensure_stencil_variants must be called before encode_composite_with_region_index_stencil");
+        let copy_pipeline_stencil = self.dynamic_copy_pipeline_stencil.get()
+            .expect("ensure_stencil_variants must be called before encode_composite_with_region_index_stencil");
+
+        let pipeline = if Self::needs_material_effects(params) {
+            material_pipeline_stencil
+        } else {
+            copy_pipeline_stencil
+        };
+
+        let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
+
+        render_pass.set_pipeline(pipeline);
+        render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
+        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+
+        let _ = source_rect; // Consumed during prepare_region_uniforms
+    }
+
     /// Encodes a temporal composite pass for a specific region using dynamic uniform offsets.
     ///
     /// Must call [`prepare_region_uniforms`](Self::prepare_region_uniforms) first
@@ -1739,6 +1964,20 @@ mod tests {
             };
             let uniforms = AdaptiveUniforms::from_config(&config);
             assert_eq!(uniforms.flags[0], expected, "blend mode {:?}", mode);
+        }
+    }
+
+    /// Verify the stencil-related types are well-formed and the OnceCell pattern
+    /// compiles. The actual pipeline creation is tested by the golden tests in
+    /// Slice 7 which wire the stencil path end-to-end.
+    #[test]
+    fn stencil_composite_params_is_constructible() {
+        // StencilCompositeParams is a plain struct with no invariants.
+        // This test verifies the type exists and its fields are accessible,
+        // catching accidental renames or visibility changes.
+        fn _assert_fields(p: &StencilCompositeParams<'_>) -> u32 {
+            let _ = p.depth_stencil_view;
+            p.stencil_reference
         }
     }
 }

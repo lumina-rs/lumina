@@ -480,10 +480,26 @@ impl KawasePipeline {
                 (blur_b, blur_a)
             };
 
-            // Get or create cached bind group for source texture
-            let Some(bind_group) = self.get_or_create_bind_group(device, source) else {
-                return false;
-            };
+            // Create a fresh bind group for the source texture. Do NOT use
+            // the pointer-based cache here: callers pass stack-local clones of
+            // pool texture views, and consecutive calls to encode_blur_isolated
+            // (for different regions) reuse the same stack address, causing the
+            // cache to return a stale bind group that points to a different
+            // texture array layer.
+            let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Kawase Source Bind Group (Isolated)"),
+                layout: &self.texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Kawase Blur Pass (Isolated)"),
@@ -510,7 +526,7 @@ impl KawasePipeline {
 
             render_pass.set_pipeline(pipeline);
             render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*bind_group, &[]);
+            render_pass.set_bind_group(1, &source_bind_group, &[]);
             render_pass.draw(0..3, 0..1);
 
             result_in_a = i % 2 == 1;

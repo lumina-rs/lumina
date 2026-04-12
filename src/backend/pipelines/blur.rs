@@ -6,9 +6,6 @@
 //!
 //! The separation reduces complexity from O(n^2) to O(2n) texture samples.
 
-use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
-
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -55,13 +52,6 @@ pub struct BlurPassParams<'a> {
 
 /// Pipeline for Gaussian blur rendering.
 ///
-/// # Performance: Bind Group Caching
-///
-/// This pipeline caches bind groups keyed by texture view pointer address.
-/// This eliminates per-frame bind group allocations during blur passes.
-/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
-/// render targets are resized/recreated.
-///
 /// # Two-Buffer Design
 ///
 /// Uses separate uniform buffers for horizontal and vertical passes to avoid
@@ -80,9 +70,6 @@ pub struct BlurPipeline {
     vertical_uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached bind groups keyed by texture view pointer address.
-    /// Uses RefCell for interior mutability to allow caching with &self.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
 }
 
 impl BlurPipeline {
@@ -228,7 +215,6 @@ impl BlurPipeline {
             vertical_uniform_bind_group,
             texture_bind_group_layout,
             sampler,
-            cached_bind_groups: RefCell::new(HashMap::new()),
         }
     }
 
@@ -255,60 +241,6 @@ impl BlurPipeline {
                 },
             ],
         })
-    }
-
-    /// Gets or creates a cached bind group for the texture view.
-    ///
-    /// This avoids per-frame bind group allocations by caching based on the
-    /// texture view pointer address. Uses interior mutability for ergonomic API.
-    ///
-    /// Returns a `Ref` to the bind group that must be held during the render pass.
-    fn get_or_create_bind_group(
-        &self,
-        device: &wgpu::Device,
-        texture_view: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let key = texture_view as *const _ as usize;
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Blur Texture Bind Group (Cached)"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&key)
-        }).ok()
-    }
-
-    /// Clears the bind group cache.
-    ///
-    /// Call this when render targets are resized or recreated to avoid
-    /// holding references to stale texture views.
-    pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
-    }
-
-    /// Returns the number of cached bind groups.
-    ///
-    /// Useful for debugging and performance monitoring.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
     }
 
     /// Returns a reference to the render pipeline.
@@ -347,10 +279,25 @@ impl BlurPipeline {
             bytemuck::bytes_of(&uniforms),
         );
 
-        // Get or create cached bind group
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        // Create a fresh bind group for the source texture. Do NOT use
+        // the pointer-based cache here: callers pass stack-local clones of
+        // pool texture views, and consecutive calls for different regions
+        // reuse the same stack address, causing the cache to return a stale
+        // bind group that points to a different texture array layer.
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blur H Source Bind Group"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blur Horizontal Pass"),
@@ -371,14 +318,11 @@ impl BlurPipeline {
 
         render_pass.set_pipeline(&self.pipeline);
         render_pass.set_bind_group(0, &self.horizontal_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1); // Full-screen triangle
     }
 
     /// Encodes a vertical blur pass.
-    ///
-    /// This method uses bind group caching for improved performance.
-    /// The bind group is cached based on the source texture view pointer.
     pub fn encode_vertical_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -399,10 +343,21 @@ impl BlurPipeline {
             bytemuck::bytes_of(&uniforms),
         );
 
-        // Get or create cached bind group
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        // Create a fresh bind group — same rationale as encode_horizontal_pass.
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blur V Source Bind Group"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blur Vertical Pass"),
@@ -423,7 +378,7 @@ impl BlurPipeline {
 
         render_pass.set_pipeline(&self.pipeline);
         render_pass.set_bind_group(0, &self.vertical_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1); // Full-screen triangle
     }
 
