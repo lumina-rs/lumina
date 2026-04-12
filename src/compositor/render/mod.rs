@@ -31,7 +31,7 @@ use crate::api::Quad;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::backend::pipelines::SdfFrameUniforms;
 use crate::compositor::error::CompositorError;
-use crate::compositor::region_blur_pool::{ExpandedRect, RegionBlurPool};
+use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
 use crate::compositor::state::CachedPlanType;
 #[cfg(not(feature = "text"))]
@@ -1228,29 +1228,6 @@ impl Compositor {
         // Calculate logical viewport size
         let logical_width = width as f32 / scale;
         let logical_height = height as f32 / scale;
-
-        // Get blur target dimensions
-        let blur_size = {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            resources.render_targets.blur_size()
-        };
-        let (blur_width, blur_height) = blur_size;
-
-        // Lazy-initialize region blur pool if needed
-        {
-            let format = self.state.surface_format.ok_or(CompositorError::NotInitialized)?;
-            let max_regions = self.state.max_backdrop_regions;
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            if resources.region_blur_pool.is_none() {
-                resources.region_blur_pool = Some(RegionBlurPool::new(
-                    device,
-                    max_regions,
-                    blur_width,
-                    blur_height,
-                    format,
-                ));
-            }
-        }
 
         // Validate capacity
         {

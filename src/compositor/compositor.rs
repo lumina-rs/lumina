@@ -508,11 +508,24 @@ impl Compositor {
                 None
             };
 
-            // Pre-create region blur pool if max_backdrop_regions was specified
-            let region_blur_pool = max_backdrop_regions.map(|max_regions| {
+            // Pre-create region blur pool whenever the material pipeline is
+            // present. These two are paired: the material pipeline consumes
+            // per-region uniforms from the pool, and every clipped-path
+            // backdrop pass assumes the pool exists. Keeping them tied at
+            // creation time avoids mid-frame lazy init skew with the
+            // current viewport (see: pool dims vs physical_size).
+            let region_blur_pool = if material_pipeline.is_some() {
                 let (blur_w, blur_h) = render_targets.blur_size();
-                RegionBlurPool::new(&device, max_regions, blur_w, blur_h, surface_format)
-            });
+                Some(RegionBlurPool::new(
+                    &device,
+                    state.max_backdrop_regions,
+                    blur_w,
+                    blur_h,
+                    surface_format,
+                ))
+            } else {
+                None
+            };
 
             // High-level text resources (if enabled and text feature available)
             #[cfg(feature = "text")]
@@ -912,9 +925,22 @@ impl Compositor {
                             .region_blur_pool
                             .as_ref()
                             .map(|p| p.capacity())
-                            .unwrap_or(DEFAULT_MAX_REGIONS);
+                            .unwrap_or(self.state.max_backdrop_regions);
                         resources.material_pipeline =
                             Some(MaterialPipeline::new(device, queue, format, regions));
+                        // Pair the pool with the pipeline so downstream
+                        // render paths never see a material pipeline without
+                        // a matching pool.
+                        if resources.region_blur_pool.is_none() {
+                            let (blur_w, blur_h) = resources.render_targets.blur_size();
+                            resources.region_blur_pool = Some(RegionBlurPool::new(
+                                device,
+                                regions,
+                                blur_w,
+                                blur_h,
+                                format,
+                            ));
+                        }
                     }
                 }
                 Pipeline::VibrantText => {
@@ -1067,6 +1093,19 @@ impl Compositor {
         let material_pipeline = Some(MaterialPipeline::new(&device, &queue, format, state.max_backdrop_regions));
         let text_pipeline = Some(TextPipeline::new(&device, &queue, format));
 
+        // Material pipeline is always created here, so the region blur
+        // pool must be too — they're paired.
+        let region_blur_pool = {
+            let (blur_w, blur_h) = render_targets.blur_size();
+            Some(RegionBlurPool::new(
+                &device,
+                state.max_backdrop_regions,
+                blur_w,
+                blur_h,
+                format,
+            ))
+        };
+
         let materials = MaterialCache::new(&device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
@@ -1114,7 +1153,7 @@ impl Compositor {
             text_pipeline,
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
-            region_blur_pool: None,
+            region_blur_pool,
             // High-level text API not enabled via from_device
             // (game engines typically provide their own text management)
             #[cfg(feature = "text")]
@@ -1542,6 +1581,19 @@ impl Compositor {
             styles.gpu_buffer(),
         );
 
+        // Material pipeline is always created here, so the region blur
+        // pool must be too — they're paired.
+        let region_blur_pool = {
+            let (blur_w, blur_h) = render_targets.blur_size();
+            Some(RegionBlurPool::new(
+                device,
+                self.state.max_backdrop_regions,
+                blur_w,
+                blur_h,
+                surface_format,
+            ))
+        };
+
         self.resources = Some(CompositorResources {
             sdf_pipeline,
             blit_pipeline,
@@ -1569,7 +1621,7 @@ impl Compositor {
             text_pipeline: Some(TextPipeline::new(device, queue, surface_format)),
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
-            region_blur_pool: None,
+            region_blur_pool,
             // High-level text API not enabled via initialize
             // Use CompositorBuilder::with_text() for the high-level text API
             #[cfg(feature = "text")]
@@ -3756,16 +3808,16 @@ impl Compositor {
         // on every call (queue.write_buffer is immediate but render passes are
         // deferred). Calling it more than once per frame would invalidate earlier
         // sub-passes' indices.
+        // Count total backdrop regions before borrowing resources.
+        let total_backdrop_regions: usize = group_ranges.iter()
+            .flat_map(|gr| gr.strata.iter())
+            .map(|s| s.backdrop_regions.len())
+            .sum();
+
         {
             let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
             if let Some(ref material_pipeline) = resources.material_pipeline {
-                // Count total regions so we can pre-allocate.
-                let total_regions: usize = group_ranges.iter()
-                    .flat_map(|gr| gr.strata.iter())
-                    .map(|s| s.backdrop_regions.len())
-                    .sum();
-
-                if total_regions > 0 {
+                if total_backdrop_regions > 0 {
                     let (source_w, source_h) = self.state.physical_size;
 
                     let uniforms: Vec<_> = group_ranges.iter()
