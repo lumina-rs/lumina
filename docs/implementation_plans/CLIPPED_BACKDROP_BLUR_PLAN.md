@@ -1,6 +1,6 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–10 complete, Slice 11 up next)
+**Status:** IN PROGRESS (Slices 1–11 complete, Slice 12 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices
@@ -21,10 +21,11 @@ The implementation is broken into small, independently-verifiable slices. Each s
 
 - [x] **Slice 9** — Wire Phase 0b scroll RTT loop to walk strata per group and call `run_backdrop_sub_pass` with `ScrollRtt` target. When any group in a scroll container has backdrop regions, the batched `render_clipped_quad_groups_to_target` path is replaced with per-stratum rendering: each stratum's content draws into the scroll RTT, then its backdrop sub-pass runs sourcing from `scene_tex`. Non-backdrop scroll containers retain the single-pass batch path. `clipped_backdrop_scroll.rs` golden: checkerboard + `glass_clear()` panel inside scroll container. → **`e57a065`**
 
-- [x] **Slice 10** — Nested glass + overlay goldens. Three new golden test files exercising rendering paths wired in Slices 5–9 with no new rendering code: `clipped_backdrop_nested.rs` (multi-stratum within one group — two glass panels at different z values, upper blurs lower's composited result; justifies the multi-stratum architecture), `clipped_backdrop_overlay.rs` (glass panel in overlay group, Phase N rendering with backdrop sub-pass sourcing from scene_tex), `clipped_backdrop_cascade_groups.rs` (glass panels across multiple consecutive plain groups, verifying cross-group batching breaks correctly on `has_backdrop()`). → ****
+- [x] **Slice 10** — Nested glass + overlay goldens. Three new golden test files exercising rendering paths wired in Slices 5–9 with no new rendering code: `clipped_backdrop_nested.rs` (multi-stratum within one group — two glass panels at different z values, upper blurs lower's composited result; justifies the multi-stratum architecture), `clipped_backdrop_overlay.rs` (glass panel in overlay group, Phase N rendering with backdrop sub-pass sourcing from scene_tex), `clipped_backdrop_cascade_groups.rs` (glass panels across multiple consecutive plain groups, verifying cross-group batching breaks correctly on `has_backdrop()`). → **`2fac84d`**
+
+- [x] **Slice 11** — SSIM parity test between auto-path and clipped-path. Added `compute_ssim` utility to `src/testing/golden.rs` (8×8 block-based SSIM on Rec. 709 luminance, 5 unit tests). New `glass_parity_auto_vs_clipped` test in `glass_comparison.rs` renders the Apple-style background scene with `Material::glass_regular_dark()` through both `render_with_auto_backdrop` and `render_clipped_quads`, asserts SSIM > 0.97. Measured SSIM = 0.999992 — the two paths are virtually identical.
 
 ### In progress
-- [ ] **Slice 11** — Extend `tests/visual/glass_comparison.rs` with SSIM > 0.97 parity assertion between `render_with_auto_backdrop` and `render_clipped_quads` for `Material::glass_regular_dark()`.
 - [ ] **Slice 12** — Manual verification in `<workspace>/lumina-ui-glass-theme`: `cargo run --example widgets_demo`, ⌘D × 5 to Glass theme, visually confirm panels and menus show real Gaussian blur and lens displacement over the indigo→orange wallpaper.
 
 ### Notes for anyone picking this up
@@ -510,7 +511,7 @@ All under `tests/visual/`:
 
 7. **`clipped_backdrop_cascade_groups.rs`** (NEW): two glass panels in different groups (e.g., flex siblings). Verify each blurs the wallpaper and the second blurs through the first's composite.
 
-8. **`tests/visual/glass_comparison.rs`** (EXTEND): the success criteria explicitly call out a parity test between `render_with_auto_backdrop` and `render_clipped_quads` for `Material::glass_regular_dark()`. Add a side-by-side rendering test that asserts SSIM > 0.97.
+8. **`tests/visual/glass_comparison.rs`** (EXTEND): ✅ Done (Slice 11). `glass_parity_auto_vs_clipped` renders through both paths with `Material::glass_regular_dark()` and asserts SSIM > 0.97. Measured SSIM = 0.999992.
 
 ### Regression coverage
 
