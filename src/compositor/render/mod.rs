@@ -448,6 +448,8 @@ impl Compositor {
                 } else {
                     self.state.backdrop_config
                 };
+                // Extract Z rotation from quaternion [x, y, z, w]
+                let rotation = 2.0 * quad.rotation[2].atan2(quad.rotation[3]);
                 let region = BackdropRegion::new_rounded_shape(
                     quad.position[0],
                     quad.position[1],
@@ -456,7 +458,8 @@ impl Compositor {
                     quad.radii,
                     config,
                     quad.shape_type(),
-                ).with_polygon(quad.polygon_id, quad.vertex_count());
+                ).with_polygon(quad.polygon_id, quad.vertex_count())
+                 .with_rotation(rotation);
                 backdrop_regions.push(region);
                 foreground_quads.push(quad.layer(RenderLayer::Foreground));
             } else if quad.position[2] > min_backdrop_z {
@@ -1449,7 +1452,10 @@ impl Compositor {
         // Prepare material uniforms for all regions (must complete before execution)
         // =========================================================================
         let expanded_rects: Vec<_> = backdrop.regions.iter().map(|region| {
-            ExpandedRect::new(region.rect, region.config.blur_radius, (logical_width, logical_height))
+            // Use the AABB of the rotated rect so the blit covers the full rotated shape
+            let aabb = region.aabb();
+            let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
+            ExpandedRect::new(aabb_rect, region.config.blur_radius, (logical_width, logical_height))
         }).collect();
 
         // Calculate position-dependent data for each region.
@@ -1467,7 +1473,8 @@ impl Compositor {
                 let uniforms: Vec<_> = backdrop.regions.iter().enumerate().map(|(i, region)| {
                     let config = &region.config;
                     let expanded = &expanded_rects[i];
-                    let (rx, ry, rw, rh) = region.bounds();
+                    // Use AABB for scissor/physical rect (must contain entire rotated shape)
+                    let (rx, ry, rw, rh) = region.aabb();
 
                     let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
                     let physical_rect = [
@@ -1514,13 +1521,18 @@ impl Compositor {
                         config.blue_noise, time,
                     );
                     uniform.source_rect = adjusted_source_rect;
-                    uniform.clip_rect = [physical_rect[0] as f32, physical_rect[1] as f32, physical_rect[2] as f32, physical_rect[3] as f32];
+                    // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
+                    // centered at the region center (same for rotated and un-rotated).
+                    let (urx, ury, urw, urh) = region.bounds();
+                    let clip_rect_f = [urx * scale, ury * scale, urw * scale, urh * scale];
+                    uniform.clip_rect = clip_rect_f;
                     uniform.corner_radii = physical_corner_radii;
                     uniform.corner_smoothing = [config.corner_smoothing, config.displacement_edge_strength, 0.0, 0.0];
                     uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
                     uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
                     uniform.shape_type = region.shape_type as f32;
                     uniform.polygon_id = region.polygon_id as f32;
+                    uniform.rotation = region.rotation;
                     uniform.vertex_count = region.vertex_count as f32;
                     uniform.glass_fill_color = config.glass_fill_color.into();
                     uniform.glass_tint_color = config.glass_tint_color.into();

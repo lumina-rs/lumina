@@ -84,8 +84,23 @@ pub struct MaterialUniforms {
     /// Vertex count for polygon SDF masking.
     /// Only used when shape_type == 2 (Polygon).
     pub vertex_count: f32,
-    /// Padding for vertex_count alignment.
-    pub _pad2: [f32; 3],
+    /// Rotation angle in radians (Z-axis, around the region center).
+    ///
+    /// Used by the material composite shader in three places:
+    /// - `sdf_mask_alpha`: counter-rotates `p` before SDF evaluation
+    ///   so the alpha mask follows the rotated quad.
+    /// - `apply_border_blend`: same counter-rotation for rim lighting.
+    /// - `displacement_*_lens_sdf`: counter-rotates `p` for SDF and
+    ///   gradient computation, then rotates the gradient back to
+    ///   screen space so the refraction offset displaces UVs in
+    ///   the correct direction.
+    ///
+    /// `clip_rect` stays as the un-rotated rect; the shader derives
+    /// the AABB from `clip_rect + rotation` to remap displaced UVs
+    /// into `composite_uv_rect` space.
+    pub rotation: f32,
+    /// Padding for alignment.
+    pub _pad2: [f32; 2],
     /// Glass fill color [r, g, b, a]. Blended over blurred backdrop before processing.
     /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
     pub glass_fill_color: [f32; 4],
@@ -109,7 +124,8 @@ impl Default for MaterialUniforms {
             displacement: [0.0, 0.0, 1.5, 0.0], // shape=none, strength=0, ior=1.5 (glass default), time=0
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
             vertex_count: 0.0,
-            _pad2: [0.0; 3],
+            rotation: 0.0,
+            _pad2: [0.0; 2],
             glass_fill_color: [0.0; 4],
             glass_tint_color: [0.0; 4],
         }
@@ -164,7 +180,8 @@ impl MaterialUniforms {
             displacement: [0.0, 0.0, 1.5, 0.0], // Disabled by default
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
             vertex_count: 0.0,
-            _pad2: [0.0; 3],
+            rotation: 0.0,
+            _pad2: [0.0; 2],
             glass_fill_color: [0.0; 4],
             glass_tint_color: [0.0; 4],
         }
@@ -1850,7 +1867,7 @@ mod tests {
         // Verify uniform struct is 192 bytes (48 x f32)
         // tint(4) + source_rect(4) + material(4) + screen_offset(2) + shape_type(1) + polygon_id(1)
         // + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4)
-        // + composite_uv_scale(4) + vertex_count(1) + _pad2(3)
+        // + composite_uv_scale(4) + vertex_count(1) + rotation(1) + _pad2(2)
         // + glass_fill_color(4) + glass_tint_color(4)
         assert_eq!(std::mem::size_of::<MaterialUniforms>(), 192);
     }

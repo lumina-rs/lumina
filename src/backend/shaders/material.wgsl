@@ -7,6 +7,51 @@
 // - Linear space: Proper color blending
 //
 // Reference: Apple Human Interface Guidelines - Materials
+//
+// ──────────────────────────────────────────────────────────────────────
+//  Coordinate spaces — read this before touching rotation code
+// ──────────────────────────────────────────────────────────────────────
+//
+// There are three distinct spaces, which is what made rotation tricky:
+//
+//   SCREEN       Physical pixels. `frag_pos` (in.position.xy) is here.
+//                The backdrop texture is sampled with UVs that are
+//                ultimately in screen space.
+//
+//   UN-ROTATED   The quad's local [0,1] space, treated as if the quad
+//                were axis-aligned. `clip_rect` (xy=origin, zw=size) is
+//                in this frame — used as the SDF half_size and as the
+//                reference for the displacement UV space.
+//
+//   AABB         The axis-aligned bounding box of the rotated quad in
+//                screen space. This is the blit source, the scissor
+//                rect, and the domain of `composite_uv_rect` (which
+//                maps [0,1] AABB-space → blur texture UV).
+//
+// Rules:
+//
+//   * SDF shape/gradient — evaluate in UN-ROTATED space. Counter-rotate
+//     `p = frag_pos - center` by `-rotation` before calling
+//     `sdf_for_shape()` / `sdf_gradient_for_shape()`. The SDF must
+//     follow the quad's rotation, so the mask, corner pinches, and
+//     edge refraction align with the rotated geometry.
+//
+//   * Refraction offset — the gradient is in un-rotated space, but
+//     the UV it displaces is in screen space. Rotate the gradient
+//     back by `+rotation` before building the refraction offset so
+//     the two agree on direction.
+//
+//   * Displacement UV space — `local_uv` is in UN-ROTATED space so
+//     magnification and refraction have consistent scale independent
+//     of rotation (important: a circle lens is rotationally symmetric
+//     and its edge distortion must look identical at any angle).
+//     After displacement, convert to AABB space via
+//     `0.5 + (uv - 0.5) * (clip_size / aabb_size)` before mapping
+//     through `composite_uv_rect`.
+//
+//   * Backdrop texture sampling — must stay in screen space. The blur
+//     target is axis-aligned; only the lens *shape* rotates, not the
+//     sampled content behind the glass.
 
 struct MaterialUniforms {
     // Tint color multiplied with texture sample
@@ -50,10 +95,15 @@ struct MaterialUniforms {
     // Vertex count for polygon SDF masking.
     // Only used when shape_type == 2 (Polygon).
     vertex_count: f32,
-    // Padding for vertex_count alignment
+    // Rotation angle in radians (Z-axis, around the region center).
+    // See header comment "Coordinate spaces" for how this is applied.
+    //   - SDF mask / border: counter-rotate p by -rotation
+    //   - Lens displacement: counter-rotate p for SDF/gradient,
+    //     rotate gradient back by +rotation for the refraction offset
+    rotation: f32,
+    // Padding for alignment
     _pad2a: f32,
     _pad2b: f32,
-    _pad2c: f32,
     // Glass fill color (blended over blurred backdrop before processing).
     // Alpha controls blend strength. Default (0,0,0,0) = no fill.
     glass_fill_color: vec4<f32>,
@@ -384,8 +434,21 @@ fn displacement_convex_lens_sdf(
 ) -> vec2<f32> {
     // Position relative to element center (in pixels)
     let center = clip_pos + clip_size * 0.5;
-    let p = frag_pos - center;
+    var p = frag_pos - center;
     let half_size = clip_size * 0.5;
+
+    // Counter-rotate p into local space for SDF evaluation.
+    // The SDF shape must follow the quad's rotation.
+    let rot = uniforms.rotation;
+    let has_rotation = abs(rot) > 0.001;
+    if has_rotation {
+        let cos_r = cos(rot);
+        let sin_r = sin(rot);
+        p = vec2<f32>(
+            p.x * cos_r + p.y * sin_r,
+           -p.x * sin_r + p.y * cos_r,
+        );
+    }
 
     // Use SDF for shape masking (dispatches based on shape type)
     let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
@@ -408,8 +471,19 @@ fn displacement_convex_lens_sdf(
     var result_uv = local_center + offset / mag_factor;
 
     // === EFFECT 2: EDGE REFRACTION (Snell's law) ===
-    // Compute SDF gradient for surface normal direction
-    let gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+    // Compute SDF gradient in local space (where the shape is axis-aligned)
+    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+
+    // Rotate gradient back to screen space so the refraction offset
+    // displaces UVs in the correct direction.
+    if has_rotation {
+        let cos_r = cos(rot);
+        let sin_r = sin(rot);
+        gradient = vec2<f32>(
+            gradient.x * cos_r - gradient.y * sin_r,
+            gradient.x * sin_r + gradient.y * cos_r,
+        );
+    }
 
     // Lens thickness controls the "dome" profile for edge refraction
     let thickness = min(half_size.x, half_size.y) * 0.5;
@@ -463,8 +537,20 @@ fn displacement_concave_lens_sdf(
 ) -> vec2<f32> {
     // Position relative to element center (in pixels)
     let center = clip_pos + clip_size * 0.5;
-    let p = frag_pos - center;
+    var p = frag_pos - center;
     let half_size = clip_size * 0.5;
+
+    // Counter-rotate p into local space for SDF evaluation.
+    let rot = uniforms.rotation;
+    let has_rotation = abs(rot) > 0.001;
+    if has_rotation {
+        let cos_r = cos(rot);
+        let sin_r = sin(rot);
+        p = vec2<f32>(
+            p.x * cos_r + p.y * sin_r,
+           -p.x * sin_r + p.y * cos_r,
+        );
+    }
 
     // Use SDF for shape masking (dispatches based on shape type)
     let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
@@ -487,8 +573,18 @@ fn displacement_concave_lens_sdf(
     var result_uv = local_center + offset * min_factor;
 
     // === EFFECT 2: EDGE REFRACTION (inverted Snell's law) ===
-    // Compute SDF gradient for surface normal direction
-    let gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+    // Compute SDF gradient in local space
+    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+
+    // Rotate gradient back to screen space
+    if has_rotation {
+        let cos_r = cos(rot);
+        let sin_r = sin(rot);
+        gradient = vec2<f32>(
+            gradient.x * cos_r - gradient.y * sin_r,
+            gradient.x * sin_r + gradient.y * cos_r,
+        );
+    }
 
     // Lens thickness controls the "dome" profile for edge refraction
     let thickness = min(half_size.x, half_size.y) * 0.5;
@@ -700,7 +796,7 @@ fn apply_displacement_sdf(
     edge_strength: f32,
     ior: f32,
     time: f32,
-    frag_pos: vec2<f32>,
+    frag_pos_in: vec2<f32>,
     clip_pos: vec2<f32>,
     clip_size: vec2<f32>,
     radii: vec4<f32>,
@@ -711,6 +807,8 @@ fn apply_displacement_sdf(
     if shape == 0u || strength < 0.001 {
         return uv;
     }
+
+    let frag_pos = frag_pos_in;
 
     // Shape 1 = Convex Lens (SDF-based)
     if shape == 1u {
@@ -1060,23 +1158,36 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     }
 
     let shape_type = u32(uniforms.shape_type);
+    let has_rotation = abs(uniforms.rotation) > 0.001;
 
     // Ellipse and polygon shapes always need SDF masking regardless of uniforms.corner_radii.
     // Ellipses define shape purely from half_size; polygons store per-vertex radii in the
     // polygon storage buffer — neither uses the corner_radii uniform field.
-    if shape_type != 1u && shape_type != 2u {
+    // Rotated regions always need SDF masking (scissor rect is AABB, not rotated).
+    if shape_type != 1u && shape_type != 2u && !has_rotation {
         let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
                              max(uniforms.corner_radii.z, uniforms.corner_radii.w));
         if max_radius <= 0.0 {
-            return 1.0; // No rounded corners, scissor rect handles clipping
+            return 1.0; // No rounded corners and no rotation, scissor rect handles clipping
         }
     }
 
     // Calculate position relative to clip rect center
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
-    let p = frag_pos - clip_center;
+    var p = frag_pos - clip_center;
 
-    // Calculate SDF based on shape type
+    // Counter-rotate into the quad's local space so the SDF mask
+    // aligns with the rotated quad geometry.
+    if has_rotation {
+        let cos_r = cos(uniforms.rotation);
+        let sin_r = sin(uniforms.rotation);
+        p = vec2<f32>(
+            p.x * cos_r + p.y * sin_r,
+           -p.x * sin_r + p.y * cos_r,
+        );
+    }
+
+    // Calculate SDF based on shape type (in un-rotated local space)
     let half_size = clip_size * 0.5;
     let corner_smoothing = uniforms.corner_smoothing.x;
     let dist = sdf_for_shape(p, half_size, uniforms.corner_radii, corner_smoothing, shape_type);
@@ -1266,9 +1377,10 @@ fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
     }
 
     let shape_type = u32(uniforms.shape_type);
+    let has_rotation = abs(uniforms.rotation) > 0.001;
 
-    // For non-ellipse shapes, check for corner radii
-    if shape_type != 1u {
+    // For non-ellipse shapes, check for corner radii (skip if rotated — SDF masking required)
+    if shape_type != 1u && !has_rotation {
         let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
                              max(uniforms.corner_radii.z, uniforms.corner_radii.w));
         if max_radius <= 0.0 {
@@ -1278,9 +1390,19 @@ fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
 
     // Calculate position relative to clip rect center
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
-    let p = frag_pos - clip_center;
+    var p = frag_pos - clip_center;
 
-    // Calculate SDF based on shape type
+    // Counter-rotate into the quad's local space
+    if has_rotation {
+        let cos_r = cos(uniforms.rotation);
+        let sin_r = sin(uniforms.rotation);
+        p = vec2<f32>(
+            p.x * cos_r + p.y * sin_r,
+           -p.x * sin_r + p.y * cos_r,
+        );
+    }
+
+    // Calculate SDF based on shape type (in un-rotated local space)
     let half_size = clip_size * 0.5;
     let corner_smoothing = uniforms.corner_smoothing.x;
     let dist = sdf_for_shape(p, half_size, uniforms.corner_radii, corner_smoothing, shape_type);
@@ -1323,20 +1445,17 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let clip_pos = uniforms.clip_rect.xy;
     let clip_size = uniforms.clip_rect.zw;
 
-    // Calculate local UV within the backdrop region (0-1 range)
-    // where 0.5, 0.5 is the center of the region
+    // Displacement works in un-rotated rect [0,1] space so magnification
+    // and refraction have consistent scale regardless of rotation.
+    // Afterwards we convert to AABB space for composite_uv_rect mapping.
     var local_uv = vec2<f32>(0.5, 0.5);
     if clip_size.x > 0.0 && clip_size.y > 0.0 {
         local_uv = (in.position.xy - clip_pos) / clip_size;
     }
 
-    // Apply displacement in local space
-    // Use displacement.w as raw animation time for animated effects (Ripple, HeatHaze, Swirl)
+    // Apply displacement in un-rotated rect space
     let time = uniforms.displacement.w;
-    // Edge strength for independent center/edge control on lens shapes
     let displacement_edge_strength = uniforms.corner_smoothing.y;
-
-    // Use SDF-aware displacement for lens effects (works for any shape)
     let geom_shape_type = u32(uniforms.shape_type);
     let displaced_local = apply_displacement_sdf(
         local_uv,
@@ -1353,13 +1472,25 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         geom_shape_type
     );
 
-    // Compute displaced UV directly from displaced local coordinates
-    // composite_uv_rect: xy = offset (where original region starts in blur texture)
-    //                    zw = scale (original region size / expanded region size)
-    // Maps local (0-1) coordinates to blur texture UV: uv = offset + local * scale
+    // Convert from un-rotated rect space to AABB space for composite_uv_rect.
+    // composite_uv_rect was computed from the AABB, so the UV must match.
+    // Both spaces share the same center (0.5), only the scale differs.
+    var displaced_aabb = displaced_local;
+    if abs(uniforms.rotation) > 0.001 {
+        let hw = clip_size.x * 0.5;
+        let hh = clip_size.y * 0.5;
+        let cos_r = abs(cos(uniforms.rotation));
+        let sin_r = abs(sin(uniforms.rotation));
+        let aabb_hw = hw * cos_r + hh * sin_r;
+        let aabb_hh = hw * sin_r + hh * cos_r;
+        let scale_ratio = vec2<f32>(hw / aabb_hw, hh / aabb_hh);
+        displaced_aabb = 0.5 + (displaced_local - 0.5) * scale_ratio;
+    }
+
+    // Map AABB-space [0,1] to blur texture UV via composite_uv_rect
     let composite_offset = uniforms.composite_uv_rect.xy;
     let composite_scale = uniforms.composite_uv_rect.zw;
-    let displaced_uv = composite_offset + displaced_local * composite_scale;
+    let displaced_uv = composite_offset + displaced_aabb * composite_scale;
 
     // Sample source texture with displaced UV
     var color = textureSample(source_texture, source_sampler, displaced_uv);
