@@ -547,10 +547,25 @@ impl BlitPipeline {
             }],
         });
 
-        // Get or create cached bind group
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        // Fresh bind group for the source texture. The "isolated" contract
+        // means this method must not depend on shared cache state — callers
+        // may pass stack-local references whose pointer addresses collide
+        // with prior calls, which would cause a pointer-based cache to
+        // return a stale bind group pointing to the wrong texture.
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Source Bind Group (Isolated)"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -587,7 +602,7 @@ impl BlitPipeline {
 
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 

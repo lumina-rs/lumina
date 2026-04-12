@@ -72,11 +72,11 @@ fn clipped_backdrop_nested_two_panels() {
         Quad::new()
             .at(50.0, 40.0)
             .z(1.5)
-            .size(300.0, 220.0)
+            .size(150.0, 110.0)
             .color(Color::rgba(255, 0, 0, 255)),
     );
 
-    // Upper glass panel — same material as lower, rotated 15°.
+    // Upper glass panel — same material as lower, rotated 25°.
     // Verifies the clipped path threads rotation through the backdrop region
     // so the lens distortion follows the rotated quad geometry.
     quads.push(
@@ -85,7 +85,7 @@ fn clipped_backdrop_nested_two_panels() {
             .z(2.0)
             .size(240.0, 200.0)
             .corner_radius(24.0)
-            .rotate_degrees(15.0)
+            .rotate_degrees(25.0)
             .with_material(Material::glass_clear()),
     );
 

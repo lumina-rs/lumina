@@ -1,6 +1,6 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–9 complete, Slice 10 up next)
+**Status:** IN PROGRESS (Slices 1–10 complete, Slice 11 up next)
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices
@@ -19,10 +19,11 @@ The implementation is broken into small, independently-verifiable slices. Each s
 
 - [x] **Slice 8** — Wire alpha-mask coalesced loop to walk strata per group and call `run_backdrop_sub_pass` with `AlphaMaskRtt` target. Restructured coalesced RTT pass: when any group has backdrop regions, per-stratum rendering drops and recreates the RTT pass around backdrop sub-passes (encoder must be free for the sub-pass). Non-backdrop groups retain the single-pass fast path. RTT views cloned upfront so immutable resources borrow releases before `&mut` for sub-passes. `clipped_backdrop_alpha_mask.rs` golden: checkerboard + `glass_clear()` panel inside rounded-rect alpha mask. → **`b14cf43`**
 
-- [x] **Slice 9** — Wire Phase 0b scroll RTT loop to walk strata per group and call `run_backdrop_sub_pass` with `ScrollRtt` target. When any group in a scroll container has backdrop regions, the batched `render_clipped_quad_groups_to_target` path is replaced with per-stratum rendering: each stratum's content draws into the scroll RTT, then its backdrop sub-pass runs sourcing from `scene_tex`. Non-backdrop scroll containers retain the single-pass batch path. `clipped_backdrop_scroll.rs` golden: checkerboard + `glass_clear()` panel inside scroll container. → ****
+- [x] **Slice 9** — Wire Phase 0b scroll RTT loop to walk strata per group and call `run_backdrop_sub_pass` with `ScrollRtt` target. When any group in a scroll container has backdrop regions, the batched `render_clipped_quad_groups_to_target` path is replaced with per-stratum rendering: each stratum's content draws into the scroll RTT, then its backdrop sub-pass runs sourcing from `scene_tex`. Non-backdrop scroll containers retain the single-pass batch path. `clipped_backdrop_scroll.rs` golden: checkerboard + `glass_clear()` panel inside scroll container. → **`e57a065`**
+
+- [x] **Slice 10** — Nested glass + overlay goldens. Three new golden test files exercising rendering paths wired in Slices 5–9 with no new rendering code: `clipped_backdrop_nested.rs` (multi-stratum within one group — two glass panels at different z values, upper blurs lower's composited result; justifies the multi-stratum architecture), `clipped_backdrop_overlay.rs` (glass panel in overlay group, Phase N rendering with backdrop sub-pass sourcing from scene_tex), `clipped_backdrop_cascade_groups.rs` (glass panels across multiple consecutive plain groups, verifying cross-group batching breaks correctly on `has_backdrop()`). → ****
 
 ### In progress
-- [ ] **Slice 10** — Nested glass + overlay goldens: `clipped_backdrop_nested.rs` (multi-stratum within one group — the test that justifies the multi-stratum decision), `clipped_backdrop_overlay.rs`, `clipped_backdrop_cascade_groups.rs`.
 - [ ] **Slice 11** — Extend `tests/visual/glass_comparison.rs` with SSIM > 0.97 parity assertion between `render_with_auto_backdrop` and `render_clipped_quads` for `Material::glass_regular_dark()`.
 - [ ] **Slice 12** — Manual verification in `<workspace>/lumina-ui-glass-theme`: `cargo run --example widgets_demo`, ⌘D × 5 to Glass theme, visually confirm panels and menus show real Gaussian blur and lens displacement over the indigo→orange wallpaper.
 

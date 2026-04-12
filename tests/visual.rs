@@ -107,3 +107,12 @@ mod clipped_backdrop_alpha_mask;
 
 #[path = "visual/clipped_backdrop_scroll.rs"]
 mod clipped_backdrop_scroll;
+
+#[path = "visual/clipped_backdrop_nested.rs"]
+mod clipped_backdrop_nested;
+
+#[path = "visual/clipped_backdrop_overlay.rs"]
+mod clipped_backdrop_overlay;
+
+#[path = "visual/clipped_backdrop_cascade_groups.rs"]
+mod clipped_backdrop_cascade_groups;

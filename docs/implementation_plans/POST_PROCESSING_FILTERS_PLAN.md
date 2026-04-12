@@ -458,20 +458,25 @@ pub struct FilterParams<'a> {
 
 /// Pipeline for applying color matrix filters.
 ///
-/// # Performance: Bind Group Caching
+/// **WARNING: Do NOT use pointer-based bind group caching.**
 ///
-/// This pipeline caches bind groups keyed by texture view pointer address.
-/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
-/// render targets are resized/recreated.
+/// An earlier version of the blur pipelines cached bind groups keyed by
+/// `texture_view as *const _ as usize`. This is unsound when callers pass
+/// stack-local clones of texture views: consecutive calls for different
+/// regions reuse the same stack address, causing the cache to return a
+/// stale bind group pointing to the wrong texture array layer. This caused
+/// multi-stratum backdrop blur to read stratum 0's data for stratum 1.
+///
+/// Instead, create fresh bind groups per encode call. Bind group creation
+/// is cheap in wgpu (small descriptor struct allocation). Only cache bind
+/// groups when the texture views have stable, unique addresses (e.g.,
+/// references into a long-lived Vec that doesn't reallocate).
 pub struct FilterPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached bind groups keyed by texture view pointer address.
-    /// Uses RefCell for interior mutability to allow caching with &self.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
 }
 
 impl FilterPipeline {
@@ -484,47 +489,29 @@ impl FilterPipeline {
         // ... (follows BlitPipeline pattern exactly)
     }
 
-    /// Gets or creates a cached bind group for the texture view.
-    fn get_or_create_bind_group(
+    /// Creates a fresh bind group for the source texture view.
+    ///
+    /// Always creates a new bind group rather than caching by pointer
+    /// address — see struct-level doc comment for the rationale.
+    fn create_source_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> Ref<'_, wgpu::BindGroup> {
-        let key = texture_view as *const _ as usize;
-
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Filter Texture Bind Group (Cached)"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&key).expect("bind group was just inserted")
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Filter Source Bind Group"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
         })
-    }
-
-    /// Clears the bind group cache.
-    pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
-    }
-
-    /// Returns the number of cached bind groups.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
     }
 
     /// Updates the uniform buffer.

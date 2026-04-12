@@ -49,7 +49,6 @@ pub(super) fn composite_region_standard(
     } else {
         pool.blur_b_view(pool_index)
     };
-
     // Check if material effects are needed
     let has_material_effects = config.has_material_effects();
 

@@ -5482,9 +5482,9 @@ impl Compositor {
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
                         let (source_w, source_h) = self.state.physical_size;
 
-                        // Pass `target` directly as source — the same view handle
-                        // that content draws wrote to. This ensures wgpu's resource
-                        // tracker sees the write→read dependency on the same handle.
+                        let source_view = resources.clipped_scene_target.as_ref()
+                            .ok_or(CompositorError::NotInitialized)?.view.clone();
+
                         crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
                             resources,
                             &device_arc,
@@ -5492,7 +5492,7 @@ impl Compositor {
                             encoder,
                             &stratum.backdrop_regions,
                             &stratum.region_indices,
-                            target,
+                            &source_view,
                             (source_w, source_h),
                             crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Scene {
                                 view: target,
@@ -6376,9 +6376,6 @@ impl Compositor {
     /// holding references to stale texture views.
     pub fn clear_bind_group_caches(&mut self) {
         if let Some(ref mut resources) = self.resources {
-            if let Some(blur) = &mut resources.blur_pipeline {
-                blur.clear_bind_group_cache();
-            }
             if let Some(kawase) = &mut resources.kawase_pipeline {
                 kawase.clear_bind_group_cache();
             }
