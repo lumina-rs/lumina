@@ -194,9 +194,12 @@ impl Compositor {
         for (i, region) in regions.iter().enumerate() {
             let config = &region.config;
 
-            // Calculate expanded rect with padding for clean blur edges
+            // Calculate expanded rect with padding for clean blur edges.
+            // Use the AABB of the rotated rect so the blit covers the full rotated shape.
+            let aabb = region.aabb();
+            let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
             let expanded = ExpandedRect::new(
-                region.rect,
+                aabb_rect,
                 config.blur_radius,
                 (logical_width, logical_height),
             );
@@ -230,8 +233,8 @@ impl Compositor {
                 load_op: LoadOp::Load,
             });
 
-            // Calculate physical rect and scissor for composite
-            let (rx, ry, rw, rh) = region.bounds();
+            // Calculate physical rect and scissor for composite (use AABB for rotated regions)
+            let (rx, ry, rw, rh) = region.aabb();
             let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
             let physical_rect = [
                 physical_rect_f[0] as u32,
@@ -501,6 +504,7 @@ mod tests {
             rect: [100.0, 100.0, 200.0, 150.0],
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
+            rotation: 0.0,
             shape_type: 0,
             polygon_id: 0,
             vertex_count: 0,
@@ -564,6 +568,7 @@ mod tests {
                 rect: [100.0, 100.0, 200.0, 150.0],
                 corner_radii: [10.0, 10.0, 10.0, 10.0],
                 config: BackdropConfig::default(),
+                rotation: 0.0,
                 shape_type: 0,
                 polygon_id: 0,
                 vertex_count: 0,
@@ -572,6 +577,7 @@ mod tests {
                 rect: [400.0, 200.0, 150.0, 100.0],
                 corner_radii: [5.0, 5.0, 5.0, 5.0],
                 config: BackdropConfig::default(),
+                rotation: 0.0,
                 shape_type: 0,
                 polygon_id: 0,
                 vertex_count: 0,

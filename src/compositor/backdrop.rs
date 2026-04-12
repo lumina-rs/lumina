@@ -10,13 +10,30 @@ use crate::compositor::config::BackdropConfig;
 /// for different blur strengths, vibrancy, etc. per element.
 #[derive(Debug, Clone, Copy)]
 pub struct BackdropRegion {
-    /// Bounding rectangle in logical pixels: (x, y, width, height).
+    /// Un-rotated bounding rectangle in logical pixels: (x, y, width, height).
+    ///
+    /// This is the quad's rect *before* rotation — it defines the SDF mask
+    /// shape (half_size, corner radii) in the material composite shader.
+    /// For the blit source area / scissor / hardware clipping, the
+    /// axis-aligned bounding box of the rotated rect is used instead
+    /// (see [`aabb`](Self::aabb)).
     pub rect: [f32; 4],
     /// Corner radii in logical pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
     /// Configuration for this region's backdrop effect.
     pub config: BackdropConfig,
+    /// Rotation angle in radians (Z-axis rotation around the region center).
+    ///
+    /// Two things happen when this is non-zero:
+    /// 1. The blit source area / scissor / physical rect all expand to the
+    ///    axis-aligned bounding box of the rotated rect, so the blurred
+    ///    backdrop fully covers the rotated geometry.
+    /// 2. The material composite shader counter-rotates fragment positions
+    ///    by `-rotation` before SDF evaluation (mask, gradient, lens dome),
+    ///    so the distortion follows the rotated quad. Refraction offsets are
+    ///    then rotated back to screen space before being applied.
+    pub rotation: f32,
     /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
     /// Used by the material composite shader to select the correct SDF mask.
     pub shape_type: u8,
@@ -35,6 +52,7 @@ impl BackdropRegion {
             rect: [x, y, width, height],
             corner_radii: [0.0; 4],
             config,
+            rotation: 0.0,
             shape_type: 0,
             polygon_id: 0,
             vertex_count: 0,
@@ -60,6 +78,7 @@ impl BackdropRegion {
             rect: [x, y, width, height],
             corner_radii,
             config,
+            rotation: 0.0,
             shape_type: 0,
             polygon_id: 0,
             vertex_count: 0,
@@ -87,6 +106,7 @@ impl BackdropRegion {
             rect: [x, y, width, height],
             corner_radii,
             config,
+            rotation: 0.0,
             shape_type,
             polygon_id: 0,
             vertex_count: 0,
@@ -122,6 +142,13 @@ impl BackdropRegion {
         self
     }
 
+    /// Sets rotation in radians, returning self for chaining.
+    #[must_use]
+    pub fn with_rotation(mut self, radians: f32) -> Self {
+        self.rotation = radians;
+        self
+    }
+
     /// Sets the shape type, returning self for chaining.
     #[must_use]
     pub fn with_shape_type(mut self, shape_type: u8) -> Self {
@@ -151,6 +178,38 @@ impl BackdropRegion {
         self.corner_radii.iter().any(|&r| r > 0.0)
     }
 
+    /// Returns the axis-aligned bounding box of the rotated region as (x, y, width, height).
+    ///
+    /// When `rotation` is zero this returns the same values as [`bounds`](Self::bounds).
+    /// For non-zero rotation, computes the AABB of the rect rotated around its center.
+    ///
+    /// Used for:
+    /// - The blit source area (so the blur captures the full rotated shape).
+    /// - The scissor/physical rect (hardware clipping bounds).
+    /// - The domain of `composite_uv_rect` in the material composite shader.
+    ///
+    /// The AABB half-extents for rotation angle θ:
+    ///   `aabb_hw = |hw·cos θ| + |hh·sin θ|`
+    ///   `aabb_hh = |hw·sin θ| + |hh·cos θ|`
+    ///
+    /// Rotation preserves the center, so only the extents grow.
+    #[inline]
+    pub fn aabb(&self) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.bounds();
+        if self.rotation.abs() < 1e-6 {
+            return (x, y, w, h);
+        }
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+        let cos_r = self.rotation.cos().abs();
+        let sin_r = self.rotation.sin().abs();
+        let aabb_hw = hw * cos_r + hh * sin_r;
+        let aabb_hh = hw * sin_r + hh * cos_r;
+        (cx - aabb_hw, cy - aabb_hh, aabb_hw * 2.0, aabb_hh * 2.0)
+    }
+
     /// Creates a BackdropRegion from a QuadInstance.
     ///
     /// Uses the quad's position, size, and corner radii.
@@ -171,10 +230,14 @@ impl BackdropRegion {
     /// - [`from_quad_material`](Self::from_quad_material) for creating a region
     ///   using the quad's material's embedded backdrop config
     pub fn from_quad(quad: &QuadInstance, config: BackdropConfig) -> Self {
+        // Extract Z-axis rotation from quaternion [x, y, z, w].
+        // For a pure Z rotation: quat = [0, 0, sin(θ/2), cos(θ/2)]
+        let rotation = 2.0 * quad.rotation[2].atan2(quad.rotation[3]);
         Self {
             rect: [quad.position[0], quad.position[1], quad.size[0], quad.size[1]],
             corner_radii: quad.radii,
             config,
+            rotation,
             shape_type: quad.shape_type(),
             polygon_id: quad.polygon_id,
             vertex_count: quad.vertex_count(),

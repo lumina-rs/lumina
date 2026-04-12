@@ -1429,3 +1429,69 @@ fn golden_glass_clear_circle() {
 
     assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
 }
+
+/// Test that backdrop blur region rotates with the quad when rotation is applied.
+///
+/// Renders a 30° rotated glass_clear() panel over a checkerboard background.
+/// The frosted glass effect (blit region, blur, SDF mask) must rotate with the
+/// quad's geometry — if only the rim/border rotates but the blur stays
+/// axis-aligned, this test will catch it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_glass_clear_rotated() {
+    use lumina::{Material, Quad};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness");
+
+    let material = Material::glass_clear().build();
+    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+
+    // Build checkerboard background (20px squares, dark/light gray)
+    let mut quads = Vec::new();
+    let checker_size = 20.0;
+    for row in 0..15 {
+        for col in 0..20 {
+            let is_dark = (row + col) % 2 == 0;
+            let color = if is_dark {
+                Color::srgb(0.3, 0.3, 0.3)
+            } else {
+                Color::srgb(0.9, 0.9, 0.9)
+            };
+            quads.push(
+                Quad::new()
+                    .at(col as f32 * checker_size, row as f32 * checker_size)
+                    .size(checker_size, checker_size)
+                    .z(0.0)
+                    .color(color),
+            );
+        }
+    }
+
+    // Rotated glass panel (square at 45° — maximum AABB divergence)
+    quads.push(
+        Quad::new()
+            .at(100.0, 50.0)
+            .size(200.0, 200.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(24.0)
+            .rotate_degrees(45.0)
+            .material(mat_id),
+    );
+
+    let result = harness
+        .render_auto_backdrop_and_compare(
+            "backdrop/glass_clear_rotated",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}

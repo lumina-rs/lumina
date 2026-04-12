@@ -114,6 +114,7 @@ struct App {
     edge_strength: f32,      // edge refraction strength from preset
     ior: f32,                // index of refraction from preset
     is_convex: bool,         // convex vs concave lens
+    rotation_degrees: f32,   // rotation angle in degrees
 
     // Drag state
     dragging: bool,
@@ -149,6 +150,7 @@ impl App {
             edge_strength: 0.35,
             ior: 1.45,
             is_convex: true,
+            rotation_degrees: 0.0,
 
             dragging: false,
             drag_offset: (0.0, 0.0),
@@ -230,6 +232,7 @@ impl App {
 
         // Build the glass quad based on shape with z=1.0 (above background)
         // Note: with_material() expects Material (builder), not QuadMaterial
+        let rot = self.rotation_degrees;
         let glass_quad = match self.glass_shape {
             GlassShape::Circle => Quad::new()
                 .at(gx, gy)
@@ -239,6 +242,7 @@ impl App {
                     Style::new()
                         .shape(Shape::Ellipse)
                         .background(Color::WHITE.with_alpha(0.1))
+                        .rotate_degrees(rot)
                         .with_material(glass_material),
                 ),
 
@@ -250,6 +254,7 @@ impl App {
                     Style::new()
                         .background(Color::WHITE.with_alpha(0.1))
                         .corner_radius(40.0)
+                        .rotate_degrees(rot)
                         .with_material(glass_material),
                 ),
 
@@ -261,6 +266,7 @@ impl App {
                     Style::new()
                         .background(Color::WHITE.with_alpha(0.1))
                         .corner_radius(30.0)
+                        .rotate_degrees(rot)
                         .with_material(glass_material),
                 ),
 
@@ -272,6 +278,7 @@ impl App {
                     Style::new()
                         .shape(Shape::regular_polygon(5))
                         .background(Color::WHITE.with_alpha(0.1))
+                        .rotate_degrees(rot)
                         .with_material(glass_material),
                 ),
 
@@ -282,7 +289,8 @@ impl App {
                 .with_style(
                     Style::new()
                         .background(Color::WHITE.with_alpha(0.1))
-                        .corner_radius(30.0) // Full rounding for capsule
+                        .corner_radius(30.0)
+                        .rotate_degrees(rot)
                         .with_material(glass_material),
                 ),
         };
@@ -342,9 +350,9 @@ impl App {
 
         // === Render ===
         let clear_color = wgpu::Color {
-            r: 0.72,
-            g: 0.75,
-            b: 0.82,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
             a: 1.0,
         };
 
@@ -369,13 +377,14 @@ impl App {
 
         renderer
             .text(&format!(
-                "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [P] profiler",
+                "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [←/→] {:.0}°",
                 self.glass_shape.name(),
                 self.glass_variant.name(),
                 tint_str,
                 lens_type,
                 self.lens_strength,
                 self.edge_strength,
+                self.rotation_degrees,
             ))
             .at(15.0, h - 24.0)
             .size(13.0)
@@ -441,7 +450,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
             s.align_items = AlignItems::Center;
             s.gap = 8.0;
             s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
-            s.background = Color::srgb(0.72, 0.75, 0.82);
+            s.background = Color::WHITE;
             s
         })
         .children(text_views);
@@ -558,6 +567,14 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::KeyT) => {
                         self.glass_tinted = !self.glass_tinted;
                         println!("Tint: {}", if self.glass_tinted { "ON" } else { "off" });
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                        self.rotation_degrees -= 1.0;
+                        println!("Rotation: {:.0}°", self.rotation_degrees);
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowRight) => {
+                        self.rotation_degrees += 1.0;
+                        println!("Rotation: {:.0}°", self.rotation_degrees);
                     }
                     PhysicalKey::Code(KeyCode::KeyC) => {
                         self.is_convex = !self.is_convex;
