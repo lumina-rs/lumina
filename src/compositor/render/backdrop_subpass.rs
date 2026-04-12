@@ -86,9 +86,13 @@ pub(crate) fn build_material_uniforms(
     let logical_width = source_w as f32 / scale;
     let logical_height = source_h as f32 / scale;
 
-    let expanded = ExpandedRect::new(region.rect, config.blur_radius, (logical_width, logical_height));
+    // Use the AABB of the rotated rect so the blit covers the full rotated shape
+    // and the physical/scissor rects contain all fragments that need compositing.
+    let aabb = region.aabb();
+    let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
+    let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, (logical_width, logical_height));
 
-    let (rx, ry, rw, rh) = region.bounds();
+    let (rx, ry, rw, rh) = aabb;
     let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
     let physical_rect = [
         physical_rect_f[0] as u32,
@@ -135,10 +139,11 @@ pub(crate) fn build_material_uniforms(
         config.blue_noise, time,
     );
     uniform.source_rect = adjusted_source_rect;
-    uniform.clip_rect = [
-        physical_rect[0] as f32, physical_rect[1] as f32,
-        physical_rect[2] as f32, physical_rect[3] as f32,
-    ];
+    // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
+    // centered at the region center. The shader counter-rotates frag_pos
+    // by -rotation before SDF evaluation.
+    let (urx, ury, urw, urh) = region.bounds();
+    uniform.clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
     uniform.corner_radii = physical_corner_radii;
     uniform.corner_smoothing = [config.corner_smoothing, config.displacement_edge_strength, 0.0, 0.0];
     uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
@@ -146,6 +151,7 @@ pub(crate) fn build_material_uniforms(
     uniform.shape_type = region.shape_type as f32;
     uniform.polygon_id = region.polygon_id as f32;
     uniform.vertex_count = region.vertex_count as f32;
+    uniform.rotation = region.rotation;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.glass_tint_color = config.glass_tint_color.into();
 
@@ -333,11 +339,14 @@ fn encode_one_region(
 
     let (source_w_phys, source_h_phys) = source_dims_physical;
 
-    // Expanded rect in *logical* pixels: the region rect plus blur padding,
-    // clamped to the logical viewport. This drives both the source UV (what
-    // sub-rect of the scene we copy into the blur target) and the composite
-    // UV (where in the blurred texture the original region's content lives).
-    let expanded = ExpandedRect::new(region.rect, config.blur_radius, logical_size);
+    // Expanded rect in *logical* pixels: the AABB of the (possibly rotated)
+    // region plus blur padding, clamped to the logical viewport. Using AABB
+    // ensures the blit captures the full rotated shape. Drives both the source
+    // UV (what sub-rect of the scene we copy into the blur target) and the
+    // composite UV (where in the blurred texture the original region lives).
+    let aabb = region.aabb();
+    let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
+    let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, logical_size);
 
     // Source UV rect in [0, 1] of the source texture (the scene). Since both
     // the rendered scene and this UV calculation use the *logical* viewport
@@ -548,7 +557,8 @@ fn compute_composite_geometry(
     expanded: &ExpandedRect,
 ) -> CompositeGeometry {
     let config = &region.config;
-    let (rx, ry, rw, rh) = region.bounds();
+    // AABB for physical/scissor rect — must contain the entire rotated shape.
+    let (rx, ry, rw, rh) = region.aabb();
 
     let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
     let physical_rect = [

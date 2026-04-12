@@ -3615,12 +3615,15 @@ impl Compositor {
                     let config = material
                         .map(crate::compositor::config::BackdropConfig::from_material)
                         .unwrap_or(self.state.backdrop_config);
+                    // Extract Z rotation from quaternion [x, y, z, w]
+                    let rotation = 2.0 * scaled.rotation[2].atan2(scaled.rotation[3]);
                     let region = crate::compositor::backdrop::BackdropRegion::new_rounded_shape(
                         scaled.position[0], scaled.position[1],
                         scaled.size[0], scaled.size[1],
                         scaled.radii, config, scaled.shape_type(),
                     )
-                    .with_polygon(scaled.polygon_id, scaled.vertex_count());
+                    .with_polygon(scaled.polygon_id, scaled.vertex_count())
+                    .with_rotation(rotation);
 
                     // Safe: we just pushed a stratum above (or one existed from
                     // a previous backdrop at the same z).
@@ -5477,10 +5480,11 @@ impl Compositor {
                         let device_arc = self.state.stored_device.clone().ok_or(CompositorError::NotInitialized)?;
                         let queue_arc = self.state.stored_queue.clone().ok_or(CompositorError::NotInitialized)?;
                         let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                        let source_view = resources.clipped_scene_target.as_ref()
-                            .ok_or(CompositorError::NotInitialized)?.view.clone();
                         let (source_w, source_h) = self.state.physical_size;
 
+                        // Pass `target` directly as source — the same view handle
+                        // that content draws wrote to. This ensures wgpu's resource
+                        // tracker sees the write→read dependency on the same handle.
                         crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
                             resources,
                             &device_arc,
@@ -5488,7 +5492,7 @@ impl Compositor {
                             encoder,
                             &stratum.backdrop_regions,
                             &stratum.region_indices,
-                            &source_view,
+                            target,
                             (source_w, source_h),
                             crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Scene {
                                 view: target,
