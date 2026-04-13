@@ -2,7 +2,7 @@
 //!
 //! This pipeline handles the final composite pass with material properties:
 //! - Vibrancy: Selective saturation boost (muted colors boosted more)
-//! - Brightness: Pre-blur brightness adjustment
+//! - Brightness: Multiplicative gain applied to the composited backdrop
 //! - Noise: Dithering for anti-banding
 //! - Linear space: Proper color blending
 //!
@@ -48,7 +48,7 @@ pub struct MaterialUniforms {
     pub source_rect: [f32; 4],
     /// Material properties:
     /// x: vibrancy (0.0-2.0, 1.0 = neutral)
-    /// y: brightness (-1.0 to 1.0, 0.0 = neutral)
+    /// y: brightness offset (-1.0 = black, 0.0 = neutral, +1.0 = 2x; applied as `color *= 1 + brightness`)
     /// z: noise_intensity (0.0-0.15)
     /// w: flags (bit 0 = linear_space, bit 1 = stable_noise, bit 2 = blue_noise)
     pub material: [f32; 4],
@@ -139,7 +139,7 @@ impl MaterialUniforms {
     ///
     /// * `tint` - RGBA tint color
     /// * `vibrancy` - Vibrancy adjustment (0.0-2.0, 1.0 = neutral)
-    /// * `brightness` - Brightness adjustment (-1.0 to 1.0, 0.0 = neutral)
+    /// * `brightness` - Brightness offset (-1.0 = black, 0.0 = neutral, +1.0 = 2x; multiplicative)
     /// * `noise_intensity` - Dithering intensity (0.0-0.15)
     /// * `linear_space` - Process in linear color space
     /// * `stable_noise` - Use temporally stable noise
@@ -274,7 +274,7 @@ pub struct MaterialCompositeParams<'a> {
     pub clear: bool,
     /// Vibrancy adjustment (0.0-2.0, 1.0 = neutral).
     pub vibrancy: f32,
-    /// Brightness adjustment (-1.0 to 1.0, 0.0 = neutral).
+    /// Brightness offset (-1.0 = black, 0.0 = neutral, +1.0 = 2x; multiplicative).
     pub brightness: f32,
     /// Noise intensity for anti-banding (0.0-0.15).
     pub noise_intensity: f32,

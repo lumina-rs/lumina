@@ -302,7 +302,7 @@ pub struct QuadMaterial {
     pub backdrop_blur_radius: f32,
     /// Vibrancy multiplier. 1.0 = neutral, higher = more saturated.
     pub backdrop_vibrancy: f32,
-    /// Brightness adjustment. 0.0 = neutral, negative = darker.
+    /// Brightness offset. 0.0 = neutral, -1.0 = black, +1.0 = 2x. Applied as `color *= 1 + brightness`.
     pub backdrop_brightness: f32,
     /// Noise intensity for texture. 0.0 = none.
     pub backdrop_noise: f32,

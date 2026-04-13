@@ -745,13 +745,20 @@ impl BackdropConfig {
         self
     }
 
-    /// Sets the brightness adjustment.
+    /// Sets the brightness offset.
     ///
-    /// Applied before blur. Range: -1.0 to 1.0. 0.0 = neutral.
+    /// Applied multiplicatively to the composited backdrop as `color *= 1 + brightness`.
+    /// Range: -1.0 to 1.0. -1.0 = black, 0.0 = neutral, +1.0 = doubled. Values
+    /// outside this range are clamped to keep the multiplier non-negative.
+    ///
+    /// Multiplicative (rather than additive) so dark backdrops scale gracefully
+    /// instead of clipping at zero — additive offsets crushed any post-fill
+    /// sample smaller than `|brightness|`, which on dark scenes produced a
+    /// hard cliff where the entire processed branch went black.
     ///
     /// # Example
     /// ```ignore
-    /// let config = BackdropConfig::default().brightness(-0.1);
+    /// let config = BackdropConfig::default().brightness(-0.3); // 70% of original
     /// ```
     pub fn brightness(mut self, value: f32) -> Self {
         self.brightness = value;
