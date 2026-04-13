@@ -959,26 +959,30 @@ fn golden_optical_material_gallery() {
 }
 
 // =============================================================================
-// Corner Smoothing SDF Diagnostic Tests
+// Corner Smoothing SDF Correctness Tests
 // =============================================================================
 //
-// These tests expose specific bugs in sd_rounded_box_smooth:
+// These tests pin properties that the Iquilez cubic smooth-corner SDF must
+// preserve, and which the previous Lp-norm-in-corner-region implementation
+// violated:
 //
-// 1. Corner radius is ignored when smoothing >= 0.5 — the pure superellipse
-//    path discards the `r` parameter entirely.
+// 1. Corner radius is honored across the full smoothing range — small `r`
+//    yields tight corners and large `r` yields rounded corners regardless
+//    of `smoothing`.
 //
-// 2. The "SDF" is actually a scaled implicit function (not a true distance
-//    field), so distances are wrong for non-square shapes and AA is uneven.
+// 2. The SDF is a true distance field (uniform anti-aliasing across all
+//    aspect ratios; no compression along the long axis of wide shapes).
 //
-// 3. The shape is a full superellipse (bowed sides) instead of a rounded rect
-//    with smoothly curved corners (Apple-style continuous corners).
+// 3. The shape stays a rounded rect with smoothly curved corners (no bowing
+//    of the flat edges), matching the visual character of Apple's continuous
+//    corner style.
 
-/// Diagnostic: corner radius has no effect at smoothing=0.6.
+/// Corner radius is honored at smoothing=0.6.
 ///
 /// Two shapes with identical smoothing but radii 15px vs 50px are placed
-/// side-by-side. In the current (broken) implementation they look identical
-/// because the superellipse path ignores `r`. After the fix, the left shape
-/// should have noticeably tighter corners than the right.
+/// side-by-side. The left shape has noticeably tighter corners than the right,
+/// confirming that `r` flows through the smooth-corner path. The previous
+/// pure-superellipse implementation ignored `r` and rendered both identically.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_squircle_radius_ignored() {
@@ -1031,12 +1035,13 @@ fn golden_squircle_radius_ignored() {
     );
 }
 
-/// Diagnostic: wide rectangle with smoothing shows bowed sides.
+/// Wide rectangles keep flat sides at smoothing=0.6.
 ///
 /// A 440x100 pill shape with smoothing=0.6 vs the same shape with
-/// smoothing=0.0. The broken superellipse makes the long sides visibly
-/// bow outward, and the `min(b.x, b.y)` distance scaling is wrong for
-/// non-square aspect ratios (distances along the long axis are compressed).
+/// smoothing=0.0. The flat edges remain straight in both — no outward
+/// bowing — and the distance field is uniform across the long axis. The
+/// previous superellipse implementation bowed the long sides and compressed
+/// distances along the major axis from `min(b.x, b.y)` scaling.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_squircle_aspect_ratio() {
@@ -1095,12 +1100,13 @@ fn golden_squircle_aspect_ratio() {
     );
 }
 
-/// Diagnostic: per-corner radii are lost with smoothing.
+/// Per-corner radii are honored at smoothing=0.6.
 ///
 /// A shape with asymmetric corner radii (large top-left, small others)
-/// at smoothing=0.0 vs smoothing=0.6. The standard version clearly shows
-/// one big corner and three small ones. The smoothed version loses this
-/// distinction because the superellipse has no per-corner radius concept.
+/// at smoothing=0.0 vs smoothing=0.6. Both versions clearly show one big
+/// corner and three small ones, confirming that per-corner `r` selection
+/// flows through the smooth-corner path. The previous superellipse
+/// implementation collapsed all four corners to a uniform shape.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_squircle_asymmetric_radii() {

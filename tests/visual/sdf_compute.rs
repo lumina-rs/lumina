@@ -1,14 +1,18 @@
-//! GPU compute tests for SDF functions.
+//! GPU compute tests for shader helper functions.
 //!
-//! These tests evaluate the real WGSL SDF functions on the GPU and compare
-//! results against the Rust references in `math::sdf`. This catches two things:
+//! These tests evaluate the real WGSL functions (SDFs from `sdf.wgsl`,
+//! material composition helpers from `material.wgsl`) on the GPU and compare
+//! results against the Rust references in `math::sdf` and `math::material`.
+//! This catches two things:
 //!
 //! 1. **Drift** — if someone edits the WGSL but forgets to update the Rust reference
 //! 2. **Platform bugs** — shader compiler differences between Vulkan/Metal/WebGPU
 //!
-//! The Rust reference + its unit tests catch algorithm bugs (boundary correctness,
-//! continuity, inside/outside). These GPU tests ensure the shipped shaders match.
+//! The Rust references + their unit tests catch algorithm bugs (boundary
+//! correctness, continuity, zero preservation, range clamping). These GPU
+//! tests ensure the shipped shaders match.
 
+use lumina::math::material as material_reference;
 use lumina::math::sdf as reference;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -855,4 +859,77 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     );
     let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_polygon_rounded", &gpu, &refs, 0.01);
+}
+
+// ============================================================================
+// apply_brightness (material.wgsl)
+// ============================================================================
+
+static MATERIAL_WGSL: &str = include_str!("../../src/backend/shaders/material.wgsl");
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BrightnessCase {
+    r: f32,
+    g: f32,
+    b: f32,
+    brightness: f32,
+}
+
+fn build_brightness_cases() -> (Vec<BrightnessCase>, Vec<f32>) {
+    let cases = vec![
+        // Identity at neutral.
+        BrightnessCase { r: 0.5, g: 0.5, b: 0.5, brightness: 0.0 },
+        // Basic darken: 0.5x.
+        BrightnessCase { r: 0.5, g: 0.5, b: 0.5, brightness: -0.5 },
+        // Zero preservation — the property the multiplicative form exists for.
+        BrightnessCase { r: 0.0, g: 0.0, b: 0.0, brightness: -0.5 },
+        BrightnessCase { r: 0.0, g: 0.0, b: 0.0, brightness: -1.0 },
+        // Mixed channels scale uniformly.
+        BrightnessCase { r: 0.6, g: 0.4, b: 0.2, brightness: -0.3 },
+        // Out-of-range below -1 must clamp to 0, not invert sign.
+        BrightnessCase { r: 0.5, g: 0.5, b: 0.5, brightness: -2.0 },
+        BrightnessCase { r: 1.0, g: 0.7, b: 0.3, brightness: -10.0 },
+        // Positive: brighten by 1.5x and 2x.
+        BrightnessCase { r: 0.4, g: 0.5, b: 0.6, brightness: 0.5 },
+        BrightnessCase { r: 0.3, g: 0.3, b: 0.3, brightness: 1.0 },
+        // Boundary: brightness exactly -1 → black.
+        BrightnessCase { r: 1.0, g: 1.0, b: 1.0, brightness: -1.0 },
+    ];
+    let refs: Vec<f32> = cases
+        .iter()
+        .flat_map(|c| {
+            let out = material_reference::apply_brightness([c.r, c.g, c.b], c.brightness);
+            [out[0], out[1], out[2]]
+        })
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_apply_brightness_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_brightness_cases();
+    let fn_brightness = extract_fn(MATERIAL_WGSL, "apply_brightness");
+    let shader = format!(
+        r#"
+struct Case {{ r: f32, g: f32, b: f32, brightness: f32 }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fn_brightness}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    let out = apply_brightness(vec3<f32>(c.r, c.g, c.b), c.brightness);
+    results[i * 3u + 0u] = out.x;
+    results[i * 3u + 1u] = out.y;
+    results[i * 3u + 2u] = out.z;
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len() * 3);
+    assert_gpu_matches("apply_brightness", &gpu, &refs, 1e-5);
 }

@@ -253,6 +253,21 @@ fn apply_vibrancy(color: vec3<f32>, amount: f32) -> vec3<f32> {
     return mix(gray, color, boost);
 }
 
+// Brightness: multiplicative gain applied to RGB.
+// Multiplying preserves zero, so dark backdrops scale gracefully instead of
+// clipping past the 0 floor (an additive offset crushed any sample whose
+// value was smaller than |brightness|, which on dark scenes meant the entire
+// processed branch went black for moderately negative values).
+//   brightness =  0.0 -> x1.0  (neutral)
+//   brightness = -0.5 -> x0.5  (half)
+//   brightness = -1.0 -> x0.0  (black)
+//   brightness = +1.0 -> x2.0  (doubled)
+// Applied in sRGB so the factor feels perceptually uniform; clamped against
+// brightness < -1 so a user-supplied out-of-range value can't invert sign.
+fn apply_brightness(color: vec3<f32>, brightness: f32) -> vec3<f32> {
+    return color * max(0.0, 1.0 + brightness);
+}
+
 // Hash function for noise
 fn hash12(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
@@ -1542,19 +1557,8 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(linear_to_srgb(color.rgb), color.a);
     }
 
-    // Apply brightness as a multiplier, not an additive offset.
-    // Multiplying preserves zero, so dark backdrops scale gracefully instead of
-    // clipping past the 0 floor (the additive form crushed any sample whose
-    // post-fill value was smaller than |brightness|, which on dark scenes meant
-    // the entire processed branch went black for moderately negative values).
-    //   brightness =  0.0 → x1.0  (neutral)
-    //   brightness = -0.5 → x0.5  (half)
-    //   brightness = -1.0 → x0.0  (black)
-    //   brightness = +1.0 → x2.0  (doubled)
-    // Done in sRGB so the factor feels perceptually uniform; clamped against
-    // brightness < -1 so a user-supplied out-of-range value can't invert sign.
     if abs(brightness) > 0.001 {
-        color = vec4(color.rgb * max(0.0, 1.0 + brightness), color.a);
+        color = vec4(apply_brightness(color.rgb, brightness), color.a);
     }
 
     // Apply tint to RGB channels
@@ -1633,9 +1637,8 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(srgb_to_linear(color.rgb), color.a);
     }
 
-    // Apply brightness as a multiplier (see fs_material for rationale).
     if abs(brightness) > 0.001 {
-        color = vec4(color.rgb * max(0.0, 1.0 + brightness), color.a);
+        color = vec4(apply_brightness(color.rgb, brightness), color.a);
     }
 
     // Analyze backdrop for adaptive vibrancy

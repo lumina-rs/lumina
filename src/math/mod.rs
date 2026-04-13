@@ -13,6 +13,7 @@
 
 pub mod animation_events;
 mod blur;
+pub mod material;
 pub mod sdf;
 pub mod keyframe;
 pub mod projection;
