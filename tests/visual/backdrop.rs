@@ -880,6 +880,7 @@ fn golden_preset_liquid_glass() {
     config.displacement_shape = 1; // ConvexLens
     config.displacement_strength = 0.25; // Higher than preset (0.06) for visibility
     config.displacement_ior = 1.5;
+    config.corner_smoothing = 0.6; // Match Material::liquid_glass() — squircle corners
 
     let regions = [
         BackdropRegion::new_rounded(75.0, 50.0, 250.0, 200.0, [24.0; 4], config)
