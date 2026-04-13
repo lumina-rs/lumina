@@ -413,7 +413,6 @@ pub struct QuadMaterial {
     pub backdrop_glass_tint_color: [f32; 4],
 
     // === Interaction Ripple (Material Design ink splash) ===
-
     /// Number of active ripples (0–3). 0 = disabled.
     pub ripple_count: u32,
     /// Padding for GPU alignment.
@@ -434,7 +433,6 @@ pub struct QuadMaterial {
     pub ripple_2: [f32; 4],
 
     // === Reveal Highlight (Windows Fluent cursor-tracking light) ===
-
     /// Reveal highlight: [position_x, position_y, opacity, radius].
     /// Position is in normalized view coordinates (0–1).
     /// Opacity controls fade in/out. Radius is in normalized coordinates.
@@ -2512,9 +2510,7 @@ mod tests {
             RippleInstance::new([0.7, 0.8], color),
         ];
 
-        let mat = Material::new()
-            .interaction_ripples(&ripples, color)
-            .build();
+        let mat = Material::new().interaction_ripples(&ripples, color).build();
 
         assert_eq!(mat.ripple_count, 2);
         assert_eq!(mat.ripple_0[0], 0.3); // origin_x
@@ -2542,9 +2538,7 @@ mod tests {
             RippleInstance::new([0.5, 0.6], color),
         ];
 
-        let mat = Material::new()
-            .interaction_ripples(&ripples, color)
-            .build();
+        let mat = Material::new().interaction_ripples(&ripples, color).build();
 
         assert_eq!(mat.ripple_count, 3);
         assert_eq!(mat.ripple_0[0], 0.1);
@@ -2557,9 +2551,7 @@ mod tests {
         let color = Color::WHITE.with_alpha(0.12);
         let ripples: Vec<crate::ripple::RippleInstance> = vec![];
 
-        let mat = Material::new()
-            .interaction_ripples(&ripples, color)
-            .build();
+        let mat = Material::new().interaction_ripples(&ripples, color).build();
 
         assert_eq!(mat.ripple_count, 0);
         assert!(mat.is_empty()); // No other effects, so should be empty
@@ -2574,9 +2566,7 @@ mod tests {
         reveal.position = [0.4, 0.6];
         reveal.opacity = 0.75;
 
-        let mat = Material::new()
-            .interaction_reveal(&reveal)
-            .build();
+        let mat = Material::new().interaction_reveal(&reveal).build();
 
         assert_eq!(mat.reveal[0], 0.4); // position_x
         assert_eq!(mat.reveal[1], 0.6); // position_y
@@ -2590,7 +2580,7 @@ mod tests {
 
     #[test]
     fn test_material_ripple_and_reveal_composable() {
-        use crate::ripple::{RippleInstance, RevealState};
+        use crate::ripple::{RevealState, RippleInstance};
 
         let ripple_color = Color::WHITE.with_alpha(0.12);
         let reveal_color = Color::WHITE.with_alpha(0.08);
@@ -2622,8 +2612,12 @@ mod tests {
         let ripples_a = vec![RippleInstance::new([0.3, 0.3], color)];
         let ripples_b = vec![RippleInstance::new([0.7, 0.7], color)];
 
-        let mat_a = Material::new().interaction_ripples(&ripples_a, color).build();
-        let mat_b = Material::new().interaction_ripples(&ripples_b, color).build();
+        let mat_a = Material::new()
+            .interaction_ripples(&ripples_a, color)
+            .build();
+        let mat_b = Material::new()
+            .interaction_ripples(&ripples_b, color)
+            .build();
 
         assert_ne!(mat_a.content_hash(), mat_b.content_hash());
     }
