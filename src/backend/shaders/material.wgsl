@@ -870,28 +870,43 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
 }
 
-// Signed distance function for rounded rectangle with corner smoothing (squircle)
+// Iñigo Quilez's cubic smooth-corner SDF (copied from sdf.wgsl).
+// Curve c(t) = (t³ − 3t² + 2) / 3, t ∈ [0, 1], C² at both endpoints.
+// Reference: https://iquilezles.org/articles/roundedboxes/
+fn sdf_corner_cubic(uv: vec2<f32>) -> f32 {
+    var ta: f32 = 0.0;
+    var tb: f32 = 1.0;
+    for (var i: i32 = 0; i < 12; i = i + 1) {
+        let t = 0.5 * (ta + tb);
+        let c = (t * t * (t - 3.0) + 2.0) / 3.0;
+        let dc = t * (t - 2.0);
+        let y = (uv.x - t) + (uv.y - c) * dc;
+        if y > 0.0 { ta = t; } else { tb = t; }
+    }
+    let ca = (ta * ta * (ta - 3.0) + 2.0) / 3.0;
+    let cb = (tb * tb * (tb - 3.0) + 2.0) / 3.0;
+    let qa = vec2<f32>(ta, ca);
+    let qb = vec2<f32>(tb, cb);
+    let pa = uv - qa;
+    let di = qb - qa;
+    let denom = max(dot(di, di), 1e-20);
+    let h = clamp(dot(pa, di) / denom, 0.0, 1.0);
+    return length(pa - di * h) * sign(pa.y * di.x - pa.x * di.y);
+}
+
+// Signed distance function for rounded rectangle with corner smoothing (squircle).
 // p: point relative to rectangle center
 // b: half-size of rectangle (width/2, height/2)
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
-// smoothing: 0.0 = standard rounded rect, 0.6 = squircle (iOS), 1.0 = superellipse
+// smoothing: 0.0 = circular arc, 0.6 = Apple iOS .continuous, 1.0 = max smoothness.
 //
-// Uses Lp-norm in the corner region of the standard rounded box SDF.
-// At n=2 (smoothing=0), Lp norm = L2 = length() → circular arc corners (standard).
-// At n>2, corners become superellipse-shaped with G2+ curvature continuity:
-// the curvature at the flat-edge-to-corner junction is zero, matching the
-// flat edge, so there is no curvature discontinuity.
-//
-// Properties preserved from sd_rounded_box:
-// - Per-corner radii (r parameter controls each corner independently)
-// - Flat edges remain perfectly flat (Lp norm degenerates to |x| on axes)
-// - True SDF behavior (distances correct, gradients well-behaved)
+// Mirror of `sd_rounded_box_smooth` in sdf.wgsl. See that file for the full
+// explanation of the Iquilez cubic + edge-extension approach.
 fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f32) -> f32 {
     if smoothing <= 0.0 {
         return sd_rounded_box(p, b, r);
     }
 
-    // Select per-corner radius (same logic as sd_rounded_box)
     var radii = r;
     if p.x > 0.0 {
         radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z);
@@ -901,18 +916,23 @@ fn sd_rounded_box_smooth(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, smoothing: f3
     }
     let radius = radii.x;
 
-    let q = abs(p) - b + vec2<f32>(radius);
+    if radius <= 0.0 {
+        return sd_rounded_box(p, b, r);
+    }
 
-    // Lp norm exponent: n=2 gives circular corners (L2 = length),
-    // higher n gives squircle corners with G2+ curvature continuity.
-    // At s=0.6: n ≈ 4.88 (Apple/Figma squircle). At s=1.0: n = 10.
-    let n = 2.0 + 8.0 * smoothing * smoothing;
+    let edge_extension = 1.0 + smoothing * 0.88;
+    let half_min = min(b.x, b.y);
+    let R = min(radius * edge_extension, max(half_min, 1e-4));
 
-    // Corner region: use Lp norm instead of L2 (length)
-    let qm = max(q, vec2<f32>(0.0));
-    let corner_dist = pow(pow(qm.x, n) + pow(qm.y, n), 1.0 / n);
+    let q = abs(p) - b + vec2<f32>(R);
 
-    return min(max(q.x, q.y), 0.0) + corner_dist - radius;
+    if min(q.x, q.y) < 0.0 {
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - R;
+    }
+
+    let uv = vec2<f32>(abs(q.x - q.y), q.x + q.y - R) / R;
+    let d_uv = sdf_corner_cubic(uv);
+    return d_uv * R * 0.70710677;
 }
 
 // Signed distance function for an ellipse (copied from sdf.wgsl)

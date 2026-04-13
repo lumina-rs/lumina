@@ -1,10 +1,10 @@
 # G2/G3 Continuous Corners Implementation Plan
 
-> **Status:** Phase 1 COMPLETE. Remaining phases (Iquilez cosine corners, per-corner superellipse, Apple-exact Bézier) are low priority — cosmetic corner artifacts in `sdf_to_normal()`.
+> **Status:** Phase 1 + Phase 2 (Iquilez cubic) COMPLETE. The shader now uses Iñigo Quilez's cubic smooth-corner SDF with an Apple-style edge extension. Remaining phases (per-corner superellipse, Apple-exact Bézier) are deferred — not currently needed.
 
 ## Status
 
-**Phase 1 Complete** - Pure superellipse SDF implemented and tested.
+**Phase 1 + Phase 2 Complete** - Iñigo Quilez cubic smooth-corner SDF with Apple-style edge extension.
 
 ### Completed (2024-01)
 - ✅ Fixed `corner_smoothing` not being copied from BackdropConfig → Material
@@ -12,8 +12,26 @@
 - ✅ Pure superellipse for s≥0.5 (no blending with discontinuous rounded rect)
 - ✅ Experimentally verified: blending reintroduces corner artifacts
 
+### Completed (2026-04)
+- ✅ Replaced Lp-norm superellipse with Iñigo Quilez's cubic smooth-corner SDF
+  (`sdf_corner_cubic` in `src/backend/shaders/sdf.wgsl`, mirrored in
+  `src/math/sdf.rs` and `src/backend/shaders/material.wgsl`).
+- ✅ Added Apple-style edge extension factor `K(s) = 1 + 0.88·s`. At
+  `smoothing = 0.6` this gives `K = 1.528`, matching Apple's empirical iOS
+  `.continuous` squircle. The Lp substitution kept tangent points fixed at
+  radius `r`, so higher smoothing just pulled the curve *inward* and made
+  corners look sharper — visual corner depth dropped from `0.414·r` at `s=0`
+  to `0.187·r` at `s=0.6`. The cubic + edge extension moves the tangent
+  points further along each edge, spreading the curve and matching the
+  iOS perceptual roundness users expect.
+- ✅ Corrected the q→uv scale factor to `R / sqrt(2)` (the published Iquilez
+  article's `sqrt(2)·R` multiplier would break continuity at the corner-box
+  boundary; the corrected factor makes the SDF C¹ across that boundary).
+- ✅ All visual goldens updated; `sdf_vs_alpha_mask_aa::corner_pixels_match_between_paths`
+  remains the pre-existing failure unrelated to this work.
+
 ### Remaining
-- ⚠️ Some corner artifacts persist even with pure superellipse
+- ⚠️ Some corner artifacts may still exist in extreme cases
 - Root cause likely in `sdf_to_normal()` - how 3D normal is built from 2D gradient
 
 ## Problem Statement
@@ -198,13 +216,14 @@ fn compute_normal_from_height(p: vec2<f32>, ...) -> vec3<f32> {
 
 5. Accept limitation: squircle mode uses uniform corner radius
 
-### Phase 2: Iquilez Cosine Corners (Short-term)
+### Phase 2: Iquilez Cubic Corners ✅ COMPLETE (2026-04)
 
-1. Implement `sd_rounded_box_cosine` following iquilez article
-
-2. Compare visual quality with superellipse
-
-3. Choose better option as default for `CornerStyle::Squircle`
+1. ✅ Implemented `sdf_corner_cubic` following the Iquilez rounded-boxes article
+   (cubic `c(t) = (t³ − 3t² + 2) / 3`, bisection-refined closest-point distance)
+2. ✅ Chose cubic over cosine — cubic avoids transcendentals in the bisection
+   inner loop and produces cleaner gradients for `sdf_to_normal`
+3. ✅ Paired with Apple-style edge extension `K(s) = 1 + 0.88·s` so `s = 0.6`
+   matches iOS `.continuous`
 
 ### Phase 3: Per-Corner Superellipse (Medium-term)
 

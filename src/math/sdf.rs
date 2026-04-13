@@ -97,23 +97,63 @@ pub fn sd_rounded_box(p: [f32; 2], b: [f32; 2], r: [f32; 4]) -> f32 {
     qx.max(qy).min(0.0) + outer - radius
 }
 
+/// Iñigo Quilez's cubic smooth-corner SDF in normalized rotated UV space.
+///
+/// Mirror of `sdf_corner_cubic` in `sdf.wgsl`. The curve is the cubic
+/// `c(t) = (t³ − 3t² + 2) / 3`, t ∈ [0, 1], which is C² at both endpoints
+/// (curvature → 0). Bisection locates the parameter whose tangent is
+/// perpendicular to the query vector, then distance is taken to the chord
+/// between the two final bracket samples.
+///
+/// Reference: <https://iquilezles.org/articles/roundedboxes/>
+fn sdf_corner_cubic(uv: [f32; 2]) -> f32 {
+    let mut ta: f32 = 0.0;
+    let mut tb: f32 = 1.0;
+    for _ in 0..12 {
+        let t = 0.5 * (ta + tb);
+        let c = (t * t * (t - 3.0) + 2.0) / 3.0;
+        let dc = t * (t - 2.0);
+        let y = (uv[0] - t) + (uv[1] - c) * dc;
+        if y > 0.0 {
+            ta = t;
+        } else {
+            tb = t;
+        }
+    }
+    let ca = (ta * ta * (ta - 3.0) + 2.0) / 3.0;
+    let cb = (tb * tb * (tb - 3.0) + 2.0) / 3.0;
+    let qa = [ta, ca];
+    let qb = [tb, cb];
+    let pa = [uv[0] - qa[0], uv[1] - qa[1]];
+    let di = [qb[0] - qa[0], qb[1] - qa[1]];
+    let denom = (di[0] * di[0] + di[1] * di[1]).max(1e-20);
+    let h = (pa[0] * di[0] + pa[1] * di[1]) / denom;
+    let h = h.clamp(0.0, 1.0);
+    let rx = pa[0] - di[0] * h;
+    let ry = pa[1] - di[1] * h;
+    let length = (rx * rx + ry * ry).sqrt();
+    let sign = (pa[1] * di[0] - pa[0] * di[1]).signum();
+    length * sign
+}
+
 /// Signed distance to a rounded rectangle with corner smoothing (squircle).
 ///
-/// Mirror of `sd_rounded_box_smooth` in `sdf.wgsl`. Uses Lp-norm in the
-/// corner region: at n=2 (smoothing=0) this is L2 = circular arc corners;
-/// at n>2 corners become superellipse-shaped with G2+ curvature continuity.
+/// Mirror of `sd_rounded_box_smooth` in `sdf.wgsl`. Uses the Iñigo Quilez
+/// cubic smooth-corner SDF combined with an edge-extension factor
+/// `K(s) = 1 + 0.88·s` — K(0.6) = 1.528 matches Apple's iOS `.continuous`
+/// squircle. The cubic curve has zero curvature at both tangent points, so
+/// the SDF is C² across the flat-to-corner junction.
 ///
 /// Parameters:
 /// - `p`: point relative to element center
 /// - `b`: half-extents (half width, half height)
 /// - `r`: corner radii `[top-left, top-right, bottom-right, bottom-left]`
-/// - `smoothing`: 0.0 = standard rounded rect, 0.6 = squircle (iOS), 1.0 = superellipse
+/// - `smoothing`: 0.0 = circular arc, 0.6 = Apple iOS `.continuous`, 1.0 = maximally smooth
 pub fn sd_rounded_box_smooth(p: [f32; 2], b: [f32; 2], r: [f32; 4], smoothing: f32) -> f32 {
     if smoothing <= 0.0 {
         return sd_rounded_box(p, b, r);
     }
 
-    // Select per-corner radius (same logic as sd_rounded_box)
     let mut radii = r;
     if p[0] > 0.0 {
         radii = [radii[1], radii[0], radii[3], radii[2]];
@@ -123,18 +163,30 @@ pub fn sd_rounded_box_smooth(p: [f32; 2], b: [f32; 2], r: [f32; 4], smoothing: f
     }
     let radius = radii[0];
 
-    let qx = p[0].abs() - b[0] + radius;
-    let qy = p[1].abs() - b[1] + radius;
+    if radius <= 0.0 {
+        return sd_rounded_box(p, b, r);
+    }
 
-    // Lp norm exponent: n=2 → circular, higher → squircle with G2+ continuity
-    let n = 2.0 + 8.0 * smoothing * smoothing;
+    let edge_extension = 1.0 + smoothing * 0.88;
+    let half_min = b[0].min(b[1]);
+    let big_r = (radius * edge_extension).min(half_min.max(1e-4));
 
-    // Corner region: Lp norm instead of L2 (sqrt(x²+y²))
-    let qmx = qx.max(0.0);
-    let qmy = qy.max(0.0);
-    let corner_dist = (qmx.powf(n) + qmy.powf(n)).powf(1.0 / n);
+    let qx = p[0].abs() - b[0] + big_r;
+    let qy = p[1].abs() - b[1] + big_r;
 
-    qx.max(qy).min(0.0) + corner_dist - radius
+    // Outside the corner box: standard rounded-box SDF parameterized by big_r.
+    if qx.min(qy) < 0.0 {
+        let qmx = qx.max(0.0);
+        let qmy = qy.max(0.0);
+        let outer = (qmx * qmx + qmy * qmy).sqrt();
+        return qx.max(qy).min(0.0) + outer - big_r;
+    }
+
+    // Inside the corner box: rotate 45° + normalize by big_r so the cubic
+    // fits the unit UV rect, evaluate, then undo by R / sqrt(2).
+    let uv = [(qx - qy).abs() / big_r, (qx + qy - big_r) / big_r];
+    let d_uv = sdf_corner_cubic(uv);
+    d_uv * big_r * std::f32::consts::FRAC_1_SQRT_2
 }
 
 /// Signed distance to an ellipse (approximation).

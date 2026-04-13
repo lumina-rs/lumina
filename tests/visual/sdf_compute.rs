@@ -454,8 +454,9 @@ fn build_smooth_box_cases() -> (Vec<SmoothBoxCase>, Vec<f32>) {
 fn gpu_sd_rounded_box_smooth_matches_reference() {
     let (device, queue) = gpu_device();
     let (cases, refs) = build_smooth_box_cases();
-    // sd_rounded_box_smooth calls sd_rounded_box, so extract both
+    // sd_rounded_box_smooth calls sd_rounded_box and sdf_corner_cubic, so extract all three
     let fn_rb = extract_fn(SDF_WGSL, "sd_rounded_box");
+    let fn_cubic = extract_fn(SDF_WGSL, "sdf_corner_cubic");
     let fn_rbs = extract_fn(SDF_WGSL, "sd_rounded_box_smooth");
     let shader = format!(
         r#"
@@ -463,6 +464,7 @@ struct Case {{ px: f32, py: f32, bx: f32, by: f32, r0: f32, r1: f32, r2: f32, r3
 @group(0) @binding(0) var<storage, read> cases: array<Case>;
 @group(0) @binding(1) var<storage, read_write> results: array<f32>;
 {fn_rb}
+{fn_cubic}
 {fn_rbs}
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
