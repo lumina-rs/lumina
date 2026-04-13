@@ -86,6 +86,7 @@ The Engine lives inside the Renderer. The interpolation alpha is computed inside
    - Expose `renderer.engine()` / `renderer.engine_mut()` for advanced use.
    - Expose `renderer.interaction_mut()` for setting hover/focus/pressed from event handlers.
    - Document the tick rate override: `RendererConfig::tick_rate_hz(u32)`.
+   - Expose `renderer.tick_animations() -> bool` as the canonical self-borrowing helper. Both `engine` and `interaction` live on the same struct, so callers inside a `while renderer.engine_mut().consume_tick()` loop cannot call `engine.tick_animations(&mut renderer.interaction)` without a double-borrow. The helper resolves this for every advanced consumer (lumina-ui is the motivating case — see Part 1c).
 
 2. **Add `Renderer::attach_view_tree(&ViewTree)`.**
    - Calls `state.init_animations_from_tree(tree, config.default_transition)`.
@@ -137,6 +138,65 @@ The Engine lives inside the Renderer. The interpolation alpha is computed inside
 - All non-advanced examples use the new pattern.
 - `animation_final_state_framerate_invariant` proptest passes.
 - Idle scenes confirmed to stop requesting redraws (manual verification via GPU profiler on `examples/basics/hello_world`).
+
+---
+
+## Part 1c: Downstream consumer migration (lumina-ui)
+
+lumina-ui is the primary real-world consumer and the one that motivated this plan. Its app runner (`<workspace>/lumina-ui/src/app.rs`) already constructs `Engine::new(240)` and drives its own tick loop — so it is both a validation case for the new API and the piece that most needs updating once Renderer owns the engine.
+
+### Why lumina-ui keeps its own tick loop
+
+The single-arg `animated_view_tree(&tree)` form covers the common case (spring animations only). lumina-ui's loop interleaves work per tick that cannot move into the Renderer:
+
+- `tree.update_overlay_animations(dt)` — overlay fade/scale progress
+- `for f in &mut self.tick_fns { f(dt) }` — user-registered per-tick callbacks (e.g., custom physics)
+- `animations_active |=` accumulation — feeds the runner's own `ActivityState` which also tracks intervals, IME blink, profiler visibility
+
+lumina-ui therefore stays on the `animated_*_view_tree_with_state` (or `_clipped_` variant) escape hatch. What changes is *who owns the engine and alpha* — not the loop structure.
+
+### Concrete migration
+
+| Site | Before | After |
+|------|--------|-------|
+| `app.rs:854` (ctor) | `engine: Engine::new(240),` | field removed — `renderer.engine_mut()` is the source |
+| Renderer init | (manual `init_animations_from_tree` call) | single `renderer.attach_view_tree(&tree)` |
+| `app.rs:1542` (idle reset) | `self.engine.reset_after_idle();` | `renderer.engine_mut().reset_after_idle();` |
+| `app.rs:1552–1566` (tick loop) | `self.engine.update_timing(); while self.engine.consume_tick() { self.engine.tick_animations(renderer.interaction_state_mut()); … }` | `renderer.engine_mut().update_timing(); while renderer.engine_mut().consume_tick() { animations_active \|= renderer.tick_animations(); animations_active \|= tree.update_overlay_animations(dt); for f in &mut self.tick_fns { f(dt); } }` |
+| `app.rs:1703–1707` (present) | `let alpha = self.engine.interpolation_alpha(); frame.animated_clipped_view_tree(tree, alpha).present()` | `frame.animated_clipped_view_tree(tree).present()` — alpha pulled from the owning engine internally |
+
+### What does **not** change in lumina-ui
+
+- The tick loop itself — overlay animations, `tick_fns`, `fire_due_intervals`, `after_tick_fns` have no home inside Renderer.
+- `ActivityState` ownership — lumina-ui's `activity` is a superset (tracks intervals, IME, profiler visibility). The one added to Renderer in Part 1 step 4 is a disjoint, GPU-idle concern.
+- `frame_fns`, `after_layout_fns`, scroll viewport tracking, IME blink, inspector/profiler/devtools integration — untouched.
+- The winit `drive_renderer` helper from step 5 is irrelevant to lumina-ui; it has its own `ApplicationHandler` with shortcuts, file drop, focus, IME, and feature-gated tooling. The helper is for bare-Renderer consumers.
+
+### Net effect
+
+- lumina-ui's runner drops one field and swaps ~5 `self.engine.*` calls to `renderer.engine_mut().*` or `renderer.tick_animations()`.
+- The interpolation alpha stops being caller-threaded — one fewer parameter on every `animated_*_view_tree` call site across the ecosystem.
+- Tick rate becomes configurable via `RendererConfig` instead of hardcoded to `240` in each consumer.
+
+The largest wins are for *other* Renderer consumers (examples, future framework authors, game engine adapters) who currently have no tick loop at all and silently lose 240Hz sub-stepping.
+
+### Tests
+
+- Golden parity: run lumina-ui's full golden suite (`<workspace>/lumina-ui/tests/golden/`) pre- and post-migration. Output must be bit-identical — this is a refactor, not a behavior change.
+- Manual: verify a known high-refresh interaction (drag, scroll flick, hover fade) still animates at 240Hz via GPU profiler.
+
+### Risks
+
+- **Cross-repo coordination.** lumina-ui depends on `lumina` via `path = "../lumina"`. The Part 1 Renderer changes must land in lumina first; lumina-ui migration is a follow-up PR against a pinned commit.
+- **Hidden consumers.** Other sibling projects (`lumina-bevy`, `lumina-builder`, `lumina-orbital`, `lumina-devtools`) may also instantiate `Engine` directly. Audit with `grep -r "Engine::new" <workspace>/lumina-*` before declaring Part 1c done.
+
+### Completion criteria
+
+- lumina-ui's `app.rs` no longer constructs `Engine` directly.
+- All `self.engine.*` call sites in `app.rs` route through `renderer`.
+- `animated_clipped_view_tree` call site no longer threads `alpha`.
+- lumina-ui golden suite passes unchanged.
+- Sibling-project audit complete; any other direct `Engine::new` call sites either migrated or documented as advanced-use.
 
 ---
 
@@ -235,16 +295,18 @@ Add one meta-test: `tests/web_golden_baselines_exist.rs` — fails if any scene'
 
 Parts 1 and 2 are independent. Suggested order:
 
-1. Part 1 step 1–3 (Renderer owns Engine, single-arg `animated_view_tree`). ~2 days.
+1. Part 1 step 1–3 (Renderer owns Engine, single-arg `animated_view_tree`, `tick_animations()` helper). ~2 days.
 2. Part 2 Layer A (naga validation). ~1 day. Low risk, high ROI, prevents regressions during Part 1.
 3. Part 1 step 4–6 (idle gating, winit helper, example migration). ~2 days.
-4. Part 2 Layer B (browser harness + 10 scenes + CI). ~3 days.
-5. Cross-cutting: the framerate-invariance proptest. ~1 day.
+4. Part 1c (lumina-ui app runner migration + sibling-project audit). ~1 day. Must follow Part 1 steps 1–3; blocks on `tick_animations()` helper landing.
+5. Part 2 Layer B (browser harness + 10 scenes + CI). ~3 days.
+6. Cross-cutting: the framerate-invariance proptest. ~1 day.
 
-Total: ~9 focused days.
+Total: ~10 focused days.
 
 ## Open questions for project lead
 
 1. **Tick rate configurability.** 240Hz default. Should `RendererConfig` expose it, or is it hardcoded? Recommendation: expose, default 240, document that changing it invalidates the framerate-invariance guarantee only if stiffness is tuned past spring's stable range.
 2. **`attach_view_tree` or implicit on first `animated_view_tree`?** Implicit is more ergonomic; explicit is more predictable. Recommendation: explicit, with a clear panic-in-debug message if missed.
 3. **Web test crate location.** `crates/lumina-web-test` vs. `tests/web/`. Recommendation: `crates/` — it's a cdylib that can't live under `tests/` cleanly with the main crate's build config.
+4. **Per-tick extension hook.** lumina-ui interleaves overlay animations and user `tick_fns(dt)` inside the engine tick loop. Options: (a) keep the escape hatch (`_with_state` variant + `renderer.engine_mut()`) — lumina-ui owns the loop, matches today; (b) add `Renderer::on_tick(|dt, interaction| …)` closures so the default single-arg `animated_view_tree` can accommodate per-tick callbacks. Recommendation: (a) for this plan — (b) couples Renderer to callback plumbing it doesn't otherwise need. Revisit if a second major consumer hits the same wall.
