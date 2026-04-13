@@ -4,7 +4,7 @@
 //!
 //! Run with: `cargo run --example state_demo`
 
-use lumina::{effect, memo, Computed, Effect, Signal};
+use lumina::{Computed, Effect, Signal, effect, memo};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -29,7 +29,10 @@ fn main() {
     // Clones share the same underlying value
     let counter2 = counter.clone();
     counter2.set(100);
-    println!("   Clone modified to 100, original reads: {}", counter.get());
+    println!(
+        "   Clone modified to 100, original reads: {}",
+        counter.get()
+    );
     println!();
 
     // ─────────────────────────────────────────────────────────────────────────

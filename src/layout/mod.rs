@@ -41,8 +41,8 @@ pub(crate) mod scene_cache;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
 mod text_measurer;
-pub(crate) mod tree_helpers;
 mod timer;
+pub(crate) mod tree_helpers;
 mod types;
 mod view_tree;
 mod view_tree_events;
@@ -60,8 +60,11 @@ pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
-pub use types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText, Rect, RenderTransform, SceneOutput, ScrollContainerInfo};
 pub use tree_helpers::DiffStats;
+pub use types::{
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText,
+    Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
+};
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
 
@@ -404,12 +407,18 @@ mod tests {
         let groups = tree.generate_clipped_quads();
 
         // Parent quad is unclipped (clip_shape only applies to children)
-        let unclipped = groups.iter().filter(|g| g.clip_shapes.is_empty()).collect::<Vec<_>>();
+        let unclipped = groups
+            .iter()
+            .filter(|g| g.clip_shapes.is_empty())
+            .collect::<Vec<_>>();
         assert_eq!(unclipped.len(), 1);
         assert_eq!(unclipped[0].quads.len(), 1); // parent
 
         // Child quad has a clip shape
-        let clipped = groups.iter().filter(|g| !g.clip_shapes.is_empty()).collect::<Vec<_>>();
+        let clipped = groups
+            .iter()
+            .filter(|g| !g.clip_shapes.is_empty())
+            .collect::<Vec<_>>();
         assert_eq!(clipped.len(), 1);
         assert_eq!(clipped[0].quads.len(), 1); // child
         assert_eq!(clipped[0].clip_shapes.len(), 1);
@@ -455,7 +464,10 @@ mod tests {
         let groups = tree.generate_clipped_quads();
 
         // Find the grandchild group (should have 2 nested clip shapes)
-        let deeply_clipped = groups.iter().filter(|g| g.clip_shapes.len() == 2).collect::<Vec<_>>();
+        let deeply_clipped = groups
+            .iter()
+            .filter(|g| g.clip_shapes.len() == 2)
+            .collect::<Vec<_>>();
         assert_eq!(deeply_clipped.len(), 1);
         assert_eq!(deeply_clipped[0].clip_shapes[0].shape, Shape::Ellipse);
         assert_eq!(deeply_clipped[0].clip_shapes[0].depth, 1);
@@ -535,11 +547,17 @@ mod tests {
         );
         let group = mask_group.unwrap();
         assert!(group.clip_rect.is_some());
-        assert!(group.clip_shapes.is_empty(), "should NOT have stencil clips");
+        assert!(
+            group.clip_shapes.is_empty(),
+            "should NOT have stencil clips"
+        );
         let mask = group.alpha_mask.as_ref().unwrap();
         assert_eq!(mask.shape, Shape::RoundedRect);
         assert_eq!(mask.corner_radii, [16.0; 4]);
-        assert_eq!(mask.feather, 0.0, "auto-promoted mask should use 0.0 feather (shader clamps to 0.5px AA)");
+        assert_eq!(
+            mask.feather, 0.0,
+            "auto-promoted mask should use 0.0 feather (shader clamps to 0.5px AA)"
+        );
     }
 
     #[test]
@@ -568,7 +586,10 @@ mod tests {
 
         let groups = tree.generate_clipped_quads();
 
-        let stencil_groups: Vec<_> = groups.iter().filter(|g| !g.clip_shapes.is_empty()).collect();
+        let stencil_groups: Vec<_> = groups
+            .iter()
+            .filter(|g| !g.clip_shapes.is_empty())
+            .collect();
         assert!(
             stencil_groups.is_empty(),
             "overflow:hidden with zero corner radii should use scissor only, not stencil"
@@ -845,15 +866,13 @@ mod tests {
                 s.height = 600.0.into();
                 s
             })
-            .children(vec![
-                View::new()
-                    .foreign_texture(foreign_id)
-                    .with_style(|mut s| {
-                        s.width = 400.0.into();
-                        s.height = 300.0.into();
-                        s
-                    }),
-            ]);
+            .children(vec![View::new().foreign_texture(foreign_id).with_style(
+                |mut s| {
+                    s.width = 400.0.into();
+                    s.height = 300.0.into();
+                    s
+                },
+            )]);
 
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();
@@ -878,16 +897,14 @@ mod tests {
                 s.z_index = 5.0;
                 s
             })
-            .children(vec![
-                View::new()
-                    .foreign_texture(foreign_id)
-                    .with_style(|mut s| {
-                        s.width = 100.0.into();
-                        s.height = 100.0.into();
-                        s.z_index = 3.0;
-                        s
-                    }),
-            ]);
+            .children(vec![View::new().foreign_texture(foreign_id).with_style(
+                |mut s| {
+                    s.width = 100.0.into();
+                    s.height = 100.0.into();
+                    s.z_index = 3.0;
+                    s
+                },
+            )]);
 
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();

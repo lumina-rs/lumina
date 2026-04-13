@@ -17,9 +17,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{
-    AlignItems, Color, Overflow, Renderer, Shape, View, ViewTree,
-};
+use lumina::{AlignItems, Color, Overflow, Renderer, Shape, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -61,15 +59,19 @@ impl Theme {
 /// Creates colorful horizontal stripes as content to be masked.
 fn color_stripes(theme: &Theme, size: f32) -> View {
     let stripe_h = size / 5.0;
-    let colors = [theme.red, theme.orange, theme.green, theme.blue, theme.purple];
+    let colors = [
+        theme.red,
+        theme.orange,
+        theme.green,
+        theme.blue,
+        theme.purple,
+    ];
 
-    let mut container = View::new()
-        .with_style(|s| s.size(size, size).column());
+    let mut container = View::new().with_style(|s| s.size(size, size).column());
 
     for &color in &colors {
         container = container.child(
-            View::new()
-                .with_style(move |s| s.width(size).height(stripe_h).background(color)),
+            View::new().with_style(move |s| s.width(size).height(stripe_h).background(color)),
         );
     }
     container
@@ -342,11 +344,7 @@ impl ApplicationHandler for App {
 
                 let result = renderer
                     .frame(clear, time)
-                    .map(|frame| {
-                        frame
-                            .animated_clipped_view_tree(&mut tree, 0.0)
-                            .present()
-                    });
+                    .map(|frame| frame.animated_clipped_view_tree(&mut tree, 0.0).present());
 
                 match result {
                     Ok(Ok(_)) => {}

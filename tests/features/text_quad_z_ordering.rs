@@ -8,12 +8,12 @@
 //! all quads, ignoring z-index values. This caused issues like modal scrims
 //! (high z-index quads) occluding ALL text regardless of z-index.
 
+use lumina::TextOverflow;
 use lumina::api::{Color, View};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::PositionedText;
 use lumina::testing::GoldenTest;
-use lumina::TextOverflow;
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 300;
@@ -52,21 +52,32 @@ const CARD_COLOR: Color = Color::rgb(51, 51, 64);
 #[ignore = "requires GPU backend"]
 fn isolation_text_only_no_quads() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 1".to_string(),
-            x: 50.0, y: 50.0, z_index: 10.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 50.0,
+            y: 50.0,
+            z_index: 10.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [1.0, 1.0, 1.0, 1.0], // white
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -75,14 +86,25 @@ fn isolation_text_only_no_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 2".to_string(),
-            x: 150.0, y: 120.0, z_index: 100.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 150.0,
+            y: 120.0,
+            z_index: 100.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [1.0, 1.0, 0.0, 1.0], // yellow
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -91,14 +113,25 @@ fn isolation_text_only_no_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 3".to_string(),
-            x: 250.0, y: 200.0, z_index: 300.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 250.0,
+            y: 200.0,
+            z_index: 300.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [0.0, 1.0, 1.0, 1.0], // cyan
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -112,16 +145,29 @@ fn isolation_text_only_no_quads() {
     let pixels = ctx.read_pixels().unwrap();
 
     // Count pixels of each color
-    let white = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
-    let yellow = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100).count();
-    let cyan = pixels.chunks(4).filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200).count();
+    let white = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+        .count();
+    let yellow = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100)
+        .count();
+    let cyan = pixels
+        .chunks(4)
+        .filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200)
+        .count();
 
     eprintln!("White (Layer 1): {} pixels", white);
     eprintln!("Yellow (Layer 2): {} pixels", yellow);
     eprintln!("Cyan (Layer 3): {} pixels", cyan);
 
     assert!(white > 50, "Layer 1 (white) not visible: {} pixels", white);
-    assert!(yellow > 50, "Layer 2 (yellow) not visible: {} pixels", yellow);
+    assert!(
+        yellow > 50,
+        "Layer 2 (yellow) not visible: {} pixels",
+        yellow
+    );
     assert!(cyan > 50, "Layer 3 (cyan) not visible: {} pixels", cyan);
 }
 
@@ -130,21 +176,32 @@ fn isolation_text_only_no_quads() {
 #[ignore = "requires GPU backend"]
 fn isolation_text_with_one_quad() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 1".to_string(),
-            x: 50.0, y: 50.0, z_index: 10.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 50.0,
+            y: 50.0,
+            z_index: 10.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [1.0, 1.0, 1.0, 1.0], // white
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -153,14 +210,25 @@ fn isolation_text_with_one_quad() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 2".to_string(),
-            x: 150.0, y: 120.0, z_index: 100.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 150.0,
+            y: 120.0,
+            z_index: 100.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [1.0, 1.0, 0.0, 1.0], // yellow
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -169,14 +237,25 @@ fn isolation_text_with_one_quad() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 3".to_string(),
-            x: 250.0, y: 200.0, z_index: 300.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 250.0,
+            y: 200.0,
+            z_index: 300.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [0.0, 1.0, 1.0, 1.0], // cyan
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -198,9 +277,18 @@ fn isolation_text_with_one_quad() {
 
     let pixels = ctx.read_pixels().unwrap();
 
-    let white = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
-    let yellow = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100).count();
-    let cyan = pixels.chunks(4).filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200).count();
+    let white = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+        .count();
+    let yellow = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100)
+        .count();
+    let cyan = pixels
+        .chunks(4)
+        .filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200)
+        .count();
 
     eprintln!("White (Layer 1): {} pixels", white);
     eprintln!("Yellow (Layer 2): {} pixels", yellow);
@@ -208,7 +296,11 @@ fn isolation_text_with_one_quad() {
 
     // Layer 1 covered by quad (z=50 > z=10) - expected
     // Layer 2 and 3 should be fully visible
-    assert!(yellow > 50, "Layer 2 (yellow) not visible: {} pixels", yellow);
+    assert!(
+        yellow > 50,
+        "Layer 2 (yellow) not visible: {} pixels",
+        yellow
+    );
     assert!(cyan > 50, "Layer 3 (cyan) not visible: {} pixels", cyan);
 }
 
@@ -217,21 +309,32 @@ fn isolation_text_with_one_quad() {
 #[ignore = "requires GPU backend"]
 fn isolation_text_with_three_quads() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 1".to_string(),
-            x: 50.0, y: 50.0, z_index: 10.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 50.0,
+            y: 50.0,
+            z_index: 10.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [1.0, 1.0, 1.0, 1.0], // white
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -240,14 +343,25 @@ fn isolation_text_with_three_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 2".to_string(),
-            x: 150.0, y: 120.0, z_index: 100.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 150.0,
+            y: 120.0,
+            z_index: 100.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [1.0, 1.0, 0.0, 1.0], // yellow
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -256,14 +370,25 @@ fn isolation_text_with_three_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 3".to_string(),
-            x: 250.0, y: 200.0, z_index: 300.0,
-            width: 100.0, height: 30.0,
-            font_size: 18.0, line_height: 1.2,
+            x: 250.0,
+            y: 200.0,
+            z_index: 300.0,
+            width: 100.0,
+            height: 30.0,
+            font_size: 18.0,
+            line_height: 1.2,
             color: [0.0, 1.0, 1.0, 1.0], // cyan
             overflow: TextOverflow::Clip,
-            clip_bounds: None, shadow: None, outline: None, vibrant: None,
-            font_family: None, font_weight: None, font_style: None, font_features: None,
-            letter_spacing: 0.0, render_layer: Default::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            letter_spacing: 0.0,
+            render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
             view_key: None,
@@ -274,13 +399,19 @@ fn isolation_text_with_three_quads() {
     // 3 quads at z=50, z=200, z=250
     let quads = vec![
         QuadInstance::new()
-            .at(30.0, 30.0).z(50.0).size(200.0, 100.0)
+            .at(30.0, 30.0)
+            .z(50.0)
+            .size(200.0, 100.0)
             .color(Color::srgba(0.0, 0.6, 0.0, 0.9)),
         QuadInstance::new()
-            .at(100.0, 80.0).z(200.0).size(200.0, 100.0)
+            .at(100.0, 80.0)
+            .z(200.0)
+            .size(200.0, 100.0)
             .color(Color::srgba(0.6, 0.0, 0.0, 0.9)),
         QuadInstance::new()
-            .at(180.0, 150.0).z(250.0).size(200.0, 100.0)
+            .at(180.0, 150.0)
+            .z(250.0)
+            .size(200.0, 100.0)
             .color(Color::srgba(0.0, 0.0, 0.6, 0.9)),
     ];
 
@@ -289,9 +420,18 @@ fn isolation_text_with_three_quads() {
 
     let pixels = ctx.read_pixels().unwrap();
 
-    let white = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
-    let yellow = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100).count();
-    let cyan = pixels.chunks(4).filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200).count();
+    let white = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+        .count();
+    let yellow = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100)
+        .count();
+    let cyan = pixels
+        .chunks(4)
+        .filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200)
+        .count();
 
     eprintln!("White (Layer 1 z=10): {} pixels", white);
     eprintln!("Yellow (Layer 2 z=100): {} pixels", yellow);
@@ -300,7 +440,11 @@ fn isolation_text_with_three_quads() {
     // Layer 1 (z=10): covered by green (z=50)
     // Layer 2 (z=100): above green (z=50), covered by red (z=200)
     // Layer 3 (z=300): above all quads, should be visible!
-    assert!(cyan > 50, "Layer 3 (cyan, z=300) should be visible above all quads! Got {} pixels", cyan);
+    assert!(
+        cyan > 50,
+        "Layer 3 (cyan, z=300) should be visible above all quads! Got {} pixels",
+        cyan
+    );
 }
 
 /// Test that text with LOW z-index is OCCLUDED by a quad with HIGH z-index.
@@ -314,8 +458,8 @@ fn isolation_text_with_three_quads() {
 #[ignore = "requires GPU backend"]
 fn golden_text_occluded_by_quad() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Text at z=0 (should be behind scrim)
     let text = vec![PositionedText {
@@ -392,8 +536,8 @@ fn golden_text_occluded_by_quad() {
 #[ignore = "requires GPU backend"]
 fn golden_text_above_quad() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Text at z=1000 (should be above scrim)
     let text = vec![PositionedText {
@@ -474,8 +618,8 @@ fn golden_text_above_quad() {
 #[ignore = "requires GPU backend"]
 fn golden_modal_text_layering() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Two text items at different z-levels
     let text = vec![
@@ -624,8 +768,8 @@ fn golden_modal_text_layering() {
 #[ignore = "requires GPU backend"]
 fn golden_text_same_z_as_quad() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Text at z=100
     let text = vec![PositionedText {
@@ -657,12 +801,14 @@ fn golden_text_same_z_as_quad() {
     }];
 
     // Button quad at z=100
-    let quads = vec![QuadInstance::new()
-        .at(120.0, 120.0)
-        .z(100.0)
-        .size(160.0, 60.0)
-        .color(Color::srgba(0.2, 0.5, 0.8, 1.0))
-        .corner_radius(8.0)];
+    let quads = vec![
+        QuadInstance::new()
+            .at(120.0, 120.0)
+            .z(100.0)
+            .size(160.0, 60.0)
+            .color(Color::srgba(0.2, 0.5, 0.8, 1.0))
+            .corner_radius(8.0),
+    ];
 
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&quads, BG_COLOR);
@@ -695,8 +841,8 @@ fn golden_text_same_z_as_quad() {
 #[ignore = "requires GPU backend"]
 fn golden_complex_z_interleaving() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Text at various z-levels
     // Positions are carefully chosen to test z-ordering without spatial overlap issues
@@ -817,12 +963,26 @@ fn golden_complex_z_interleaving() {
     let (width, height) = ctx.dimensions();
 
     // Verify Layer 2 and Layer 3 are visible
-    let yellow = pixels.chunks(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100).count();
-    let cyan = pixels.chunks(4).filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200).count();
+    let yellow = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 100)
+        .count();
+    let cyan = pixels
+        .chunks(4)
+        .filter(|p| p[0] < 100 && p[1] > 200 && p[2] > 200)
+        .count();
 
     // Both should be visible
-    assert!(yellow > 50, "Layer 2 (yellow) at (20,200) should be visible! Got {} pixels", yellow);
-    assert!(cyan > 50, "Layer 3 (cyan) at (250,180) should be visible! Got {} pixels", cyan);
+    assert!(
+        yellow > 50,
+        "Layer 2 (yellow) at (20,200) should be visible! Got {} pixels",
+        yellow
+    );
+    assert!(
+        cyan > 50,
+        "Layer 3 (cyan) at (250,180) should be visible! Got {} pixels",
+        cyan
+    );
 
     let golden = create_golden_test();
     let result = golden
@@ -857,8 +1017,8 @@ fn golden_vibrant_text_interleaved_with_quads() {
     use lumina::VibrantTextConfig;
 
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_vibrant_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Vibrant text at z=50 - should render between the two quads
     let text = vec![PositionedText {
@@ -940,8 +1100,8 @@ fn golden_vibrant_text_modal_layering() {
     use lumina::VibrantTextConfig;
 
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_vibrant_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
         // Main UI vibrant text at z=10 - should be occluded by scrim

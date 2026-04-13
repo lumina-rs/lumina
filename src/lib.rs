@@ -68,60 +68,154 @@ pub mod tools;
 pub mod testing;
 
 // Accessibility re-exports (requires a11y feature)
-#[cfg(feature = "a11y")]
-pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use a11y::AccessibilityBridge;
+#[cfg(feature = "a11y")]
+pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
 
 // Core API re-exports (always available)
 pub use api::{
-    batch, effect, memo, srgb_u8_to_linear, AlignItems, BlendMode, Color, Computed, ContinuousAnimation, CursorStyle, Dimension,
-    DisplayConfig, DragConfig, DragData, DragEffect, DragEvent,
-    DragSource, DragState, DropResult, DropTarget, Effect, Event, EventFilterHandler, EventHandlers, EventResult, FilterResult,
-    FileDropHandler, FileDropState, FlexDirection, ForeignComposite, ForeignTextureError,
-    ForeignTextureId,
+    AlignItems,
+    BlendMode,
+    CALLOUT_POINTER_HEIGHT_MIN,
+    CALLOUT_POINTER_WIDTH_MIN,
+    CALLOUT_POSITION_MAX,
+    CALLOUT_POSITION_MIN,
+    CLASSIC_STAR_RATIO,
+    // Shape primitives
+    CalloutConfig,
+    CapStyle,
+    // Text content types
+    CaretInfo,
+    Color,
+    Computed,
+    ContinuousAnimation,
+    CursorStyle,
     DEFAULT_DRAG_THRESHOLD,
-    GesturePhase, ImageFit, ImageFitTransform, InteractionState, InteractiveStyles, JustifyContent,
-    Key, KeyEvent, MagnifyEvent, MagnifyHandler, Modifier,
-    Modifiers, Overflow, PointerEvent, PointerEventKind, PointerType, Position, Rotation3D,
-    ScrollEvent, ScrollPhase, Shortcut, ShortcutRegistry, Signal, SignalId, Style, StyleOverride, TextureId,
-    Transition, View, ViewId, ViewPool, ViewPoolMetrics, SharedViewPool,
+    DEFAULT_FONT_SIZE,
+    DEFAULT_LINE_HEIGHT_RATIO,
+    DeferredShape,
+    Dimension,
+    DisplayConfig,
+    DragConfig,
+    DragData,
+    DragEffect,
+    DragEvent,
+    DragSource,
+    DragState,
+    DropResult,
+    DropTarget,
+    Edge,
+    Effect,
+    Event,
+    EventFilterHandler,
+    EventHandlers,
+    EventResult,
+    FileDropHandler,
+    FileDropState,
+    FilterResult,
+    FlexDirection,
+    FontFeature,
+    FontFeatures,
+    FontStyle,
+    FontWeight,
+    ForeignComposite,
+    ForeignTextureError,
+    ForeignTextureId,
+    GesturePhase,
+    ImageFit,
+    ImageFitTransform,
+    // IME (Input Method Editor) types
+    ImeEvent,
+    ImeHandler,
+    ImeState,
+    InteractionState,
+    InteractiveStyles,
+    JoinStyle,
+    JustifyContent,
+    Key,
+    KeyEvent,
+    MAX_POLYGON_VERTICES,
+    MagnifyEvent,
+    MagnifyHandler,
+    Modifier,
+    Modifiers,
+    Overflow,
+    PointerEvent,
+    PointerEventKind,
+    PointerType,
+    Position,
+    PreeditStyle,
     // Quad (direct GPU rendering with fluent API)
     Quad,
-    // Shape primitives
-    CalloutConfig, CapStyle, DeferredShape, Edge, JoinStyle, Shape, ShapeError, StrokePattern, TriangleDirection,
-    CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
-    CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO,
-    MAX_POLYGON_VERTICES,
-    // Text content types
-    CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
-    SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo, TextOutline, TextOverflow,
-    TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
-    // IME (Input Method Editor) types
-    ImeEvent, ImeHandler, ImeState, PreeditStyle, TextDecoration,
+    RichText,
+    Rotation3D,
+    ScrollEvent,
+    ScrollPhase,
+    SelectionInfo,
+    Shape,
+    ShapeError,
+    SharedViewPool,
+    Shortcut,
+    ShortcutRegistry,
+    Signal,
+    SignalId,
+    SpanStyle,
+    StrokePattern,
+    Style,
+    StyleOverride,
+    TextAlign,
+    TextBody,
+    TextContent,
+    TextDecoration,
+    TextEditInfo,
     // Text editing interaction
-    TextEditInteraction, line_boundary_at, word_boundary_at,
+    TextEditInteraction,
+    TextOutline,
+    TextOverflow,
+    TextShadow,
+    TextSpan,
+    TextValign,
+    TextureId,
+    Transition,
+    TriangleDirection,
+    View,
+    ViewId,
+    ViewPool,
+    ViewPoolMetrics,
+    batch,
+    effect,
+    line_boundary_at,
+    memo,
+    srgb_u8_to_linear,
+    word_boundary_at,
 };
 
 // Backend re-exports - buffer types
 pub use backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
 // Backend re-exports - style buffer (Phase 15: style-indexed instancing)
-pub use backend::{StyleBuffer, StyleError};
 #[cfg(feature = "text")]
 pub use backend::buffers::{StyledTextInstance, TextInstance};
+pub use backend::{StyleBuffer, StyleError};
 
 // Backend re-exports - pipelines
 #[cfg(feature = "text")]
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
-pub use backend::{Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer, RendererConfig, TextureError, TextureInfo, TextureManager, TextureOptions};
 #[cfg(feature = "svg")]
 pub use backend::rasterize_svg_to_straight_alpha;
+pub use backend::{
+    Frame, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode, Renderer,
+    RendererConfig, TextureError, TextureInfo, TextureManager, TextureOptions,
+};
 // Backend re-exports - advanced texture types
 pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
 // Backend re-exports - material system
-pub use backend::{DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial, SurfaceEffect};
+pub use backend::{
+    DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
+    QuadMaterial, SurfaceEffect,
+};
 // Backend re-exports - polygon buffer
 pub use backend::{PolygonBuffer, PolygonData, PolygonError};
 // Backend re-exports - gradient system
@@ -139,33 +233,32 @@ pub use memory::{
 };
 
 // Web-specific re-exports (only on wasm32)
-#[cfg(target_arch = "wasm32")]
-pub use backend::{WebContext, WebError};
 #[cfg(all(target_arch = "wasm32", feature = "a11y"))]
 pub use a11y::{
-    live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult, WebAccessibilityBridge,
+    WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
 };
 #[cfg(target_arch = "wasm32")]
+pub use backend::{WebContext, WebError};
+#[cfg(target_arch = "wasm32")]
 pub use web::{
-    cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
-    StringSignal, WebColorScheme, WebMotionPreference, WebPreferences,
+    BoolSignal, LuminaApp, NumberSignal, StringSignal, WebColorScheme, WebMotionPreference,
+    WebPreferences, cancel_animation_frame, now, request_animation_frame,
 };
 
 // Compositor re-exports (always available)
-pub use compositor::{
-    AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
-    CapturePhase, Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
-    FrameCapture, FrameCaptureCallback, FrameCaptureTracker, OverlayCompositor,
-    OverlayConfig, QuadUploadSummary, RenderRequest, RenderStats, TextUploadSummary,
-    VibrancyBlendMode, WarpMode,
-};
 #[cfg(feature = "debug-overlay")]
 pub use compositor::DebugOverlayMode;
-#[cfg(feature = "gpu-profiler")]
-pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
+pub use compositor::{
+    AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
+    CapturePhase, Compositor, CompositorBuilder, CompositorError, FeedbackConfig, FrameCapture,
+    FrameCaptureCallback, FrameCaptureTracker, OverlayCompositor, OverlayConfig, QuadUploadSummary,
+    RenderRequest, RenderStats, TextUploadSummary, VibrancyBlendMode, WarpMode,
+};
 pub use compositor::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
 };
+#[cfg(feature = "gpu-profiler")]
+pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 #[cfg(feature = "text")]
 pub use compositor::{TextBuilder, TextHitCache, VibrantTextConfig};
 
@@ -183,16 +276,22 @@ pub use engine::{
 };
 
 // Layout re-exports (always available)
-pub use layout::{AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState, ForeignViewport, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver, PositionedText, Rect, RenderTransform, TextMeasurer, TimerHandle, ViewAnimationState, ViewTree};
+pub use layout::{
+    AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState,
+    ForeignViewport, InteractionContext, Layout, LayoutError, OverlayLayer, OverlayResolver,
+    PositionedText, Rect, RenderTransform, TextMeasurer, TimerHandle, ViewAnimationState, ViewTree,
+};
 
 // Ripple re-exports (always available)
 pub use ripple::{RevealState, RippleInstance, ViewRipples};
 
 // Math re-exports (always available)
+pub use math::{
+    AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks, animation_signal,
+};
+pub use math::{CubicBezier, TimedAnimation, TimingFunction, lerp_with_timing};
+pub use math::{Interpolate, Keyframe, KeyframeAnimation, RepeatMode, keyframes};
 pub use math::{distance_scale, world_to_screen};
-pub use math::{keyframes, Interpolate, Keyframe, KeyframeAnimation, RepeatMode};
-pub use math::{lerp_with_timing, CubicBezier, TimedAnimation, TimingFunction};
-pub use math::{animation_signal, AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks};
 
 // Text re-exports (requires text feature)
 #[cfg(feature = "text")]
@@ -212,9 +311,9 @@ pub use text::{
 // Platform integration re-exports (Linux DRM/KMS only)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub use platform::{
-    ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig as DrmDisplayConfig,
-    DrmDevice, DrmError, DumbBuffer, InputError, InputEvent, InputProcessor,
-    ModeInfo, TouchGesture, TouchState,
+    ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig as DrmDisplayConfig, DrmDevice,
+    DrmError, DumbBuffer, InputError, InputEvent, InputProcessor, ModeInfo, TouchGesture,
+    TouchState,
 };
 
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
@@ -226,17 +325,17 @@ pub use platform::ColorScheme;
 // Desktop integration re-exports (non-WASM with desktop feature)
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog,
-    FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef, MotionPreference,
-    SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
+    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
+    FileFilter, MenuEntry, MenuError, MenuItemDef, MotionPreference, SubmenuDef, SystemPreferences,
+    SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
 
 // Developer tooling re-exports (requires dev-tools feature)
 #[cfg(feature = "dev-tools")]
 pub use tools::{
     ColorPalette, HotReloadError, HotReloader, Inspector, InspectorConfig, InspectorData,
-    PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,
-    StyleCache, StyleDef, ThemeFile, TimelineConfig, TimelineHit, TimelineOverlay, MAX_SPRINGS,
+    MAX_SPRINGS, PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo,
+    SpringSnapshot, StyleCache, StyleDef, ThemeFile, TimelineConfig, TimelineHit, TimelineOverlay,
 };
 
 // Testing utilities re-exports (requires testing feature)

@@ -8,11 +8,11 @@
 //! (a quad) was painted over by subsequent text glyphs. The fix: edit
 //! decoration quads render in a dedicated post-text pass.
 
-use lumina::api::{Color, Quad, Style, View};
+use lumina::TextOverflow;
 use lumina::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
+use lumina::api::{Color, Quad, Style, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{ClippedQuadGroup, PositionedText};
-use lumina::TextOverflow;
 
 const TEST_WIDTH: u32 = 300;
 const TEST_HEIGHT: u32 = 100;
@@ -90,10 +90,7 @@ fn selection_info(anchor: usize, active: usize, sel_color: Color) -> TextEditInf
 
 /// Count pixels matching a color predicate.
 fn count_pixels(pixels: &[u8], pred: impl Fn(u8, u8, u8) -> bool) -> usize {
-    pixels
-        .chunks(4)
-        .filter(|p| pred(p[0], p[1], p[2]))
-        .count()
+    pixels.chunks(4).filter(|p| pred(p[0], p[1], p[2])).count()
 }
 
 /// Blue pixels: high blue, low red, low green.
@@ -108,8 +105,7 @@ fn count_green(pixels: &[u8]) -> usize {
 
 fn create_ctx() -> HeadlessContext {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext")
+    pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext")
 }
 
 // =============================================================================
@@ -122,13 +118,19 @@ fn create_ctx() -> HeadlessContext {
 fn caret_renders_in_simple_path() {
     let mut ctx = create_ctx();
 
-    let text = vec![make_text("Hello World", Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))))];
+    let text = vec![make_text(
+        "Hello World",
+        Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
+    )];
     ctx.compositor_mut().queue_positioned_text(&text);
     ctx.render(&[], BG_COLOR);
     let pixels = ctx.read_pixels().unwrap();
 
     let blue = count_blue(&pixels);
-    assert!(blue > 0, "Caret should produce visible blue pixels in simple path, got {blue}");
+    assert!(
+        blue > 0,
+        "Caret should produce visible blue pixels in simple path, got {blue}"
+    );
 }
 
 /// Caret with zero alpha produces no visible caret pixels.
@@ -146,7 +148,10 @@ fn caret_zero_alpha_not_rendered() {
     let pixels = ctx.read_pixels().unwrap();
 
     let blue = count_blue(&pixels);
-    assert_eq!(blue, 0, "Zero-alpha caret should produce no blue pixels, got {blue}");
+    assert_eq!(
+        blue, 0,
+        "Zero-alpha caret should produce no blue pixels, got {blue}"
+    );
 }
 
 /// Selection highlight renders behind text as colored pixels.
@@ -164,7 +169,10 @@ fn selection_renders_in_simple_path() {
     let pixels = ctx.read_pixels().unwrap();
 
     let green = count_green(&pixels);
-    assert!(green > 0, "Selection should produce visible green pixels, got {green}");
+    assert!(
+        green > 0,
+        "Selection should produce visible green pixels, got {green}"
+    );
 }
 
 /// No edit_info means no decoration quads are generated.
@@ -179,7 +187,10 @@ fn no_edit_info_no_decoration_pixels() {
     let pixels = ctx.read_pixels().unwrap();
 
     let blue = count_blue(&pixels);
-    assert_eq!(blue, 0, "No edit_info should produce no caret pixels, got {blue}");
+    assert_eq!(
+        blue, 0,
+        "No edit_info should produce no caret pixels, got {blue}"
+    );
 }
 
 // =============================================================================
@@ -195,7 +206,10 @@ fn no_edit_info_no_decoration_pixels() {
 fn caret_renders_in_clipped_path() {
     let mut ctx = create_ctx();
 
-    let text = vec![make_text("Hello World", Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))))];
+    let text = vec![make_text(
+        "Hello World",
+        Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
+    )];
     ctx.compositor_mut().queue_positioned_text(&text);
 
     let groups = vec![ClippedQuadGroup {
@@ -250,5 +264,8 @@ fn selection_renders_in_clipped_path() {
     let pixels = ctx.render_clipped_groups(&groups, BG_COLOR);
 
     let green = count_green(&pixels);
-    assert!(green > 0, "Selection should be visible in clipped path, got {green} green pixels");
+    assert!(
+        green > 0,
+        "Selection should be visible in clipped path, got {green} green pixels"
+    );
 }

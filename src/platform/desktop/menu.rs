@@ -33,7 +33,7 @@ use crate::api::shortcuts::Shortcut;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// Error type for menu operations.
 #[derive(Debug, thiserror::Error)]
@@ -245,7 +245,10 @@ impl AppMenuBar {
         for entry in items {
             match entry {
                 MenuEntry::Item(item_def) => {
-                    let accelerator = item_def.shortcut.as_ref().and_then(Self::shortcut_to_accelerator);
+                    let accelerator = item_def
+                        .shortcut
+                        .as_ref()
+                        .and_then(Self::shortcut_to_accelerator);
                     let item = MenuItem::new(&item_def.label, item_def.enabled, accelerator);
                     item_map.insert(item.id().clone(), item_def.id.clone());
                     parent
@@ -476,7 +479,10 @@ impl AppMenuBar {
                     .shortcut(Shortcut::new(Modifier::Primary, Key::Num0)),
             )
             .separator()
-            .item(MenuItemDef::new("fullscreen", "Toggle Fullscreen").shortcut(Shortcut::fullscreen()))
+            .item(
+                MenuItemDef::new("fullscreen", "Toggle Fullscreen")
+                    .shortcut(Shortcut::fullscreen()),
+            )
     }
 
     /// Create a standard "Help" menu.

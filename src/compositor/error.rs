@@ -8,7 +8,9 @@ pub enum CompositorError {
     /// The compositor has not been initialized.
     ///
     /// Call [`Compositor::initialize`] before attempting to render.
-    #[error("Compositor not initialized - call initialize(device, queue, width, height, format) first")]
+    #[error(
+        "Compositor not initialized - call initialize(device, queue, width, height, format) first"
+    )]
     NotInitialized,
 
     /// The compositor has zero physical size.
@@ -22,7 +24,9 @@ pub enum CompositorError {
     ///
     /// Use [`Compositor::builder().prewarm()`] to include this pipeline,
     /// or call [`Compositor::prewarm_pipelines()`] before rendering.
-    #[error("{pipeline:?} pipeline not ready - add it to your PipelineSet or call prewarm_pipelines().\nHint: Use PipelineSet::all() if you need all blur algorithms, or PipelineSet::standard().with(Pipeline::{pipeline:?})")]
+    #[error(
+        "{pipeline:?} pipeline not ready - add it to your PipelineSet or call prewarm_pipelines().\nHint: Use PipelineSet::all() if you need all blur algorithms, or PipelineSet::standard().with(Pipeline::{pipeline:?})"
+    )]
     PipelineNotReady {
         /// The pipeline that was not pre-warmed
         pipeline: Pipeline,
@@ -52,7 +56,9 @@ pub enum CompositorError {
     ///
     /// Use [`CompositorBuilder::with_text()`] to enable the high-level text API,
     /// or use [`Compositor::render_text()`] for manual text rendering.
-    #[error("High-level text support not enabled - use CompositorBuilder::with_text() or render_text() for manual control")]
+    #[error(
+        "High-level text support not enabled - use CompositorBuilder::with_text() or render_text() for manual control"
+    )]
     TextNotEnabled,
 
     /// The vibrant text pipeline is not available.
@@ -66,7 +72,9 @@ pub enum CompositorError {
     ///
     /// Call [`Compositor::set_max_backdrop_regions`] to increase capacity,
     /// or reduce the number of regions in your render call.
-    #[error("Too many backdrop regions: requested {requested}, capacity {capacity}. Call set_max_backdrop_regions() to increase capacity")]
+    #[error(
+        "Too many backdrop regions: requested {requested}, capacity {capacity}. Call set_max_backdrop_regions() to increase capacity"
+    )]
     TooManyBackdropRegions {
         /// Number of regions requested
         requested: usize,
@@ -77,7 +85,9 @@ pub enum CompositorError {
     /// Pipeline compilation failed.
     ///
     /// This usually indicates a GPU driver issue. Try updating your graphics drivers.
-    #[error("Failed to compile {pipeline:?} pipeline: {message}\nHint: Try updating your graphics drivers.")]
+    #[error(
+        "Failed to compile {pipeline:?} pipeline: {message}\nHint: Try updating your graphics drivers."
+    )]
     PipelineCompilationFailed {
         /// The pipeline that failed to compile
         pipeline: Pipeline,
@@ -89,7 +99,9 @@ pub enum CompositorError {
     ///
     /// Use [`Compositor::render_with_backdrop_regions`] for backdrop effects
     /// until the unified API is fully implemented.
-    #[error("Backdrop rendering not yet supported in render_unified(). Use render_with_backdrop_regions() instead")]
+    #[error(
+        "Backdrop rendering not yet supported in render_unified(). Use render_with_backdrop_regions() instead"
+    )]
     BackdropNotSupported,
 
     /// Compositor initialization failed.
@@ -117,7 +129,9 @@ pub enum CompositorError {
     /// - Reduce the number of ViewTrees with active render transforms
     /// - Call `reset_view_tree_targets()` between render groups
     /// - Increase the limit with `set_max_view_tree_targets(n)`
-    #[error("Resource pool exhausted - too many offscreen render targets. Use set_max_view_tree_targets() to increase limit")]
+    #[error(
+        "Resource pool exhausted - too many offscreen render targets. Use set_max_view_tree_targets() to increase limit"
+    )]
     ResourcePoolExhausted,
 }
 
@@ -182,7 +196,8 @@ mod tests {
         let error = CompositorError::MissingPipeline {
             pipeline: Pipeline::Material,
             effect: "frosted_glass()".to_string(),
-            hint: "Use PipelineSet::rich() or PipelineSet::standard().with(Pipeline::Material)".to_string(),
+            hint: "Use PipelineSet::rich() or PipelineSet::standard().with(Pipeline::Material)"
+                .to_string(),
         };
         let msg = format!("{}", error);
         assert!(msg.contains("Material"));

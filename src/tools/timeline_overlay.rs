@@ -269,7 +269,12 @@ impl TimelineOverlay {
     ///
     /// For PlayPause, Stop actions, this method handles the recorder interaction.
     /// For Export, the caller should handle it (e.g., save to file).
-    pub fn handle_mouse_down(&mut self, x: f32, y: f32, recorder: &mut PhysicsRecorder) -> TimelineHit {
+    pub fn handle_mouse_down(
+        &mut self,
+        x: f32,
+        y: f32,
+        recorder: &mut PhysicsRecorder,
+    ) -> TimelineHit {
         let hit = self.hit_test(x, y);
 
         match hit {
@@ -310,7 +315,9 @@ impl TimelineOverlay {
 
     /// Generate the time label text (e.g., "6.2s / 10.0s").
     pub fn time_label(&self, recorder: &PhysicsRecorder) -> String {
-        let current_ms = recorder.playback_position_ms().unwrap_or(recorder.duration_ms());
+        let current_ms = recorder
+            .playback_position_ms()
+            .unwrap_or(recorder.duration_ms());
         let total_ms = recorder.duration_ms();
         format!(
             "{:.1}s / {:.1}s",

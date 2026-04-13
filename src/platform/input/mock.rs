@@ -46,7 +46,8 @@ impl MockInputDevice {
 
     /// Queue a key press event.
     pub fn press_key(&mut self, key: u32) {
-        self.events.push_back(MockInputEvent::KeyPress { key, repeat: false });
+        self.events
+            .push_back(MockInputEvent::KeyPress { key, repeat: false });
     }
 
     /// Queue a key release event.
@@ -56,22 +57,26 @@ impl MockInputDevice {
 
     /// Queue a mouse motion event.
     pub fn move_mouse(&mut self, dx: f64, dy: f64) {
-        self.events.push_back(MockInputEvent::PointerMotion { dx, dy });
+        self.events
+            .push_back(MockInputEvent::PointerMotion { dx, dy });
     }
 
     /// Queue a mouse button press.
     pub fn press_button(&mut self, button: u32) {
-        self.events.push_back(MockInputEvent::ButtonPress { button });
+        self.events
+            .push_back(MockInputEvent::ButtonPress { button });
     }
 
     /// Queue a mouse button release.
     pub fn release_button(&mut self, button: u32) {
-        self.events.push_back(MockInputEvent::ButtonRelease { button });
+        self.events
+            .push_back(MockInputEvent::ButtonRelease { button });
     }
 
     /// Queue a touch event.
     pub fn touch(&mut self, slot: u32, state: TouchEventType, x: f64, y: f64) {
-        self.events.push_back(MockInputEvent::Touch { slot, state, x, y });
+        self.events
+            .push_back(MockInputEvent::Touch { slot, state, x, y });
     }
 
     /// Queue a scroll event.
@@ -118,19 +123,23 @@ pub enum MockInputEvent {
     /// Scroll.
     Scroll { dx: f64, dy: f64 },
     /// Touch.
-    Touch { slot: u32, state: TouchEventType, x: f64, y: f64 },
+    Touch {
+        slot: u32,
+        state: TouchEventType,
+        x: f64,
+        y: f64,
+    },
 }
 
 impl MockInputEvent {
     /// Convert to an InputEvent.
     pub fn to_input_event(&self, pointer_pos: &mut (f64, f64)) -> InputEvent {
         match self {
-            MockInputEvent::KeyPress { key, repeat } => {
-                InputEvent::KeyPress { key: *key, repeat: *repeat }
-            }
-            MockInputEvent::KeyRelease { key } => {
-                InputEvent::KeyRelease { key: *key }
-            }
+            MockInputEvent::KeyPress { key, repeat } => InputEvent::KeyPress {
+                key: *key,
+                repeat: *repeat,
+            },
+            MockInputEvent::KeyRelease { key } => InputEvent::KeyRelease { key: *key },
             MockInputEvent::PointerMotion { dx, dy } => {
                 pointer_pos.0 += dx;
                 pointer_pos.1 += dy;
@@ -144,23 +153,17 @@ impl MockInputEvent {
             MockInputEvent::PointerAbsolute { x, y } => {
                 InputEvent::PointerAbsolute { x: *x, y: *y }
             }
-            MockInputEvent::ButtonPress { button } => {
-                InputEvent::ButtonPress { button: *button }
-            }
+            MockInputEvent::ButtonPress { button } => InputEvent::ButtonPress { button: *button },
             MockInputEvent::ButtonRelease { button } => {
                 InputEvent::ButtonRelease { button: *button }
             }
-            MockInputEvent::Scroll { dx, dy } => {
-                InputEvent::Scroll { dx: *dx, dy: *dy }
-            }
-            MockInputEvent::Touch { slot, state, x, y } => {
-                InputEvent::Touch {
-                    slot: *slot,
-                    state: *state,
-                    x: *x,
-                    y: *y,
-                }
-            }
+            MockInputEvent::Scroll { dx, dy } => InputEvent::Scroll { dx: *dx, dy: *dy },
+            MockInputEvent::Touch { slot, state, x, y } => InputEvent::Touch {
+                slot: *slot,
+                state: *state,
+                x: *x,
+                y: *y,
+            },
         }
     }
 }
@@ -183,10 +186,7 @@ impl MockInputProcessor {
     /// Create a new mock input processor.
     pub fn new() -> Self {
         Self {
-            devices: vec![
-                MockInputDevice::keyboard(),
-                MockInputDevice::mouse(),
-            ],
+            devices: vec![MockInputDevice::keyboard(), MockInputDevice::mouse()],
             pointer_pos: (0.0, 0.0),
             touch_state: TouchState::new(),
         }
@@ -208,7 +208,9 @@ impl MockInputProcessor {
 
     /// Get a mutable reference to the keyboard device (if any).
     pub fn keyboard(&mut self) -> Option<&mut MockInputDevice> {
-        self.devices.iter_mut().find(|d| d.name().contains("Keyboard"))
+        self.devices
+            .iter_mut()
+            .find(|d| d.name().contains("Keyboard"))
     }
 
     /// Get a mutable reference to the mouse device (if any).
@@ -218,7 +220,9 @@ impl MockInputProcessor {
 
     /// Get a mutable reference to the touchscreen device (if any).
     pub fn touchscreen(&mut self) -> Option<&mut MockInputDevice> {
-        self.devices.iter_mut().find(|d| d.name().contains("Touchscreen"))
+        self.devices
+            .iter_mut()
+            .find(|d| d.name().contains("Touchscreen"))
     }
 
     /// Poll for events from all devices.

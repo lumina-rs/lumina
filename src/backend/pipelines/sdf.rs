@@ -333,7 +333,11 @@ pub struct SdfPipeline {
 
 impl SdfPipeline {
     /// Creates a new SDF pipeline.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, surface_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sdf.wgsl").into()),
@@ -509,7 +513,11 @@ impl SdfPipeline {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
+        queue.write_buffer(
+            &vertex_buffer,
+            0,
+            bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
+        );
 
         // Create a 1x1 white dummy texture for when no texture is bound
         let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -745,11 +753,7 @@ impl SdfPipeline {
     ///
     /// Returns the dynamic offset to pass to `set_bind_group(2, ..., &[offset])`.
     /// The slot counter wraps around after [`Self::MAX_FRAME_UNIFORMS_SLOTS`].
-    pub fn write_frame_uniforms(
-        &self,
-        queue: &wgpu::Queue,
-        uniforms: &SdfFrameUniforms,
-    ) -> u32 {
+    pub fn write_frame_uniforms(&self, queue: &wgpu::Queue, uniforms: &SdfFrameUniforms) -> u32 {
         let slot = self.frame_uniforms_slot.get();
         let offset = slot * self.frame_uniforms_alignment;
         queue.write_buffer(
@@ -985,10 +989,7 @@ impl SdfPipeline {
     /// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
     /// // ... draw mask shape quad
     /// ```
-    pub fn create_mask_write_variant(
-        &self,
-        device: &wgpu::Device,
-    ) -> SdfMaskWritePipeline {
+    pub fn create_mask_write_variant(&self, device: &wgpu::Device) -> SdfMaskWritePipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Shader (Mask Write Variant)"),
             source: wgpu::ShaderSource::Wgsl(self.shader_source.into()),
@@ -1008,7 +1009,7 @@ impl SdfPipeline {
                 entry_point: Some("fs_mask_write"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::R8Unorm,
-                    blend: None, // No blending — direct write
+                    blend: None,                        // No blending — direct write
                     write_mask: wgpu::ColorWrites::RED, // Only red channel (alpha mask)
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1235,10 +1236,7 @@ mod tests {
         let mode = StencilMode::write(1);
         let state = mode.to_wgpu_state().expect("should have stencil state");
         assert_eq!(state.format, wgpu::TextureFormat::Stencil8);
-        assert_eq!(
-            state.stencil.front.pass_op,
-            wgpu::StencilOperation::Replace
-        );
+        assert_eq!(state.stencil.front.pass_op, wgpu::StencilOperation::Replace);
         assert_eq!(state.stencil.write_mask, 0xFF);
     }
 
@@ -1381,7 +1379,7 @@ mod tests {
         // slot_offset(slot) = slot * alignment
         let slot_offset = |slot: u32| slot * alignment;
 
-        assert_eq!(slot_offset(0), 0);   // Slot 0 → offset 0
+        assert_eq!(slot_offset(0), 0); // Slot 0 → offset 0
         assert_eq!(slot_offset(1), 256); // Slot 1 → offset 256
         assert_eq!(slot_offset(15), 3840); // Slot 15 → offset 3840
         // Slot wraps: (15 + 1) % 16 = 0

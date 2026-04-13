@@ -138,7 +138,10 @@ impl KawasePipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Kawase Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&texture_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&texture_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -283,9 +286,7 @@ impl KawasePipeline {
             });
         }
 
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&key)
-        }).ok()
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
     }
 
     /// Clears the bind group cache.
@@ -456,11 +457,12 @@ impl KawasePipeline {
             };
 
             // Create a temporary uniform buffer for this specific iteration
-            let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Kawase Temp Uniform Buffer"),
-                contents: bytemuck::bytes_of(&uniforms),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+            let temp_uniform_buffer =
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Kawase Temp Uniform Buffer"),
+                    contents: bytemuck::bytes_of(&uniforms),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
 
             // Create a temporary bind group for the uniforms
             let uniform_bind_group_layout = self.pipeline.get_bind_group_layout(0);
@@ -647,7 +649,10 @@ impl KawasePipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Kawase Pipeline Layout (Stencil)"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&texture_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&texture_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 

@@ -250,10 +250,22 @@ impl TextureArrayPool {
         }
 
         // Create new texture arrays at bucket sizes
-        let (blur_a_array, blur_a_views) =
-            create_texture_array(device, bucket_w, bucket_h, bucket_cap, format, "Region Blur A");
-        let (blur_b_array, blur_b_views) =
-            create_texture_array(device, bucket_w, bucket_h, bucket_cap, format, "Region Blur B");
+        let (blur_a_array, blur_a_views) = create_texture_array(
+            device,
+            bucket_w,
+            bucket_h,
+            bucket_cap,
+            format,
+            "Region Blur A",
+        );
+        let (blur_b_array, blur_b_views) = create_texture_array(
+            device,
+            bucket_w,
+            bucket_h,
+            bucket_cap,
+            format,
+            "Region Blur B",
+        );
 
         (
             blur_a_array,
@@ -473,8 +485,15 @@ impl RegionBlurPool {
         let requested_capacity = max_regions.max(1);
         let mut pool = TextureArrayPool::with_default_capacity();
 
-        let (blur_a_array, blur_b_array, blur_a_views, blur_b_views, actual_w, actual_h, actual_cap) =
-            pool.acquire(device, width, height, requested_capacity, format);
+        let (
+            blur_a_array,
+            blur_b_array,
+            blur_a_views,
+            blur_b_views,
+            actual_w,
+            actual_h,
+            actual_cap,
+        ) = pool.acquire(device, width, height, requested_capacity, format);
 
         // Initialize history vectors with None (created on-demand)
         let history_textures = vec![None; actual_cap];
@@ -1247,16 +1266,32 @@ mod tests {
         let composite = expanded.composite_uv_rect();
 
         // Top-left should map to composite origin
-        assert!((out_uv_tl.0 - composite[0]).abs() < 0.001,
-            "TL x: {} != {}", out_uv_tl.0, composite[0]);
-        assert!((out_uv_tl.1 - composite[1]).abs() < 0.001,
-            "TL y: {} != {}", out_uv_tl.1, composite[1]);
+        assert!(
+            (out_uv_tl.0 - composite[0]).abs() < 0.001,
+            "TL x: {} != {}",
+            out_uv_tl.0,
+            composite[0]
+        );
+        assert!(
+            (out_uv_tl.1 - composite[1]).abs() < 0.001,
+            "TL y: {} != {}",
+            out_uv_tl.1,
+            composite[1]
+        );
 
         // Bottom-right should map to composite origin + size
-        assert!((out_uv_br.0 - (composite[0] + composite[2])).abs() < 0.001,
-            "BR x: {} != {}", out_uv_br.0, composite[0] + composite[2]);
-        assert!((out_uv_br.1 - (composite[1] + composite[3])).abs() < 0.001,
-            "BR y: {} != {}", out_uv_br.1, composite[1] + composite[3]);
+        assert!(
+            (out_uv_br.0 - (composite[0] + composite[2])).abs() < 0.001,
+            "BR x: {} != {}",
+            out_uv_br.0,
+            composite[0] + composite[2]
+        );
+        assert!(
+            (out_uv_br.1 - (composite[1] + composite[3])).abs() < 0.001,
+            "BR y: {} != {}",
+            out_uv_br.1,
+            composite[1] + composite[3]
+        );
     }
 
     #[test]
@@ -1286,14 +1321,30 @@ mod tests {
 
         let composite = expanded.composite_uv_rect();
 
-        assert!((out_uv_tl.0 - composite[0]).abs() < 0.001,
-            "HiDPI TL x: {} != {}", out_uv_tl.0, composite[0]);
-        assert!((out_uv_tl.1 - composite[1]).abs() < 0.001,
-            "HiDPI TL y: {} != {}", out_uv_tl.1, composite[1]);
-        assert!((out_uv_br.0 - (composite[0] + composite[2])).abs() < 0.001,
-            "HiDPI BR x: {} != {}", out_uv_br.0, composite[0] + composite[2]);
-        assert!((out_uv_br.1 - (composite[1] + composite[3])).abs() < 0.001,
-            "HiDPI BR y: {} != {}", out_uv_br.1, composite[1] + composite[3]);
+        assert!(
+            (out_uv_tl.0 - composite[0]).abs() < 0.001,
+            "HiDPI TL x: {} != {}",
+            out_uv_tl.0,
+            composite[0]
+        );
+        assert!(
+            (out_uv_tl.1 - composite[1]).abs() < 0.001,
+            "HiDPI TL y: {} != {}",
+            out_uv_tl.1,
+            composite[1]
+        );
+        assert!(
+            (out_uv_br.0 - (composite[0] + composite[2])).abs() < 0.001,
+            "HiDPI BR x: {} != {}",
+            out_uv_br.0,
+            composite[0] + composite[2]
+        );
+        assert!(
+            (out_uv_br.1 - (composite[1] + composite[3])).abs() < 0.001,
+            "HiDPI BR y: {} != {}",
+            out_uv_br.1,
+            composite[1] + composite[3]
+        );
     }
 
     // ========================================================================

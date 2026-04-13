@@ -5,11 +5,16 @@ use std::borrow::Cow;
 
 #[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Role};
-use crate::api::events::{Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent};
+use crate::api::events::{
+    Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent,
+};
 use crate::api::ime::ImeEvent;
-use crate::api::text_content::{FontFeatures, FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow, TextShadow, TextValign, DEFAULT_LINE_HEIGHT_RATIO};
-use crate::api::transition::Transition;
 use crate::api::style::StyleOverride;
+use crate::api::text_content::{
+    DEFAULT_LINE_HEIGHT_RATIO, FontFeatures, FontStyle, FontWeight, TextAlign, TextContent,
+    TextOutline, TextOverflow, TextShadow, TextValign,
+};
+use crate::api::transition::Transition;
 use crate::api::{Color, ForeignTextureId, Shape, Style, TextureId};
 
 /// A continuous animation evaluated each frame during quad generation.
@@ -269,18 +274,35 @@ pub struct EventHandlers {
     pub event_filter: Option<EventFilterHandler>,
 }
 
-
 impl std::fmt::Debug for EventHandlers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EventHandlers")
             .field("on_click", &self.on_click.as_ref().map(|_| "..."))
-            .field("on_double_click", &self.on_double_click.as_ref().map(|_| "..."))
-            .field("on_context_menu", &self.on_context_menu.as_ref().map(|_| "..."))
-            .field("on_pointer_down", &self.on_pointer_down.as_ref().map(|_| "..."))
+            .field(
+                "on_double_click",
+                &self.on_double_click.as_ref().map(|_| "..."),
+            )
+            .field(
+                "on_context_menu",
+                &self.on_context_menu.as_ref().map(|_| "..."),
+            )
+            .field(
+                "on_pointer_down",
+                &self.on_pointer_down.as_ref().map(|_| "..."),
+            )
             .field("on_pointer_up", &self.on_pointer_up.as_ref().map(|_| "..."))
-            .field("on_pointer_move", &self.on_pointer_move.as_ref().map(|_| "..."))
-            .field("on_mouse_enter", &self.on_mouse_enter.as_ref().map(|_| "..."))
-            .field("on_mouse_leave", &self.on_mouse_leave.as_ref().map(|_| "..."))
+            .field(
+                "on_pointer_move",
+                &self.on_pointer_move.as_ref().map(|_| "..."),
+            )
+            .field(
+                "on_mouse_enter",
+                &self.on_mouse_enter.as_ref().map(|_| "..."),
+            )
+            .field(
+                "on_mouse_leave",
+                &self.on_mouse_leave.as_ref().map(|_| "..."),
+            )
             .field("on_scroll", &self.on_scroll.as_ref().map(|_| "..."))
             .field("on_magnify", &self.on_magnify.as_ref().map(|_| "..."))
             .field("on_focus", &self.on_focus.as_ref().map(|_| "..."))
@@ -866,7 +888,10 @@ impl View {
     /// (clicks on child elements bubble up to the nearest interactive ancestor).
     #[inline]
     pub fn is_interactive(&self) -> bool {
-        self.interactive.is_some() || self.handlers.is_some() || self.user_data.is_some() || self.drag.is_some()
+        self.interactive.is_some()
+            || self.handlers.is_some()
+            || self.user_data.is_some()
+            || self.drag.is_some()
     }
 
     /// Returns true if this view has a scroll handler.
@@ -1585,10 +1610,7 @@ impl View {
     ///     })
     /// ```
     #[inline]
-    pub fn on_magnify<F: Fn(&MagnifyEvent) -> EventResult + 'static>(
-        mut self,
-        handler: F,
-    ) -> Self {
+    pub fn on_magnify<F: Fn(&MagnifyEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
         self.ensure_handlers().on_magnify = Some(Box::new(handler));
         self
     }
@@ -2094,7 +2116,8 @@ impl View {
 
     /// Lazily initializes and returns a mutable reference to the drag config.
     fn ensure_drag_config(&mut self) -> &mut crate::api::drag::DragConfig {
-        self.drag.get_or_insert_with(|| Box::new(crate::api::drag::DragConfig::new()))
+        self.drag
+            .get_or_insert_with(|| Box::new(crate::api::drag::DragConfig::new()))
     }
 
     /// Marks this view as a drag source with the given payload.
@@ -2498,7 +2521,9 @@ mod tests {
 
     #[test]
     fn view_text_overflow_sets_overflow() {
-        let view = View::new().text("Test").text_overflow(TextOverflow::Ellipsis);
+        let view = View::new()
+            .text("Test")
+            .text_overflow(TextOverflow::Ellipsis);
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.overflow, TextOverflow::Ellipsis);
     }
@@ -2759,7 +2784,9 @@ mod tests {
     fn view_hover_style_sets_hover() {
         let hover = StyleOverride::new().background(Color::hex(0x60A5FA));
         let view = View::new().hover_style(hover);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert!(interactive.hover.is_some());
     }
 
@@ -2767,7 +2794,9 @@ mod tests {
     fn view_focused_style_sets_focused() {
         let focused = StyleOverride::new().outline(2.0, Color::hex(0x93C5FD));
         let view = View::new().focused_style(focused);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert!(interactive.focused.is_some());
     }
 
@@ -2775,7 +2804,9 @@ mod tests {
     fn view_selected_style_sets_selected() {
         let selected = StyleOverride::new().background(Color::hex(0xDBEAFE));
         let view = View::new().selected_style(selected);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert!(interactive.selected.is_some());
     }
 
@@ -2783,7 +2814,9 @@ mod tests {
     fn view_pressed_style_sets_pressed() {
         let pressed = StyleOverride::new().background(Color::hex(0x2563EB));
         let view = View::new().pressed_style(pressed);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert!(interactive.pressed.is_some());
     }
 
@@ -2791,14 +2824,18 @@ mod tests {
     fn view_disabled_style_sets_disabled() {
         let disabled = StyleOverride::new().opacity(0.5);
         let view = View::new().disabled_style(disabled);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert!(interactive.disabled.is_some());
     }
 
     #[test]
     fn view_transition_sets_default_transition() {
         let view = View::new().transition(Transition::SNAPPY);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert_eq!(interactive.transition, Transition::SNAPPY);
     }
 
@@ -2807,7 +2844,9 @@ mod tests {
         let view = View::new()
             .transition(Transition::SMOOTH)
             .hover_transition(Transition::INSTANT);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert_eq!(interactive.transition, Transition::SMOOTH);
         assert_eq!(interactive.hover_transition, Some(Transition::INSTANT));
     }
@@ -2815,28 +2854,36 @@ mod tests {
     #[test]
     fn view_focus_transition_sets_override() {
         let view = View::new().focus_transition(Transition::BOUNCY);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert_eq!(interactive.focused_transition, Some(Transition::BOUNCY));
     }
 
     #[test]
     fn view_selected_transition_sets_override() {
         let view = View::new().selected_transition(Transition::GENTLE);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert_eq!(interactive.selected_transition, Some(Transition::GENTLE));
     }
 
     #[test]
     fn view_pressed_transition_sets_override() {
         let view = View::new().pressed_transition(Transition::INSTANT);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
     }
 
     #[test]
     fn view_disabled_transition_sets_override() {
         let view = View::new().disabled_transition(Transition::INSTANT);
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert_eq!(interactive.disabled_transition, Some(Transition::INSTANT));
     }
 
@@ -2853,7 +2900,9 @@ mod tests {
             .pressed_transition(Transition::INSTANT)
             .on_click(|| {});
 
-        let interactive = view.interactive_styles().expect("should have interactive styles");
+        let interactive = view
+            .interactive_styles()
+            .expect("should have interactive styles");
         assert!(interactive.hover.is_some());
         assert!(interactive.focused.is_some());
         assert!(interactive.pressed.is_some());
@@ -2890,8 +2939,14 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(styles.transition_for_state(InteractionState::Hover), Transition::SNAPPY);
-        assert_eq!(styles.transition_for_state(InteractionState::Focused), Transition::SMOOTH);
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Hover),
+            Transition::SNAPPY
+        );
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Focused),
+            Transition::SMOOTH
+        );
     }
 
     #[test]
@@ -2901,11 +2956,26 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(styles.transition_for_state(InteractionState::Hover), Transition::BOUNCY);
-        assert_eq!(styles.transition_for_state(InteractionState::Focused), Transition::BOUNCY);
-        assert_eq!(styles.transition_for_state(InteractionState::Selected), Transition::BOUNCY);
-        assert_eq!(styles.transition_for_state(InteractionState::Pressed), Transition::BOUNCY);
-        assert_eq!(styles.transition_for_state(InteractionState::Disabled), Transition::BOUNCY);
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Hover),
+            Transition::BOUNCY
+        );
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Focused),
+            Transition::BOUNCY
+        );
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Selected),
+            Transition::BOUNCY
+        );
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Pressed),
+            Transition::BOUNCY
+        );
+        assert_eq!(
+            styles.transition_for_state(InteractionState::Disabled),
+            Transition::BOUNCY
+        );
     }
 
     #[test]
@@ -2970,9 +3040,11 @@ mod tests {
 
     #[test]
     fn view_text_blur_shadow_sets_blurred_shadow() {
-        let view = View::new()
-            .text("Test")
-            .text_blur_shadow(Color::BLACK.with_alpha(0.5), [3.0, 3.0], 4.0);
+        let view = View::new().text("Test").text_blur_shadow(
+            Color::BLACK.with_alpha(0.5),
+            [3.0, 3.0],
+            4.0,
+        );
 
         let tc = view.text_content().expect("should have text content");
         assert!(tc.shadow.is_some());
@@ -2984,9 +3056,7 @@ mod tests {
 
     #[test]
     fn view_text_outline_sets_outline() {
-        let view = View::new()
-            .text("Test")
-            .text_outline(Color::BLACK, 1.5);
+        let view = View::new().text("Test").text_outline(Color::BLACK, 1.5);
 
         let tc = view.text_content().expect("should have text content");
         assert!(tc.outline.is_some());
@@ -3247,7 +3317,10 @@ mod tests {
             .user_data("now a string".to_string());
 
         assert!(view.get_user_data::<u32>().is_none());
-        assert_eq!(view.get_user_data::<String>(), Some(&"now a string".to_string()));
+        assert_eq!(
+            view.get_user_data::<String>(),
+            Some(&"now a string".to_string())
+        );
     }
 
     #[test]
@@ -3373,7 +3446,9 @@ mod tests {
 
     #[test]
     fn view_text_style_sets_font_style() {
-        let view = View::new().text("Italic text").text_style(FontStyle::Italic);
+        let view = View::new()
+            .text("Italic text")
+            .text_style(FontStyle::Italic);
         let tc = view.text_content.as_ref().unwrap();
         assert_eq!(tc.style, Some(FontStyle::Italic));
     }
@@ -3402,10 +3477,7 @@ mod tests {
 
     #[test]
     fn view_text_bold_and_italic_chainable() {
-        let view = View::new()
-            .text("Bold Italic")
-            .text_bold()
-            .text_italic();
+        let view = View::new().text("Bold Italic").text_bold().text_italic();
         let tc = view.text_content.as_ref().unwrap();
         assert_eq!(tc.weight, Some(FontWeight::Bold));
         assert_eq!(tc.style, Some(FontStyle::Italic));

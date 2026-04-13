@@ -10,7 +10,9 @@
 use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect, TraversalContext, TraversalPosition};
+use super::types::{
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect, TraversalContext, TraversalPosition,
+};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -37,17 +39,29 @@ pub(super) fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32)
 /// Called during quad generation, after `compute_effective_style` and before
 /// the quad is emitted. Modifies the style in-place.
 #[inline]
-pub(super) fn apply_continuous_animation(style: &mut Style, animation: &ContinuousAnimation, time: f32) {
+pub(super) fn apply_continuous_animation(
+    style: &mut Style,
+    animation: &ContinuousAnimation,
+    time: f32,
+) {
     match *animation {
         ContinuousAnimation::Rotate(rps) => {
             style.rotation += rps * std::f32::consts::TAU * time;
         }
-        ContinuousAnimation::Pulse { frequency, min, max } => {
+        ContinuousAnimation::Pulse {
+            frequency,
+            min,
+            max,
+        } => {
             let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
             let opacity = min + (max - min) * t;
             style.background.a *= opacity;
         }
-        ContinuousAnimation::Breathe { frequency, min, max } => {
+        ContinuousAnimation::Breathe {
+            frequency,
+            min,
+            max,
+        } => {
             let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
             let scale = min + (max - min) * t;
             style.scale_3d[0] *= scale;
@@ -86,7 +100,12 @@ pub fn collect_foreign_viewports(tree: &ViewTree) -> Vec<ForeignViewport> {
         collect_foreign_viewports_recursive(
             tree,
             tree.root(),
-            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+            TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+            },
             1.0,
             &mut viewports,
         );
@@ -101,7 +120,12 @@ fn collect_foreign_viewports_recursive(
     parent_opacity: f32,
     viewports: &mut Vec<ForeignViewport>,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -147,7 +171,12 @@ fn collect_foreign_viewports_recursive(
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| (x + scroll_x * accumulated_scale, y + scroll_y * accumulated_scale))
+        .map(|(scroll_x, scroll_y)| {
+            (
+                x + scroll_x * accumulated_scale,
+                y + scroll_y * accumulated_scale,
+            )
+        })
         .unwrap_or((x, y));
 
     for child in &view.children {
@@ -180,7 +209,12 @@ pub fn generate_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
         generate_quads_recursive(
             tree,
             tree.root(),
-            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+            TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+            },
             &mut quads_with_z,
             apply_transform,
         );
@@ -202,7 +236,12 @@ fn generate_quads_recursive(
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -220,9 +259,9 @@ fn generate_quads_recursive(
     // Apply render transform if present AND requested
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
-            let bounds = tree
-                .cached_root_bounds()
-                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let bounds =
+                tree.cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
             let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
             (
                 tx,
@@ -248,11 +287,26 @@ fn generate_quads_recursive(
     let effective_z = parent_z + style.z_index;
 
     // Generate outline quad FIRST (renders behind the main element)
-    generate_outline_quad(style, x, y, width, height, effective_z, opacity_mult, combined_scale, quads);
+    generate_outline_quad(
+        style,
+        x,
+        y,
+        width,
+        height,
+        effective_z,
+        opacity_mult,
+        combined_scale,
+        quads,
+    );
 
     // Only generate a quad if the view has visible content
     let has_visible_border = style.has_visible_border();
-    if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
+    if style.background.a > 0.0
+        || has_visible_border
+        || style.material_id > 0
+        || style.inline_material.is_some()
+        || style.gradient_enabled
+    {
         let mut quad_style = style.clone();
         // Resolve deferred shape now that layout dimensions are known
         resolve_deferred_shape(&mut quad_style, width, height);
@@ -276,7 +330,16 @@ fn generate_quads_recursive(
     }
 
     // Generate per-edge border quads for non-uniform borders
-    for quad in per_edge_border_quads(style, x, y, width, height, effective_z, opacity_mult, accumulated_scale) {
+    for quad in per_edge_border_quads(
+        style,
+        x,
+        y,
+        width,
+        height,
+        effective_z,
+        opacity_mult,
+        accumulated_scale,
+    ) {
         let z = effective_z + 0.0005;
         quads.push((z, quad));
     }
@@ -286,7 +349,12 @@ fn generate_quads_recursive(
     let child_scale = accumulated_scale * style.subtree_scale;
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| (base_x + scroll_x * accumulated_scale, base_y + scroll_y * accumulated_scale))
+        .map(|(scroll_x, scroll_y)| {
+            (
+                base_x + scroll_x * accumulated_scale,
+                base_y + scroll_y * accumulated_scale,
+            )
+        })
         .unwrap_or((base_x, base_y));
 
     // Recurse into children with accumulated z (using base coordinates for layout)
@@ -356,13 +424,24 @@ fn generate_outline_quad(
 /// Generates Quads grouped by clip rect for scissor clipping.
 pub fn generate_clipped_quads(tree: &ViewTree) -> Vec<ClippedQuadGroup> {
     let _span = tracing::trace_span!("ViewTree::generate_clipped_quads").entered();
-    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
+    let mut quads_with_z: Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+    )> = Vec::new();
 
     if tree.has_root_node() {
         generate_clipped_quads_recursive(
             tree,
             tree.root(),
-            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+            TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+            },
             None,
             &[],
             None,
@@ -391,9 +470,20 @@ fn generate_clipped_quads_recursive(
     current_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
+    quads: &mut Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+    )>,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -410,9 +500,9 @@ fn generate_clipped_quads_recursive(
 
     // Apply render transform if present
     let (x, y, width, height, opacity_mult) = if let Some(transform) = tree.render_transform() {
-        let bounds = tree
-            .cached_root_bounds()
-            .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+        let bounds =
+            tree.cached_root_bounds()
+                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
         let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
         (
             tx,
@@ -434,7 +524,12 @@ fn generate_clipped_quads_recursive(
 
     // Generate quad for this view if it has visible content
     let has_visible_border = style.has_visible_border();
-    if style.background.a > 0.0 || has_visible_border || style.material_id > 0 || style.inline_material.is_some() || style.gradient_enabled {
+    if style.background.a > 0.0
+        || has_visible_border
+        || style.material_id > 0
+        || style.inline_material.is_some()
+        || style.gradient_enabled
+    {
         let mut quad_style = style.clone();
         // Resolve deferred shape now that layout dimensions are known
         resolve_deferred_shape(&mut quad_style, width, height);
@@ -453,13 +548,34 @@ fn generate_clipped_quads_recursive(
             render_layer: Default::default(),
         };
 
-        quads.push((effective_z, current_clip, current_clip_shapes.to_vec(), current_alpha_mask.cloned(), quad));
+        quads.push((
+            effective_z,
+            current_clip,
+            current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
+            quad,
+        ));
     }
 
     // Generate per-edge border quads for non-uniform borders
-    for quad in per_edge_border_quads(style, x, y, width, height, effective_z, opacity_mult, accumulated_scale) {
+    for quad in per_edge_border_quads(
+        style,
+        x,
+        y,
+        width,
+        height,
+        effective_z,
+        opacity_mult,
+        accumulated_scale,
+    ) {
         let z = effective_z + 0.0005;
-        quads.push((z, current_clip, current_clip_shapes.to_vec(), current_alpha_mask.cloned(), quad));
+        quads.push((
+            z,
+            current_clip,
+            current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
+            quad,
+        ));
     }
 
     // Determine clip rect for children (in transformed space)
@@ -527,7 +643,12 @@ fn generate_clipped_quads_recursive(
     let child_scale = accumulated_scale * style.subtree_scale;
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| (base_x + scroll_x * accumulated_scale, base_y + scroll_y * accumulated_scale))
+        .map(|(scroll_x, scroll_y)| {
+            (
+                base_x + scroll_x * accumulated_scale,
+                base_y + scroll_y * accumulated_scale,
+            )
+        })
         .unwrap_or((base_x, base_y));
 
     // Recurse into children with accumulated z and potentially new clip rect.
@@ -620,7 +741,12 @@ pub fn generate_animated_quads(
             tree,
             state,
             tree.root(),
-            TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+            TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+            },
             &mut quads_with_z,
             apply_transform,
         );
@@ -640,7 +766,12 @@ fn generate_animated_quads_recursive(
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -658,9 +789,9 @@ fn generate_animated_quads_recursive(
     // Apply render transform if present AND requested
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
-            let bounds = tree
-                .cached_root_bounds()
-                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let bounds =
+                tree.cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
             let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
             (
                 tx,
@@ -733,8 +864,16 @@ fn generate_animated_quads_recursive(
         || has_interaction_effects
     {
         // Generate per-edge border quads before consuming effective_style
-        let edge_quads =
-            per_edge_border_quads(&effective_style, x, y, width, height, effective_z, opacity_mult, accumulated_scale);
+        let edge_quads = per_edge_border_quads(
+            &effective_style,
+            x,
+            y,
+            width,
+            height,
+            effective_z,
+            opacity_mult,
+            accumulated_scale,
+        );
 
         quads.push((
             effective_z,
@@ -757,7 +896,12 @@ fn generate_animated_quads_recursive(
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) = tree
         .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale))
+        .map(|(scroll_x, scroll_y)| {
+            (
+                base_x + tx + scroll_x * accumulated_scale,
+                base_y + ty + scroll_y * accumulated_scale,
+            )
+        })
         .unwrap_or((base_x + tx, base_y + ty));
 
     // Recurse into children with accumulated z (using base coordinates for layout)
@@ -792,7 +936,13 @@ pub fn generate_animated_clipped_quads(
     alpha: f32,
 ) -> Vec<ClippedQuadGroup> {
     let _span = tracing::trace_span!("ViewTree::generate_animated_clipped_quads").entered();
-    let mut quads_with_z: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)> = Vec::new();
+    let mut quads_with_z: Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+    )> = Vec::new();
 
     if tree.has_root_node() {
         generate_animated_clipped_quads_recursive(
@@ -800,7 +950,12 @@ pub fn generate_animated_clipped_quads(
             state,
             tree.root(),
             TraversalContext {
-                pos: TraversalPosition { parent_x: 0.0, parent_y: 0.0, parent_z: 0.0, accumulated_scale: 1.0 },
+                pos: TraversalPosition {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_z: 0.0,
+                    accumulated_scale: 1.0,
+                },
                 clip: None,
                 clip_shapes: &[],
                 alpha_mask: None,
@@ -832,9 +987,20 @@ fn generate_animated_clipped_quads_recursive(
     state: &InteractionContext,
     view: &View,
     ctx: TraversalContext<'_>,
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad)>,
+    quads: &mut Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+    )>,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = ctx.pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = ctx.pos;
     let current_clip = ctx.clip;
     let current_clip_shapes = ctx.clip_shapes;
     let current_alpha_mask = ctx.alpha_mask;
@@ -857,9 +1023,9 @@ fn generate_animated_clipped_quads_recursive(
     // Apply render transform if present AND requested
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
-            let bounds = tree
-                .cached_root_bounds()
-                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let bounds =
+                tree.cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
             let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
             (
                 tx,
@@ -953,8 +1119,16 @@ fn generate_animated_clipped_quads_recursive(
         || has_interaction_effects
     {
         // Generate per-edge border quads before consuming effective_style
-        let edge_quads =
-            per_edge_border_quads(&effective_style, x, y, width, height, effective_z, opacity_mult, accumulated_scale);
+        let edge_quads = per_edge_border_quads(
+            &effective_style,
+            x,
+            y,
+            width,
+            height,
+            effective_z,
+            opacity_mult,
+            accumulated_scale,
+        );
 
         quads.push((
             effective_z,
@@ -971,7 +1145,13 @@ fn generate_animated_clipped_quads_recursive(
 
         for quad in edge_quads {
             let z = effective_z + 0.0005;
-            quads.push((z, current_clip, current_clip_shapes.to_vec(), current_alpha_mask.cloned(), quad));
+            quads.push((
+                z,
+                current_clip,
+                current_clip_shapes.to_vec(),
+                current_alpha_mask.cloned(),
+                quad,
+            ));
         }
     }
 
@@ -1035,7 +1215,12 @@ fn generate_animated_clipped_quads_recursive(
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) = tree
         .get_scroll_offset_interpolated(view.id(), alpha)
-        .map(|(scroll_x, scroll_y)| (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale))
+        .map(|(scroll_x, scroll_y)| {
+            (
+                base_x + tx + scroll_x * accumulated_scale,
+                base_y + ty + scroll_y * accumulated_scale,
+            )
+        })
         .unwrap_or((base_x + tx, base_y + ty));
 
     // Recurse into children with accumulated z and potentially new clip rect.
@@ -1116,10 +1301,7 @@ pub(super) fn is_child_outside_clip(
     };
 
     // AABB disjoint test: child is fully outside clip rect
-    cx + cw <= clip_x
-        || cx >= clip_x + clip_w
-        || cy + ch <= clip_y
-        || cy >= clip_y + clip_h
+    cx + cw <= clip_x || cx >= clip_x + clip_w || cy + ch <= clip_y || cy >= clip_y + clip_h
 }
 
 /// Adds a quad to the appropriate group based on clip rect, clip shapes, and alpha mask.
@@ -1149,13 +1331,13 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
     // would break z-sorted paint order between groups.
     if let Some(last) = groups.last_mut()
         && last.clip_rect == clip_rect
-            && last.scroll_container_key == scroll_container_key
-            && clip_shapes_match(&last.clip_shapes, &clip_shapes)
-            && alpha_masks_match(&last.alpha_mask, &alpha_mask)
-        {
-            last.quads.push(quad);
-            return;
-        }
+        && last.scroll_container_key == scroll_container_key
+        && clip_shapes_match(&last.clip_shapes, &clip_shapes)
+        && alpha_masks_match(&last.alpha_mask, &alpha_mask)
+    {
+        last.quads.push(quad);
+        return;
+    }
 
     groups.push(ClippedQuadGroup {
         clip_rect,
@@ -1252,7 +1434,10 @@ pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
         &mut style.border_right,
         &mut style.border_bottom,
         &mut style.border_left,
-    ].into_iter().flatten() {
+    ]
+    .into_iter()
+    .flatten()
+    {
         c.a *= opacity_mult;
     }
 }
@@ -1288,25 +1473,27 @@ pub(super) fn per_edge_border_quads(
     let mut quads = Vec::new();
     for (i, edge) in edges.iter().enumerate() {
         if let Some((bw, bc)) = edge
-            && *bw > 0.0 && bc.a > 0.0 {
-                // Scale border width by accumulated subtree scale
-                let sbw = *bw * accumulated_scale;
-                let (ex, ey, ew, eh) = match i {
-                    0 => (x, y, width, sbw),                    // top
-                    1 => (x + width - sbw, y, sbw, height),     // right
-                    2 => (x, y + height - sbw, width, sbw),     // bottom
-                    3 => (x, y, sbw, height),                    // left
-                    _ => continue,
-                };
-                let mut c = *bc;
-                c.a *= opacity_mult;
-                quads.push(Quad {
-                    position: [ex, ey, border_z],
-                    size: [ew, eh],
-                    style: Style::new().background(c),
-                    render_layer: Default::default(),
-                });
-            }
+            && *bw > 0.0
+            && bc.a > 0.0
+        {
+            // Scale border width by accumulated subtree scale
+            let sbw = *bw * accumulated_scale;
+            let (ex, ey, ew, eh) = match i {
+                0 => (x, y, width, sbw),                // top
+                1 => (x + width - sbw, y, sbw, height), // right
+                2 => (x, y + height - sbw, width, sbw), // bottom
+                3 => (x, y, sbw, height),               // left
+                _ => continue,
+            };
+            let mut c = *bc;
+            c.a *= opacity_mult;
+            quads.push(Quad {
+                position: [ex, ey, border_z],
+                size: [ew, eh],
+                style: Style::new().background(c),
+                render_layer: Default::default(),
+            });
+        }
     }
     quads
 }
@@ -1331,8 +1518,8 @@ pub(super) fn inject_interaction_effects(
     };
 
     let has_ripples = style.ripple_color.is_some() && state.has_ripples(key);
-    let has_reveal = style.reveal_color.is_some()
-        && state.get_reveal(key).is_some_and(|r| r.opacity > 0.001);
+    let has_reveal =
+        style.reveal_color.is_some() && state.get_reveal(key).is_some_and(|r| r.opacity > 0.001);
 
     if !has_ripples && !has_reveal {
         return false;
@@ -1347,12 +1534,17 @@ pub(super) fn inject_interaction_effects(
         let mut m = crate::Material::new();
         // Mirror style effects so they aren't lost (same logic as Quad::to_material)
         if style.shadow_softness > 0.0 {
-            m = m.shadow(style.shadow_softness, style.shadow_color, style.shadow_offset);
+            m = m.shadow(
+                style.shadow_softness,
+                style.shadow_color,
+                style.shadow_offset,
+            );
         }
         if let Some((width, color)) = style.uniform_border()
-            && width > 0.0 {
-                m = m.border(width, color);
-            }
+            && width > 0.0
+        {
+            m = m.border(width, color);
+        }
         if style.skew_x != 0.0 {
             m = m.skew(style.skew_x, 0.0);
         }
@@ -1363,9 +1555,17 @@ pub(super) fn inject_interaction_effects(
             if style.advanced_gradient_id > 0 {
                 m = m.advanced_gradient(style.advanced_gradient_id);
             } else if style.gradient_conic {
-                m = m.conic_gradient(style.gradient_start, style.gradient_end, style.gradient_angle.to_degrees());
+                m = m.conic_gradient(
+                    style.gradient_start,
+                    style.gradient_end,
+                    style.gradient_angle.to_degrees(),
+                );
             } else {
-                m = m.gradient(style.gradient_start, style.gradient_end, style.gradient_angle.to_degrees());
+                m = m.gradient(
+                    style.gradient_start,
+                    style.gradient_end,
+                    style.gradient_angle.to_degrees(),
+                );
             }
         }
         if style.texture_mix > 0.0 && style.texture.0 > 0 {
@@ -1375,23 +1575,23 @@ pub(super) fn inject_interaction_effects(
             }
         }
         if style.backdrop {
-            m = m.backdrop_blur(crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur));
+            m = m.backdrop_blur(
+                crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur),
+            );
         }
         m
     };
 
     // Inject ripple data
-    if has_ripples
-        && let Some(vr) = state.get_ripples(key) {
-            let color = style.ripple_color.unwrap_or(crate::api::Color::TRANSPARENT);
-            mat = mat.interaction_ripples(&vr.ripples, color);
-        }
+    if has_ripples && let Some(vr) = state.get_ripples(key) {
+        let color = style.ripple_color.unwrap_or(crate::api::Color::TRANSPARENT);
+        mat = mat.interaction_ripples(&vr.ripples, color);
+    }
 
     // Inject reveal data
-    if has_reveal
-        && let Some(reveal) = state.get_reveal(key) {
-            mat = mat.interaction_reveal(reveal);
-        }
+    if has_reveal && let Some(reveal) = state.get_reveal(key) {
+        mat = mat.interaction_reveal(reveal);
+    }
 
     style.inline_material = Some(mat);
     true
@@ -1463,9 +1663,10 @@ mod tests {
     #[test]
     fn inject_preserves_existing_shadow() {
         let color = Color::WHITE.with_alpha(0.12);
-        let mut style = Style::new()
-            .ripple(color)
-            .shadow(10.0, Color::BLACK.with_alpha(0.5), [0.0, 4.0]);
+        let mut style =
+            Style::new()
+                .ripple(color)
+                .shadow(10.0, Color::BLACK.with_alpha(0.5), [0.0, 4.0]);
         let view = View::new().key("btn");
         let mut state = InteractionContext::new();
         state.add_ripple("btn", [0.5, 0.5], color);
@@ -1482,9 +1683,7 @@ mod tests {
     fn inject_preserves_existing_inline_material() {
         let color = Color::WHITE.with_alpha(0.12);
         let existing_material = crate::Material::new().border(2.0, Color::RED);
-        let mut style = Style::new()
-            .ripple(color)
-            .with_material(existing_material);
+        let mut style = Style::new().ripple(color).with_material(existing_material);
         let view = View::new().key("btn");
         let mut state = InteractionContext::new();
         state.add_ripple("btn", [0.5, 0.5], color);
@@ -1729,7 +1928,13 @@ mod tests {
             render_layer: Default::default(),
         };
         add_quad_to_group(&mut groups, None, vec![], None, quad1);
-        add_quad_to_group(&mut groups, Some([0.0, 0.0, 100.0, 100.0]), vec![], None, quad2);
+        add_quad_to_group(
+            &mut groups,
+            Some([0.0, 0.0, 100.0, 100.0]),
+            vec![],
+            None,
+            quad2,
+        );
         assert_eq!(groups.len(), 2);
     }
 
@@ -1852,7 +2057,11 @@ mod tests {
             },
         ];
         let merged = merge_clip_groups(groups);
-        assert_eq!(merged.len(), 3, "non-adjacent groups with same clip state must stay separate");
+        assert_eq!(
+            merged.len(),
+            3,
+            "non-adjacent groups with same clip state must stay separate"
+        );
     }
 
     #[test]
@@ -1879,9 +2088,19 @@ mod tests {
             render_layer: Default::default(),
         };
         add_quad_to_group(&mut groups, None, vec![], None, quad1);
-        add_quad_to_group(&mut groups, Some([0.0, 0.0, 50.0, 50.0]), vec![], None, quad2);
+        add_quad_to_group(
+            &mut groups,
+            Some([0.0, 0.0, 50.0, 50.0]),
+            vec![],
+            None,
+            quad2,
+        );
         add_quad_to_group(&mut groups, None, vec![], None, quad3);
-        assert_eq!(groups.len(), 3, "quad3 must not coalesce into quad1's group");
+        assert_eq!(
+            groups.len(),
+            3,
+            "quad3 must not coalesce into quad1's group"
+        );
         assert_eq!(groups[2].quads[0].position[2], 3.0);
     }
 
@@ -1962,11 +2181,19 @@ mod tests {
     #[test]
     fn generate_quads_child_inherits_parent_z() {
         let child = View::new().with_style(|s| {
-            s.width(50.0).height(50.0).background(Color::RED).z_index(1.0)
+            s.width(50.0)
+                .height(50.0)
+                .background(Color::RED)
+                .z_index(1.0)
         });
-        let parent = View::new().with_style(|s| {
-            s.width(200.0).height(200.0).background(Color::BLUE).z_index(10.0)
-        }).child(child);
+        let parent = View::new()
+            .with_style(|s| {
+                s.width(200.0)
+                    .height(200.0)
+                    .background(Color::BLUE)
+                    .z_index(10.0)
+            })
+            .child(child);
 
         let mut tree = super::ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -1993,7 +2220,10 @@ mod tests {
     #[test]
     fn generate_quads_outline_renders_behind() {
         let view = View::new().with_style(|s| {
-            s.width(100.0).height(100.0).background(Color::WHITE).outline(2.0, Color::BLUE)
+            s.width(100.0)
+                .height(100.0)
+                .background(Color::WHITE)
+                .outline(2.0, Color::BLUE)
         });
         let mut tree = super::ViewTree::new(view).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -2008,16 +2238,16 @@ mod tests {
 
     #[test]
     fn generate_clipped_quads_overflow_hidden_clips_children() {
-        let child = View::new().with_style(|s| {
-            s.width(200.0).height(200.0).background(Color::RED)
-        });
-        let parent = View::new().with_style(|mut s| {
-            s.width = 100.0.into();
-            s.height = 100.0.into();
-            s.background = Color::BLUE;
-            s.overflow = crate::api::Overflow::Hidden;
-            s
-        }).child(child);
+        let child = View::new().with_style(|s| s.width(200.0).height(200.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.background = Color::BLUE;
+                s.overflow = crate::api::Overflow::Hidden;
+                s
+            })
+            .child(child);
 
         let mut tree = super::ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -2036,16 +2266,16 @@ mod tests {
         // overflow:hidden container, the visibility culling compared child
         // positions in pre-transform space against clip rects in post-transform
         // space, causing all children to be incorrectly culled.
-        let child = View::new().with_style(|s| {
-            s.width(80.0).height(80.0).background(Color::RED)
-        });
-        let parent = View::new().with_style(|mut s| {
-            s.width = 200.0.into();
-            s.height = 200.0.into();
-            s.background = Color::BLUE;
-            s.overflow = crate::api::Overflow::Hidden;
-            s
-        }).child(child);
+        let child = View::new().with_style(|s| s.width(80.0).height(80.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|mut s| {
+                s.width = 200.0.into();
+                s.height = 200.0.into();
+                s.background = Color::BLUE;
+                s.overflow = crate::api::Overflow::Hidden;
+                s
+            })
+            .child(child);
 
         let mut tree = super::ViewTree::new(parent).expect("tree");
         tree.compute_layout(800.0, 600.0).unwrap();
@@ -2055,7 +2285,10 @@ mod tests {
 
         // Should produce quads for both parent and child (child is inside parent bounds)
         let total_quads: usize = groups.iter().map(|g| g.quads.len()).sum();
-        assert_eq!(total_quads, 2, "child inside overflow:hidden parent must not be culled by RenderTransform offset");
+        assert_eq!(
+            total_quads, 2,
+            "child inside overflow:hidden parent must not be culled by RenderTransform offset"
+        );
 
         // Clip rect should be in post-transform space
         let clipped: Vec<_> = groups.iter().filter(|g| g.clip_rect.is_some()).collect();
@@ -2111,9 +2344,7 @@ mod tests {
         use crate::api::{CalloutConfig, Edge, Shape};
 
         let config = CalloutConfig::new(Edge::Bottom).corner_radius(6.0);
-        let mut style = Style::new()
-            .callout(config)
-            .background(Color::WHITE);
+        let mut style = Style::new().callout(config).background(Color::WHITE);
 
         // Before resolution, shape is still the default (RoundedRect)
         assert_eq!(style.shape, Shape::RoundedRect);
@@ -2221,12 +2452,10 @@ mod tests {
 
     #[test]
     fn subtree_scale_doubles_child_size() {
-        let child = View::new().with_style(|s| {
-            s.width(100.0).height(50.0).background(Color::RED)
-        });
-        let parent = View::new().with_style(|s| {
-            s.width(400.0).height(300.0).subtree_scale(2.0)
-        }).child(child);
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).subtree_scale(2.0))
+            .child(child);
 
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -2234,19 +2463,30 @@ mod tests {
         let quads = generate_quads(&tree, false);
         assert_eq!(quads.len(), 1);
         // Child 100x50 under scale(2.0) → 200x100
-        assert!((quads[0].size[0] - 200.0).abs() < 0.01, "width={}", quads[0].size[0]);
-        assert!((quads[0].size[1] - 100.0).abs() < 0.01, "height={}", quads[0].size[1]);
+        assert!(
+            (quads[0].size[0] - 200.0).abs() < 0.01,
+            "width={}",
+            quads[0].size[0]
+        );
+        assert!(
+            (quads[0].size[1] - 100.0).abs() < 0.01,
+            "height={}",
+            quads[0].size[1]
+        );
     }
 
     #[test]
     fn subtree_scale_doubles_child_position() {
-        let child = View::new().with_style(|s| {
-            s.width(50.0).height(50.0).background(Color::RED)
-        });
+        let child = View::new().with_style(|s| s.width(50.0).height(50.0).background(Color::RED));
         // Parent with padding to create a layout offset for the child
-        let parent = View::new().with_style(|s| {
-            s.width(400.0).height(300.0).padding(10.0).subtree_scale(2.0)
-        }).child(child);
+        let parent = View::new()
+            .with_style(|s| {
+                s.width(400.0)
+                    .height(300.0)
+                    .padding(10.0)
+                    .subtree_scale(2.0)
+            })
+            .child(child);
 
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -2254,21 +2494,28 @@ mod tests {
         let quads = generate_quads(&tree, false);
         assert_eq!(quads.len(), 1);
         // Child at layout offset (10,10) under scale(2.0) → position (20,20)
-        assert!((quads[0].position[0] - 20.0).abs() < 0.01, "x={}", quads[0].position[0]);
-        assert!((quads[0].position[1] - 20.0).abs() < 0.01, "y={}", quads[0].position[1]);
+        assert!(
+            (quads[0].position[0] - 20.0).abs() < 0.01,
+            "x={}",
+            quads[0].position[0]
+        );
+        assert!(
+            (quads[0].position[1] - 20.0).abs() < 0.01,
+            "y={}",
+            quads[0].position[1]
+        );
     }
 
     #[test]
     fn subtree_scale_cascades_multiplicatively() {
-        let grandchild = View::new().with_style(|s| {
-            s.width(100.0).height(50.0).background(Color::RED)
-        });
-        let child = View::new().with_style(|s| {
-            s.width(200.0).height(100.0).subtree_scale(0.5)
-        }).child(grandchild);
-        let parent = View::new().with_style(|s| {
-            s.width(400.0).height(300.0).subtree_scale(2.0)
-        }).child(child);
+        let grandchild =
+            View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let child = View::new()
+            .with_style(|s| s.width(200.0).height(100.0).subtree_scale(0.5))
+            .child(grandchild);
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).subtree_scale(2.0))
+            .child(child);
 
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -2277,18 +2524,29 @@ mod tests {
         assert_eq!(quads.len(), 1);
         // parent 2.0 * child 0.5 = effective 1.0 for grandchild
         // Grandchild is 100x50 with effective scale 1.0
-        assert!((quads[0].size[0] - 100.0).abs() < 0.01, "width={}", quads[0].size[0]);
-        assert!((quads[0].size[1] - 50.0).abs() < 0.01, "height={}", quads[0].size[1]);
+        assert!(
+            (quads[0].size[0] - 100.0).abs() < 0.01,
+            "width={}",
+            quads[0].size[0]
+        );
+        assert!(
+            (quads[0].size[1] - 50.0).abs() < 0.01,
+            "height={}",
+            quads[0].size[1]
+        );
     }
 
     #[test]
     fn subtree_scale_scales_corner_radii() {
         let child = View::new().with_style(|s| {
-            s.width(100.0).height(100.0).background(Color::RED).corner_radius(8.0)
+            s.width(100.0)
+                .height(100.0)
+                .background(Color::RED)
+                .corner_radius(8.0)
         });
-        let parent = View::new().with_style(|s| {
-            s.width(400.0).height(300.0).subtree_scale(3.0)
-        }).child(child);
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).subtree_scale(3.0))
+            .child(child);
 
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -2305,11 +2563,14 @@ mod tests {
     fn subtree_scale_one_is_noop() {
         // Without subtree_scale
         let child1 = View::new().with_style(|s| {
-            s.width(100.0).height(50.0).background(Color::RED).corner_radius(8.0)
+            s.width(100.0)
+                .height(50.0)
+                .background(Color::RED)
+                .corner_radius(8.0)
         });
-        let parent_no_scale = View::new().with_style(|s| {
-            s.width(400.0).height(300.0)
-        }).child(child1);
+        let parent_no_scale = View::new()
+            .with_style(|s| s.width(400.0).height(300.0))
+            .child(child1);
 
         let mut tree1 = ViewTree::new(parent_no_scale).expect("tree");
         tree1.compute_layout(400.0, 300.0).unwrap();
@@ -2317,11 +2578,14 @@ mod tests {
 
         // With subtree_scale(1.0)
         let child2 = View::new().with_style(|s| {
-            s.width(100.0).height(50.0).background(Color::RED).corner_radius(8.0)
+            s.width(100.0)
+                .height(50.0)
+                .background(Color::RED)
+                .corner_radius(8.0)
         });
-        let parent_scale_one = View::new().with_style(|s| {
-            s.width(400.0).height(300.0).subtree_scale(1.0)
-        }).child(child2);
+        let parent_scale_one = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).subtree_scale(1.0))
+            .child(child2);
 
         let mut tree2 = ViewTree::new(parent_scale_one).expect("tree");
         tree2.compute_layout(400.0, 300.0).unwrap();

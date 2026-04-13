@@ -357,7 +357,8 @@ mod tests {
         pool.release(view);
 
         // Acquire and reconfigure
-        let recycled = pool.acquire()
+        let recycled = pool
+            .acquire()
             .key("new-key")
             .style(Style::new().background(Color::BLUE))
             .on_click(|| {});

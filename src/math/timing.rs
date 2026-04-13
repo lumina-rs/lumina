@@ -190,7 +190,6 @@ impl TimingFunction {
     }
 }
 
-
 /// A cubic bezier curve for custom timing functions.
 ///
 /// Represents the curve from (0, 0) to (1, 1) with two control points

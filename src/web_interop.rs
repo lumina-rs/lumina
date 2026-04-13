@@ -129,10 +129,7 @@ mod tests {
         }
         // After ~1 second, FPS should be ~60
         let fps = counter.fps();
-        assert!(
-            (fps - 60.0).abs() < 1.0,
-            "Expected ~60 FPS, got {fps}"
-        );
+        assert!((fps - 60.0).abs() < 1.0, "Expected ~60 FPS, got {fps}");
     }
 
     #[test]
@@ -383,10 +380,7 @@ mod tests {
 
         // Extract bytes back from the flattened format
         let byte_count = result[8] as usize;
-        let bytes: Vec<u8> = result[9..9 + byte_count]
-            .iter()
-            .map(|&f| f as u8)
-            .collect();
+        let bytes: Vec<u8> = result[9..9 + byte_count].iter().map(|&f| f as u8).collect();
         let reconstructed = String::from_utf8(bytes).unwrap();
         assert_eq!(reconstructed, original);
     }

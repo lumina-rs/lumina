@@ -18,10 +18,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::{Color, Compositor, CompositorBuilder, Quad};
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::InstanceRenderRequest;
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
+use lumina::{Color, Compositor, CompositorBuilder, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -72,7 +72,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -131,7 +134,6 @@ impl GpuState {
         self.surface_config.present_mode
     }
 }
-
 
 struct HighRefreshApp {
     window: Option<Arc<Window>>,
@@ -208,7 +210,10 @@ impl HighRefreshApp {
             let y = height / 2.0 + (i as f32 * 20.0 - BALL_COUNT as f32 * 10.0);
 
             let initial_state = QuadState::new(
-                [x.clamp(0.0, width - ball.radius * 2.0), y.clamp(0.0, height - ball.radius * 2.0)],
+                [
+                    x.clamp(0.0, width - ball.radius * 2.0),
+                    y.clamp(0.0, height - ball.radius * 2.0),
+                ],
                 [ball.radius * 2.0, ball.radius * 2.0],
                 1.0,
                 0.0,
@@ -217,7 +222,12 @@ impl HighRefreshApp {
             let base_instance = Quad::new()
                 .at(0.0, 0.0)
                 .size(ball.radius * 2.0, ball.radius * 2.0)
-                .color(Color::srgba(ball.color[0], ball.color[1], ball.color[2], ball.color[3]))
+                .color(Color::srgba(
+                    ball.color[0],
+                    ball.color[1],
+                    ball.color[2],
+                    ball.color[3],
+                ))
                 .corner_radii([ball.radius, ball.radius, ball.radius, ball.radius])
                 .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.3))
                 .shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [3.0, 4.0])
@@ -302,11 +312,7 @@ impl HighRefreshApp {
             return 0.0;
         }
         let avg: f64 = self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
-        if avg > 0.0 {
-            1.0 / avg
-        } else {
-            0.0
-        }
+        if avg > 0.0 { 1.0 / avg } else { 0.0 }
     }
 
     fn avg_frame_time_ms(&self) -> f64 {
@@ -331,27 +337,46 @@ impl HighRefreshApp {
         }
 
         // Render with interpolation
-        let render_alpha = if self.interpolation_enabled { alpha } else { 1.0 };
+        let render_alpha = if self.interpolation_enabled {
+            alpha
+        } else {
+            1.0
+        };
         let ball_instances = self.interpolated_state.render(render_alpha);
 
         // Build all quad instances - start with interpolated ball instances
         let mut all_instances: Vec<QuadInstance> = ball_instances.to_vec();
 
         // Mark HUD panel as damaged (it updates every frame)
-        self.damage_tracker.mark_quad_damaged(10.0, 10.0, 320.0, 140.0, 2.0);
+        self.damage_tracker
+            .mark_quad_damaged(10.0, 10.0, 320.0, 140.0, 2.0);
 
         // Compute damage region before we use it for visualization
         let damage = self.damage_tracker.compute_scissor_region();
 
         // Capture values for text before borrowing compositor mutably
-        let fps_text = format!("FPS: {:.1}  Frame: {:.2}ms", self.cached_fps, self.cached_frame_time);
-        let tps_text = format!("Physics: {}Hz ({} ticks/s)", self.engine.tick_rate_hz(), self.cached_tps);
+        let fps_text = format!(
+            "FPS: {:.1}  Frame: {:.2}ms",
+            self.cached_fps, self.cached_frame_time
+        );
+        let tps_text = format!(
+            "Physics: {}Hz ({} ticks/s)",
+            self.engine.tick_rate_hz(),
+            self.cached_tps
+        );
         let mode_text = format!("[M] Mode: {}", self.presentation_mode_name());
         let interp_text = format!(
             "[Space] Interpolation: {}",
-            if self.interpolation_enabled { "ON" } else { "OFF" }
+            if self.interpolation_enabled {
+                "ON"
+            } else {
+                "OFF"
+            }
         );
-        let damage_text = format!("[D] Damage viz: {}", if self.show_damage { "ON" } else { "OFF" });
+        let damage_text = format!(
+            "[D] Damage viz: {}",
+            if self.show_damage { "ON" } else { "OFF" }
+        );
 
         let mode_color = match self.presentation_mode_index {
             1 => Color::srgba(0.2, 1.0, 0.2, 1.0), // Mailbox - green
@@ -380,7 +405,7 @@ impl HighRefreshApp {
                     .at(damage.x as f32, damage.y as f32)
                     .size(damage.width as f32, damage.height as f32)
                     .color(Color::srgba(1.0, 0.0, 0.0, 0.1))
-                    .to_instance(compositor)
+                    .to_instance(compositor),
             );
         }
 
@@ -391,7 +416,7 @@ impl HighRefreshApp {
                 .size(320.0, 140.0)
                 .color(Color::srgba(0.0, 0.0, 0.0, 0.7))
                 .corner_radius(8.0)
-                .to_instance(compositor)
+                .to_instance(compositor),
         );
 
         // Queue HUD text using high-level API
@@ -399,22 +424,52 @@ impl HighRefreshApp {
         let mut text_y = 24.0;
         let line_height = 20.0;
 
-        compositor.text("High-Refresh Demo").at(text_x, text_y).size(16.0).color(Color::WHITE).queue();
+        compositor
+            .text("High-Refresh Demo")
+            .at(text_x, text_y)
+            .size(16.0)
+            .color(Color::WHITE)
+            .queue();
         text_y += line_height + 4.0;
 
-        compositor.text(&fps_text).at(text_x, text_y).size(14.0).color(Color::srgba(0.5, 1.0, 0.5, 1.0)).queue();
+        compositor
+            .text(&fps_text)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(Color::srgba(0.5, 1.0, 0.5, 1.0))
+            .queue();
         text_y += line_height;
 
-        compositor.text(&tps_text).at(text_x, text_y).size(14.0).color(Color::srgba(0.5, 0.8, 1.0, 1.0)).queue();
+        compositor
+            .text(&tps_text)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(Color::srgba(0.5, 0.8, 1.0, 1.0))
+            .queue();
         text_y += line_height;
 
-        compositor.text(&mode_text).at(text_x, text_y).size(14.0).color(mode_color).queue();
+        compositor
+            .text(&mode_text)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(mode_color)
+            .queue();
         text_y += line_height;
 
-        compositor.text(&interp_text).at(text_x, text_y).size(14.0).color(interp_color).queue();
+        compositor
+            .text(&interp_text)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(interp_color)
+            .queue();
         text_y += line_height;
 
-        compositor.text(&damage_text).at(text_x, text_y).size(14.0).color(damage_viz_color).queue();
+        compositor
+            .text(&damage_text)
+            .at(text_x, text_y)
+            .size(14.0)
+            .color(damage_viz_color)
+            .queue();
 
         // Get surface texture
         let output = match gpu.surface.get_current_texture() {
@@ -533,13 +588,23 @@ impl ApplicationHandler for HighRefreshApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .with_text()
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         // Use logical size for layout
         let (lw, lh) = compositor.logical_size();
         self.damage_tracker.resize(size.width, size.height);
-        Self::init_balls(&mut self.balls, &mut self.interpolated_state, lw, lh, &mut compositor);
+        Self::init_balls(
+            &mut self.balls,
+            &mut self.interpolated_state,
+            lw,
+            lh,
+            &mut compositor,
+        );
         self.compositor = Some(compositor);
 
         self.window = Some(window);
@@ -587,7 +652,13 @@ impl ApplicationHandler for HighRefreshApp {
                     self.damage_tracker.resize(size.width, size.height);
                     // Use logical size for layout
                     let (lw, lh) = compositor.logical_size();
-                    Self::init_balls(&mut self.balls, &mut self.interpolated_state, lw, lh, compositor);
+                    Self::init_balls(
+                        &mut self.balls,
+                        &mut self.interpolated_state,
+                        lw,
+                        lh,
+                        compositor,
+                    );
                 }
             }
             WindowEvent::RedrawRequested => {

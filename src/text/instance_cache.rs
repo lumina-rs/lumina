@@ -112,7 +112,10 @@ impl TextInstanceCache {
         if !atlas_matches {
             // Remove stale entry if it exists (atlas generation mismatch) or no entry
             if self.entries.remove(&content_hash).is_some() {
-                tracing::trace!(hash = content_hash, "text cache miss: atlas generation changed (stale)");
+                tracing::trace!(
+                    hash = content_hash,
+                    "text cache miss: atlas generation changed (stale)"
+                );
                 self.frame_stale_misses += 1;
             } else {
                 tracing::trace!(hash = content_hash, "text cache miss: no entry");
@@ -173,7 +176,8 @@ impl TextInstanceCache {
             return;
         }
         let cutoff = self.current_frame - STALE_FRAME_THRESHOLD;
-        self.entries.retain(|_, entry| entry.last_access_frame >= cutoff);
+        self.entries
+            .retain(|_, entry| entry.last_access_frame >= cutoff);
     }
 
     /// Evicts the least-recently-used entry to bring the cache under capacity.
@@ -348,70 +352,103 @@ mod tests {
     #[test]
     fn content_hash_text_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { content: "World", ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            content: "World",
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different text must produce different hash");
     }
 
     #[test]
     fn content_hash_font_size_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { font_size: 20.0, ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            font_size: 20.0,
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different font_size must produce different hash");
     }
 
     #[test]
     fn content_hash_color_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { color: [1.0, 0.0, 0.0, 1.0], ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            color: [1.0, 0.0, 0.0, 1.0],
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different color must produce different hash");
     }
 
     #[test]
     fn content_hash_font_family_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { font_family: Some("Roboto"), ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            font_family: Some("Roboto"),
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different font_family must produce different hash");
     }
 
     #[test]
     fn content_hash_font_weight_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { font_weight: Some(700), ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            font_weight: Some(700),
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different font_weight must produce different hash");
     }
 
     #[test]
     fn content_hash_font_style_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { font_style: Some(FontStyle::Italic), ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            font_style: Some(FontStyle::Italic),
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different font_style must produce different hash");
     }
 
     #[test]
     fn content_hash_letter_spacing_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { letter_spacing: 2.0, ..base_params() });
-        assert_ne!(h1, h2, "Different letter_spacing must produce different hash");
+        let h2 = compute_content_hash(&ContentHashParams {
+            letter_spacing: 2.0,
+            ..base_params()
+        });
+        assert_ne!(
+            h1, h2,
+            "Different letter_spacing must produce different hash"
+        );
     }
 
     #[test]
     fn content_hash_overflow_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { overflow: TextOverflow::Ellipsis, ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            overflow: TextOverflow::Ellipsis,
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different overflow must produce different hash");
     }
 
     #[test]
     fn content_hash_max_width_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { max_width: Some(200.0), ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            max_width: Some(200.0),
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different max_width must produce different hash");
     }
 
     #[test]
     fn content_hash_scale_factor_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { scale_factor: 2.0, ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            scale_factor: 2.0,
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different scale_factor must produce different hash");
     }
 
@@ -419,14 +456,20 @@ mod tests {
     fn content_hash_style_change() {
         let h1 = base_hash();
         let style = crate::text::TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 2.0);
-        let h2 = compute_content_hash(&ContentHashParams { style: Some(&style), ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            style: Some(&style),
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Styled vs unstyled must produce different hash");
     }
 
     #[test]
     fn content_hash_line_height_change() {
         let h1 = base_hash();
-        let h2 = compute_content_hash(&ContentHashParams { line_height: 30.0, ..base_params() });
+        let h2 = compute_content_hash(&ContentHashParams {
+            line_height: 30.0,
+            ..base_params()
+        });
         assert_ne!(h1, h2, "Different line_height must produce different hash");
     }
 
@@ -441,7 +484,12 @@ mod tests {
         let hash = 42;
         let atlas_gen = 0;
 
-        cache.insert(hash, CachedInstances::Plain(instances.clone()), [100.0, 200.0], atlas_gen);
+        cache.insert(
+            hash,
+            CachedInstances::Plain(instances.clone()),
+            [100.0, 200.0],
+            atlas_gen,
+        );
 
         let result = cache.get(hash, atlas_gen);
         assert!(result.is_some());
@@ -488,12 +536,15 @@ mod tests {
 
         match cached {
             CachedInstances::Plain(insts) => {
-                let adjusted: Vec<_> = insts.iter().map(|inst| {
-                    let mut out = *inst;
-                    out.position[0] += delta[0];
-                    out.position[1] += delta[1];
-                    out
-                }).collect();
+                let adjusted: Vec<_> = insts
+                    .iter()
+                    .map(|inst| {
+                        let mut out = *inst;
+                        out.position[0] += delta[0];
+                        out.position[1] += delta[1];
+                        out
+                    })
+                    .collect();
                 // Original was at (110, 205), delta is (50, 100)
                 assert!((adjusted[0].position[0] - 160.0).abs() < f32::EPSILON);
                 assert!((adjusted[0].position[1] - 305.0).abs() < f32::EPSILON);

@@ -43,55 +43,55 @@ mod builder;
 mod compositor;
 mod config;
 pub(crate) mod content_layer;
+#[cfg(feature = "debug-overlay")]
+mod debug_overlay;
+mod diagnostics;
 mod error;
 mod feedback;
+mod frame_capture;
+#[cfg(feature = "gpu-profiler")]
+pub(crate) mod gpu_timestamps;
 mod occlusion;
 mod overlay;
+pub mod profiler;
 mod region_blur_pool;
 mod render;
 mod request;
 mod resources;
 mod state;
-#[cfg(feature = "debug-overlay")]
-mod debug_overlay;
-mod diagnostics;
-mod frame_capture;
-#[cfg(feature = "gpu-profiler")]
-pub(crate) mod gpu_timestamps;
-pub mod profiler;
-pub(crate) mod texture_batching;
 #[cfg(feature = "text")]
 mod text_builder;
+pub(crate) mod texture_batching;
 
 // Re-export all public types
-pub use backdrop::{partition_quads, regions_from_quads, BackdropRegion, PartitionedQuads};
+pub use backdrop::{BackdropRegion, PartitionedQuads, partition_quads, regions_from_quads};
 pub use builder::CompositorBuilder;
 pub use compositor::{Compositor, RenderStats};
 pub use config::{
     AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, MaterialQuality, OverlayConfig,
     VibrancyBlendMode,
 };
-pub use feedback::{FeedbackConfig, WarpMode};
+#[cfg(feature = "debug-overlay")]
+pub use debug_overlay::DebugOverlayMode;
+pub use diagnostics::{QuadUploadSummary, TextUploadSummary, trace_quad_upload, trace_text_upload};
 pub use error::CompositorError;
+pub use feedback::{FeedbackConfig, WarpMode};
+pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
+#[cfg(feature = "gpu-profiler")]
+pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
-pub use region_blur_pool::{ExpandedRect, RegionBlurPool, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
+pub use profiler::{
+    CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
+};
+pub use region_blur_pool::{DEFAULT_MAX_REGIONS, ExpandedRect, MAX_REGIONS_LIMIT, RegionBlurPool};
 pub use request::{
     AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
     RenderRequest, RttComposite,
 };
-pub use state::{DeltaUploadStats, VibrantTextConfig};
 #[cfg(feature = "text")]
 pub use state::TextHitCache;
-#[cfg(feature = "debug-overlay")]
-pub use debug_overlay::DebugOverlayMode;
-pub use diagnostics::{trace_quad_upload, trace_text_upload, QuadUploadSummary, TextUploadSummary};
-pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
-#[cfg(feature = "gpu-profiler")]
-pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
-pub use profiler::{
-    CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
-};
+pub use state::{DeltaUploadStats, VibrantTextConfig};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;
 

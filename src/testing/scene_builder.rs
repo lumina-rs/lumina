@@ -167,7 +167,12 @@ impl TestSceneBuilder {
     /// * `cell_size` - Size of each checker cell
     /// * `color_a` - First color (typically dark)
     /// * `color_b` - Second color (typically light)
-    pub fn checkerboard(&self, cell_size: f32, color_a: Color, color_b: Color) -> Vec<QuadInstance> {
+    pub fn checkerboard(
+        &self,
+        cell_size: f32,
+        color_a: Color,
+        color_b: Color,
+    ) -> Vec<QuadInstance> {
         let cols = (self.width / cell_size).ceil() as usize;
         let rows = (self.height / cell_size).ceil() as usize;
         let mut quads = Vec::with_capacity(cols * rows);
@@ -199,8 +204,18 @@ impl TestSceneBuilder {
         vec![
             self.background(Color::WHITE),
             self.circle(cx - offset, cy, radius, Color::linear(1.0, 0.0, 0.0, 0.7)),
-            self.circle(cx + offset, cy - offset * 0.5, radius, Color::linear(0.0, 1.0, 0.0, 0.7)),
-            self.circle(cx + offset, cy + offset * 0.5, radius, Color::linear(0.0, 0.0, 1.0, 0.7)),
+            self.circle(
+                cx + offset,
+                cy - offset * 0.5,
+                radius,
+                Color::linear(0.0, 1.0, 0.0, 0.7),
+            ),
+            self.circle(
+                cx + offset,
+                cy + offset * 0.5,
+                radius,
+                Color::linear(0.0, 0.0, 1.0, 0.7),
+            ),
         ]
     }
 

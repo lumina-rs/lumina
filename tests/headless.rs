@@ -37,7 +37,11 @@ fn headless_context_creation() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
 
     let ctx = pollster::block_on(HeadlessContext::new(config));
-    assert!(ctx.is_ok(), "Failed to create HeadlessContext: {:?}", ctx.err());
+    assert!(
+        ctx.is_ok(),
+        "Failed to create HeadlessContext: {:?}",
+        ctx.err()
+    );
 
     let ctx = ctx.unwrap();
     assert_eq!(ctx.dimensions(), (100, 100));
@@ -48,8 +52,8 @@ fn headless_context_creation() {
 #[ignore = "requires GPU backend - run with --ignored"]
 fn render_simple_quad() {
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Create a simple red quad
     let instances = vec![QuadInstance {
@@ -79,8 +83,8 @@ fn render_simple_quad() {
 #[ignore = "requires GPU backend - run with --ignored"]
 fn render_rounded_rect() {
     let config = HeadlessConfig::new(400, 300).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Blue rounded rectangle
     let instances = vec![QuadInstance {
@@ -114,8 +118,8 @@ fn render_rounded_rect() {
 #[ignore = "requires GPU backend - run with --ignored"]
 fn render_multiple_quads() {
     let config = HeadlessConfig::new(400, 300).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Three overlapping colored rectangles
     let instances = vec![
@@ -153,8 +157,8 @@ fn render_multiple_quads() {
 #[ignore = "requires GPU backend - run with --ignored"]
 fn save_animation_frames() {
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let output_dir = std::env::temp_dir().join("lumina_test_anim");
 
@@ -242,8 +246,8 @@ fn debug_font_selection() {
 #[ignore = "requires GPU backend - run with --ignored"]
 fn foreign_texture_compositing() {
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let format = ctx.format();
 
@@ -325,13 +329,37 @@ fn foreign_texture_compositing() {
     let center_x = 100;
     let center_y = 100;
     let idx = (center_y * 200 + center_x) * 4;
-    assert!(pixels[idx] < 50, "Red channel should be low at foreign texture center, got {}", pixels[idx]);
-    assert!(pixels[idx + 1] > 100, "Green channel should be high at foreign texture center, got {}", pixels[idx + 1]);
-    assert!(pixels[idx + 2] < 50, "Blue channel should be low at foreign texture center, got {}", pixels[idx + 2]);
+    assert!(
+        pixels[idx] < 50,
+        "Red channel should be low at foreign texture center, got {}",
+        pixels[idx]
+    );
+    assert!(
+        pixels[idx + 1] > 100,
+        "Green channel should be high at foreign texture center, got {}",
+        pixels[idx + 1]
+    );
+    assert!(
+        pixels[idx + 2] < 50,
+        "Blue channel should be low at foreign texture center, got {}",
+        pixels[idx + 2]
+    );
 
     // Check corner (10, 10) should still be white (outside foreign rect)
     let corner_idx = (10 * 200 + 10) * 4;
-    assert!(pixels[corner_idx] > 200, "Red should be high outside foreign area, got {}", pixels[corner_idx]);
-    assert!(pixels[corner_idx + 1] > 200, "Green should be high outside foreign area, got {}", pixels[corner_idx + 1]);
-    assert!(pixels[corner_idx + 2] > 200, "Blue should be high outside foreign area, got {}", pixels[corner_idx + 2]);
+    assert!(
+        pixels[corner_idx] > 200,
+        "Red should be high outside foreign area, got {}",
+        pixels[corner_idx]
+    );
+    assert!(
+        pixels[corner_idx + 1] > 200,
+        "Green should be high outside foreign area, got {}",
+        pixels[corner_idx + 1]
+    );
+    assert!(
+        pixels[corner_idx + 2] > 200,
+        "Blue should be high outside foreign area, got {}",
+        pixels[corner_idx + 2]
+    );
 }

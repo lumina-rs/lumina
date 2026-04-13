@@ -330,7 +330,7 @@ impl CompositorBuilder {
     /// ```
     #[must_use]
     pub fn glyph_atlas_size(mut self, size: u32) -> Self {
-        self.glyph_atlas_size = size.max(256);  // Minimum 256x256
+        self.glyph_atlas_size = size.max(256); // Minimum 256x256
         self.glyph_atlas_size_explicit = true;
         self
     }

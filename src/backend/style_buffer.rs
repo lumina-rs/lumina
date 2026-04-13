@@ -81,8 +81,7 @@ impl StyleBuffer {
     /// Creates a new style buffer.
     pub fn new(device: &wgpu::Device) -> Self {
         let capacity = Self::INITIAL_CAPACITY;
-        let buffer_size =
-            (capacity * std::mem::size_of::<InstanceStyle>()) as wgpu::BufferAddress;
+        let buffer_size = (capacity * std::mem::size_of::<InstanceStyle>()) as wgpu::BufferAddress;
 
         let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Style Storage Buffer"),
@@ -349,14 +348,27 @@ mod tests {
         let quad = QuadInstance::new()
             .at_3d(10.0, 20.0, 5.0)
             .size(100.0, 50.0)
-            .rotation_quat([0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2])
+            .rotation_quat([
+                0.0,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ])
             .scale_3d(2.0, 1.5, 1.0);
 
         let compact = CompactInstance::from_quad(&quad, 42);
 
         assert_eq!(compact.position, [10.0, 20.0, 5.0]);
         assert_eq!(compact.size, [100.0, 50.0]);
-        assert_eq!(compact.rotation, [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2]);
+        assert_eq!(
+            compact.rotation,
+            [
+                0.0,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2
+            ]
+        );
         assert_eq!(compact.scale, [2.0, 1.5, 1.0]);
         assert_eq!(compact.style_id, 42);
     }
@@ -382,7 +394,10 @@ mod tests {
         let quad_size = std::mem::size_of::<QuadInstance>();
         let compact_size = std::mem::size_of::<CompactInstance>();
         // CompactInstance should be significantly smaller than QuadInstance
-        assert!(compact_size < quad_size, "CompactInstance ({compact_size}) should be < QuadInstance ({quad_size})");
+        assert!(
+            compact_size < quad_size,
+            "CompactInstance ({compact_size}) should be < QuadInstance ({quad_size})"
+        );
     }
 
     // =========================================================================
@@ -412,7 +427,11 @@ mod tests {
         // Second add — should return same ID
         let hash_b = style_b.dedup_hash();
         let id_b = if let Some(&id) = dedup_map.get(&hash_b) {
-            if styles[id as usize] == style_b { id } else { styles.len() as u32 }
+            if styles[id as usize] == style_b {
+                id
+            } else {
+                styles.len() as u32
+            }
         } else {
             let id = styles.len() as u32;
             styles.push(style_b);
@@ -429,10 +448,16 @@ mod tests {
         let mut dedup_map: HashMap<u64, u32> = HashMap::new();
         let mut styles: Vec<InstanceStyle> = Vec::new();
 
-        let add = |styles: &mut Vec<InstanceStyle>, dedup: &mut HashMap<u64, u32>, s: InstanceStyle| -> u32 {
+        let add = |styles: &mut Vec<InstanceStyle>,
+                   dedup: &mut HashMap<u64, u32>,
+                   s: InstanceStyle|
+         -> u32 {
             let hash = s.dedup_hash();
             if let Some(&id) = dedup.get(&hash)
-                && styles[id as usize] == s { return id; }
+                && styles[id as usize] == s
+            {
+                return id;
+            }
             let id = styles.len() as u32;
             styles.push(s);
             dedup.insert(hash, id);
@@ -472,7 +497,11 @@ mod tests {
         let reduction = 1.0 - (after as f64 / before as f64);
 
         // Expected: ~44% bandwidth reduction (CompactInstance now carries clip_rect)
-        assert!(reduction > 0.40, "Expected >40% reduction, got {:.1}%", reduction * 100.0);
+        assert!(
+            reduction > 0.40,
+            "Expected >40% reduction, got {:.1}%",
+            reduction * 100.0
+        );
     }
 
     #[test]
@@ -492,7 +521,11 @@ mod tests {
         let reduction = 1.0 - (after as f64 / before as f64);
 
         // Expected: ~47% bandwidth reduction (CompactInstance carries clip_rect too)
-        assert!(reduction > 0.45, "Expected >45% reduction, got {:.1}%", reduction * 100.0);
+        assert!(
+            reduction > 0.45,
+            "Expected >45% reduction, got {:.1}%",
+            reduction * 100.0
+        );
     }
 
     #[test]
@@ -514,6 +547,10 @@ mod tests {
         // CompactInstance(52) + InstanceStyle(64) = 116 bytes vs QuadInstance(112)
         // Slight increase (~3%) is acceptable — the style buffer fetch is cached
         let overhead_ratio = after as f64 / before as f64;
-        assert!(overhead_ratio < 1.10, "Worst-case overhead {:.1}% should be <10%", (overhead_ratio - 1.0) * 100.0);
+        assert!(
+            overhead_ratio < 1.10,
+            "Worst-case overhead {:.1}% should be <10%",
+            (overhead_ratio - 1.0) * 100.0
+        );
     }
 }

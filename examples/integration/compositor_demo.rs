@@ -26,8 +26,8 @@
 
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use lumina::platform::{DrmDevice, DisplayConfig, DumbBuffer, InputProcessor, InputEvent};
     use lumina::platform::input::keys::KEY_ESC;
+    use lumina::platform::{DisplayConfig, DrmDevice, DumbBuffer, InputEvent, InputProcessor};
 
     println!("Lumina Compositor Demo (DRM/KMS)");
     println!("================================\n");
@@ -35,15 +35,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Setup DRM
     let device = DrmDevice::open_default()?;
     let connectors = device.connectors()?;
-    let conn = connectors.iter()
+    let conn = connectors
+        .iter()
         .find(|c| c.connected && !c.modes.is_empty())
         .ok_or("No display connected")?;
-    let mode = conn.modes.iter()
+    let mode = conn
+        .modes
+        .iter()
         .find(|m| m.preferred)
         .or(conn.modes.first())
         .ok_or("No modes")?;
 
-    println!("Display: {} at {}x{}@{}Hz", conn.name, mode.width, mode.height, mode.refresh_hz);
+    println!(
+        "Display: {} at {}x{}@{}Hz",
+        conn.name, mode.width, mode.height, mode.refresh_hz
+    );
 
     let mut display = DisplayConfig::new(&device, conn.handle, mode.clone())?;
     let mut buffer = DumbBuffer::new(&device, mode.width, mode.height)?;
@@ -138,7 +144,12 @@ struct SimulatedWindow {
 }
 
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
-fn draw_window(buffer: &mut lumina::platform::DumbBuffer, window: &SimulatedWindow, _screen_w: u32, _screen_h: u32) {
+fn draw_window(
+    buffer: &mut lumina::platform::DumbBuffer,
+    window: &SimulatedWindow,
+    _screen_w: u32,
+    _screen_h: u32,
+) {
     let title_height = 32;
     let shadow_size = 8;
     let border_radius = 8;
@@ -157,12 +168,16 @@ fn draw_window(buffer: &mut lumina::platform::DumbBuffer, window: &SimulatedWind
             window.y + i + 4, // Shadow offset
             window.width + shadow_size - i * 2,
             window.height + title_height + shadow_size - i * 2,
-            shadow_color
+            shadow_color,
         );
     }
 
     // Draw title bar
-    let title_color = if window.active { 0xFF5c6bc0 } else { 0xFF636e72 };
+    let title_color = if window.active {
+        0xFF5c6bc0
+    } else {
+        0xFF636e72
+    };
     buffer.fill_rect(window.x, window.y, window.width, title_height, title_color);
 
     // Draw window buttons (close, minimize, maximize)
@@ -170,11 +185,29 @@ fn draw_window(buffer: &mut lumina::platform::DumbBuffer, window: &SimulatedWind
     let button_size = 16;
 
     // Close button (red)
-    buffer.fill_rect(window.x + window.width - 28, button_y, button_size, button_size, 0xFFe74c3c);
+    buffer.fill_rect(
+        window.x + window.width - 28,
+        button_y,
+        button_size,
+        button_size,
+        0xFFe74c3c,
+    );
     // Maximize button (yellow/orange)
-    buffer.fill_rect(window.x + window.width - 52, button_y, button_size, button_size, 0xFFf39c12);
+    buffer.fill_rect(
+        window.x + window.width - 52,
+        button_y,
+        button_size,
+        button_size,
+        0xFFf39c12,
+    );
     // Minimize button (green)
-    buffer.fill_rect(window.x + window.width - 76, button_y, button_size, button_size, 0xFF27ae60);
+    buffer.fill_rect(
+        window.x + window.width - 76,
+        button_y,
+        button_size,
+        button_size,
+        0xFF27ae60,
+    );
 
     // Draw content area
     buffer.fill_rect(
@@ -182,15 +215,25 @@ fn draw_window(buffer: &mut lumina::platform::DumbBuffer, window: &SimulatedWind
         window.y + title_height,
         window.width,
         window.height,
-        window.content_color
+        window.content_color,
     );
 
     // Draw border
-    let border_color = if window.active { 0xFF7986cb } else { 0xFF4a5568 };
+    let border_color = if window.active {
+        0xFF7986cb
+    } else {
+        0xFF4a5568
+    };
     // Top
     buffer.fill_rect(window.x, window.y, window.width, 1, border_color);
     // Bottom
-    buffer.fill_rect(window.x, window.y + title_height + window.height - 1, window.width, 1, border_color);
+    buffer.fill_rect(
+        window.x,
+        window.y + title_height + window.height - 1,
+        window.width,
+        1,
+        border_color,
+    );
     // Left
     for y in window.y..(window.y + title_height + window.height) {
         buffer.set_pixel(window.x, y, border_color);
@@ -202,7 +245,12 @@ fn draw_window(buffer: &mut lumina::platform::DumbBuffer, window: &SimulatedWind
 }
 
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
-fn draw_taskbar(buffer: &mut lumina::platform::DumbBuffer, screen_w: u32, screen_h: u32, windows: &[SimulatedWindow]) {
+fn draw_taskbar(
+    buffer: &mut lumina::platform::DumbBuffer,
+    screen_w: u32,
+    screen_h: u32,
+    windows: &[SimulatedWindow],
+) {
     let taskbar_height = 48;
     let taskbar_y = screen_h - taskbar_height;
 
@@ -216,8 +264,18 @@ fn draw_taskbar(buffer: &mut lumina::platform::DumbBuffer, screen_w: u32, screen
     let mut button_x = 60; // Start after launcher
 
     for window in windows {
-        let button_color = if window.active { 0xFF5c6bc0 } else { 0xFF404040 };
-        buffer.fill_rect(button_x, button_y, button_width, button_height, button_color);
+        let button_color = if window.active {
+            0xFF5c6bc0
+        } else {
+            0xFF404040
+        };
+        buffer.fill_rect(
+            button_x,
+            button_y,
+            button_width,
+            button_height,
+            button_color,
+        );
         button_x += button_width + 8;
     }
 
@@ -231,9 +289,9 @@ fn draw_taskbar(buffer: &mut lumina::platform::DumbBuffer, screen_w: u32, screen
 // Windowed version for development - uses high-level Renderer API
 #[cfg(not(all(target_os = "linux", feature = "platform-drm")))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::Arc;
     use lumina::backend::RenderError;
     use lumina::{Color, Quad, Renderer};
+    use std::sync::Arc;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -254,18 +312,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     impl DemoWindow {
-        fn new(x: f32, y: f32, width: f32, height: f32, title_color: [f32; 4], content_color: [f32; 4]) -> Self {
-            Self { x, y, width, height, title_color, content_color, active: false }
+        fn new(
+            x: f32,
+            y: f32,
+            width: f32,
+            height: f32,
+            title_color: [f32; 4],
+            content_color: [f32; 4],
+        ) -> Self {
+            Self {
+                x,
+                y,
+                width,
+                height,
+                title_color,
+                content_color,
+                active: false,
+            }
         }
 
         fn hit_test_title_bar(&self, px: f32, py: f32) -> bool {
-            px >= self.x && px <= self.x + self.width &&
-            py >= self.y && py <= self.y + TITLE_BAR_HEIGHT
+            px >= self.x
+                && px <= self.x + self.width
+                && py >= self.y
+                && py <= self.y + TITLE_BAR_HEIGHT
         }
 
         fn hit_test(&self, px: f32, py: f32) -> bool {
-            px >= self.x && px <= self.x + self.width &&
-            py >= self.y && py <= self.y + TITLE_BAR_HEIGHT + self.height
+            px >= self.x
+                && px <= self.x + self.width
+                && py >= self.y
+                && py <= self.y + TITLE_BAR_HEIGHT + self.height
         }
     }
 
@@ -286,17 +363,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fn new() -> Self {
             let windows = vec![
                 DemoWindow::new(
-                    100.0, 100.0, 600.0, 400.0,
+                    100.0,
+                    100.0,
+                    600.0,
+                    400.0,
                     [0.36, 0.42, 0.75, 1.0], // indigo
                     [0.98, 0.98, 0.98, 1.0], // light
                 ),
                 DemoWindow::new(
-                    300.0, 200.0, 500.0, 300.0,
+                    300.0,
+                    200.0,
+                    500.0,
+                    300.0,
                     [0.39, 0.43, 0.45, 1.0], // gray
                     [0.12, 0.12, 0.12, 1.0], // dark
                 ),
                 DemoWindow::new(
-                    500.0, 150.0, 450.0, 350.0,
+                    500.0,
+                    150.0,
+                    450.0,
+                    350.0,
                     [0.90, 0.30, 0.30, 1.0], // red
                     [0.95, 0.95, 0.92, 1.0], // cream
                 ),
@@ -347,7 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Quad::new()
                     .at(0.0, 0.0)
                     .size(screen_w, screen_h)
-                    .color(Color::srgba(0.176, 0.204, 0.212, 1.0))
+                    .color(Color::srgba(0.176, 0.204, 0.212, 1.0)),
             );
 
             // Draw windows
@@ -363,7 +449,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .size(win.width + 8.0, total_height + 8.0)
                         .color(Color::TRANSPARENT)
                         .corner_radius(8.0)
-                        .shadow(shadow_softness, Color::srgba(0.0, 0.0, 0.0, shadow_alpha), [0.0, 8.0])
+                        .shadow(
+                            shadow_softness,
+                            Color::srgba(0.0, 0.0, 0.0, shadow_alpha),
+                            [0.0, 8.0],
+                        ),
                 );
 
                 // Title bar
@@ -385,7 +475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .at(win.x, win.y)
                         .size(win.width, TITLE_BAR_HEIGHT)
                         .color(title_color)
-                        .corner_radii([8.0, 8.0, 0.0, 0.0])
+                        .corner_radii([8.0, 8.0, 0.0, 0.0]),
                 );
 
                 // Window buttons
@@ -397,21 +487,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .at(win.x + win.width - 28.0, button_y)
                         .size(button_size, button_size)
                         .color(Color::srgba(0.91, 0.30, 0.24, 1.0))
-                        .corner_radius(8.0)
+                        .corner_radius(8.0),
                 );
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 52.0, button_y)
                         .size(button_size, button_size)
                         .color(Color::srgba(0.95, 0.61, 0.07, 1.0))
-                        .corner_radius(8.0)
+                        .corner_radius(8.0),
                 );
                 quads.push(
                     Quad::new()
                         .at(win.x + win.width - 76.0, button_y)
                         .size(button_size, button_size)
                         .color(Color::srgba(0.15, 0.68, 0.38, 1.0))
-                        .corner_radius(8.0)
+                        .corner_radius(8.0),
                 );
 
                 // Content area
@@ -420,7 +510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .at(win.x, win.y + TITLE_BAR_HEIGHT)
                         .size(win.width, win.height)
                         .color(Color::from_linear_array(win.content_color))
-                        .corner_radii([0.0, 0.0, 8.0, 8.0])
+                        .corner_radii([0.0, 0.0, 8.0, 8.0]),
                 );
             }
 
@@ -429,7 +519,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Quad::new()
                     .at(0.0, screen_h - 48.0)
                     .size(screen_w, 48.0)
-                    .color(Color::srgba(0.125, 0.125, 0.125, 0.95))
+                    .color(Color::srgba(0.125, 0.125, 0.125, 0.95)),
             );
 
             // Launcher button
@@ -438,7 +528,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .at(8.0, screen_h - 42.0)
                     .size(44.0, 36.0)
                     .color(Color::srgba(0.29, 0.62, 1.0, 1.0))
-                    .corner_radius(4.0)
+                    .corner_radius(4.0),
             );
 
             // Taskbar window buttons
@@ -454,7 +544,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .at(button_x, screen_h - 42.0)
                         .size(100.0, 36.0)
                         .color(button_color)
-                        .corner_radius(4.0)
+                        .corner_radius(4.0),
                 );
                 button_x += 108.0;
             }
@@ -500,9 +590,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
             let size = window.inner_size();
 
-            let renderer =
-                pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                    .expect("Failed to create renderer");
+            let renderer = pollster::block_on(Renderer::from_arc_window(
+                window.clone(),
+                size.width,
+                size.height,
+                event_loop,
+            ))
+            .expect("Failed to create renderer");
 
             self.window = Some(window);
             self.renderer = Some(renderer);
@@ -519,7 +613,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Close the window to exit.");
         }
 
-        fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        fn window_event(
+            &mut self,
+            event_loop: &ActiveEventLoop,
+            _id: WindowId,
+            event: WindowEvent,
+        ) {
             // Let renderer handle resize, scale factor, and cursor updates
             if let Some(renderer) = &mut self.renderer {
                 renderer.handle_window_event(&event);
@@ -549,7 +648,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if button == MouseButton::Left {
                         match state {
                             ElementState::Pressed => {
-                                let (x, y) = self.renderer
+                                let (x, y) = self
+                                    .renderer
                                     .as_ref()
                                     .map(|r| r.cursor().read())
                                     .unwrap_or((0.0, 0.0));

@@ -12,21 +12,19 @@ use web_time::Instant;
 use glam::Vec2;
 use taffy::prelude::*;
 
-use crate::api::events::Modifiers;
-use crate::api::{Overflow, Quad, Style, View, ViewId};
 use super::overlay::{OverlayLayer, OverlayResolver};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
-    build_node_recursive_with_reuse, build_node_with_text_recursive_with_reuse,
-    collect_text_info_with_keys_recursive, DiffStats, PersistentNode,
+    DiffStats, PersistentNode, build_node_recursive_with_reuse,
+    build_node_with_text_recursive_with_reuse, collect_text_info_with_keys_recursive,
 };
-use super::types::{
-    ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform,
-};
+use super::types::{ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform};
 use super::view_tree_hit_test;
 use super::view_tree_render;
 use super::view_tree_text;
+use crate::api::events::Modifiers;
+use crate::api::{Overflow, Quad, Style, View, ViewId};
 
 // ==========================================================================
 // Platform Defaults
@@ -391,7 +389,9 @@ impl ViewTree {
         self.root_node = Some(root_node);
         self.persistent_nodes = new_persistent;
         self.old_key_to_node.clear();
-        stats.nodes_removed = old_persistent.len().saturating_sub(self.persistent_nodes.len());
+        stats.nodes_removed = old_persistent
+            .len()
+            .saturating_sub(self.persistent_nodes.len());
 
         tracing::debug!(
             created = stats.nodes_created,
@@ -411,8 +411,10 @@ impl ViewTree {
         // references — if a child was already removed, that panics.
         {
             let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-            let mut orphans: Vec<NodeId> =
-                old_all_nodes.into_iter().filter(|n| !live.contains(n)).collect();
+            let mut orphans: Vec<NodeId> = old_all_nodes
+                .into_iter()
+                .filter(|n| !live.contains(n))
+                .collect();
 
             while !orphans.is_empty() {
                 let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
@@ -453,11 +455,7 @@ impl ViewTree {
         self.scene_cache.propagate_rebuild_dirty();
 
         // Collect live keys and finalize the rebuild phase
-        let live_keys: HashSet<Cow<'static, str>> = self
-            .key_to_id
-            .keys()
-            .cloned()
-            .collect();
+        let live_keys: HashSet<Cow<'static, str>> = self.key_to_id.keys().cloned().collect();
         self.scene_cache.finish_rebuild(&live_keys);
 
         #[cfg(debug_assertions)]
@@ -631,11 +629,7 @@ impl ViewTree {
     /// Returns `Ok(true)` if layout properties changed (caller should call
     /// `compute_layout`), `Ok(false)` if only visual properties changed
     /// (scene cache invalidation is sufficient).
-    pub fn patch_subtree(
-        &mut self,
-        key: &str,
-        new_view: View,
-    ) -> Result<bool, LayoutError> {
+    pub fn patch_subtree(&mut self, key: &str, new_view: View) -> Result<bool, LayoutError> {
         // 1. Resolve the target ViewId and its path from the root. The path
         //    is the load-bearing handle for the entire operation: every
         //    subsequent descent into `self.root` — read or mutate — walks
@@ -675,9 +669,10 @@ impl ViewTree {
             // Descend along all but the last index. O(depth).
             let mut node = &self.root;
             for &i in &target_path[..target_path.len() - 1] {
-                node = node.children.get(i).ok_or_else(|| {
-                    LayoutError::KeyNotFound(key.to_owned())
-                })?;
+                node = node
+                    .children
+                    .get(i)
+                    .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
             }
             Some(node.id())
         };
@@ -731,13 +726,15 @@ impl ViewTree {
         if let Some((&last, parent_indices)) = target_path.split_last() {
             let mut node = &mut self.root;
             for &i in parent_indices {
-                node = node.children.get_mut(i).ok_or_else(|| {
-                    LayoutError::KeyNotFound(key.to_owned())
-                })?;
+                node = node
+                    .children
+                    .get_mut(i)
+                    .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
             }
-            let slot = node.children.get_mut(last).ok_or_else(|| {
-                LayoutError::KeyNotFound(key.to_owned())
-            })?;
+            let slot = node
+                .children
+                .get_mut(last)
+                .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
             *slot = replacement;
         } else {
             // Target is the root view itself.
@@ -814,15 +811,14 @@ impl ViewTree {
         //    if we replaced the root itself).
         if let Some(parent_vid) = parent_id {
             if let Some(&parent_node) = self.view_to_node.get(&parent_vid) {
-                let child_nodes: Vec<NodeId> =
-                    view_at_in(&self.root, &self.view_paths, parent_vid)
-                        .map(|pv| {
-                            pv.children
-                                .iter()
-                                .filter_map(|c| self.view_to_node.get(&c.id()).copied())
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                let child_nodes: Vec<NodeId> = view_at_in(&self.root, &self.view_paths, parent_vid)
+                    .map(|pv| {
+                        pv.children
+                            .iter()
+                            .filter_map(|c| self.view_to_node.get(&c.id()).copied())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 self.layout.set_children(parent_node, &child_nodes)?;
             }
         } else {
@@ -838,11 +834,7 @@ impl ViewTree {
         //    orphan NodeIds in O(component size) — no full-tree scan of
         //    `view_to_node.values()`.
         {
-            let mut orphans: Vec<NodeId> = self
-                .old_key_to_node
-                .drain()
-                .map(|(_, n)| n)
-                .collect();
+            let mut orphans: Vec<NodeId> = self.old_key_to_node.drain().map(|(_, n)| n).collect();
 
             while !orphans.is_empty() {
                 let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
@@ -878,15 +870,12 @@ impl ViewTree {
             .collect();
         self.scene_cache.remove_stale_keys(&stale_keys);
 
-        let parent_key_for_cache = parent_id.and_then(|pid| {
-            Self::find_key_for_id(&self.key_to_id, pid)
-        });
+        let parent_key_for_cache =
+            parent_id.and_then(|pid| Self::find_key_for_id(&self.key_to_id, pid));
 
         if let Some(subtree_view) = view_at_in(&self.root, &self.view_paths, target_id) {
-            self.scene_cache.record_subtree_visual_hashes(
-                subtree_view,
-                parent_key_for_cache.as_ref(),
-            );
+            self.scene_cache
+                .record_subtree_visual_hashes(subtree_view, parent_key_for_cache.as_ref());
         }
         self.scene_cache.propagate_rebuild_dirty();
 
@@ -896,10 +885,9 @@ impl ViewTree {
         //     replacement subtree (O(component size)) and apply the delta
         //     to the cached count, avoiding the O(total tree) walk that
         //     was on the partial-update hot path.
-        let new_subtree_animation_count =
-            view_at_in(&self.root, &self.view_paths, target_id)
-                .map(count_continuous_animations)
-                .unwrap_or(0);
+        let new_subtree_animation_count = view_at_in(&self.root, &self.view_paths, target_id)
+            .map(count_continuous_animations)
+            .unwrap_or(0);
         self.continuous_animation_count = self
             .continuous_animation_count
             .saturating_sub(old_subtree_animation_count)
@@ -995,7 +983,11 @@ impl ViewTree {
     }
 
     /// Gets the interpolated scroll offset for a view.
-    pub(crate) fn get_scroll_offset_interpolated(&self, id: ViewId, alpha: f32) -> Option<(f32, f32)> {
+    pub(crate) fn get_scroll_offset_interpolated(
+        &self,
+        id: ViewId,
+        alpha: f32,
+    ) -> Option<(f32, f32)> {
         self.scroll_offsets.get(&id).map(|o| o.interpolate(alpha))
     }
 
@@ -1039,7 +1031,8 @@ impl ViewTree {
         let _span = tracing::trace_span!("ViewTree::compute_layout", width, height).entered();
         // Auto-invalidate scene cache when viewport dimensions change (resize).
         // Cached fragments have baked-in clip rects from the old viewport.
-        self.scene_cache.invalidate_if_viewport_changed(width, height);
+        self.scene_cache
+            .invalidate_if_viewport_changed(width, height);
         if let Some(root) = self.root_node {
             self.layout.compute(
                 root,
@@ -1063,10 +1056,7 @@ impl ViewTree {
     /// Call this after initial layout (which builds Taffy nodes) and before
     /// a re-layout pass. Returns `true` if any overrides were applied,
     /// indicating that layout should be re-run.
-    pub fn apply_value_overrides_to_layout(
-        &mut self,
-        state: &super::InteractionContext,
-    ) -> bool {
+    pub fn apply_value_overrides_to_layout(&mut self, state: &super::InteractionContext) -> bool {
         let mut any_applied = false;
         Self::apply_value_overrides_recursive(
             &self.root,
@@ -1092,8 +1082,11 @@ impl ViewTree {
             && let Some(anim) = state.get_animation(key)
             && let Some(&node) = view_to_node.get(&view.id())
         {
-            let effective = view.style.apply_override(value_override, anim.value.position());
-            let taffy_style = super::style_convert::convert_style_to_taffy(&effective, Overflow::Visible);
+            let effective = view
+                .style
+                .apply_override(value_override, anim.value.position());
+            let taffy_style =
+                super::style_convert::convert_style_to_taffy(&effective, Overflow::Visible);
             if layout.set_style(node, taffy_style).is_ok() {
                 *any_applied = true;
             }
@@ -1124,7 +1117,8 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
-        let _span = tracing::trace_span!("ViewTree::compute_layout_with_text", width, height).entered();
+        let _span =
+            tracing::trace_span!("ViewTree::compute_layout_with_text", width, height).entered();
         // 1. Layout main tree
         self.compute_layout_with_text_internal(width, height, text_measurer)?;
 
@@ -1155,7 +1149,9 @@ impl ViewTree {
 
         // 3. Layout all overlay trees (ensures manually-set overlays get text measurement)
         for overlay in &mut self.overlays {
-            overlay.tree.compute_layout_with_text_internal(width, height, text_measurer)?;
+            overlay
+                .tree
+                .compute_layout_with_text_internal(width, height, text_measurer)?;
         }
 
         Ok(())
@@ -1172,33 +1168,62 @@ impl ViewTree {
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
         // Auto-invalidate scene cache when viewport dimensions change (resize).
-        self.scene_cache.invalidate_if_viewport_changed(width, height);
+        self.scene_cache
+            .invalidate_if_viewport_changed(width, height);
         // Clear per-frame measurements (these are by ViewId, ephemeral)
         self.text_measurements.clear();
 
         // Collect text measurement info with keys for caching
         let text_info = collect_text_info_with_keys_recursive(&self.root);
-        let mut live_text_keys: HashSet<Cow<'static, str>> = HashSet::with_capacity(text_info.len());
-        for (view_id, key, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family) in text_info {
+        let mut live_text_keys: HashSet<Cow<'static, str>> =
+            HashSet::with_capacity(text_info.len());
+        for (
+            view_id,
+            key,
+            text,
+            font_size,
+            line_height,
+            max_width,
+            letter_spacing,
+            font_weight,
+            font_family,
+        ) in text_info
+        {
             if let Some(k) = &key {
                 live_text_keys.insert(k.clone());
             }
             // Check cache for keyed views (auto-keys are path-stable
             // across frames when the tree structure is unchanged)
             let cached = key.as_ref().and_then(|k| {
-                self.text_measurement_cache.get(k.as_ref()).and_then(|cached| {
-                    if cached.matches(&text, font_size, line_height, letter_spacing, font_weight, font_family.as_deref()) {
-                        Some(cached.size)
-                    } else {
-                        None
-                    }
-                })
+                self.text_measurement_cache
+                    .get(k.as_ref())
+                    .and_then(|cached| {
+                        if cached.matches(
+                            &text,
+                            font_size,
+                            line_height,
+                            letter_spacing,
+                            font_weight,
+                            font_family.as_deref(),
+                        ) {
+                            Some(cached.size)
+                        } else {
+                            None
+                        }
+                    })
             });
 
             let size = if let Some(cached_size) = cached {
                 cached_size
             } else {
-                let (w, h) = text_measurer.measure_text(&text, font_size, line_height, max_width, font_weight, font_family.as_deref());
+                let (w, h) = text_measurer.measure_text(
+                    &text,
+                    font_size,
+                    line_height,
+                    max_width,
+                    font_weight,
+                    font_family.as_deref(),
+                );
                 // Adjust width for letter spacing
                 let char_count = text.chars().count();
                 let spacing_extra = char_count.saturating_sub(1) as f32 * letter_spacing;
@@ -1206,15 +1231,18 @@ impl ViewTree {
 
                 // Update cache for keyed views
                 if let Some(k) = &key {
-                    self.text_measurement_cache.insert(k.clone(), CachedTextMeasurement {
-                        text: text.clone(),
-                        font_size,
-                        line_height,
-                        letter_spacing,
-                        font_weight,
-                        font_family: font_family.clone(),
-                        size,
-                    });
+                    self.text_measurement_cache.insert(
+                        k.clone(),
+                        CachedTextMeasurement {
+                            text: text.clone(),
+                            font_size,
+                            line_height,
+                            letter_spacing,
+                            font_weight,
+                            font_family: font_family.clone(),
+                            size,
+                        },
+                    );
                 }
 
                 size
@@ -1234,7 +1262,14 @@ impl ViewTree {
                     height: AvailableSpace::Definite(height),
                 },
                 |text, font_size, line_height, max_width, font_weight, font_family| {
-                    text_measurer.measure_text(text, font_size, line_height, max_width, font_weight, font_family)
+                    text_measurer.measure_text(
+                        text,
+                        font_size,
+                        line_height,
+                        max_width,
+                        font_weight,
+                        font_family,
+                    )
                 },
             )?;
         }
@@ -1242,7 +1277,8 @@ impl ViewTree {
         // Prune stale cache entries — only keep keys seen during this frame's
         // text collection. This covers both layout-tree keys and path-based
         // text keys (__t...) that aren't in key_to_id.
-        self.text_measurement_cache.retain(|k, _| live_text_keys.contains(k));
+        self.text_measurement_cache
+            .retain(|k, _| live_text_keys.contains(k));
 
         self.update_cached_bounds();
         Ok(())
@@ -1291,8 +1327,10 @@ impl ViewTree {
         // Phase 3: Remove orphaned taffy nodes (parent-first order, see build_layout_tree)
         {
             let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-            let mut orphans: Vec<NodeId> =
-                old_all_nodes.into_iter().filter(|n| !live.contains(n)).collect();
+            let mut orphans: Vec<NodeId> = old_all_nodes
+                .into_iter()
+                .filter(|n| !live.contains(n))
+                .collect();
 
             while !orphans.is_empty() {
                 let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
@@ -2156,8 +2194,7 @@ impl ViewTree {
 
     /// Returns the style for a view by its ID.
     pub fn get_style(&self, view_id: ViewId) -> Option<&crate::api::Style> {
-        self.view_at(view_id)
-            .map(|v| &v.style)
+        self.view_at(view_id).map(|v| &v.style)
     }
 
     /// Finds the parent view of a given view ID.
@@ -2449,8 +2486,7 @@ impl ViewTree {
     /// Gets the accessibility attributes for a view (requires `a11y` feature).
     #[cfg(feature = "a11y")]
     pub fn get_a11y(&self, view_id: ViewId) -> Option<&crate::a11y::AccessibilityAttrs> {
-        self.view_at(view_id)
-            .map(|v| &v.a11y)
+        self.view_at(view_id).map(|v| &v.a11y)
     }
 
     // ==========================================================================
@@ -2513,10 +2549,7 @@ impl ViewTree {
     ///
     /// let quads = view_tree.generate_animated_quads(&state);
     /// ```
-    pub fn generate_animated_quads(
-        &self,
-        state: &super::InteractionContext,
-    ) -> Vec<Quad> {
+    pub fn generate_animated_quads(&self, state: &super::InteractionContext) -> Vec<Quad> {
         view_tree_render::generate_animated_quads(self, state, true)
     }
 
@@ -2582,7 +2615,11 @@ impl ViewTree {
         let mut scene_cache = std::mem::take(&mut self.scene_cache);
 
         let result = super::view_tree_scene::generate_clipped_scene(
-            self, state, alpha, cached_scroll_keys, &mut scene_cache,
+            self,
+            state,
+            alpha,
+            cached_scroll_keys,
+            &mut scene_cache,
         );
 
         // Dirty keys have been consumed — clear for the next frame
@@ -2775,17 +2812,17 @@ impl ViewTree {
             let old_tree = &self.overlays[pos].tree;
             if let Some(old_id) = old_tree.pointer_down_view
                 && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
-                    && let Some(&new_id) = layer.tree.key_to_id.get(&key)
-                {
-                    layer.tree.pointer_down_view = Some(new_id);
-                    layer.tree.pointer_down_time = old_tree.pointer_down_time;
-                }
+                && let Some(&new_id) = layer.tree.key_to_id.get(&key)
+            {
+                layer.tree.pointer_down_view = Some(new_id);
+                layer.tree.pointer_down_time = old_tree.pointer_down_time;
+            }
             if let Some(old_id) = old_tree.captured_view
                 && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
-                    && let Some(&new_id) = layer.tree.key_to_id.get(&key)
-                {
-                    layer.tree.captured_view = Some(new_id);
-                }
+                && let Some(&new_id) = layer.tree.key_to_id.get(&key)
+            {
+                layer.tree.captured_view = Some(new_id);
+            }
             // Transfer click counting state
             layer.tree.click_count = old_tree.click_count;
             layer.tree.last_click_time = old_tree.last_click_time;

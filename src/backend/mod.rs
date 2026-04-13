@@ -75,24 +75,28 @@ pub mod platform_trait;
 pub mod web;
 
 pub use cursors::{CursorPosition, LateUniforms};
-pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
-pub use readback::{ReadbackError, TextureReadback};
-pub use render_targets::{
-    DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager, TexturePool,
-};
-pub use renderer::{Frame, PresentationMode, RenderError, Renderer, RendererConfig};
-pub use textures::{
-    CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
-    TextureOptions, TextureStagingBuffer,
-};
-#[cfg(feature = "svg")]
-pub use textures::rasterize_svg_to_straight_alpha;
-pub use materials::{DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError, QuadMaterial, SurfaceEffect};
-pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
-pub use style_buffer::{StyleBuffer, StyleError};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
+};
+pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+pub use materials::{
+    DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
+    QuadMaterial, SurfaceEffect,
+};
+pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
+pub use readback::{ReadbackError, TextureReadback};
+pub use render_targets::{
+    DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager,
+    TexturePool,
+};
+pub use renderer::{Frame, PresentationMode, RenderError, Renderer, RendererConfig};
+pub use style_buffer::{StyleBuffer, StyleError};
+#[cfg(feature = "svg")]
+pub use textures::rasterize_svg_to_straight_alpha;
+pub use textures::{
+    CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
+    TextureOptions, TextureStagingBuffer,
 };
 
 // Web-specific exports (only on wasm32)

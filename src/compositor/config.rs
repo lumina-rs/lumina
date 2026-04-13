@@ -247,7 +247,6 @@ impl AdaptiveVibrancyConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct BackdropConfig {
     // === Blur Settings ===
-
     /// Blur strength. Interpretation depends on algorithm:
     /// - Gaussian: sigma value (0.0-50.0)
     /// - Kawase: iteration count derived from this (maps to visual equivalence)
@@ -266,7 +265,6 @@ pub struct BackdropConfig {
     pub algorithm: BlurAlgorithm,
 
     // === Color Adjustments ===
-
     /// Vibrancy adjustment (selective saturation boost).
     /// Unlike simple saturation, vibrancy boosts muted colors more than
     /// already-saturated ones, preventing oversaturation.
@@ -282,7 +280,6 @@ pub struct BackdropConfig {
     pub tint: Color,
 
     // === Noise/Grain ===
-
     /// Noise grain intensity for anti-banding.
     /// Range: 0.0-0.15. Default: 0.0 (disabled)
     pub noise_intensity: f32,
@@ -311,7 +308,6 @@ pub struct BackdropConfig {
     pub blue_noise: bool,
 
     // === Layering ===
-
     /// Backdrop layer for stacking order.
     /// Layer 0: blur the scene directly (default)
     /// Layer 1+: blur the previous layer's composite result
@@ -320,14 +316,12 @@ pub struct BackdropConfig {
     pub layer: u32,
 
     // === Advanced ===
-
     /// Process blur in linear color space.
     /// Prevents dark halos around bright objects.
     /// Default: true
     pub linear_space: bool,
 
     // === Accessibility ===
-
     /// Reduced transparency mode for accessibility.
     /// When enabled, uses a solid color instead of blur effects.
     /// Respects platform preferences (macOS "Reduce transparency").
@@ -339,7 +333,6 @@ pub struct BackdropConfig {
     pub solid_fallback_color: Color,
 
     // === Adaptive Vibrancy ===
-
     /// Adaptive features for dynamic backdrops.
     ///
     /// When `Some`, enables multi-scale sampling and temporal coherence
@@ -361,7 +354,6 @@ pub struct BackdropConfig {
     pub adaptive: Option<AdaptiveVibrancyConfig>,
 
     // === UV Displacement (Liquid Glass) ===
-
     /// Displacement shape for UV refraction.
     ///
     /// - 0 = none (disabled)
@@ -979,7 +971,10 @@ impl BackdropConfig {
     /// let material = QuadMaterial::new().backdrop_vibrancy(2.0).backdrop_tint(Color::BLUE);
     /// let custom_config = base_config.with_material_overrides(&material);
     /// ```
-    pub fn with_material_overrides(mut self, material: &crate::backend::materials::QuadMaterial) -> Self {
+    pub fn with_material_overrides(
+        mut self,
+        material: &crate::backend::materials::QuadMaterial,
+    ) -> Self {
         // Override vibrancy if material has a non-default value (default is 1.0)
         if (material.backdrop_vibrancy - 1.0).abs() > 0.001 {
             self.vibrancy = material.backdrop_vibrancy;

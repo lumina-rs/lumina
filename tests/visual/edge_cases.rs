@@ -12,8 +12,8 @@ use lumina::testing::CompositorTestHarness;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_zero_size_quads() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let quads = [
         // Zero width
@@ -53,8 +53,8 @@ fn golden_zero_size_quads() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_negative_position() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let quads = [
         // Partially offscreen left
@@ -89,8 +89,8 @@ fn golden_negative_position() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_oversized_quads() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let quads = [
         // Much larger than viewport
@@ -120,8 +120,8 @@ fn golden_oversized_quads() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_oversized_corner_radii() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     let quads = [
         // Radius larger than half the smaller dimension (should clamp to pill)
@@ -145,7 +145,11 @@ fn golden_oversized_corner_radii() {
     ];
 
     let result = harness
-        .render_and_compare("edge_cases/oversized_corner_radii", &quads, wgpu::Color::WHITE)
+        .render_and_compare(
+            "edge_cases/oversized_corner_radii",
+            &quads,
+            wgpu::Color::WHITE,
+        )
         .expect("Render failed");
 
     assert!(
@@ -159,8 +163,8 @@ fn golden_oversized_corner_radii() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_backdrop_at_edge() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     let background = vec![
         QuadInstance::new()
@@ -205,8 +209,8 @@ fn golden_backdrop_at_edge() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_zero_blur_radius() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     let background = vec![
         QuadInstance::new()
@@ -226,11 +230,13 @@ fn golden_zero_blur_radius() {
 
     let regions = [BackdropRegion::new(75.0, 50.0, 150.0, 100.0, config).with_corner_radius(12.0)];
 
-    let foreground = vec![QuadInstance::new()
-        .at(75.0, 50.0)
-        .size(150.0, 100.0)
-        .color(Color::srgba(1.0, 1.0, 1.0, 0.3))
-        .corner_radii([12.0, 12.0, 12.0, 12.0])];
+    let foreground = vec![
+        QuadInstance::new()
+            .at(75.0, 50.0)
+            .size(150.0, 100.0)
+            .color(Color::srgba(1.0, 1.0, 1.0, 0.3))
+            .corner_radii([12.0, 12.0, 12.0, 12.0]),
+    ];
 
     let result = harness
         .render_backdrop_and_compare(
@@ -253,8 +259,8 @@ fn golden_zero_blur_radius() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_many_overlapping_quads() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 300)).expect("Failed to create harness");
 
     // Create 100 overlapping semi-transparent quads
     let mut quads = Vec::with_capacity(100);
@@ -308,8 +314,8 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_subpixel_quads() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let quads = [
         // 1px quad
@@ -349,8 +355,8 @@ fn golden_subpixel_quads() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_transparency_extremes() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     let quads = [
         // Fully opaque
@@ -381,7 +387,11 @@ fn golden_transparency_extremes() {
     ];
 
     let result = harness
-        .render_and_compare("edge_cases/transparency_extremes", &quads, wgpu::Color::WHITE)
+        .render_and_compare(
+            "edge_cases/transparency_extremes",
+            &quads,
+            wgpu::Color::WHITE,
+        )
         .expect("Render failed");
 
     assert!(

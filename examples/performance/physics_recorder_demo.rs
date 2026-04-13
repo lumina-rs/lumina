@@ -170,7 +170,8 @@ impl App {
                 let idx = row * 3 + col;
                 let x = start_x + col as f32 * (box_size + spacing);
                 let y = start_y + row as f32 * (box_size + spacing);
-                self.boxes.push(AnimatedBox::new(x, y, box_size, colors[idx]));
+                self.boxes
+                    .push(AnimatedBox::new(x, y, box_size, colors[idx]));
             }
         }
     }
@@ -412,9 +413,13 @@ impl ApplicationHandler for App {
         );
 
         let size = window.inner_size();
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         let (lw, lh) = renderer.size();
         self.init_boxes(lw, lh);
@@ -453,7 +458,10 @@ impl ApplicationHandler for App {
                             if self.recorder.is_recording() {
                                 println!("Recording started");
                             } else {
-                                println!("Recording stopped ({} frames)", self.recorder.frame_count());
+                                println!(
+                                    "Recording stopped ({} frames)",
+                                    self.recorder.frame_count()
+                                );
                             }
                         }
                         PhysicalKey::Code(KeyCode::KeyT) => {
@@ -495,8 +503,11 @@ impl ApplicationHandler for App {
                     .unwrap_or((position.x as f32, position.y as f32));
 
                 if self.mouse_down && self.timeline.is_dragging() {
-                    self.timeline
-                        .handle_mouse_move(self.mouse_pos.0, self.mouse_pos.1, &mut self.recorder);
+                    self.timeline.handle_mouse_move(
+                        self.mouse_pos.0,
+                        self.mouse_pos.1,
+                        &mut self.recorder,
+                    );
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {

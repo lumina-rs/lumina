@@ -61,8 +61,7 @@ impl ForeignRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = Arc::new(texture.create_view(&Default::default()));
@@ -115,7 +114,13 @@ impl ForeignRenderer {
         encoder.finish()
     }
 
-    fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat) {
+    fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) {
         self.texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Foreign Content Texture"),
             size: wgpu::Extent3d {
@@ -127,8 +132,7 @@ impl ForeignRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         self.view = Arc::new(self.texture.create_view(&Default::default()));
@@ -271,13 +275,22 @@ impl ApplicationHandler for App {
 
         // Step 4: Register the foreign texture with Lumina
         let foreign_id = renderer
-            .register_foreign_texture(foreign.view.clone(), (foreign.width, foreign.height), format)
+            .register_foreign_texture(
+                foreign.view.clone(),
+                (foreign.width, foreign.height),
+                format,
+            )
             .expect("Failed to register foreign texture");
 
         // Step 5: Set where the foreign texture appears on screen (logical pixels)
         renderer.set_foreign_texture_dest(
             foreign_id,
-            [padding, TOOLBAR_HEIGHT + padding, vp_logical_w, vp_logical_h],
+            [
+                padding,
+                TOOLBAR_HEIGHT + padding,
+                vp_logical_w,
+                vp_logical_h,
+            ],
             1.0,
             0.0,
         );
@@ -288,7 +301,10 @@ impl ApplicationHandler for App {
 
         println!("Lumina v{} - Foreign Texture Compositing", lumina::VERSION);
         println!("Format: {:?}", format);
-        println!("Viewport: {:.0}x{:.0} logical, {}x{} physical", vp_logical_w, vp_logical_h, vp_phys_w, vp_phys_h);
+        println!(
+            "Viewport: {:.0}x{:.0} logical, {}x{} physical",
+            vp_logical_w, vp_logical_h, vp_phys_w, vp_phys_h
+        );
         println!("Press Q or Escape to quit");
 
         self.window = Some(window);

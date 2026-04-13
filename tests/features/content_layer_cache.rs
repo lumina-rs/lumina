@@ -21,12 +21,11 @@ use lumina::testing::CompositorTestHarness;
 /// a scroll viewport wrapping content with a solid background.
 fn scrollable_app_tree() -> View {
     // Inner content: solid background covering full viewport
-    let content = View::new()
-        .with_style(|s| {
-            s.width_percent(100.0)
-                .height_percent(100.0)
-                .background(Color::srgb(0.2, 0.3, 0.4))
-        });
+    let content = View::new().with_style(|s| {
+        s.width_percent(100.0)
+            .height_percent(100.0)
+            .background(Color::srgb(0.2, 0.3, 0.4))
+    });
 
     // Scroll content wrapper (like lumina-ui's app-scroll-content)
     let scroll_content = View::new()
@@ -67,8 +66,8 @@ const CLEAR: wgpu::Color = wgpu::Color {
 #[test]
 #[ignore = "requires GPU backend"]
 fn cache_hit_frame_matches_cache_miss_frame() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -86,7 +85,10 @@ fn cache_hit_frame_matches_cache_miss_frame() {
         "Cache-miss frame should produce quad groups"
     );
     assert!(
-        scene1.quad_groups.iter().any(|g| g.scroll_container_key.is_some()),
+        scene1
+            .quad_groups
+            .iter()
+            .any(|g| g.scroll_container_key.is_some()),
         "Should have scroll container quads"
     );
 
@@ -100,12 +102,18 @@ fn cache_hit_frame_matches_cache_miss_frame() {
         .expect("Frame 1 render failed");
 
     // Frame 2: cache hit — subtree skipped, compositor blits cached RTT
-    let valid_cache: std::collections::HashSet<String> =
-        scene1.scroll_containers.iter().map(|sc| sc.key.clone()).collect();
+    let valid_cache: std::collections::HashSet<String> = scene1
+        .scroll_containers
+        .iter()
+        .map(|sc| sc.key.clone())
+        .collect();
     let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
 
     assert!(
-        scene2.quad_groups.iter().all(|g| g.scroll_container_key.is_none()),
+        scene2
+            .quad_groups
+            .iter()
+            .all(|g| g.scroll_container_key.is_none()),
         "Cache-hit frame should have no scroll container quads (subtree skipped)"
     );
     assert!(
@@ -150,8 +158,8 @@ fn cache_hit_frame_matches_cache_miss_frame() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn surface_cleared_when_all_content_in_scroll_container() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
     // Render with NO quads at all but a valid clear color.
     // This simulates the cache-hit case where all content was in scroll containers
@@ -184,8 +192,8 @@ fn surface_cleared_when_all_content_in_scroll_container() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn cache_invalidated_on_rebuild_counter_change() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -194,11 +202,8 @@ fn cache_invalidated_on_rebuild_counter_change() {
     let state = InteractionContext::new();
 
     // Frame 1: rebuild_counter = 1, cache miss
-    let scene1 = tree.generate_clipped_scene_with_cache(
-        &state,
-        0.0,
-        &std::collections::HashSet::new(),
-    );
+    let scene1 =
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
 
     let pixels1 = harness
         .render_clipped_groups_cached(&scene1.quad_groups, CLEAR, 1, &scene1.scroll_containers)
@@ -240,8 +245,8 @@ fn cache_invalidated_on_rebuild_counter_change() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn content_layer_cache_cleared_on_resize() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -250,18 +255,10 @@ fn content_layer_cache_cleared_on_resize() {
     let state = InteractionContext::new();
 
     // Frame 1: render at original size (populates content layer cache)
-    let scene1 = tree.generate_clipped_scene_with_cache(
-        &state,
-        0.0,
-        &std::collections::HashSet::new(),
-    );
+    let scene1 =
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
     let _pixels1 = harness
-        .render_clipped_groups_cached(
-            &scene1.quad_groups,
-            CLEAR,
-            1,
-            &scene1.scroll_containers,
-        )
+        .render_clipped_groups_cached(&scene1.quad_groups, CLEAR, 1, &scene1.scroll_containers)
         .expect("Frame 1 failed");
 
     // Verify content layer cache is populated
@@ -326,8 +323,8 @@ fn scene_cache_cleared_on_viewport_resize() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn three_frame_cache_lifecycle() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -337,11 +334,8 @@ fn three_frame_cache_lifecycle() {
     let rebuild_counter = 1u64;
 
     // Frame 1: cache miss
-    let scene1 = tree.generate_clipped_scene_with_cache(
-        &state,
-        0.0,
-        &std::collections::HashSet::new(),
-    );
+    let scene1 =
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -352,8 +346,11 @@ fn three_frame_cache_lifecycle() {
         .expect("Frame 1 failed");
 
     // Build valid cache set from scene1
-    let valid_cache: std::collections::HashSet<String> =
-        scene1.scroll_containers.iter().map(|sc| sc.key.clone()).collect();
+    let valid_cache: std::collections::HashSet<String> = scene1
+        .scroll_containers
+        .iter()
+        .map(|sc| sc.key.clone())
+        .collect();
 
     // Frame 2: cache hit
     let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);

@@ -55,10 +55,7 @@ impl SpanCollector {
     #[inline]
     pub fn record(&mut self, label: &'static str, duration_us: f64) {
         if self.spans.len() < MAX_SPANS {
-            self.spans.push(CpuSpan {
-                label,
-                duration_us,
-            });
+            self.spans.push(CpuSpan { label, duration_us });
         }
     }
 

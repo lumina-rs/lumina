@@ -11,8 +11,8 @@ use lumina::{TextureError, TextureId, TextureManager, TextureOptions};
 #[ignore = "requires GPU backend"]
 fn create_texture_manager() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let textures = TextureManager::new(ctx.device());
     assert!(textures.is_empty());
@@ -23,11 +23,13 @@ fn create_texture_manager() {
 #[ignore = "requires GPU backend"]
 fn load_rgba_returns_valid_id() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let pixels = vec![255u8; 64 * 64 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 64, 64, &pixels, None);
@@ -40,11 +42,13 @@ fn load_rgba_returns_valid_id() {
 #[ignore = "requires GPU backend"]
 fn load_rgba_increments_ids() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
     let pixels = vec![255u8; 16 * 16 * 4];
 
     let id1 = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
@@ -60,11 +64,13 @@ fn load_rgba_increments_ids() {
 #[ignore = "requires GPU backend"]
 fn load_png_invalid_data_returns_error() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let bad_data = b"not a png";
     let result = textures.load_png(ctx.device(), ctx.queue(), layout, bad_data, None);
@@ -76,11 +82,13 @@ fn load_png_invalid_data_returns_error() {
 #[ignore = "requires GPU backend"]
 fn create_procedural_texture() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let id = textures.create_procedural(
         ctx.device(),
@@ -102,11 +110,13 @@ fn create_procedural_texture() {
 #[ignore = "requires GPU backend"]
 fn dimensions_returns_correct_size() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
     let pixels = vec![0u8; 128 * 64 * 4];
 
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 128, 64, &pixels, None);
@@ -118,8 +128,8 @@ fn dimensions_returns_correct_size() {
 #[ignore = "requires GPU backend"]
 fn dimensions_invalid_id_returns_none() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let textures = TextureManager::new(ctx.device());
 
@@ -131,11 +141,13 @@ fn dimensions_invalid_id_returns_none() {
 #[ignore = "requires GPU backend"]
 fn bind_group_returns_valid_group() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
     let pixels = vec![0u8; 16 * 16 * 4];
 
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
@@ -147,8 +159,8 @@ fn bind_group_returns_valid_group() {
 #[ignore = "requires GPU backend"]
 fn bind_group_invalid_id_returns_none() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let textures = TextureManager::new(ctx.device());
 
@@ -161,11 +173,13 @@ fn bind_group_invalid_id_returns_none() {
 #[ignore = "requires GPU backend"]
 fn update_valid_texture() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let initial = vec![0u8; 32 * 32 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None);
@@ -180,8 +194,8 @@ fn update_valid_texture() {
 #[ignore = "requires GPU backend"]
 fn update_invalid_id_returns_error() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let textures = TextureManager::new(ctx.device());
 
@@ -195,11 +209,13 @@ fn update_invalid_id_returns_error() {
 #[ignore = "requires GPU backend"]
 fn update_wrong_size_returns_error() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let initial = vec![0u8; 32 * 32 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None);
@@ -216,11 +232,13 @@ fn update_wrong_size_returns_error() {
 #[ignore = "requires GPU backend"]
 fn remove_valid_texture() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let pixels = vec![0u8; 16 * 16 * 4];
     let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
@@ -236,8 +254,8 @@ fn remove_valid_texture() {
 #[ignore = "requires GPU backend"]
 fn remove_invalid_id_returns_error() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
 
@@ -251,15 +269,23 @@ fn remove_invalid_id_returns_error() {
 #[ignore = "requires GPU backend"]
 fn load_image_decodes_png() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     // Create a minimal 1x1 PNG in memory
     let png_bytes = create_test_png(4, 4);
-    let result = textures.load_image(ctx.device(), ctx.queue(), layout, &png_bytes, Some("test png"));
+    let result = textures.load_image(
+        ctx.device(),
+        ctx.queue(),
+        layout,
+        &png_bytes,
+        Some("test png"),
+    );
 
     assert!(result.is_ok());
     let id = result.unwrap();
@@ -271,11 +297,13 @@ fn load_image_decodes_png() {
 #[ignore = "requires GPU backend"]
 fn load_image_invalid_data_returns_decode_error() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let result = textures.load_image(ctx.device(), ctx.queue(), layout, b"not an image", None);
     assert!(matches!(result, Err(TextureError::Decode(_))));
@@ -285,16 +313,21 @@ fn load_image_invalid_data_returns_decode_error() {
 #[ignore = "requires GPU backend"]
 fn load_image_with_mipmaps() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let png_bytes = create_test_png(64, 64);
     let result = textures.load_image_with_options(
-        ctx.device(), ctx.queue(), layout,
-        &png_bytes, Some("mipmapped"),
+        ctx.device(),
+        ctx.queue(),
+        layout,
+        &png_bytes,
+        Some("mipmapped"),
         TextureOptions { mipmaps: true },
     );
 
@@ -307,11 +340,13 @@ fn load_image_with_mipmaps() {
 #[ignore = "requires GPU backend"]
 fn load_image_from_file_bytes() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     // Write a test PNG to a temp file, read it back, load via load_image
     let dir = std::env::temp_dir().join("lumina_test_images");
@@ -334,11 +369,13 @@ fn load_image_from_file_bytes() {
 #[ignore = "requires GPU backend"]
 fn load_image_empty_data_returns_error() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let result = textures.load_image(ctx.device(), ctx.queue(), layout, &[], None);
     assert!(matches!(result, Err(TextureError::Decode(_))));
@@ -369,11 +406,13 @@ fn create_test_png(width: u32, height: u32) -> Vec<u8> {
 #[ignore = "requires GPU backend"]
 fn load_with_mipmaps() {
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut textures = TextureManager::new(ctx.device());
-    let layout = ctx.texture_bind_group_layout().expect("compositor initialized");
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
 
     let pixels = vec![255u8; 256 * 256 * 4];
     let id = textures.load_rgba_with_options(

@@ -44,7 +44,10 @@ fn compositor_scale_factor_clamps_to_positive() {
 fn compositor_backdrop_config_default() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
     assert!(compositor.backdrop_enabled());
-    assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::Kawase);
+    assert_eq!(
+        compositor.backdrop_config().algorithm,
+        BlurAlgorithm::Kawase
+    );
     assert!((compositor.backdrop_config().blur_radius - 10.0).abs() < 0.001);
     assert!(compositor.backdrop_config().linear_space);
 }
@@ -142,9 +145,10 @@ fn compositor_is_layer_visible_with_occlusion() {
     compositor.enable_occlusion_culling();
 
     // Add fullscreen opaque window at z=10
-    compositor.occlusion_tracker_mut().unwrap().add_opaque(
-        OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10),
-    );
+    compositor
+        .occlusion_tracker_mut()
+        .unwrap()
+        .add_opaque(OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10));
 
     // Wallpaper at z=0 should be occluded
     let wallpaper = Rect::new(0.0, 0.0, 1920.0, 1080.0);
@@ -164,9 +168,10 @@ fn compositor_clear_occlusion() {
     compositor.enable_occlusion_culling();
 
     // Add opaque region
-    compositor.occlusion_tracker_mut().unwrap().add_opaque(
-        OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10),
-    );
+    compositor
+        .occlusion_tracker_mut()
+        .unwrap()
+        .add_opaque(OpaqueRegion::new(0.0, 0.0, 1920.0, 1080.0, 10));
     let rect = Rect::new(0.0, 0.0, 1920.0, 1080.0);
     assert!(!compositor.is_layer_visible(&rect, 0));
 
@@ -218,7 +223,10 @@ fn compositor_set_backdrop_config() {
     compositor.set_backdrop_config(config);
 
     assert!((compositor.backdrop_config().blur_radius - 30.0).abs() < 0.001);
-    assert_eq!(compositor.backdrop_config().algorithm, BlurAlgorithm::DualFilter);
+    assert_eq!(
+        compositor.backdrop_config().algorithm,
+        BlurAlgorithm::DualFilter
+    );
     assert!(!compositor.backdrop_config().linear_space);
 }
 
@@ -396,8 +404,8 @@ fn compositor_text_with_all_builder_options() {
 #[test]
 fn compositor_queue_positioned_text() {
     use crate::api::Color;
-    use crate::api::text_content::TextOverflow;
     use crate::api::View;
+    use crate::api::text_content::TextOverflow;
     use crate::layout::PositionedText;
 
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
@@ -557,8 +565,8 @@ fn compositor_queue_positioned_text_appends_to_existing() {
 #[test]
 fn compositor_queue_positioned_text_with_edit_info() {
     use crate::api::Color;
-    use crate::api::text_content::{TextEditInfo, CaretInfo, SelectionInfo, TextOverflow};
     use crate::api::View;
+    use crate::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo, TextOverflow};
     use crate::layout::PositionedText;
 
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
@@ -627,8 +635,8 @@ fn compositor_queue_positioned_text_with_edit_info() {
 
 #[test]
 fn compositor_queue_positioned_text_without_edit_info_is_none() {
-    use crate::api::text_content::TextOverflow;
     use crate::api::View;
+    use crate::api::text_content::TextOverflow;
     use crate::layout::PositionedText;
 
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
@@ -671,8 +679,8 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
 #[test]
 fn compositor_edit_info_caret_zero_alpha_is_preserved() {
     use crate::api::Color;
-    use crate::api::text_content::{TextEditInfo, CaretInfo, TextOverflow};
     use crate::api::View;
+    use crate::api::text_content::{CaretInfo, TextEditInfo, TextOverflow};
     use crate::layout::PositionedText;
 
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
@@ -787,7 +795,10 @@ fn alpha_masks_mismatch_shape() {
 use super::{QuadBackdropInfo, compute_stratum_boundaries};
 
 fn q(is_backdrop: bool, z: f32) -> QuadBackdropInfo {
-    QuadBackdropInfo { is_backdrop, original_z: z }
+    QuadBackdropInfo {
+        is_backdrop,
+        original_z: z,
+    }
 }
 
 /// Zero backdrops → single stratum spanning all quads, no regions.
@@ -823,7 +834,13 @@ fn strata_two_backdrops_same_z() {
 /// Two backdrops at distinct z → three strata.
 #[test]
 fn strata_two_backdrops_distinct_z() {
-    let quads = [q(false, 1.0), q(true, 2.0), q(false, 3.0), q(true, 4.0), q(false, 5.0)];
+    let quads = [
+        q(false, 1.0),
+        q(true, 2.0),
+        q(false, 3.0),
+        q(true, 4.0),
+        q(false, 5.0),
+    ];
     let strata = compute_stratum_boundaries(&quads);
     assert_eq!(strata.len(), 3);
     assert_eq!(strata[0], (0, 1, 1)); // content before z=2 backdrop

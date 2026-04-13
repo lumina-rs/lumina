@@ -7,9 +7,9 @@
 //! - Corner smoothing (squircle) SDF correctness
 
 use crate::common::GradientTestHarness;
+use lumina::Material;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
-use lumina::Material;
 
 // =============================================================================
 // Specular Highlight Tests
@@ -19,8 +19,8 @@ use lumina::Material;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_specular_static() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create material with specular highlights
     let material = Material::new()
@@ -53,8 +53,8 @@ fn golden_specular_static() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_specular_high_intensity() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Strong specular with tight highlight
     let material = Material::new()
@@ -73,7 +73,11 @@ fn golden_specular_high_intensity() {
         .corner_radii([16.0; 4])];
 
     let result = harness
-        .render_and_compare("optical/specular_high_intensity", &quads, wgpu::Color::BLACK)
+        .render_and_compare(
+            "optical/specular_high_intensity",
+            &quads,
+            wgpu::Color::BLACK,
+        )
         .expect("Render failed");
 
     assert!(
@@ -91,13 +95,11 @@ fn golden_specular_high_intensity() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_inset_shadow() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Inset shadow for recessed appearance
-    let material = Material::new()
-        .inset(0.6, 8.0)
-        .build();
+    let material = Material::new().inset(0.6, 8.0).build();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -124,8 +126,8 @@ fn golden_inset_shadow() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_inset_colored() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Colored inset for stylized depth
     let material = Material::new()
@@ -162,8 +164,8 @@ fn golden_inset_colored() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_specular_and_inset() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Combined for realistic glass panel
     let material = Material::new()
@@ -210,8 +212,8 @@ fn golden_specular_and_inset() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_liquid_glass() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::liquid_glass().build();
     let mat_id = harness.add_custom_material(material);
@@ -249,8 +251,8 @@ fn golden_preset_liquid_glass() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_holographic() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::holographic().build();
     let mat_id = harness.add_custom_material(material);
@@ -287,8 +289,8 @@ fn golden_preset_holographic() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_machined_metal() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::machined_metal().build();
     let mat_id = harness.add_custom_material(material);
@@ -316,8 +318,8 @@ fn golden_preset_machined_metal() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_touch_surface() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::touch_surface().build();
     let mat_id = harness.add_custom_material(material);
@@ -354,8 +356,8 @@ fn golden_preset_touch_surface() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_chrome_bar() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::chrome_bar().build();
     let mat_id = harness.add_custom_material(material);
@@ -383,8 +385,8 @@ fn golden_preset_chrome_bar() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_energy_field() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::energy_field().build();
     let mat_id = harness.add_custom_material(material);
@@ -429,8 +431,8 @@ fn golden_preset_energy_field() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_surface_effect_static() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     use lumina::SurfaceEffect;
 
@@ -475,8 +477,8 @@ fn golden_surface_effect_static() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_surface_effect_shimmer() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     use lumina::SurfaceEffect;
 
@@ -522,8 +524,8 @@ fn golden_surface_effect_shimmer() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_surface_effect_pulse() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     use lumina::SurfaceEffect;
 
@@ -569,8 +571,8 @@ fn golden_surface_effect_pulse() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_surface_effect_ripple() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     use lumina::SurfaceEffect;
 
@@ -616,8 +618,8 @@ fn golden_surface_effect_ripple() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_surface_effect_gallery() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(600, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(600, 400)).expect("Failed to create harness");
 
     use lumina::SurfaceEffect;
 
@@ -722,8 +724,8 @@ fn golden_surface_effect_gallery() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_corner_smoothing_0() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Standard corners - no smoothing
     let material = Material::new()
@@ -756,8 +758,8 @@ fn golden_corner_smoothing_0() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_corner_smoothing_06() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Squircle - smooth corners with G3 continuity
     let material = Material::new()
@@ -790,8 +792,8 @@ fn golden_corner_smoothing_06() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_corner_smoothing_10() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Full superellipse - maximum smoothing
     let material = Material::new()
@@ -824,8 +826,8 @@ fn golden_corner_smoothing_10() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_corner_smoothing_comparison() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(600, 280))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(600, 280)).expect("Failed to create harness");
 
     // Standard corners (0.0)
     let standard = Material::new()
@@ -897,8 +899,8 @@ fn golden_corner_smoothing_comparison() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_optical_material_gallery() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(600, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(600, 400)).expect("Failed to create harness");
 
     // Create all preset materials
     let liquid_glass_id = harness.add_custom_material(Material::liquid_glass().build());
@@ -986,8 +988,8 @@ fn golden_optical_material_gallery() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_squircle_radius_ignored() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(500, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(500, 300)).expect("Failed to create harness");
 
     // Both use smoothing=0.6 but very different radii
     let small_radius = Material::new()
@@ -1045,8 +1047,8 @@ fn golden_squircle_radius_ignored() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_squircle_aspect_ratio() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(500, 350))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(500, 350)).expect("Failed to create harness");
 
     let standard = Material::new()
         .corner_smoothing(0.0)
@@ -1086,11 +1088,7 @@ fn golden_squircle_aspect_ratio() {
     ];
 
     let result = harness
-        .render_and_compare(
-            "optical/squircle_aspect_ratio",
-            &quads,
-            wgpu::Color::WHITE,
-        )
+        .render_and_compare("optical/squircle_aspect_ratio", &quads, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(
@@ -1110,8 +1108,8 @@ fn golden_squircle_aspect_ratio() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_squircle_asymmetric_radii() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(500, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(500, 300)).expect("Failed to create harness");
 
     let standard = Material::new()
         .corner_smoothing(0.0)

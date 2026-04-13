@@ -4,7 +4,9 @@
 
 use taffy::prelude::*;
 
-use crate::api::{AlignItems, DeferredShape, Dimension, Edge, FlexDirection, JustifyContent, Overflow, Position};
+use crate::api::{
+    AlignItems, DeferredShape, Dimension, Edge, FlexDirection, JustifyContent, Overflow, Position,
+};
 
 /// Converts a Lumina Style to a Taffy Style.
 ///
@@ -167,7 +169,10 @@ mod tests {
 
     #[test]
     fn convert_overflow_maps_all_variants() {
-        assert_eq!(convert_overflow(Overflow::Visible), taffy::Overflow::Visible);
+        assert_eq!(
+            convert_overflow(Overflow::Visible),
+            taffy::Overflow::Visible
+        );
         assert_eq!(convert_overflow(Overflow::Hidden), taffy::Overflow::Hidden);
         assert_eq!(convert_overflow(Overflow::Scroll), taffy::Overflow::Scroll);
     }
@@ -205,41 +210,77 @@ mod tests {
 
         let mut tree: TaffyTree<()> = TaffyTree::new();
 
-        let first = tree.new_leaf(Style {
-            flex_grow: 0.75,
-            flex_shrink: 1.0,
-            min_size: Size { width: length(0.0), height: length(0.0) },
-            ..Default::default()
-        }).unwrap();
+        let first = tree
+            .new_leaf(Style {
+                flex_grow: 0.75,
+                flex_shrink: 1.0,
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            })
+            .unwrap();
 
-        let second = tree.new_leaf(Style {
-            flex_grow: 0.25,
-            flex_shrink: 1.0,
-            min_size: Size { width: length(0.0), height: length(0.0) },
-            max_size: Size { width: length(300.0), height: auto() },
-            ..Default::default()
-        }).unwrap();
+        let second = tree
+            .new_leaf(Style {
+                flex_grow: 0.25,
+                flex_shrink: 1.0,
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                max_size: Size {
+                    width: length(300.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            })
+            .unwrap();
 
-        let container = tree.new_with_children(Style {
-            flex_direction: FlexDirection::Row,
-            size: Size { width: length(1400.0), height: length(800.0) },
-            ..Default::default()
-        }, &[first, second]).unwrap();
+        let container = tree
+            .new_with_children(
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    size: Size {
+                        width: length(1400.0),
+                        height: length(800.0),
+                    },
+                    ..Default::default()
+                },
+                &[first, second],
+            )
+            .unwrap();
 
         tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
 
         let first_layout = tree.layout(first).unwrap();
         let second_layout = tree.layout(second).unwrap();
 
-        println!("first: {}x{}", first_layout.size.width, first_layout.size.height);
-        println!("second: {}x{}", second_layout.size.width, second_layout.size.height);
+        println!(
+            "first: {}x{}",
+            first_layout.size.width, first_layout.size.height
+        );
+        println!(
+            "second: {}x{}",
+            second_layout.size.width, second_layout.size.height
+        );
 
         // Taffy does NOT redistribute when using flex_grow-only (no explicit basis).
         // The capped item's excess is lost, creating dead space.
-        assert_eq!(second_layout.size.width, 300.0, "second should be capped at max_width");
-        assert_eq!(first_layout.size.width, 1050.0, "first keeps its proportional share");
+        assert_eq!(
+            second_layout.size.width, 300.0,
+            "second should be capped at max_width"
+        );
+        assert_eq!(
+            first_layout.size.width, 1050.0,
+            "first keeps its proportional share"
+        );
         let total = first_layout.size.width + second_layout.size.width;
-        assert_eq!(total, 1350.0, "50px dead space — taffy does not redistribute");
+        assert_eq!(
+            total, 1350.0,
+            "50px dead space — taffy does not redistribute"
+        );
     }
 
     /// Same scenario but using percentage widths as the flex basis.
@@ -250,40 +291,79 @@ mod tests {
 
         let mut tree: TaffyTree<()> = TaffyTree::new();
 
-        let first = tree.new_leaf(Style {
-            flex_grow: 1.0,
-            flex_shrink: 1.0,
-            size: Size { width: percent(0.75), height: auto() },
-            min_size: Size { width: length(0.0), height: length(0.0) },
-            ..Default::default()
-        }).unwrap();
+        let first = tree
+            .new_leaf(Style {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                size: Size {
+                    width: percent(0.75),
+                    height: auto(),
+                },
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            })
+            .unwrap();
 
-        let second = tree.new_leaf(Style {
-            flex_grow: 1.0,
-            flex_shrink: 1.0,
-            size: Size { width: percent(0.25), height: auto() },
-            min_size: Size { width: length(0.0), height: length(0.0) },
-            max_size: Size { width: length(300.0), height: auto() },
-            ..Default::default()
-        }).unwrap();
+        let second = tree
+            .new_leaf(Style {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                size: Size {
+                    width: percent(0.25),
+                    height: auto(),
+                },
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                max_size: Size {
+                    width: length(300.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            })
+            .unwrap();
 
-        let container = tree.new_with_children(Style {
-            flex_direction: FlexDirection::Row,
-            size: Size { width: length(1400.0), height: length(800.0) },
-            ..Default::default()
-        }, &[first, second]).unwrap();
+        let container = tree
+            .new_with_children(
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    size: Size {
+                        width: length(1400.0),
+                        height: length(800.0),
+                    },
+                    ..Default::default()
+                },
+                &[first, second],
+            )
+            .unwrap();
 
         tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
 
         let first_layout = tree.layout(first).unwrap();
         let second_layout = tree.layout(second).unwrap();
 
-        println!("width_percent: first={}x{}", first_layout.size.width, first_layout.size.height);
-        println!("width_percent: second={}x{}", second_layout.size.width, second_layout.size.height);
+        println!(
+            "width_percent: first={}x{}",
+            first_layout.size.width, first_layout.size.height
+        );
+        println!(
+            "width_percent: second={}x{}",
+            second_layout.size.width, second_layout.size.height
+        );
 
         // With explicit percentage widths, taffy DOES redistribute the freed space.
-        assert_eq!(second_layout.size.width, 300.0, "second should be capped at max_width");
-        assert_eq!(first_layout.size.width, 1100.0, "first absorbs the freed 50px");
+        assert_eq!(
+            second_layout.size.width, 300.0,
+            "second should be capped at max_width"
+        );
+        assert_eq!(
+            first_layout.size.width, 1100.0,
+            "first absorbs the freed 50px"
+        );
         let total = first_layout.size.width + second_layout.size.width;
         assert_eq!(total, 1400.0, "no dead space — children fill the container");
     }

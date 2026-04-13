@@ -107,7 +107,10 @@ pub enum AtlasError {
 impl std::fmt::Display for AtlasError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Full { cached_glyphs, atlas_size } => {
+            Self::Full {
+                cached_glyphs,
+                atlas_size,
+            } => {
                 write!(
                     f,
                     "glyph atlas full: {} glyphs cached in {}x{} atlas. \
@@ -356,11 +359,7 @@ impl GlyphAtlas {
         }
 
         // Need a new shelf
-        let y = self
-            .shelves
-            .last()
-            .map(|s| s.y + s.height)
-            .unwrap_or(0);
+        let y = self.shelves.last().map(|s| s.y + s.height).unwrap_or(0);
 
         if y + padded_height > self.size {
             // Atlas is full
@@ -456,7 +455,9 @@ impl GlyphAtlas {
         queue.submit(std::iter::once(encoder.finish()));
 
         self.texture = new_texture;
-        self.texture_view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.texture_view = self
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
         self.growth_events += 1;
         self.generation += 1;
@@ -1066,7 +1067,13 @@ mod tests {
     #[test]
     fn uv_coordinates_change_after_size_increase() {
         // Same pixel location, different atlas size → different UVs
-        let loc = GlyphLocation { x: 512, y: 256, width: 64, height: 32, shelf_index: 0 };
+        let loc = GlyphLocation {
+            x: 512,
+            y: 256,
+            width: 64,
+            height: 32,
+            shelf_index: 0,
+        };
 
         let uv_1024 = loc.to_uv(1024);
         let uv_2048 = loc.to_uv(2048);

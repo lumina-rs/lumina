@@ -25,7 +25,11 @@ use super::Viewport;
 /// dimensions are uniformly scaled. This enables subtree zoom without
 /// re-shaping text (the glyph atlas stays stable).
 #[inline]
-pub(crate) fn scale_plain_glyph(inst: &TextInstance, text_scale: f32, origin: [f32; 2]) -> TextInstance {
+pub(crate) fn scale_plain_glyph(
+    inst: &TextInstance,
+    text_scale: f32,
+    origin: [f32; 2],
+) -> TextInstance {
     TextInstance {
         position: [
             origin[0] + (inst.position[0] - origin[0]) * text_scale,
@@ -48,7 +52,11 @@ pub(crate) fn scale_plain_glyph(inst: &TextInstance, text_scale: f32, origin: [f
 
 /// Scales a styled glyph instance's position and size relative to a text origin.
 #[inline]
-pub(crate) fn scale_styled_glyph(inst: &StyledTextInstance, text_scale: f32, origin: [f32; 2]) -> StyledTextInstance {
+pub(crate) fn scale_styled_glyph(
+    inst: &StyledTextInstance,
+    text_scale: f32,
+    origin: [f32; 2],
+) -> StyledTextInstance {
     StyledTextInstance {
         position: [
             origin[0] + (inst.position[0] - origin[0]) * text_scale,
@@ -131,24 +139,46 @@ pub(super) fn render_queued_text(
 
     // Render raster text (non-scalable, non-vibrant)
     if !raster_text.is_empty() {
-        render_raster_text(state, resources, device, queue, encoder, output, &raster_text, viewport)?;
+        render_raster_text(
+            state,
+            resources,
+            device,
+            queue,
+            encoder,
+            output,
+            &raster_text,
+            viewport,
+        )?;
     }
 
     // Render SDF text (scalable, non-vibrant)
     #[cfg(feature = "text-sdf")]
     if !sdf_text.is_empty() {
-        render_sdf_text(state, resources, device, queue, encoder, output, &sdf_text, viewport)?;
+        render_sdf_text(
+            state, resources, device, queue, encoder, output, &sdf_text, viewport,
+        )?;
     }
 
     // If text-sdf feature is not enabled, scalable text falls back to raster
     #[cfg(not(feature = "text-sdf"))]
     if !sdf_text.is_empty() {
-        render_raster_text(state, resources, device, queue, encoder, output, &sdf_text, viewport)?;
+        render_raster_text(
+            state, resources, device, queue, encoder, output, &sdf_text, viewport,
+        )?;
     }
 
     // Render vibrant text (backdrop-adaptive)
     if !vibrant_text.is_empty() {
-        render_vibrant_text(state, resources, device, queue, encoder, output, &vibrant_text, viewport)?;
+        render_vibrant_text(
+            state,
+            resources,
+            device,
+            queue,
+            encoder,
+            output,
+            &vibrant_text,
+            viewport,
+        )?;
     }
 
     Ok(())
@@ -169,18 +199,35 @@ fn render_raster_text(
     viewport: Viewport,
 ) -> Result<(), CompositorError> {
     // Separate plain text from styled text
-    let (plain_items, styled_items): (Vec<_>, Vec<_>) = text_items
-        .iter()
-        .partition(|t| t.style.is_none());
+    let (plain_items, styled_items): (Vec<_>, Vec<_>) =
+        text_items.iter().partition(|t| t.style.is_none());
 
     // Render plain text with TextPipeline
     if !plain_items.is_empty() {
-        render_plain_text(state, resources, device, queue, encoder, output, &plain_items, viewport)?;
+        render_plain_text(
+            state,
+            resources,
+            device,
+            queue,
+            encoder,
+            output,
+            &plain_items,
+            viewport,
+        )?;
     }
 
     // Render styled text with StyledTextPipeline
     if !styled_items.is_empty() {
-        render_styled_text(state, resources, device, queue, encoder, output, &styled_items, viewport)?;
+        render_styled_text(
+            state,
+            resources,
+            device,
+            queue,
+            encoder,
+            output,
+            &styled_items,
+            viewport,
+        )?;
     }
 
     Ok(())
@@ -201,7 +248,11 @@ fn render_plain_text(
     text_items: &[&QueuedText],
     viewport: Viewport,
 ) -> Result<(), CompositorError> {
-    let Viewport { width, height, scale } = viewport;
+    let Viewport {
+        width,
+        height,
+        scale,
+    } = viewport;
     if text_items.is_empty() {
         return Ok(());
     }
@@ -218,8 +269,14 @@ fn render_plain_text(
         let instance_start = state.scaled_text_buffer.len() as u32;
 
         // Prepare glyph instances for this text item
-        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+        let text_renderer = resources
+            .text_renderer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let glyph_atlas = resources
+            .glyph_atlas
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
 
         let buffer = if let Some(max_width) = text.max_width {
             text_renderer.create_buffer_with_width_family_weight_style(
@@ -274,13 +331,15 @@ fn render_plain_text(
                 scaled
             }));
         } else {
-            state.scaled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                if has_text_scale {
-                    i = scale_plain_glyph(&i, ts, origin);
-                }
-                i.z_index[0] = z;
-                i
-            }));
+            state
+                .scaled_text_buffer
+                .extend(instances.into_iter().map(|mut i| {
+                    if has_text_scale {
+                        i = scale_plain_glyph(&i, ts, origin);
+                    }
+                    i.z_index[0] = z;
+                    i
+                }));
         }
 
         // Track groups by clip_bounds
@@ -313,7 +372,9 @@ fn render_plain_text(
     // Normalize z_index values to [0, 1] range for NDC depth
     // Use global max_z if available (for consistent quad/text interleaving)
     let max_z = state.current_max_z.unwrap_or_else(|| {
-        state.scaled_text_buffer.iter()
+        state
+            .scaled_text_buffer
+            .iter()
             .map(|i| i.z_index[0])
             .fold(1.0_f32, |a, b| a.max(b))
     });
@@ -327,9 +388,18 @@ fn render_plain_text(
         }
     }
 
-    let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+    let text_pipeline = resources
+        .text_pipeline
+        .as_ref()
+        .ok_or(CompositorError::TextPipelineNotInitialized)?;
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let text_instance_buffer = resources
+        .text_instance_buffer
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
 
     let text_uniforms = TextUniforms {
         viewport_size: [width as f32, height as f32],
@@ -347,11 +417,10 @@ fn render_plain_text(
         bytemuck::cast_slice(&state.scaled_text_buffer[..total_instances]),
     );
 
-    let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(
-        device,
-        glyph_atlas.texture_view(),
-    );
-    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+    let atlas_bind_group_key =
+        text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+    else {
         return Ok(());
     };
 
@@ -408,7 +477,11 @@ fn render_styled_text(
     text_items: &[&QueuedText],
     viewport: Viewport,
 ) -> Result<(), CompositorError> {
-    let Viewport { width, height, scale } = viewport;
+    let Viewport {
+        width,
+        height,
+        scale,
+    } = viewport;
     if text_items.is_empty() {
         return Ok(());
     }
@@ -428,8 +501,14 @@ fn render_styled_text(
         };
         style.letter_spacing = text.letter_spacing;
 
-        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+        let text_renderer = resources
+            .text_renderer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let glyph_atlas = resources
+            .glyph_atlas
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
 
         let buffer = if let Some(max_width) = text.max_width {
             text_renderer.create_buffer_with_width_family_weight_style(
@@ -454,13 +533,8 @@ fn render_styled_text(
             )
         };
 
-        let instances = text_renderer.prepare_buffer_styled(
-            &buffer,
-            glyph_atlas,
-            queue,
-            text.position,
-            style,
-        );
+        let instances =
+            text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
 
         // Apply text_scale (subtree zoom) to styled glyph positions/sizes
         let ts = text.text_scale;
@@ -470,24 +544,28 @@ fn render_styled_text(
         // Apply z_index to each glyph instance (normalized later before GPU upload)
         let z = text.z_index;
         if (scale - 1.0).abs() >= 0.001 {
-            state.scaled_styled_text_buffer.extend(instances.iter().map(|i| {
-                let base = if has_text_scale {
-                    scale_styled_glyph(i, ts, origin)
-                } else {
-                    *i
-                };
-                let mut scaled = base.scaled(scale);
-                scaled.z_index[0] = z;
-                scaled
-            }));
+            state
+                .scaled_styled_text_buffer
+                .extend(instances.iter().map(|i| {
+                    let base = if has_text_scale {
+                        scale_styled_glyph(i, ts, origin)
+                    } else {
+                        *i
+                    };
+                    let mut scaled = base.scaled(scale);
+                    scaled.z_index[0] = z;
+                    scaled
+                }));
         } else {
-            state.scaled_styled_text_buffer.extend(instances.into_iter().map(|mut i| {
-                if has_text_scale {
-                    i = scale_styled_glyph(&i, ts, origin);
-                }
-                i.z_index[0] = z;
-                i
-            }));
+            state
+                .scaled_styled_text_buffer
+                .extend(instances.into_iter().map(|mut i| {
+                    if has_text_scale {
+                        i = scale_styled_glyph(&i, ts, origin);
+                    }
+                    i.z_index[0] = z;
+                    i
+                }));
         }
 
         // Track groups by clip_bounds
@@ -520,7 +598,9 @@ fn render_styled_text(
     // Normalize z_index values to [0, 1] range for NDC depth
     // Use global max_z if available (for consistent quad/text interleaving)
     let max_z = state.current_max_z.unwrap_or_else(|| {
-        state.scaled_styled_text_buffer.iter()
+        state
+            .scaled_styled_text_buffer
+            .iter()
             .map(|i| i.z_index[0])
             .fold(1.0_f32, |a, b| a.max(b))
     });
@@ -532,10 +612,20 @@ fn render_styled_text(
         }
     }
 
-    let styled_pipeline = resources.styled_text_pipeline.as_ref()
-        .ok_or(CompositorError::RenderFailed("StyledTextPipeline not initialized".to_string()))?;
-    let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-    let styled_instance_buffer = resources.styled_text_instance_buffer.as_ref()
+    let styled_pipeline =
+        resources
+            .styled_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed(
+                "StyledTextPipeline not initialized".to_string(),
+            ))?;
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let styled_instance_buffer = resources
+        .styled_text_instance_buffer
+        .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let text_uniforms = TextUniforms {
@@ -544,7 +634,8 @@ fn render_styled_text(
     };
     styled_pipeline.update_uniforms(queue, &text_uniforms);
 
-    let total_instances = state.clamp_text_instances(state.scaled_styled_text_buffer.len(), "styled");
+    let total_instances =
+        state.clamp_text_instances(state.scaled_styled_text_buffer.len(), "styled");
 
     // Write ALL instances to GPU buffer
     trace_text_upload(total_instances as u32, "styled");
@@ -554,11 +645,10 @@ fn render_styled_text(
         bytemuck::cast_slice(&state.scaled_styled_text_buffer[..total_instances]),
     );
 
-    let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(
-        device,
-        glyph_atlas.texture_view(),
-    );
-    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+    let atlas_bind_group_key =
+        styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+    else {
         return Ok(());
     };
 
@@ -617,23 +707,38 @@ fn render_sdf_text(
     text_items: &[QueuedText],
     viewport: Viewport,
 ) -> Result<(), CompositorError> {
-    let Viewport { width, height, scale } = viewport;
+    let Viewport {
+        width,
+        height,
+        scale,
+    } = viewport;
     use crate::backend::buffers::SdfTextInstance;
     use crate::backend::pipelines::SdfTextUniforms;
 
     // Check if SDF text support is available
     if !resources.has_sdf_text_support() {
         // Fall back to raster rendering if SDF not available
-        return render_raster_text(state, resources, device, queue, encoder, output, text_items, viewport);
+        return render_raster_text(
+            state, resources, device, queue, encoder, output, text_items, viewport,
+        );
     }
 
     // Collect SDF instances
     let mut sdf_instances: Vec<SdfTextInstance> = Vec::new();
 
     for text in text_items {
-        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let sdf_atlas = resources.sdf_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let sdf_generator = resources.sdf_generator.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+        let text_renderer = resources
+            .text_renderer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let sdf_atlas = resources
+            .sdf_atlas
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let sdf_generator = resources
+            .sdf_generator
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
 
         // Create buffer with a base font size (layout size)
         // The actual render size is passed to prepare_buffer_sdf
@@ -698,7 +803,8 @@ fn render_sdf_text(
     // Normalize z_index values to [0, 1] range for NDC depth
     // Use global max_z if available (for consistent quad/text interleaving)
     let max_z = state.current_max_z.unwrap_or_else(|| {
-        sdf_instances.iter()
+        sdf_instances
+            .iter()
             .map(|i| i.z_index[0])
             .fold(1.0_f32, |a, b| a.max(b))
     });
@@ -711,10 +817,19 @@ fn render_sdf_text(
     }
 
     // Get resources for rendering
-    let sdf_text_pipeline = resources.sdf_text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let sdf_atlas = resources.sdf_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+    let sdf_text_pipeline = resources
+        .sdf_text_pipeline
+        .as_ref()
+        .ok_or(CompositorError::TextPipelineNotInitialized)?;
+    let sdf_atlas = resources
+        .sdf_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
     // Use dedicated SDF instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
-    let sdf_instance_buffer = resources.sdf_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+    let sdf_instance_buffer = resources
+        .sdf_text_instance_buffer
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
 
     // Update SDF text uniforms
     let sdf_uniforms = SdfTextUniforms::new(
@@ -736,11 +851,11 @@ fn render_sdf_text(
     );
 
     // Get or create atlas bind group
-    let atlas_bind_group_key = sdf_text_pipeline.ensure_atlas_bind_group_cached(
-        device,
-        sdf_atlas.texture_view(),
-    );
-    let Some(atlas_bind_group) = sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+    let atlas_bind_group_key =
+        sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
+    let Some(atlas_bind_group) =
+        sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+    else {
         return Ok(());
     };
 
@@ -789,7 +904,11 @@ fn render_vibrant_text(
     text_items: &[QueuedText],
     viewport: Viewport,
 ) -> Result<(), CompositorError> {
-    let Viewport { width, height, scale } = viewport;
+    let Viewport {
+        width,
+        height,
+        scale,
+    } = viewport;
     use crate::backend::buffers::TextInstance;
 
     if text_items.is_empty() {
@@ -803,7 +922,9 @@ fn render_vibrant_text(
              Text will render without backdrop adaptation. \
              Call renderer.enable_vibrant_text() or add Pipeline::VibrantText to your pipeline set."
         );
-        return render_raster_text(state, resources, device, queue, encoder, output, text_items, viewport);
+        return render_raster_text(
+            state, resources, device, queue, encoder, output, text_items, viewport,
+        );
     }
 
     // Scene texture is already populated by render_simple when vibrant text is queued.
@@ -813,8 +934,14 @@ fn render_vibrant_text(
     let mut instances: Vec<TextInstance> = Vec::new();
 
     for text in text_items {
-        let text_renderer = resources.text_renderer.as_mut().ok_or(CompositorError::TextNotEnabled)?;
-        let glyph_atlas = resources.glyph_atlas.as_mut().ok_or(CompositorError::TextNotEnabled)?;
+        let text_renderer = resources
+            .text_renderer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let glyph_atlas = resources
+            .glyph_atlas
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
 
         let buffer = if let Some(max_width) = text.max_width {
             text_renderer.create_buffer_with_width_family_weight_style(
@@ -871,7 +998,8 @@ fn render_vibrant_text(
     // Normalize z_index values to [0, 1] range for NDC depth
     // Use global max_z if available (for consistent quad/text interleaving)
     let max_z = state.current_max_z.unwrap_or_else(|| {
-        instances.iter()
+        instances
+            .iter()
             .map(|i| i.z_index[0])
             .fold(1.0_f32, |a, b| a.max(b))
     });
@@ -894,10 +1022,17 @@ fn render_vibrant_text(
     let total_instances = state.clamp_text_instances(instances.len(), "vibrant");
 
     // Now get immutable resources for rendering
-    let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()
+    let vibrant_pipeline = resources
+        .vibrant_text_pipeline
+        .as_ref()
         .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
-    let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-    let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref()
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let vibrant_instance_buffer = resources
+        .vibrant_text_instance_buffer
+        .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
     let scene_view = &resources.render_targets.scene.view;
 
@@ -931,11 +1066,13 @@ fn render_vibrant_text(
 
     // Create bind groups for atlas and backdrop
     let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
-    let atlas_bind_group = vibrant_pipeline.get_cached_atlas_bind_group(atlas_key)
+    let atlas_bind_group = vibrant_pipeline
+        .get_cached_atlas_bind_group(atlas_key)
         .ok_or(CompositorError::NotInitialized)?;
 
     let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
-    let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
+    let backdrop_bind_group = vibrant_pipeline
+        .get_cached_backdrop_bind_group(backdrop_key)
         .ok_or(CompositorError::NotInitialized)?;
 
     // Render pass
@@ -983,8 +1120,7 @@ pub(crate) fn partition_queued_text(
 ) -> (Vec<QueuedText>, Vec<QueuedText>, Vec<QueuedText>) {
     let (vibrant, non_vibrant): (Vec<_>, Vec<_>) =
         queued.into_iter().partition(|t| t.vibrant.is_some());
-    let (raster, sdf): (Vec<_>, Vec<_>) =
-        non_vibrant.into_iter().partition(|t| !t.scalable);
+    let (raster, sdf): (Vec<_>, Vec<_>) = non_vibrant.into_iter().partition(|t| !t.scalable);
     (raster, sdf, vibrant)
 }
 
@@ -1044,9 +1180,7 @@ pub(crate) fn normalize_text_z_values(z_values: &mut [f32], global_max_z: Option
         return;
     }
 
-    let max_z = global_max_z.unwrap_or_else(|| {
-        z_values.iter().copied().fold(1.0_f32, f32::max)
-    });
+    let max_z = global_max_z.unwrap_or_else(|| z_values.iter().copied().fold(1.0_f32, f32::max));
 
     if max_z > 0.0 {
         let z_scale = 0.999 / max_z;
@@ -1133,9 +1267,7 @@ mod tests {
     #[cfg(feature = "text")]
     #[test]
     fn partition_sdf_only() {
-        let items = vec![
-            make_queued_text(true, false),
-        ];
+        let items = vec![make_queued_text(true, false)];
         let (raster, sdf, vibrant) = partition_queued_text(items);
         assert!(raster.is_empty());
         assert_eq!(sdf.len(), 1);
@@ -1145,9 +1277,7 @@ mod tests {
     #[cfg(feature = "text")]
     #[test]
     fn partition_vibrant_only() {
-        let items = vec![
-            make_queued_text(false, true),
-        ];
+        let items = vec![make_queued_text(false, true)];
         let (raster, sdf, vibrant) = partition_queued_text(items);
         assert!(raster.is_empty());
         assert!(sdf.is_empty());
@@ -1368,8 +1498,16 @@ mod tests {
         let result = scale_plain_glyph(&inst, 2.0, origin);
 
         // Offset from origin: (20, 10) → scaled: (40, 20)
-        assert!((result.position[0] - 120.0).abs() < 0.001, "x={}", result.position[0]);
-        assert!((result.position[1] - 210.0).abs() < 0.001, "y={}", result.position[1]);
+        assert!(
+            (result.position[0] - 120.0).abs() < 0.001,
+            "x={}",
+            result.position[0]
+        );
+        assert!(
+            (result.position[1] - 210.0).abs() < 0.001,
+            "y={}",
+            result.position[1]
+        );
         // Size doubled
         assert!((result.size[0] - 20.0).abs() < 0.001);
         assert!((result.size[1] - 28.0).abs() < 0.001);

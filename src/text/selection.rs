@@ -49,22 +49,20 @@ pub enum SelectionGranularity {
 ///
 /// # Panics
 /// Panics if `index` is not on a character boundary in `text`.
-pub fn expand_selection(text: &str, index: usize, granularity: SelectionGranularity) -> (usize, usize) {
+pub fn expand_selection(
+    text: &str,
+    index: usize,
+    granularity: SelectionGranularity,
+) -> (usize, usize) {
     match granularity {
         SelectionGranularity::Character => {
             // Find the grapheme containing this index
             let (start, end) = grapheme_at(text, index);
             (start, end)
         }
-        SelectionGranularity::Word => {
-            find_word_boundaries(text, index)
-        }
-        SelectionGranularity::Line => {
-            find_line_boundaries(text, index)
-        }
-        SelectionGranularity::Paragraph => {
-            find_paragraph_boundaries(text, index)
-        }
+        SelectionGranularity::Word => find_word_boundaries(text, index),
+        SelectionGranularity::Line => find_line_boundaries(text, index),
+        SelectionGranularity::Paragraph => find_paragraph_boundaries(text, index),
     }
 }
 

@@ -113,12 +113,13 @@ impl<T: Clone> Signal<T> {
             if let Some(weak_effect) = current.borrow().as_ref() {
                 let mut observers = self.inner.observers.borrow_mut();
                 // Check if already tracking (avoid duplicates)
-                let already_tracked = observers.iter().any(|w| {
-                    match (w.upgrade(), weak_effect.upgrade()) {
-                        (Some(existing), Some(current)) => Rc::ptr_eq(&existing, &current),
-                        _ => false,
-                    }
-                });
+                let already_tracked =
+                    observers
+                        .iter()
+                        .any(|w| match (w.upgrade(), weak_effect.upgrade()) {
+                            (Some(existing), Some(current)) => Rc::ptr_eq(&existing, &current),
+                            _ => false,
+                        });
                 if !already_tracked {
                     observers.push(weak_effect.clone());
                 }
@@ -220,12 +221,13 @@ impl<T: Clone> Signal<T> {
                 let mut pending = pending.borrow_mut();
                 for weak in weak_effects {
                     // Only add if not already queued (deduplicate by pointer equality)
-                    let dominated_already_queued = pending.iter().any(|queued| {
-                        match (queued.upgrade(), weak.upgrade()) {
-                            (Some(a), Some(b)) => Rc::ptr_eq(&a, &b),
-                            _ => false,
-                        }
-                    });
+                    let dominated_already_queued =
+                        pending
+                            .iter()
+                            .any(|queued| match (queued.upgrade(), weak.upgrade()) {
+                                (Some(a), Some(b)) => Rc::ptr_eq(&a, &b),
+                                _ => false,
+                            });
                     if !dominated_already_queued {
                         pending.push(weak);
                     }
@@ -333,9 +335,7 @@ impl EffectInner {
 
         // Save and restore the previous tracking context so nested effects
         // (Effect::new inside a callback) don't clobber the outer context.
-        let prev = CURRENT_EFFECT.with(|current| {
-            current.borrow_mut().replace(Rc::downgrade(self))
-        });
+        let prev = CURRENT_EFFECT.with(|current| current.borrow_mut().replace(Rc::downgrade(self)));
 
         self.running.set(true);
         (self.callback.borrow())();

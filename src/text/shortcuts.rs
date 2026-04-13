@@ -375,26 +375,62 @@ mod tests {
 
     #[test]
     fn arrow_keys_without_modifiers() {
-        assert_eq!(action(Key::Left, false, false, false, false), Some(TextEditAction::Left));
-        assert_eq!(action(Key::Right, false, false, false, false), Some(TextEditAction::Right));
-        assert_eq!(action(Key::Up, false, false, false, false), Some(TextEditAction::Up));
-        assert_eq!(action(Key::Down, false, false, false, false), Some(TextEditAction::Down));
+        assert_eq!(
+            action(Key::Left, false, false, false, false),
+            Some(TextEditAction::Left)
+        );
+        assert_eq!(
+            action(Key::Right, false, false, false, false),
+            Some(TextEditAction::Right)
+        );
+        assert_eq!(
+            action(Key::Up, false, false, false, false),
+            Some(TextEditAction::Up)
+        );
+        assert_eq!(
+            action(Key::Down, false, false, false, false),
+            Some(TextEditAction::Down)
+        );
     }
 
     #[test]
     fn shift_arrow_extends_selection() {
-        assert_eq!(action(Key::Left, true, false, false, false), Some(TextEditAction::SelectLeft));
-        assert_eq!(action(Key::Right, true, false, false, false), Some(TextEditAction::SelectRight));
-        assert_eq!(action(Key::Up, true, false, false, false), Some(TextEditAction::SelectUp));
-        assert_eq!(action(Key::Down, true, false, false, false), Some(TextEditAction::SelectDown));
+        assert_eq!(
+            action(Key::Left, true, false, false, false),
+            Some(TextEditAction::SelectLeft)
+        );
+        assert_eq!(
+            action(Key::Right, true, false, false, false),
+            Some(TextEditAction::SelectRight)
+        );
+        assert_eq!(
+            action(Key::Up, true, false, false, false),
+            Some(TextEditAction::SelectUp)
+        );
+        assert_eq!(
+            action(Key::Down, true, false, false, false),
+            Some(TextEditAction::SelectDown)
+        );
     }
 
     #[test]
     fn home_end_keys() {
-        assert_eq!(action(Key::Home, false, false, false, false), Some(TextEditAction::LineStart));
-        assert_eq!(action(Key::End, false, false, false, false), Some(TextEditAction::LineEnd));
-        assert_eq!(action(Key::Home, true, false, false, false), Some(TextEditAction::SelectToLineStart));
-        assert_eq!(action(Key::End, true, false, false, false), Some(TextEditAction::SelectToLineEnd));
+        assert_eq!(
+            action(Key::Home, false, false, false, false),
+            Some(TextEditAction::LineStart)
+        );
+        assert_eq!(
+            action(Key::End, false, false, false, false),
+            Some(TextEditAction::LineEnd)
+        );
+        assert_eq!(
+            action(Key::Home, true, false, false, false),
+            Some(TextEditAction::SelectToLineStart)
+        );
+        assert_eq!(
+            action(Key::End, true, false, false, false),
+            Some(TextEditAction::SelectToLineEnd)
+        );
     }
 
     // =========================================================================
@@ -405,51 +441,96 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn macos_word_movement() {
         // Option+Arrow for word movement on macOS
-        assert_eq!(action(Key::Left, false, false, true, false), Some(TextEditAction::WordLeft));
-        assert_eq!(action(Key::Right, false, false, true, false), Some(TextEditAction::WordRight));
-        assert_eq!(action(Key::Left, true, false, true, false), Some(TextEditAction::SelectWordLeft));
-        assert_eq!(action(Key::Right, true, false, true, false), Some(TextEditAction::SelectWordRight));
+        assert_eq!(
+            action(Key::Left, false, false, true, false),
+            Some(TextEditAction::WordLeft)
+        );
+        assert_eq!(
+            action(Key::Right, false, false, true, false),
+            Some(TextEditAction::WordRight)
+        );
+        assert_eq!(
+            action(Key::Left, true, false, true, false),
+            Some(TextEditAction::SelectWordLeft)
+        );
+        assert_eq!(
+            action(Key::Right, true, false, true, false),
+            Some(TextEditAction::SelectWordRight)
+        );
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn macos_cmd_arrow_line_movement() {
         // Cmd+Arrow for line start/end on macOS
-        assert_eq!(action(Key::Left, false, false, false, true), Some(TextEditAction::LineStart));
-        assert_eq!(action(Key::Right, false, false, false, true), Some(TextEditAction::LineEnd));
-        assert_eq!(action(Key::Left, true, false, false, true), Some(TextEditAction::SelectToLineStart));
-        assert_eq!(action(Key::Right, true, false, false, true), Some(TextEditAction::SelectToLineEnd));
+        assert_eq!(
+            action(Key::Left, false, false, false, true),
+            Some(TextEditAction::LineStart)
+        );
+        assert_eq!(
+            action(Key::Right, false, false, false, true),
+            Some(TextEditAction::LineEnd)
+        );
+        assert_eq!(
+            action(Key::Left, true, false, false, true),
+            Some(TextEditAction::SelectToLineStart)
+        );
+        assert_eq!(
+            action(Key::Right, true, false, false, true),
+            Some(TextEditAction::SelectToLineEnd)
+        );
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn macos_cmd_up_down_document() {
         // Cmd+Up/Down for document start/end on macOS
-        assert_eq!(action(Key::Up, false, false, false, true), Some(TextEditAction::DocumentStart));
-        assert_eq!(action(Key::Down, false, false, false, true), Some(TextEditAction::DocumentEnd));
+        assert_eq!(
+            action(Key::Up, false, false, false, true),
+            Some(TextEditAction::DocumentStart)
+        );
+        assert_eq!(
+            action(Key::Down, false, false, false, true),
+            Some(TextEditAction::DocumentEnd)
+        );
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn macos_word_deletion() {
         // Option+Backspace/Delete for word deletion on macOS
-        assert_eq!(action(Key::Backspace, false, false, true, false), Some(TextEditAction::DeleteWordBackward));
-        assert_eq!(action(Key::Delete, false, false, true, false), Some(TextEditAction::DeleteWordForward));
+        assert_eq!(
+            action(Key::Backspace, false, false, true, false),
+            Some(TextEditAction::DeleteWordBackward)
+        );
+        assert_eq!(
+            action(Key::Delete, false, false, true, false),
+            Some(TextEditAction::DeleteWordForward)
+        );
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn macos_line_deletion() {
         // Cmd+Backspace for line deletion on macOS
-        assert_eq!(action(Key::Backspace, false, false, false, true), Some(TextEditAction::DeleteToLineStart));
-        assert_eq!(action(Key::Delete, false, false, false, true), Some(TextEditAction::DeleteToLineEnd));
+        assert_eq!(
+            action(Key::Backspace, false, false, false, true),
+            Some(TextEditAction::DeleteToLineStart)
+        );
+        assert_eq!(
+            action(Key::Delete, false, false, false, true),
+            Some(TextEditAction::DeleteToLineEnd)
+        );
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn macos_redo() {
         // Cmd+Shift+Z for redo on macOS
-        assert_eq!(action(Key::Z, true, false, false, true), Some(TextEditAction::Redo));
+        assert_eq!(
+            action(Key::Z, true, false, false, true),
+            Some(TextEditAction::Redo)
+        );
     }
 
     // =========================================================================
@@ -460,34 +541,64 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     fn linux_word_movement() {
         // Ctrl+Arrow for word movement on Linux/Windows
-        assert_eq!(action(Key::Left, false, true, false, false), Some(TextEditAction::WordLeft));
-        assert_eq!(action(Key::Right, false, true, false, false), Some(TextEditAction::WordRight));
-        assert_eq!(action(Key::Left, true, true, false, false), Some(TextEditAction::SelectWordLeft));
-        assert_eq!(action(Key::Right, true, true, false, false), Some(TextEditAction::SelectWordRight));
+        assert_eq!(
+            action(Key::Left, false, true, false, false),
+            Some(TextEditAction::WordLeft)
+        );
+        assert_eq!(
+            action(Key::Right, false, true, false, false),
+            Some(TextEditAction::WordRight)
+        );
+        assert_eq!(
+            action(Key::Left, true, true, false, false),
+            Some(TextEditAction::SelectWordLeft)
+        );
+        assert_eq!(
+            action(Key::Right, true, true, false, false),
+            Some(TextEditAction::SelectWordRight)
+        );
     }
 
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn linux_word_deletion() {
         // Ctrl+Backspace/Delete for word deletion on Linux/Windows
-        assert_eq!(action(Key::Backspace, false, true, false, false), Some(TextEditAction::DeleteWordBackward));
-        assert_eq!(action(Key::Delete, false, true, false, false), Some(TextEditAction::DeleteWordForward));
+        assert_eq!(
+            action(Key::Backspace, false, true, false, false),
+            Some(TextEditAction::DeleteWordBackward)
+        );
+        assert_eq!(
+            action(Key::Delete, false, true, false, false),
+            Some(TextEditAction::DeleteWordForward)
+        );
     }
 
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn linux_ctrl_home_end_document() {
         // Ctrl+Home/End for document start/end on Linux/Windows
-        assert_eq!(action(Key::Home, false, true, false, false), Some(TextEditAction::DocumentStart));
-        assert_eq!(action(Key::End, false, true, false, false), Some(TextEditAction::DocumentEnd));
+        assert_eq!(
+            action(Key::Home, false, true, false, false),
+            Some(TextEditAction::DocumentStart)
+        );
+        assert_eq!(
+            action(Key::End, false, true, false, false),
+            Some(TextEditAction::DocumentEnd)
+        );
     }
 
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn linux_redo() {
         // Ctrl+Y OR Ctrl+Shift+Z for redo on Linux/Windows
-        assert_eq!(action(Key::Y, false, true, false, false), Some(TextEditAction::Redo));
-        assert_eq!(action(Key::Z, true, true, false, false), Some(TextEditAction::Redo));
+        assert_eq!(
+            action(Key::Y, false, true, false, false),
+            Some(TextEditAction::Redo)
+        );
+        assert_eq!(
+            action(Key::Z, true, true, false, false),
+            Some(TextEditAction::Redo)
+        );
     }
 
     // =========================================================================
@@ -497,19 +608,34 @@ mod tests {
     #[test]
     fn ctrl_k_delete_to_line_end() {
         // Ctrl+K for delete to line end on all platforms
-        assert_eq!(action(Key::K, false, true, false, false), Some(TextEditAction::DeleteToLineEnd));
+        assert_eq!(
+            action(Key::K, false, true, false, false),
+            Some(TextEditAction::DeleteToLineEnd)
+        );
     }
 
     #[test]
     fn basic_deletion() {
-        assert_eq!(action(Key::Backspace, false, false, false, false), Some(TextEditAction::DeleteBackward));
-        assert_eq!(action(Key::Delete, false, false, false, false), Some(TextEditAction::DeleteForward));
+        assert_eq!(
+            action(Key::Backspace, false, false, false, false),
+            Some(TextEditAction::DeleteBackward)
+        );
+        assert_eq!(
+            action(Key::Delete, false, false, false, false),
+            Some(TextEditAction::DeleteForward)
+        );
     }
 
     #[test]
     fn enter_and_tab() {
-        assert_eq!(action(Key::Enter, false, false, false, false), Some(TextEditAction::InsertNewline));
-        assert_eq!(action(Key::Tab, false, false, false, false), Some(TextEditAction::InsertTab));
+        assert_eq!(
+            action(Key::Enter, false, false, false, false),
+            Some(TextEditAction::InsertNewline)
+        );
+        assert_eq!(
+            action(Key::Tab, false, false, false, false),
+            Some(TextEditAction::InsertTab)
+        );
     }
 
     // =========================================================================
@@ -527,8 +653,14 @@ mod tests {
 
     #[test]
     fn base_movement_action_works() {
-        assert_eq!(base_movement_action(TextEditAction::SelectLeft), Some(TextEditAction::Left));
-        assert_eq!(base_movement_action(TextEditAction::SelectWordRight), Some(TextEditAction::WordRight));
+        assert_eq!(
+            base_movement_action(TextEditAction::SelectLeft),
+            Some(TextEditAction::Left)
+        );
+        assert_eq!(
+            base_movement_action(TextEditAction::SelectWordRight),
+            Some(TextEditAction::WordRight)
+        );
         assert_eq!(base_movement_action(TextEditAction::Left), None);
         assert_eq!(base_movement_action(TextEditAction::Copy), None);
     }

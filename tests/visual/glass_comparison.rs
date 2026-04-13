@@ -43,10 +43,10 @@ fn background_quads() -> Vec<Quad> {
     // === Cards A-E: 60x60, cornerRadius 8 (matches Apple DraggableLab) ===
     let card_colors = [
         Color::srgb(1.0, 0.23, 0.19),  // .red
-        Color::srgb(0.20, 0.78, 0.35),  // .green
-        Color::srgb(0.0, 0.48, 1.0),    // .blue
-        Color::srgb(1.0, 0.58, 0.0),    // .orange
-        Color::srgb(0.69, 0.32, 0.87),  // .purple
+        Color::srgb(0.20, 0.78, 0.35), // .green
+        Color::srgb(0.0, 0.48, 1.0),   // .blue
+        Color::srgb(1.0, 0.58, 0.0),   // .orange
+        Color::srgb(0.69, 0.32, 0.87), // .purple
     ];
     let card_w = 60.0;
     let card_gap = 12.0;
@@ -67,10 +67,10 @@ fn background_quads() -> Vec<Quad> {
 
     // === Four colored circles: 40x40, spacing 20 ===
     let circle_colors = [
-        Color::srgb(1.0, 0.80, 0.0),    // .yellow
-        Color::srgb(0.0, 0.78, 0.75),    // .mint
-        Color::srgb(0.20, 0.68, 0.90),   // .cyan
-        Color::srgb(0.19, 0.69, 0.78),   // .teal
+        Color::srgb(1.0, 0.80, 0.0),   // .yellow
+        Color::srgb(0.0, 0.78, 0.75),  // .mint
+        Color::srgb(0.20, 0.68, 0.90), // .cyan
+        Color::srgb(0.19, 0.69, 0.78), // .teal
     ];
     let circle_d = 40.0;
     let circle_gap = 20.0;
@@ -91,11 +91,11 @@ fn background_quads() -> Vec<Quad> {
 
     // === Icon circles: 28x28, spacing 16 (proxy for SF Symbols) ===
     let icon_colors = [
-        Color::srgb(1.0, 0.80, 0.0),    // star - .yellow
-        Color::srgb(1.0, 0.23, 0.19),    // heart - .red
-        Color::srgb(1.0, 0.58, 0.0),     // bolt - .orange
-        Color::srgb(0.20, 0.78, 0.35),   // leaf - .green
-        Color::srgb(0.0, 0.48, 1.0),     // drop - .blue
+        Color::srgb(1.0, 0.80, 0.0),   // star - .yellow
+        Color::srgb(1.0, 0.23, 0.19),  // heart - .red
+        Color::srgb(1.0, 0.58, 0.0),   // bolt - .orange
+        Color::srgb(0.20, 0.78, 0.35), // leaf - .green
+        Color::srgb(0.0, 0.48, 1.0),   // drop - .blue
     ];
     let icon_size = 28.0;
     let icon_gap = 16.0;
@@ -127,7 +127,11 @@ fn background_quads() -> Vec<Quad> {
 
     for i in 0..num_stripes {
         let x = stripe_start_x + i as f32 * (stripe_w + stripe_gap);
-        let color = if i % 2 == 0 { Color::BLACK } else { Color::WHITE };
+        let color = if i % 2 == 0 {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
         quads.push(
             Quad::new()
                 .at(x, stripe_y)
@@ -237,7 +241,10 @@ fn render_glass_test(name: &str, material: Material) {
     // Approximate centering: "Test123" at 36px ≈ 130px wide, 26px ascent
     compositor
         .text("Test123")
-        .at(glass_x + (glass_w - 130.0) / 2.0, glass_y + (glass_h - 26.0) / 2.0)
+        .at(
+            glass_x + (glass_w - 130.0) / 2.0,
+            glass_y + (glass_h - 26.0) / 2.0,
+        )
         .size(36.0)
         .color(Color::BLACK)
         .z(2.0)
@@ -279,9 +286,11 @@ fn render_glass_test(name: &str, material: Material) {
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Glass Comparison Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Glass Comparison Encoder"),
+        });
 
     compositor
         .render_with_auto_backdrop(
@@ -307,13 +316,15 @@ fn render_glass_test(name: &str, material: Material) {
         )
         .expect("Render failed");
 
-    let readback =
-        lumina::backend::readback::TextureReadback::new(ctx.device(), W, H);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), W, H);
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
     let pixels = readback
         .read_pixels_blocking(ctx.device())
@@ -366,7 +377,7 @@ fn golden_glass_comparison_clear_tinted() {
 #[ignore = "requires GPU backend"]
 fn glass_parity_auto_vs_clipped() {
     use lumina::layout::ClippedQuadGroup;
-    use lumina::testing::{compute_ssim, CompositorTestHarness};
+    use lumina::testing::{CompositorTestHarness, compute_ssim};
 
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");

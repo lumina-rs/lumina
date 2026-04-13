@@ -23,9 +23,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::backend::materials::{DisplacementShape, LightingMode};
 use lumina::compositor::BackdropConfig;
 use lumina::{Color, Material, Quad, Renderer, Style};
-use lumina::backend::materials::{DisplacementShape, LightingMode};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -142,9 +142,9 @@ impl App {
 
         // Per-variant values: (blur, vibrancy, brightness)
         let (blur_r, vib, brt) = match v {
-            GlassVariant::Regular     => (48.0, 1.05,  0.02),
-            GlassVariant::RegularDark => (48.0, 1.0,  -0.30),
-            GlassVariant::Clear       => ( 4.0, 1.05,  0.02),
+            GlassVariant::Regular => (48.0, 1.05, 0.02),
+            GlassVariant::RegularDark => (48.0, 1.0, -0.30),
+            GlassVariant::Clear => (4.0, 1.05, 0.02),
         };
 
         let blur_radius = if self.enable_blur { blur_r } else { 0.001 };
@@ -169,9 +169,9 @@ impl App {
 
         if self.enable_glass_fill {
             backdrop.glass_fill_color = match v {
-                GlassVariant::Regular     => Color::srgba(1.0, 1.0, 1.0, 0.72),
+                GlassVariant::Regular => Color::srgba(1.0, 1.0, 1.0, 0.72),
                 GlassVariant::RegularDark => Color::srgba(0.18, 0.18, 0.20, 0.82),
-                GlassVariant::Clear       => Color::srgba(1.0, 1.0, 1.0, 0.06),
+                GlassVariant::Clear => Color::srgba(1.0, 1.0, 1.0, 0.06),
             };
         }
 
@@ -213,18 +213,18 @@ impl App {
 
         if self.enable_shadow {
             let (sr, sa, so) = match v {
-                GlassVariant::Regular     => (20.0, 0.25, 4.0),
+                GlassVariant::Regular => (20.0, 0.25, 4.0),
                 GlassVariant::RegularDark => (20.0, 0.35, 4.0),
-                GlassVariant::Clear       => (16.0, 0.25, 3.0),
+                GlassVariant::Clear => (16.0, 0.25, 3.0),
             };
             mat = mat.shadow(sr, Color::BLACK.with_alpha(sa), [0.0, so]);
         }
 
         if self.enable_border {
             let (bw, ba) = match v {
-                GlassVariant::Regular     => (1.0, 0.18),
+                GlassVariant::Regular => (1.0, 0.18),
                 GlassVariant::RegularDark => (1.0, 0.12),
-                GlassVariant::Clear       => (0.8, 0.20),
+                GlassVariant::Clear => (0.8, 0.20),
             };
             mat = mat.border(bw, Color::WHITE.with_alpha(ba));
         }
@@ -269,7 +269,9 @@ impl App {
             Self::on_off(self.enable_border),
         );
 
-        let Some(renderer) = &mut self.renderer else { return };
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
         let time = self.start_time.elapsed().as_secs_f32();
         let (w, h): (f32, f32) = renderer.size();
 
@@ -292,11 +294,11 @@ impl App {
         // === Cards A-E: 60x60, cornerRadius 8, spacing 12 ===
         // SwiftUI system colors (light mode)
         let card_colors = [
-            Color::srgb(1.0, 0.23, 0.19),   // .red
-            Color::srgb(0.20, 0.78, 0.35),   // .green
-            Color::srgb(0.0, 0.48, 1.0),     // .blue
-            Color::srgb(1.0, 0.58, 0.0),     // .orange
-            Color::srgb(0.69, 0.32, 0.87),   // .purple
+            Color::srgb(1.0, 0.23, 0.19),  // .red
+            Color::srgb(0.20, 0.78, 0.35), // .green
+            Color::srgb(0.0, 0.48, 1.0),   // .blue
+            Color::srgb(1.0, 0.58, 0.0),   // .orange
+            Color::srgb(0.69, 0.32, 0.87), // .purple
         ];
         let card_w = 60.0;
         let card_gap = 12.0;
@@ -315,10 +317,10 @@ impl App {
 
         // === Four colored circles: 40x40, spacing 20 ===
         let circle_colors = [
-            Color::srgb(1.0, 0.80, 0.0),     // .yellow
-            Color::srgb(0.0, 0.78, 0.75),     // .mint
-            Color::srgb(0.20, 0.68, 0.90),    // .cyan
-            Color::srgb(0.19, 0.69, 0.78),    // .teal
+            Color::srgb(1.0, 0.80, 0.0),   // .yellow
+            Color::srgb(0.0, 0.78, 0.75),  // .mint
+            Color::srgb(0.20, 0.68, 0.90), // .cyan
+            Color::srgb(0.19, 0.69, 0.78), // .teal
         ];
         let cd = 40.0;
         let cg = 20.0;
@@ -337,11 +339,11 @@ impl App {
 
         // === Icon circles (proxy for SF Symbols): ~28x28, spacing 16 ===
         let icon_colors = [
-            Color::srgb(1.0, 0.80, 0.0),     // star - .yellow
-            Color::srgb(1.0, 0.23, 0.19),     // heart - .red
-            Color::srgb(1.0, 0.58, 0.0),      // bolt - .orange
-            Color::srgb(0.20, 0.78, 0.35),    // leaf - .green
-            Color::srgb(0.0, 0.48, 1.0),      // drop - .blue
+            Color::srgb(1.0, 0.80, 0.0),   // star - .yellow
+            Color::srgb(1.0, 0.23, 0.19),  // heart - .red
+            Color::srgb(1.0, 0.58, 0.0),   // bolt - .orange
+            Color::srgb(0.20, 0.78, 0.35), // leaf - .green
+            Color::srgb(0.0, 0.48, 1.0),   // drop - .blue
         ];
         let icon_size = 28.0;
         let icon_gap = 16.0;
@@ -368,7 +370,11 @@ impl App {
         let sx0 = (w - ts) / 2.0;
         let sy = iy + icon_size + spacing;
         for i in 0..ns {
-            let stripe_color = if i % 2 == 0 { Color::BLACK } else { Color::WHITE };
+            let stripe_color = if i % 2 == 0 {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
             quads.push(
                 Quad::new()
                     .at(sx0 + i as f32 * (sw + sg), sy)
@@ -383,62 +389,127 @@ impl App {
         let gh = 120.0;
 
         quads.push(
-            Quad::new()
-                .at(gx, gy)
-                .size(gw, gh)
-                .z(1.0)
-                .with_style(
-                    Style::new()
-                        .background(Color::TRANSPARENT)
-                        .corner_radius(60.0)
-                        .with_material(material),
-                ),
+            Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
+                Style::new()
+                    .background(Color::TRANSPARENT)
+                    .corner_radius(60.0)
+                    .with_material(material),
+            ),
         );
 
         // === Text (matches Apple DraggableLab layout) ===
         // Title: .largeTitle.bold(), centered
-        renderer.text("Background Content").at(120.0, 40.0).size(36.0).color(Color::BLACK).z(0.0).queue();
+        renderer
+            .text("Background Content")
+            .at(120.0, 40.0)
+            .size(36.0)
+            .color(Color::BLACK)
+            .z(0.0)
+            .queue();
 
         // Description: .body, .secondary, centered, maxWidth 400
-        renderer.text("Drag the glass panel across this area to observe how")
-            .at(70.0, 100.0).size(15.0).color(Color::srgb(0.55, 0.55, 0.58)).z(0.0).queue();
-        renderer.text("different glass settings affect the content underneath.")
-            .at(75.0, 120.0).size(15.0).color(Color::srgb(0.55, 0.55, 0.58)).z(0.0).queue();
+        renderer
+            .text("Drag the glass panel across this area to observe how")
+            .at(70.0, 100.0)
+            .size(15.0)
+            .color(Color::srgb(0.55, 0.55, 0.58))
+            .z(0.0)
+            .queue();
+        renderer
+            .text("different glass settings affect the content underneath.")
+            .at(75.0, 120.0)
+            .size(15.0)
+            .color(Color::srgb(0.55, 0.55, 0.58))
+            .z(0.0)
+            .queue();
 
         // App labels: .title3, with icon colors
-        renderer.text("Photos").at(155.0, 168.0).size(20.0).color(Color::srgb(0.0, 0.48, 1.0)).z(0.0).queue();
-        renderer.text("Music").at(265.0, 168.0).size(20.0).color(Color::srgb(1.0, 0.18, 0.33)).z(0.0).queue();
-        renderer.text("Mail").at(370.0, 168.0).size(20.0).color(Color::srgb(0.35, 0.34, 0.84)).z(0.0).queue();
+        renderer
+            .text("Photos")
+            .at(155.0, 168.0)
+            .size(20.0)
+            .color(Color::srgb(0.0, 0.48, 1.0))
+            .z(0.0)
+            .queue();
+        renderer
+            .text("Music")
+            .at(265.0, 168.0)
+            .size(20.0)
+            .color(Color::srgb(1.0, 0.18, 0.33))
+            .z(0.0)
+            .queue();
+        renderer
+            .text("Mail")
+            .at(370.0, 168.0)
+            .size(20.0)
+            .color(Color::srgb(0.35, 0.34, 0.84))
+            .z(0.0)
+            .queue();
 
         // Card labels A-E: .title2.bold(), white, centered on each card
         let labels = ["A", "B", "C", "D", "E"];
         for (i, label) in labels.iter().enumerate() {
             let x = card_x0 + i as f32 * (card_w + card_gap) + card_w / 2.0 - 8.0;
-            renderer.text(label).at(x, card_y + 18.0).size(22.0).color(Color::WHITE).z(0.5).queue();
+            renderer
+                .text(label)
+                .at(x, card_y + 18.0)
+                .size(22.0)
+                .color(Color::WHITE)
+                .z(0.5)
+                .queue();
         }
 
         // Lorem ipsum: .callout, .black, centered, maxWidth 400
-        renderer.text("Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do")
-            .at(60.0, lorem_y).size(14.0).color(Color::BLACK).z(0.0).queue();
-        renderer.text("eiusmod tempor incididunt ut labore et dolore magna aliqua.")
-            .at(68.0, lorem_y + 20.0).size(14.0).color(Color::BLACK).z(0.0).queue();
+        renderer
+            .text("Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do")
+            .at(60.0, lorem_y)
+            .size(14.0)
+            .color(Color::BLACK)
+            .z(0.0)
+            .queue();
+        renderer
+            .text("eiusmod tempor incididunt ut labore et dolore magna aliqua.")
+            .at(68.0, lorem_y + 20.0)
+            .size(14.0)
+            .color(Color::BLACK)
+            .z(0.0)
+            .queue();
 
         // Test label on glass (z=2, above glass)
-        let text_color = if self.variant == GlassVariant::RegularDark { Color::WHITE } else { Color::BLACK };
-        renderer.text("Test 123")
+        let text_color = if self.variant == GlassVariant::RegularDark {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        renderer
+            .text("Test 123")
             .at(gx + (gw - 130.0) / 2.0, gy + (gh - 26.0) / 2.0)
-            .size(36.0).color(text_color).z(2.0).queue();
+            .size(36.0)
+            .color(text_color)
+            .z(2.0)
+            .queue();
 
         // FPS counter (top right)
         let fps_text = format!("{:.0} fps", self.current_fps);
-        renderer.text(&fps_text)
-            .at(w - 70.0, 10.0).size(14.0).color(Color::srgb(0.4, 0.4, 0.4)).z(3.0).queue();
+        renderer
+            .text(&fps_text)
+            .at(w - 70.0, 10.0)
+            .size(14.0)
+            .color(Color::srgb(0.4, 0.4, 0.4))
+            .z(3.0)
+            .queue();
 
-        renderer.text(&hud).at(10.0, h - 20.0).size(11.0).color(Color::srgb(0.3, 0.3, 0.3)).z(3.0).queue();
+        renderer
+            .text(&hud)
+            .at(10.0, h - 20.0)
+            .size(11.0)
+            .color(Color::srgb(0.3, 0.3, 0.3))
+            .z(3.0)
+            .queue();
 
-        let result = renderer.frame(wgpu::Color::WHITE, time).map(|frame| {
-            frame.quads(&quads).present()
-        });
+        let result = renderer
+            .frame(wgpu::Color::WHITE, time)
+            .map(|frame| frame.quads(&quads).present());
 
         match result {
             Ok(Ok(_)) => {}
@@ -450,7 +521,9 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() { return; }
+        if self.window.is_some() {
+            return;
+        }
 
         let window = Arc::new(
             event_loop
@@ -462,9 +535,13 @@ impl ApplicationHandler for App {
                 .unwrap(),
         );
         let size = window.inner_size();
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);

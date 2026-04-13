@@ -78,10 +78,7 @@ impl DesktopState {
                 .at(0.0, 0.0)
                 .z(z_order::WALLPAPER)
                 .size(width, height)
-                .gradient(
-                    Color::srgb(0.05, 0.1, 0.25),
-                    Color::srgb(0.15, 0.25, 0.45),
-                ),
+                .gradient(Color::srgb(0.05, 0.1, 0.25), Color::srgb(0.15, 0.25, 0.45)),
         );
 
         // Terminal window (opaque, z=10)
@@ -235,7 +232,9 @@ impl App {
                 quads.len()
             );
             if self.desktop.culling_enabled && self.desktop.fullscreen {
-                println!("  -> Wallpaper and terminal automatically culled (behind fullscreen browser)");
+                println!(
+                    "  -> Wallpaper and terminal automatically culled (behind fullscreen browser)"
+                );
             }
         }
 
@@ -265,9 +264,13 @@ impl ApplicationHandler for App {
         );
 
         let size = window.inner_size();
-        let mut renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let mut renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         // Occlusion culling is enabled by default!
         // But we provide a toggle to demonstrate the difference

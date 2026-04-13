@@ -68,16 +68,16 @@ use thiserror::Error;
 
 use std::collections::HashMap;
 
+use crate::CursorPosition;
 use crate::api::Quad;
 use crate::api::{ForeignComposite, ForeignTextureEntry, ForeignTextureError, ForeignTextureId};
 use crate::backend::textures::TextureManager;
+#[cfg(feature = "text")]
+use crate::compositor::TextBuilder as CompositorTextBuilder;
 use crate::compositor::{
     Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OpaqueRegion,
 };
 use crate::layout::{InteractionContext, Rect};
-use crate::CursorPosition;
-#[cfg(feature = "text")]
-use crate::compositor::TextBuilder as CompositorTextBuilder;
 
 /// Errors that can occur during rendering.
 #[derive(Debug, Error)]
@@ -161,7 +161,10 @@ impl PresentationMode {
         match self {
             Self::Mailbox => {
                 // Mailbox -> FifoRelaxed -> Fifo
-                if capabilities.present_modes.contains(&wgpu::PresentMode::FifoRelaxed) {
+                if capabilities
+                    .present_modes
+                    .contains(&wgpu::PresentMode::FifoRelaxed)
+                {
                     wgpu::PresentMode::FifoRelaxed
                 } else {
                     wgpu::PresentMode::Fifo
@@ -169,7 +172,10 @@ impl PresentationMode {
             }
             Self::Immediate => {
                 // Immediate -> Mailbox -> Fifo
-                if capabilities.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+                if capabilities
+                    .present_modes
+                    .contains(&wgpu::PresentMode::Mailbox)
+                {
                     wgpu::PresentMode::Mailbox
                 } else {
                     wgpu::PresentMode::Fifo
@@ -197,8 +203,7 @@ impl PresentationMode {
 ///
 /// let (renderer, window) = Renderer::create_window_with_config(attrs, event_loop, config).await?;
 /// ```
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RendererConfig {
     /// Presentation mode. Default: Mailbox.
     pub presentation_mode: PresentationMode,
@@ -215,7 +220,6 @@ pub struct RendererConfig {
     /// Maximum SDF atlas size for auto-growth. Default: 4096.
     pub sdf_atlas_max_size: Option<u32>,
 }
-
 
 impl RendererConfig {
     /// Sets the maximum glyph atlas size for auto-growth.
@@ -348,7 +352,6 @@ pub struct Renderer<'window> {
     hdr_config: crate::api::HdrConfig,
 
     // === Foreign Texture Compositing ===
-
     /// Registered foreign textures keyed by their unique ID.
     foreign_textures: HashMap<ForeignTextureId, ForeignTextureEntry>,
 
@@ -358,7 +361,8 @@ pub struct Renderer<'window> {
     /// Pre-render callbacks invoked before each frame.
     /// Foreign renderers use these to encode GPU commands that produce the
     /// content Lumina will composite.
-    pre_render_callbacks: Vec<Box<dyn FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer>>>,
+    pre_render_callbacks:
+        Vec<Box<dyn FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer>>>,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -452,7 +456,14 @@ impl<'window> Renderer<'window> {
     ) -> Result<Self, RenderError> {
         let presentation_mode = config.presentation_mode;
         let enable_feedback = config.enable_feedback;
-        let _span = tracing::info_span!("Renderer::init", width, height, ?presentation_mode, enable_feedback).entered();
+        let _span = tracing::info_span!(
+            "Renderer::init",
+            width,
+            height,
+            ?presentation_mode,
+            enable_feedback
+        )
+        .entered();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let surface = instance.create_surface(window)?;
@@ -475,8 +486,8 @@ impl<'window> Renderer<'window> {
         let mut required_features = wgpu::Features::empty();
         #[cfg(feature = "gpu-profiler")]
         {
-            let needed = wgpu::Features::TIMESTAMP_QUERY
-                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+            let needed =
+                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
             let available = adapter.features() & needed;
             required_features |= available;
         }
@@ -503,7 +514,8 @@ impl<'window> Renderer<'window> {
         // Falls back to sRGB if no HDR format is available.
         #[cfg(feature = "hdr")]
         let (surface_format, render_format, hdr_surface) = {
-            let result = crate::backend::render_targets::negotiate_hdr_surface_format(&surface_caps);
+            let result =
+                crate::backend::render_targets::negotiate_hdr_surface_format(&surface_caps);
             tracing::info!(
                 surface_format = ?result.0,
                 hdr = result.2,
@@ -1140,9 +1152,10 @@ impl<'window> Renderer<'window> {
 
         self.handle_window_event(event);
         if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event)
-            && let Some(window) = &self.window {
-                crate::platform::winit::apply(window, &output);
-            }
+            && let Some(window) = &self.window
+        {
+            crate::platform::winit::apply(window, &output);
+        }
 
         // Mark accessibility tree dirty on events that can change the tree
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -1459,13 +1472,10 @@ impl<'window> Renderer<'window> {
         label: Option<&str>,
     ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
         let layout = self.compositor.texture_bind_group_layout()?;
-        Some(self.textures.load_image(
-            &self.device,
-            &self.queue,
-            layout,
-            bytes,
-            label,
-        ))
+        Some(
+            self.textures
+                .load_image(&self.device, &self.queue, layout, bytes, label),
+        )
     }
 
     /// Loads a texture from encoded image bytes with options.
@@ -1513,9 +1523,11 @@ impl<'window> Renderer<'window> {
     ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
         let bytes = match std::fs::read(path.as_ref()) {
             Ok(b) => b,
-            Err(e) => return Some(Err(crate::backend::textures::TextureError::Decode(
-                format!("failed to read file: {e}")
-            ))),
+            Err(e) => {
+                return Some(Err(crate::backend::textures::TextureError::Decode(
+                    format!("failed to read file: {e}"),
+                )));
+            }
         };
         self.load_image(&bytes, label)
     }
@@ -1570,12 +1582,10 @@ impl<'window> Renderer<'window> {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
             }
         };
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.render_format),
-                ..Default::default()
-            });
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.render_format),
+            ..Default::default()
+        });
 
         Ok(Frame {
             renderer: self,
@@ -1818,7 +1828,11 @@ impl<'window> Renderer<'window> {
     pub fn enable_vibrant_text(&mut self) -> Result<(), RenderError> {
         use crate::backend::pipelines::{Pipeline, PipelineSet};
         self.compositor
-            .prewarm_pipelines(&self.device, &self.queue, PipelineSet::empty().with(Pipeline::VibrantText))
+            .prewarm_pipelines(
+                &self.device,
+                &self.queue,
+                PipelineSet::empty().with(Pipeline::VibrantText),
+            )
             .map_err(RenderError::from)
     }
 
@@ -1892,20 +1906,17 @@ impl Renderer<'static> {
         event_loop: &winit::event_loop::ActiveEventLoop,
         config: RendererConfig,
     ) -> Result<(Self, Arc<winit::window::Window>), RenderError> {
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs.with_visible(false))?,
-        );
+        let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
-        let mut renderer = Self::with_config(window.clone(), size.width, size.height, config).await?;
+        let mut renderer =
+            Self::with_config(window.clone(), size.width, size.height, config).await?;
         renderer.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
-            renderer.a11y_bridge =
-                Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
+            renderer.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
         }
 
         window.set_visible(true);
@@ -2208,7 +2219,8 @@ impl<'r, 'window> Frame<'r, 'window> {
     fn sync_foreign_viewports(&mut self, tree: &crate::layout::ViewTree) {
         let viewports = tree.collect_foreign_viewports();
         for vp in viewports {
-            self.renderer.set_foreign_texture_dest(vp.id, vp.dest_rect, vp.opacity, vp.z_index);
+            self.renderer
+                .set_foreign_texture_dest(vp.id, vp.dest_rect, vp.opacity, vp.z_index);
         }
     }
 
@@ -2308,8 +2320,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.interaction_state.set_time(self.time);
 
         // Generate main tree data with animations using external interaction state
-        let (mut quads, text) = tree
-            .generate_animated_render_data(&self.renderer.interaction_state);
+        let (mut quads, text) =
+            tree.generate_animated_render_data(&self.renderer.interaction_state);
         self.renderer.compositor.queue_positioned_text(&text);
 
         // Render overlays on top (use logical size to match main tree coordinates)
@@ -2319,7 +2331,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Push accessibility tree to OS (desktop AccessKit bridge)
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.renderer.a11y_bridge {
-            let focused = self.renderer.interaction_state.focused()
+            let focused = self
+                .renderer
+                .interaction_state
+                .focused()
                 .and_then(|key| tree.find_view_by_key(key));
             bridge.update(tree, focused);
         }
@@ -2381,7 +2396,11 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Requires the `text` feature.
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn animated_clipped_view_tree(mut self, tree: &mut crate::layout::ViewTree, alpha: f32) -> Self {
+    pub fn animated_clipped_view_tree(
+        mut self,
+        tree: &mut crate::layout::ViewTree,
+        alpha: f32,
+    ) -> Self {
         debug_assert!(
             !self.used_add_view_tree,
             "Cannot mix animated_clipped_view_tree() and add_view_tree() on the same frame."
@@ -2546,7 +2565,10 @@ impl<'r, 'window> Frame<'r, 'window> {
                     &mut quad.style.border_right,
                     &mut quad.style.border_bottom,
                     &mut quad.style.border_left,
-                ].into_iter().flatten() {
+                ]
+                .into_iter()
+                .flatten()
+                {
                     c.a *= opacity;
                 }
 
@@ -2659,14 +2681,12 @@ impl<'r, 'window> Frame<'r, 'window> {
             // 2. Generate clipped quads and text from the overlay tree
             //    (separate calls because generate_clipped_scene needs &mut self,
             //    but overlay trees are borrowed immutably from the parent tree)
-            let content_groups = overlay.tree.generate_animated_clipped_quads(
-                &self.renderer.interaction_state,
-                1.0,
-            );
-            let content_text = overlay.tree.generate_clipped_positioned_text(
-                Some(&self.renderer.interaction_state),
-                1.0,
-            );
+            let content_groups = overlay
+                .tree
+                .generate_animated_clipped_quads(&self.renderer.interaction_state, 1.0);
+            let content_text = overlay
+                .tree
+                .generate_clipped_positioned_text(Some(&self.renderer.interaction_state), 1.0);
 
             let overlay_bounds = overlay
                 .tree
@@ -2699,7 +2719,10 @@ impl<'r, 'window> Frame<'r, 'window> {
                             &mut quad.style.border_right,
                             &mut quad.style.border_bottom,
                             &mut quad.style.border_left,
-                        ].into_iter().flatten() {
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
                             c.a *= opacity;
                         }
                         quad.position[2] += z_offset;
@@ -2844,7 +2867,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             let bounds = tree.cached_bounds().unwrap_or_default();
             let transform = tree.transform().cloned().unwrap_or_default();
             let (quads, text) = tree.generate_render_data_untransformed();
-            let base_z = quads.iter()
+            let base_z = quads
+                .iter()
                 .map(|q| q.position[2])
                 .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
                 .unwrap_or(0.0);
@@ -2918,8 +2942,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             // Uses external interaction state for consistent animation handling
             let bounds = tree.cached_bounds().unwrap_or_default();
             let transform = tree.transform().cloned().unwrap_or_default();
-            let (quads, text) = tree
-                .generate_animated_render_data_untransformed(&self.renderer.interaction_state);
+            let (quads, text) =
+                tree.generate_animated_render_data_untransformed(&self.renderer.interaction_state);
             let base_z = quads
                 .iter()
                 .map(|q| q.position[2])
@@ -3105,12 +3129,12 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
 
         // Create command encoder
-        let mut encoder = self
-            .renderer
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Renderer Frame Encoder"),
-            });
+        let mut encoder =
+            self.renderer
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Renderer Frame Encoder"),
+                });
 
         // Begin GPU timestamp profiling (resolves previous frame's queries if pending)
         #[cfg(feature = "gpu-profiler")]
@@ -3177,7 +3201,11 @@ impl<'r, 'window> Frame<'r, 'window> {
                     quad.size[0],
                     quad.size[1],
                 );
-                if !self.renderer.compositor.is_layer_visible(&bounds, quad.position[2] as i32) {
+                if !self
+                    .renderer
+                    .compositor
+                    .is_layer_visible(&bounds, quad.position[2] as i32)
+                {
                     culled_any = true;
                     break;
                 }
@@ -3194,7 +3222,9 @@ impl<'r, 'window> Frame<'r, 'window> {
                             quad.size[0],
                             quad.size[1],
                         );
-                        self.renderer.compositor.is_layer_visible(&bounds, quad.position[2] as i32)
+                        self.renderer
+                            .compositor
+                            .is_layer_visible(&bounds, quad.position[2] as i32)
                     })
                     .cloned()
                     .collect();
@@ -3271,7 +3301,10 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Record prepare phase (quad sorting, occlusion culling, RTT rendering)
         #[cfg(feature = "profiler")]
-        self.renderer.compositor.profiler.record_phase("prepare", prepare_start.elapsed());
+        self.renderer
+            .compositor
+            .profiler
+            .record_phase("prepare", prepare_start.elapsed());
         #[cfg(feature = "profiler")]
         let render_start = web_time::Instant::now();
 
@@ -3313,8 +3346,16 @@ impl<'r, 'window> Frame<'r, 'window> {
                     texture,
                     textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
-                    rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
-                    foreign_composites: if foreign_composites.is_empty() { None } else { Some(&foreign_composites) },
+                    rtt_composites: if rtt_composites.is_empty() {
+                        None
+                    } else {
+                        Some(&rtt_composites)
+                    },
+                    foreign_composites: if foreign_composites.is_empty() {
+                        None
+                    } else {
+                        Some(&foreign_composites)
+                    },
                 },
             )?;
         }
@@ -3336,8 +3377,16 @@ impl<'r, 'window> Frame<'r, 'window> {
                     texture,
                     textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
-                    rtt_composites: if rtt_composites.is_empty() { None } else { Some(&rtt_composites) },
-                    foreign_composites: if foreign_composites.is_empty() { None } else { Some(&foreign_composites) },
+                    rtt_composites: if rtt_composites.is_empty() {
+                        None
+                    } else {
+                        Some(&rtt_composites)
+                    },
+                    foreign_composites: if foreign_composites.is_empty() {
+                        None
+                    } else {
+                        Some(&foreign_composites)
+                    },
                 },
             )?;
         }
@@ -3379,7 +3428,10 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Record render phase (compositor render calls)
         #[cfg(feature = "profiler")]
-        self.renderer.compositor.profiler.record_phase("render", render_start.elapsed());
+        self.renderer
+            .compositor
+            .profiler
+            .record_phase("render", render_start.elapsed());
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
 
@@ -3398,7 +3450,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Record submit phase and finalize profiler frame
         #[cfg(feature = "profiler")]
         {
-            self.renderer.compositor.profiler.record_phase("submit", submit_start.elapsed());
+            self.renderer
+                .compositor
+                .profiler
+                .record_phase("submit", submit_start.elapsed());
             let stats = self.renderer.compositor.render_stats();
             let snapshot = crate::compositor::FrameSnapshot {
                 #[cfg(feature = "gpu-profiler")]

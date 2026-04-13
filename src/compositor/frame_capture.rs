@@ -171,11 +171,7 @@ impl FrameCapture {
         #[cfg(feature = "gpu-profiler")]
         if let Some(ref timing) = self.gpu_timing {
             for pass in &timing.passes {
-                tracing::debug!(
-                    gpu_us = pass.gpu_us,
-                    pass = pass.label,
-                    "GPU pass timing"
-                );
+                tracing::debug!(gpu_us = pass.gpu_us, pass = pass.label, "GPU pass timing");
             }
             if let Some(total) = gpu_total_us {
                 tracing::debug!(
@@ -263,16 +259,14 @@ mod tests {
         let capture = FrameCapture {
             frame_number: 1,
             timestamp: web_time::Instant::now(),
-            phases: vec![
-                CapturePhase {
-                    name: "test".to_string(),
-                    draw_calls: 1,
-                    instances: 10,
-                    render_target_size: (100, 100),
-                    #[cfg(feature = "gpu-profiler")]
-                    gpu_us: None,
-                },
-            ],
+            phases: vec![CapturePhase {
+                name: "test".to_string(),
+                draw_calls: 1,
+                instances: 10,
+                render_target_size: (100, 100),
+                #[cfg(feature = "gpu-profiler")]
+                gpu_us: None,
+            }],
             quad_count: 10,
             text_region_count: 2,
             render_target_count: 1,

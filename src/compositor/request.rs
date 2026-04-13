@@ -430,9 +430,7 @@ mod tests {
 
     /// Helper function that mimics RenderRequest::needs_backdrop logic
     fn simulated_needs_backdrop(backdrop: Option<&BackdropRequest>) -> bool {
-        backdrop
-            .map(|b| !b.regions.is_empty())
-            .unwrap_or(false)
+        backdrop.map(|b| !b.regions.is_empty()).unwrap_or(false)
     }
 
     /// Helper function that mimics RenderRequest::is_simple logic
@@ -497,7 +495,10 @@ mod tests {
     fn instance_backdrop_request_empty_regions() {
         let regions: &[BackdropRegion] = &[];
         let foreground: &[QuadInstance] = &[];
-        let backdrop = InstanceBackdropRequest { regions, foreground };
+        let backdrop = InstanceBackdropRequest {
+            regions,
+            foreground,
+        };
         assert!(backdrop.regions.is_empty());
         assert!(backdrop.foreground.is_empty());
     }
@@ -516,10 +517,7 @@ mod tests {
 
     #[test]
     fn instance_backdrop_request_with_foreground() {
-        let instances = [
-            QuadInstance::default(),
-            QuadInstance::default(),
-        ];
+        let instances = [QuadInstance::default(), QuadInstance::default()];
         let backdrop = InstanceBackdropRequest {
             regions: &[],
             foreground: &instances,
@@ -545,9 +543,7 @@ mod tests {
 
     /// Helper function that mimics InstanceRenderRequest::needs_backdrop logic
     fn simulated_instance_needs_backdrop(backdrop: Option<&InstanceBackdropRequest>) -> bool {
-        backdrop
-            .map(|b| !b.regions.is_empty())
-            .unwrap_or(false)
+        backdrop.map(|b| !b.regions.is_empty()).unwrap_or(false)
     }
 
     #[test]

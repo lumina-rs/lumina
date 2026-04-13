@@ -51,12 +51,12 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Grid of cards at different z-indices with different materials
     let card_colors = [
-        Color::srgba(0.9, 0.3, 0.3, 1.0),  // Red
-        Color::srgba(0.3, 0.8, 0.4, 1.0),  // Green
-        Color::srgba(0.3, 0.5, 0.9, 1.0),  // Blue
-        Color::srgba(0.9, 0.7, 0.2, 1.0),  // Gold
-        Color::srgba(0.7, 0.3, 0.9, 1.0),  // Purple
-        Color::srgba(0.2, 0.8, 0.8, 1.0),  // Cyan
+        Color::srgba(0.9, 0.3, 0.3, 1.0), // Red
+        Color::srgba(0.3, 0.8, 0.4, 1.0), // Green
+        Color::srgba(0.3, 0.5, 0.9, 1.0), // Blue
+        Color::srgba(0.9, 0.7, 0.2, 1.0), // Gold
+        Color::srgba(0.7, 0.3, 0.9, 1.0), // Purple
+        Color::srgba(0.2, 0.8, 0.8, 1.0), // Cyan
     ];
 
     for (i, color) in card_colors.iter().enumerate() {
@@ -64,7 +64,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
         let row = i / 3;
         let x = 80.0 + col as f32 * 220.0;
         let y = 120.0 + row as f32 * 180.0;
-        let z = 2.0 + i as f32 * 3.0;  // z = 2, 5, 8, 11, 14, 17
+        let z = 2.0 + i as f32 * 3.0; // z = 2, 5, 8, 11, 14, 17
 
         // Subtle animation per card
         let phase = i as f32 * 0.5;
@@ -79,7 +79,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .corner_radii([12.0, 12.0, 12.0, 12.0])
                 .border(1.5, Color::srgba(1.0, 1.0, 1.0, 0.2))
                 .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [3.0, 5.0])
-                .material(i as u32 + 1),  // Different material per card
+                .material(i as u32 + 1), // Different material per card
         );
 
         // Inner accent strip (different z, same material group)
@@ -274,10 +274,7 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::KeyF) => {
                         let was = self.frame_capture_active.load(Ordering::Relaxed);
                         self.frame_capture_active.store(!was, Ordering::Relaxed);
-                        println!(
-                            "[frame capture] {}",
-                            if !was { "ON" } else { "OFF" }
-                        );
+                        println!("[frame capture] {}", if !was { "ON" } else { "OFF" });
                     }
                     _ => {}
                 }
@@ -299,7 +296,8 @@ impl ApplicationHandler for App {
                 // Queue HUD text showing current mode
                 #[cfg(feature = "text")]
                 {
-                    let mode_text = format!("Mode: {} [0-4]  |  Frame Capture: {} [F]",
+                    let mode_text = format!(
+                        "Mode: {} [0-4]  |  Frame Capture: {} [F]",
                         match self.current_mode {
                             DebugOverlayMode::None => "Normal",
                             DebugOverlayMode::ZIndexHeatmap => "Z-Heatmap",
@@ -307,15 +305,21 @@ impl ApplicationHandler for App {
                             DebugOverlayMode::MaterialIdView => "Materials",
                             DebugOverlayMode::Wireframe => "Wireframe",
                         },
-                        if self.frame_capture_active.load(Ordering::Relaxed) { "ON" } else { "OFF" },
+                        if self.frame_capture_active.load(Ordering::Relaxed) {
+                            "ON"
+                        } else {
+                            "OFF"
+                        },
                     );
-                    renderer.text(&mode_text)
+                    renderer
+                        .text(&mode_text)
                         .at(20.0, 20.0)
                         .size(14.0)
                         .color(Color::WHITE)
                         .queue();
 
-                    renderer.text("Debug Overlay Demo")
+                    renderer
+                        .text("Debug Overlay Demo")
                         .at(20.0, 44.0)
                         .size(11.0)
                         .color(Color::srgba(1.0, 1.0, 1.0, 0.5))

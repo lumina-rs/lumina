@@ -15,7 +15,7 @@
 
 use lumina::api::{Color, ContinuousAnimation, Quad, Style, StyleOverride, Transition, View};
 use lumina::layout::{InteractionContext, ViewTree};
-use lumina::math::{Spring1D, KeyframeAnimation, RepeatMode, TimingFunction};
+use lumina::math::{KeyframeAnimation, RepeatMode, Spring1D, TimingFunction};
 use lumina::testing::CompositorTestHarness;
 
 /// Number of frames to capture per animation test.
@@ -36,8 +36,8 @@ const FPS: f32 = 20.0;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_spring_position() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 100))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 100)).expect("Failed to create harness");
 
     let mut spring = Spring1D::new(20.0).configure(180.0, 1.0);
     spring.set_target(250.0);
@@ -47,21 +47,20 @@ fn golden_spring_position() {
         spring.update(dt);
         let x = spring.position();
 
-        let quads = vec![Quad::new()
-            .at(x, 25.0)
-            .size(50.0, 50.0)
-            .color(Color::srgb(0.2, 0.6, 1.0))
-            .corner_radii([10.0, 10.0, 10.0, 10.0])];
+        let quads = vec![
+            Quad::new()
+                .at(x, 25.0)
+                .size(50.0, 50.0)
+                .color(Color::srgb(0.2, 0.6, 1.0))
+                .corner_radii([10.0, 10.0, 10.0, 10.0]),
+        ];
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
             .expect("Render failed");
 
         let result = harness
-            .compare_golden(
-                &format!("animations/spring_position_{frame:02}"),
-                &pixels,
-            )
+            .compare_golden(&format!("animations/spring_position_{frame:02}"), &pixels)
             .expect("Golden comparison failed");
 
         assert!(
@@ -83,8 +82,8 @@ fn golden_spring_position() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_spring_bouncy() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 100))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 100)).expect("Failed to create harness");
 
     let mut spring = Spring1D::new(20.0).configure(200.0, 0.5); // Under-damped
     spring.set_target(200.0);
@@ -94,21 +93,20 @@ fn golden_spring_bouncy() {
         spring.update(dt);
         let x = spring.position();
 
-        let quads = vec![Quad::new()
-            .at(x, 25.0)
-            .size(50.0, 50.0)
-            .color(Color::srgb(1.0, 0.4, 0.2))
-            .corner_radii([25.0, 25.0, 25.0, 25.0])]; // Circle
+        let quads = vec![
+            Quad::new()
+                .at(x, 25.0)
+                .size(50.0, 50.0)
+                .color(Color::srgb(1.0, 0.4, 0.2))
+                .corner_radii([25.0, 25.0, 25.0, 25.0]),
+        ]; // Circle
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
             .expect("Render failed");
 
         let result = harness
-            .compare_golden(
-                &format!("animations/spring_bouncy_{frame:02}"),
-                &pixels,
-            )
+            .compare_golden(&format!("animations/spring_bouncy_{frame:02}"), &pixels)
             .expect("Golden comparison failed");
 
         assert!(
@@ -131,8 +129,8 @@ fn golden_spring_bouncy() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_hover_transition() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 80))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 80)).expect("Failed to create harness");
 
     let button = View::new()
         .key("btn")
@@ -143,10 +141,7 @@ fn golden_hover_transition() {
                 .background(Color::srgb(0.2, 0.4, 0.8))
                 .corner_radius(10.0),
         )
-        .hover_style(
-            StyleOverride::new()
-                .background(Color::srgb(0.4, 0.6, 1.0)),
-        )
+        .hover_style(StyleOverride::new().background(Color::srgb(0.4, 0.6, 1.0)))
         .transition(Transition::SMOOTH);
 
     let mut tree = ViewTree::new(
@@ -205,13 +200,13 @@ fn golden_hover_transition() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_keyframe_color() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let mut anim = KeyframeAnimation::new(1.0)
-        .keyframe(0.0, Color::srgb(1.0, 0.2, 0.2))  // Red
-        .keyframe(0.5, Color::srgb(0.2, 0.9, 0.3))  // Green
-        .keyframe(1.0, Color::srgb(0.2, 0.4, 1.0))  // Blue
+        .keyframe(0.0, Color::srgb(1.0, 0.2, 0.2)) // Red
+        .keyframe(0.5, Color::srgb(0.2, 0.9, 0.3)) // Green
+        .keyframe(1.0, Color::srgb(0.2, 0.4, 1.0)) // Blue
         .timing(TimingFunction::EaseInOut)
         .timing(TimingFunction::EaseInOut);
 
@@ -221,21 +216,20 @@ fn golden_keyframe_color() {
         anim.update(dt);
         let color = anim.value().unwrap();
 
-        let quads = vec![Quad::new()
-            .at(25.0, 25.0)
-            .size(150.0, 150.0)
-            .color(color)
-            .corner_radii([20.0, 20.0, 20.0, 20.0])];
+        let quads = vec![
+            Quad::new()
+                .at(25.0, 25.0)
+                .size(150.0, 150.0)
+                .color(color)
+                .corner_radii([20.0, 20.0, 20.0, 20.0]),
+        ];
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
             .expect("Render failed");
 
         let result = harness
-            .compare_golden(
-                &format!("animations/keyframe_color_{frame:02}"),
-                &pixels,
-            )
+            .compare_golden(&format!("animations/keyframe_color_{frame:02}"), &pixels)
             .expect("Golden comparison failed");
 
         assert!(
@@ -257,13 +251,13 @@ fn golden_keyframe_color() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_keyframe_pingpong() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(100, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(100, 300)).expect("Failed to create harness");
 
     // 0.5s animation at 20fps = 10 frames = exactly one full cycle
     let mut anim = KeyframeAnimation::new(0.5)
-        .keyframe(0.0, 20.0_f32)   // Top
-        .keyframe(1.0, 220.0)      // Bottom
+        .keyframe(0.0, 20.0_f32) // Top
+        .keyframe(1.0, 220.0) // Bottom
         .timing(TimingFunction::EaseInOut)
         .repeat(RepeatMode::PingPong);
 
@@ -273,21 +267,20 @@ fn golden_keyframe_pingpong() {
         anim.update(dt);
         let y = anim.value().unwrap();
 
-        let quads = vec![Quad::new()
-            .at(25.0, y)
-            .size(50.0, 50.0)
-            .color(Color::srgb(0.8, 0.3, 0.7))
-            .corner_radii([25.0, 25.0, 25.0, 25.0])];
+        let quads = vec![
+            Quad::new()
+                .at(25.0, y)
+                .size(50.0, 50.0)
+                .color(Color::srgb(0.8, 0.3, 0.7))
+                .corner_radii([25.0, 25.0, 25.0, 25.0]),
+        ];
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
             .expect("Render failed");
 
         let result = harness
-            .compare_golden(
-                &format!("animations/keyframe_pingpong_{frame:02}"),
-                &pixels,
-            )
+            .compare_golden(&format!("animations/keyframe_pingpong_{frame:02}"), &pixels)
             .expect("Golden comparison failed");
 
         assert!(
@@ -311,8 +304,8 @@ fn golden_keyframe_pingpong() {
 fn golden_timed_fade_in() {
     use lumina::math::timing::TimedAnimation;
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     // 0.5s fade at 20fps = 10 frames
     let mut anim = TimedAnimation::new(0.0, 1.0, 0.5, TimingFunction::EaseOut);
@@ -322,22 +315,21 @@ fn golden_timed_fade_in() {
         anim.update(dt);
         let alpha = anim.value();
 
-        let quads = vec![Quad::new()
-            .at(25.0, 25.0)
-            .size(150.0, 150.0)
-            .color(Color::srgba(0.15, 0.15, 0.2, alpha))
-            .corner_radii([16.0, 16.0, 16.0, 16.0])
-            .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.2 * alpha), [0.0, 4.0])];
+        let quads = vec![
+            Quad::new()
+                .at(25.0, 25.0)
+                .size(150.0, 150.0)
+                .color(Color::srgba(0.15, 0.15, 0.2, alpha))
+                .corner_radii([16.0, 16.0, 16.0, 16.0])
+                .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.2 * alpha), [0.0, 4.0]),
+        ];
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
             .expect("Render failed");
 
         let result = harness
-            .compare_golden(
-                &format!("animations/timed_fade_in_{frame:02}"),
-                &pixels,
-            )
+            .compare_golden(&format!("animations/timed_fade_in_{frame:02}"), &pixels)
             .expect("Golden comparison failed");
 
         assert!(
@@ -359,8 +351,8 @@ fn golden_timed_fade_in() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_spring_interrupt() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 100))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 100)).expect("Failed to create harness");
 
     let mut spring = Spring1D::new(50.0).configure(180.0, 1.0);
     spring.set_target(350.0);
@@ -375,21 +367,20 @@ fn golden_spring_interrupt() {
         spring.update(dt);
         let x = spring.position();
 
-        let quads = vec![Quad::new()
-            .at(x, 25.0)
-            .size(50.0, 50.0)
-            .color(Color::srgb(0.3, 0.8, 0.4))
-            .corner_radii([8.0, 8.0, 8.0, 8.0])];
+        let quads = vec![
+            Quad::new()
+                .at(x, 25.0)
+                .size(50.0, 50.0)
+                .color(Color::srgb(0.3, 0.8, 0.4))
+                .corner_radii([8.0, 8.0, 8.0, 8.0]),
+        ];
 
         let pixels = harness
             .render_quads(&quads, wgpu::Color::WHITE)
             .expect("Render failed");
 
         let result = harness
-            .compare_golden(
-                &format!("animations/spring_interrupt_{frame:02}"),
-                &pixels,
-            )
+            .compare_golden(&format!("animations/spring_interrupt_{frame:02}"), &pixels)
             .expect("Golden comparison failed");
 
         assert!(
@@ -412,8 +403,8 @@ fn golden_spring_interrupt() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_continuous_rotate() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let dt = 1.0 / FPS;
     let mut ctx = InteractionContext::new();
@@ -472,8 +463,8 @@ fn golden_continuous_rotate() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_continuous_pulse() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(100, 100))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(100, 100)).expect("Failed to create harness");
 
     let dt = 1.0 / FPS;
     let mut ctx = InteractionContext::new();
@@ -537,8 +528,8 @@ fn golden_continuous_pulse() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_value_spring_width() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 60))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 60)).expect("Failed to create harness");
 
     let dt = 1.0 / FPS;
     let mut ctx = InteractionContext::new();

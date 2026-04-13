@@ -55,7 +55,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -444,7 +447,7 @@ impl App {
                     texture: None,
                     textures: None,
                     backdrop: None,
-                cursor: None,
+                    cursor: None,
                 },
             )
             .expect("render failed");
@@ -490,7 +493,11 @@ impl ApplicationHandler for App {
             .prewarm(PipelineSet::standard())
             .with_text() // Enable high-level text API
             .glyph_atlas_size(1024)
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor with text");
 
         // Create compositor WITHOUT text support (for comparison)
@@ -499,7 +506,11 @@ impl ApplicationHandler for App {
             .scale(scale_factor)
             .prewarm(PipelineSet::standard())
             // Note: .with_text() NOT called - text API disabled
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor without text");
 
         println!("Lumina v{}", lumina::VERSION);
@@ -550,13 +561,15 @@ impl ApplicationHandler for App {
                     gpu.resize(size.width, size.height);
                 }
                 if let Some(ref mut c) = self.compositor_with_text
-                    && let Some(ref gpu) = self.gpu {
-                        c.resize(&gpu.device, size.width, size.height);
-                    }
+                    && let Some(ref gpu) = self.gpu
+                {
+                    c.resize(&gpu.device, size.width, size.height);
+                }
                 if let Some(ref mut c) = self.compositor_without_text
-                    && let Some(ref gpu) = self.gpu {
-                        c.resize(&gpu.device, size.width, size.height);
-                    }
+                    && let Some(ref gpu) = self.gpu
+                {
+                    c.resize(&gpu.device, size.width, size.height);
+                }
             }
             WindowEvent::RedrawRequested => {
                 match self.render() {

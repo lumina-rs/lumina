@@ -31,10 +31,12 @@ use std::time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::compositor::{BackdropConfig, BackdropRegion, BackdropRequest, Compositor, FeedbackConfig, RenderRequest};
+use lumina::compositor::{
+    BackdropConfig, BackdropRegion, BackdropRequest, Compositor, FeedbackConfig, RenderRequest,
+};
 use lumina::engine::Engine;
 use lumina::math::spring_step;
-use lumina::{Quad, Rotation3D, Shape, Style, TriangleDirection, CLASSIC_STAR_RATIO};
+use lumina::{CLASSIC_STAR_RATIO, Quad, Rotation3D, Shape, Style, TriangleDirection};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -159,7 +161,11 @@ impl AudioSimulator {
                 let offbeat = ((self.time + 0.25) * 4.0 * std::f32::consts::PI).sin();
                 let offbeat_env = (offbeat * 0.5 + 0.5).powf(6.0);
                 let melody = (self.time * 1.2).sin() * 0.5 + 0.5;
-                (beat_env * 0.8 + 0.15, melody * 0.6 + 0.2, offbeat_env * 0.6 + 0.15)
+                (
+                    beat_env * 0.8 + 0.15,
+                    melody * 0.6 + 0.2,
+                    offbeat_env * 0.6 + 0.15,
+                )
             }
             AudioPattern::Chaos => {
                 let f1 = (self.time * 2.3).sin();
@@ -178,13 +184,22 @@ impl AudioSimulator {
         (self.highs, self.highs_vel) = spring_step(self.highs, self.highs_vel, th, 220.0, 0.7, dt);
 
         let target_energy = (self.bass * 0.5 + self.mids * 0.3 + self.highs * 0.2).clamp(0.0, 1.0);
-        (self.energy, self.energy_vel) = spring_step(self.energy, self.energy_vel, target_energy, 60.0, 0.9, dt);
+        (self.energy, self.energy_vel) =
+            spring_step(self.energy, self.energy_vel, target_energy, 60.0, 0.9, dt);
     }
 
-    fn bass(&self) -> f32 { self.bass }
-    fn mids(&self) -> f32 { self.mids }
-    fn highs(&self) -> f32 { self.highs }
-    fn energy(&self) -> f32 { self.energy }
+    fn bass(&self) -> f32 {
+        self.bass
+    }
+    fn mids(&self) -> f32 {
+        self.mids
+    }
+    fn highs(&self) -> f32 {
+        self.highs
+    }
+    fn energy(&self) -> f32 {
+        self.energy
+    }
 }
 
 // ============================================================================
@@ -279,7 +294,13 @@ impl OrbitalParticle {
             alpha: 0.7 + hash_float2(i, 11) * 0.3,
             hue_offset: hash_float2(i, 12),
             layer: ParticleLayer::Mid,
-            frequency_band: if ring < 0.33 { 0 } else if ring < 0.66 { 1 } else { 2 },
+            frequency_band: if ring < 0.33 {
+                0
+            } else if ring < 0.66 {
+                1
+            } else {
+                2
+            },
             trail: VecDeque::with_capacity(TRAIL_LENGTH),
         }
     }
@@ -337,7 +358,12 @@ impl OrbitalParticle {
                 let expansion = audio_level * 40.0;
                 let target_dist = self.base_distance + expansion;
                 (self.distance, self.radial_velocity) = spring_step(
-                    self.distance, self.radial_velocity, target_dist, 100.0, 0.85, dt
+                    self.distance,
+                    self.radial_velocity,
+                    target_dist,
+                    100.0,
+                    0.85,
+                    dt,
                 );
                 self.size = self.base_size * (1.0 + audio_level * 0.4);
             }
@@ -348,7 +374,12 @@ impl OrbitalParticle {
                 let expansion = audio_level * 60.0;
                 let target_dist = self.base_distance + expansion;
                 (self.distance, self.radial_velocity) = spring_step(
-                    self.distance, self.radial_velocity, target_dist, 200.0, 0.7, dt
+                    self.distance,
+                    self.radial_velocity,
+                    target_dist,
+                    200.0,
+                    0.7,
+                    dt,
                 );
                 self.size = self.base_size * (1.0 + audio_level * 0.6);
                 self.alpha = 0.6 + audio_level * 0.4;
@@ -357,7 +388,10 @@ impl OrbitalParticle {
     }
 
     fn position(&self, cx: f32, cy: f32) -> (f32, f32) {
-        (cx + self.angle.cos() * self.distance, cy + self.angle.sin() * self.distance)
+        (
+            cx + self.angle.cos() * self.distance,
+            cy + self.angle.sin() * self.distance,
+        )
     }
 }
 
@@ -382,7 +416,7 @@ struct BurstParticle {
     rotation_speed: f32,
     hue_offset: f32,
     shape: ParticleShape,
-    life: f32,      // 0.0 to 1.0, fades over time
+    life: f32, // 0.0 to 1.0, fades over time
     max_life: f32,
 }
 
@@ -461,7 +495,15 @@ impl WanderingParticle {
         }
     }
 
-    fn update(&mut self, dt: f32, time: f32, width: f32, height: f32, audio: &AudioSimulator, enable_trails: bool) {
+    fn update(
+        &mut self,
+        dt: f32,
+        time: f32,
+        width: f32,
+        height: f32,
+        audio: &AudioSimulator,
+        enable_trails: bool,
+    ) {
         if enable_trails {
             self.trail.push_front((self.x, self.y));
             while self.trail.len() > TRAIL_LENGTH * 2 {
@@ -477,7 +519,8 @@ impl WanderingParticle {
 
         // Flowing noise-based direction changes
         let noise_time = time * 0.3 + self.noise_offset;
-        let noise_angle = (noise_time.sin() + (noise_time * 1.7).cos() * 0.5) * std::f32::consts::PI;
+        let noise_angle =
+            (noise_time.sin() + (noise_time * 1.7).cos() * 0.5) * std::f32::consts::PI;
         let speed = 40.0 + audio_level * 80.0;
 
         self.target_vx = noise_angle.cos() * speed;
@@ -492,10 +535,22 @@ impl WanderingParticle {
 
         // Wrap around screen edges with margin
         let margin = self.size * 2.0;
-        if self.x < -margin { self.x = width + margin; self.trail.clear(); }
-        if self.x > width + margin { self.x = -margin; self.trail.clear(); }
-        if self.y < -margin { self.y = height + margin; self.trail.clear(); }
-        if self.y > height + margin { self.y = -margin; self.trail.clear(); }
+        if self.x < -margin {
+            self.x = width + margin;
+            self.trail.clear();
+        }
+        if self.x > width + margin {
+            self.x = -margin;
+            self.trail.clear();
+        }
+        if self.y < -margin {
+            self.y = height + margin;
+            self.trail.clear();
+        }
+        if self.y > height + margin {
+            self.y = -margin;
+            self.trail.clear();
+        }
 
         self.size = self.base_size * (1.0 + audio_level * 0.5);
         self.alpha = 0.2 + audio_level * 0.4;
@@ -557,7 +612,14 @@ impl ColorTheme {
         }
     }
 
-    fn particle_color(self, time: f32, energy: f32, hue_offset: f32, band: u8, layer: ParticleLayer) -> Color {
+    fn particle_color(
+        self,
+        time: f32,
+        energy: f32,
+        hue_offset: f32,
+        band: u8,
+        layer: ParticleLayer,
+    ) -> Color {
         let t = time * 0.1 + hue_offset;
         let band_shift = band as f32 * 0.15;
 
@@ -644,14 +706,22 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 ..Default::default()
             })
             .await?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(caps.formats[0]);
+        let format = caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(caps.formats[0]);
 
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -701,7 +771,7 @@ struct VisualizerApp {
     wanderers: Vec<WanderingParticle>,
     burst_particles: Vec<BurstParticle>,
     burst_index: usize,
-    last_bass_peak: f32,  // Track bass for burst spawning
+    last_bass_peak: f32, // Track bass for burst spawning
 
     // Settings
     color_theme: ColorTheme,
@@ -756,7 +826,8 @@ impl VisualizerApp {
 
     fn init_particles(&mut self, width: f32, height: f32) {
         let max_radius = (width.min(height) / 2.0) * 0.85;
-        let (far_count, mid_count, near_count, wanderer_count) = COMPLEXITY_LEVELS[self.complexity_level];
+        let (far_count, mid_count, near_count, wanderer_count) =
+            COMPLEXITY_LEVELS[self.complexity_level];
 
         self.far_particles.clear();
         self.mid_particles.clear();
@@ -764,22 +835,28 @@ impl VisualizerApp {
         self.wanderers.clear();
 
         for i in 0..far_count {
-            self.far_particles.push(OrbitalParticle::new_far(i, far_count, max_radius));
+            self.far_particles
+                .push(OrbitalParticle::new_far(i, far_count, max_radius));
         }
         for i in 0..mid_count {
-            self.mid_particles.push(OrbitalParticle::new_mid(i, mid_count, max_radius));
+            self.mid_particles
+                .push(OrbitalParticle::new_mid(i, mid_count, max_radius));
         }
         for i in 0..near_count {
-            self.near_particles.push(OrbitalParticle::new_near(i, near_count, max_radius));
+            self.near_particles
+                .push(OrbitalParticle::new_near(i, near_count, max_radius));
         }
         for i in 0..wanderer_count {
-            self.wanderers.push(WanderingParticle::new(i, width, height));
+            self.wanderers
+                .push(WanderingParticle::new(i, width, height));
         }
     }
 
     fn particle_count(&self) -> usize {
-        self.far_particles.len() + self.mid_particles.len() +
-        self.near_particles.len() + self.wanderers.len()
+        self.far_particles.len()
+            + self.mid_particles.len()
+            + self.near_particles.len()
+            + self.wanderers.len()
     }
 
     fn run_physics_tick(&mut self, dt: f32, time: f32, width: f32, height: f32) {
@@ -813,14 +890,20 @@ impl VisualizerApp {
             let cy = height / 2.0;
             let burst_count = (3 + (bass * 5.0) as usize).min(8);
             for _ in 0..burst_count {
-                self.burst_particles.push(BurstParticle::new(cx, cy, self.burst_index, bass));
+                self.burst_particles
+                    .push(BurstParticle::new(cx, cy, self.burst_index, bass));
                 self.burst_index = self.burst_index.wrapping_add(1);
             }
         }
         self.last_bass_peak = bass;
     }
 
-    fn generate_instances(&self, width: f32, height: f32, time: f32) -> (Vec<Quad>, Vec<BackdropRegion>, Vec<Quad>) {
+    fn generate_instances(
+        &self,
+        width: f32,
+        height: f32,
+        time: f32,
+    ) -> (Vec<Quad>, Vec<BackdropRegion>, Vec<Quad>) {
         let cx = width / 2.0;
         let cy = height / 2.0;
         let energy = self.audio.energy();
@@ -834,12 +917,7 @@ impl VisualizerApp {
         // When feedback is enabled, the decayed previous frame provides the background.
         if self.feedback_mode == FeedbackMode::Off {
             let bg_color = self.color_theme.background_color(energy);
-            background_quads.push(
-                Quad::new()
-                    .at(0.0, 0.0)
-                    .size(width, height)
-                    .color(bg_color),
-            );
+            background_quads.push(Quad::new().at(0.0, 0.0).size(width, height).color(bg_color));
         }
 
         // === Wandering particles (behind blur panels) ===
@@ -850,7 +928,13 @@ impl VisualizerApp {
                     let fade = 1.0 - (trail_idx as f32 / (TRAIL_LENGTH * 2) as f32);
                     let trail_size = w.size * fade * 0.6;
                     let trail_alpha = w.alpha * fade * 0.25;
-                    let color = self.color_theme.particle_color(time, energy, w.hue_offset, w.frequency_band, ParticleLayer::Mid);
+                    let color = self.color_theme.particle_color(
+                        time,
+                        energy,
+                        w.hue_offset,
+                        w.frequency_band,
+                        ParticleLayer::Mid,
+                    );
 
                     background_quads.push(
                         Quad::new()
@@ -862,22 +946,33 @@ impl VisualizerApp {
                 }
             }
 
-            let color = self.color_theme.particle_color(time, energy, w.hue_offset, w.frequency_band, ParticleLayer::Mid);
+            let color = self.color_theme.particle_color(
+                time,
+                energy,
+                w.hue_offset,
+                w.frequency_band,
+                ParticleLayer::Mid,
+            );
             background_quads.push(
                 Quad::new()
                     .at(w.x - w.size / 2.0, w.y - w.size / 2.0)
                     .size(w.size, w.size)
                     .color(color.with_alpha(w.alpha))
                     .corner_radius(w.size / 2.0)
-                    .shadow(w.size * 0.6, color.with_alpha(w.alpha * 0.4), [0.0, 0.0])
-,
+                    .shadow(w.size * 0.6, color.with_alpha(w.alpha * 0.4), [0.0, 0.0]),
             );
         }
 
         // === Far particles ===
         for p in &self.far_particles {
             let (x, y) = p.position(cx, cy);
-            let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+            let color = self.color_theme.particle_color(
+                time,
+                energy,
+                p.hue_offset,
+                p.frequency_band,
+                p.layer,
+            );
 
             background_quads.push(
                 Quad::new()
@@ -885,8 +980,7 @@ impl VisualizerApp {
                     .size(p.size, p.size)
                     .color(color.with_alpha(p.alpha))
                     .corner_radius(p.size / 2.0)
-                    .shadow(p.size * 0.4, color.with_alpha(p.alpha * 0.3), [0.0, 0.0])
-,
+                    .shadow(p.size * 0.4, color.with_alpha(p.alpha * 0.3), [0.0, 0.0]),
             );
         }
 
@@ -921,8 +1015,7 @@ impl VisualizerApp {
 
             for (px, py, pw, ph) in panel_positions {
                 blur_regions.push(
-                    BackdropRegion::new(px, py, pw, ph, blur_config)
-                        .with_corner_radius(20.0)
+                    BackdropRegion::new(px, py, pw, ph, blur_config).with_corner_radius(20.0),
                 );
 
                 let tint = self.color_theme.blur_tint();
@@ -932,8 +1025,7 @@ impl VisualizerApp {
                         .size(pw, ph)
                         .color(tint)
                         .corner_radius(20.0)
-                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1))
-,
+                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1)),
                 );
             }
         }
@@ -964,7 +1056,8 @@ impl VisualizerApp {
             for i in 0..hex_count {
                 let hex_radius = 80.0 + i as f32 * 60.0 + self.audio.mids() * 30.0;
                 let hex_size = 25.0 + i as f32 * 10.0;
-                let hex_rotation = time * (20.0 - i as f32 * 5.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
+                let hex_rotation =
+                    time * (20.0 - i as f32 * 5.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
                 let hex_color = self.color_theme.ring_color(energy, i);
 
                 foreground_quads.push(
@@ -998,7 +1091,9 @@ impl VisualizerApp {
                         .with_style(
                             Style::new()
                                 .shape(Shape::diamond())
-                                .background(diamond_color.with_alpha(0.4 + self.audio.highs() * 0.4))
+                                .background(
+                                    diamond_color.with_alpha(0.4 + self.audio.highs() * 0.4),
+                                )
                                 .shadow(6.0, diamond_color.with_alpha(0.3), [0.0, 0.0]),
                         ),
                 );
@@ -1012,14 +1107,23 @@ impl VisualizerApp {
                 let angle = (i as f32 / tri_count as f32) * std::f32::consts::TAU + time * 0.2;
                 let tri_x = cx + angle.cos() * tri_radius;
                 let tri_y = cy + angle.sin() * tri_radius;
-                let tri_color = self.color_theme.particle_color(time, energy, i as f32 * 0.1, (i % 3) as u8, ParticleLayer::Mid);
+                let tri_color = self.color_theme.particle_color(
+                    time,
+                    energy,
+                    i as f32 * 0.1,
+                    (i % 3) as u8,
+                    ParticleLayer::Mid,
+                );
 
                 // Determine triangle direction (pointing toward center)
-                let dir = match ((angle + std::f32::consts::FRAC_PI_4).rem_euclid(std::f32::consts::TAU) / std::f32::consts::FRAC_PI_2) as u32 {
-                    0 => TriangleDirection::Left,   // Right side, point left
-                    1 => TriangleDirection::Up,     // Bottom side, point up
-                    2 => TriangleDirection::Right,  // Left side, point right
-                    _ => TriangleDirection::Down,   // Top side, point down
+                let dir = match ((angle + std::f32::consts::FRAC_PI_4)
+                    .rem_euclid(std::f32::consts::TAU)
+                    / std::f32::consts::FRAC_PI_2) as u32
+                {
+                    0 => TriangleDirection::Left,  // Right side, point left
+                    1 => TriangleDirection::Up,    // Bottom side, point up
+                    2 => TriangleDirection::Right, // Left side, point right
+                    _ => TriangleDirection::Down,  // Top side, point down
                 };
 
                 foreground_quads.push(
@@ -1037,7 +1141,8 @@ impl VisualizerApp {
 
             let line_rotation = time * 0.1;
             for i in 0..RADIAL_LINE_COUNT {
-                let angle = (i as f32 / RADIAL_LINE_COUNT as f32) * std::f32::consts::TAU + line_rotation;
+                let angle =
+                    (i as f32 / RADIAL_LINE_COUNT as f32) * std::f32::consts::TAU + line_rotation;
                 let inner_radius = 40.0;
                 let outer_radius = 80.0 + self.audio.mids() * 60.0;
                 let length = outer_radius - inner_radius;
@@ -1058,7 +1163,9 @@ impl VisualizerApp {
 
         // === Central glow ===
         let glow_size = 120.0 + self.audio.bass() * 80.0;
-        let glow_color = self.color_theme.particle_color(time, energy, 0.5, 0, ParticleLayer::Mid);
+        let glow_color = self
+            .color_theme
+            .particle_color(time, energy, 0.5, 0, ParticleLayer::Mid);
         foreground_quads.push(
             Quad::new()
                 .at(cx - glow_size, cy - glow_size)
@@ -1071,7 +1178,9 @@ impl VisualizerApp {
         // === Central animated star (pulses with bass) ===
         let star_size = 40.0 + self.audio.bass() * 60.0;
         let star_rotation = time * 30.0; // Slow rotation
-        let star_color = self.color_theme.particle_color(time, energy, 0.0, 0, ParticleLayer::Near);
+        let star_color = self
+            .color_theme
+            .particle_color(time, energy, 0.0, 0, ParticleLayer::Near);
         foreground_quads.push(
             Quad::new()
                 .at(cx - star_size / 2.0, cy - star_size / 2.0)
@@ -1088,7 +1197,9 @@ impl VisualizerApp {
 
         // === Burst particles (stars, diamonds, hexagons) ===
         for b in &self.burst_particles {
-            let color = self.color_theme.particle_color(time, energy, b.hue_offset, 0, ParticleLayer::Near);
+            let color =
+                self.color_theme
+                    .particle_color(time, energy, b.hue_offset, 0, ParticleLayer::Near);
 
             let style = match b.shape {
                 ParticleShape::Star => Style::new()
@@ -1132,7 +1243,13 @@ impl VisualizerApp {
                     let trail_y = cy + trail_angle.sin() * trail_dist;
                     let trail_size = p.size * fade * 0.7;
                     let trail_alpha = p.alpha * fade * 0.3;
-                    let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+                    let color = self.color_theme.particle_color(
+                        time,
+                        energy,
+                        p.hue_offset,
+                        p.frequency_band,
+                        p.layer,
+                    );
 
                     foreground_quads.push(
                         Quad::new()
@@ -1145,7 +1262,13 @@ impl VisualizerApp {
             }
 
             let (x, y) = p.position(cx, cy);
-            let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+            let color = self.color_theme.particle_color(
+                time,
+                energy,
+                p.hue_offset,
+                p.frequency_band,
+                p.layer,
+            );
 
             foreground_quads.push(
                 Quad::new()
@@ -1153,8 +1276,7 @@ impl VisualizerApp {
                     .size(p.size, p.size)
                     .color(color.with_alpha(p.alpha))
                     .corner_radius(p.size / 2.0)
-                    .shadow(p.size * 0.3, color.with_alpha(0.2), [0.0, 0.0])
-,
+                    .shadow(p.size * 0.3, color.with_alpha(0.2), [0.0, 0.0]),
             );
         }
 
@@ -1167,7 +1289,13 @@ impl VisualizerApp {
                     let trail_y = cy + trail_angle.sin() * trail_dist;
                     let trail_size = p.size * fade * 0.8;
                     let trail_alpha = p.alpha * fade * 0.4;
-                    let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+                    let color = self.color_theme.particle_color(
+                        time,
+                        energy,
+                        p.hue_offset,
+                        p.frequency_band,
+                        p.layer,
+                    );
 
                     foreground_quads.push(
                         Quad::new()
@@ -1180,7 +1308,13 @@ impl VisualizerApp {
             }
 
             let (x, y) = p.position(cx, cy);
-            let color = self.color_theme.particle_color(time, energy, p.hue_offset, p.frequency_band, p.layer);
+            let color = self.color_theme.particle_color(
+                time,
+                energy,
+                p.hue_offset,
+                p.frequency_band,
+                p.layer,
+            );
 
             foreground_quads.push(
                 Quad::new()
@@ -1188,8 +1322,7 @@ impl VisualizerApp {
                     .size(p.size, p.size)
                     .color(color.with_alpha(p.alpha))
                     .corner_radius(p.size / 2.0)
-                    .shadow(p.size * 0.5, color.with_alpha(0.3), [0.0, 0.0])
-,
+                    .shadow(p.size * 0.5, color.with_alpha(0.3), [0.0, 0.0]),
             );
         }
 
@@ -1202,8 +1335,13 @@ impl VisualizerApp {
 
         if self.fps_timer >= FPS_UPDATE_INTERVAL {
             self.current_fps = self.fps_frame_count as f32 / self.fps_timer;
-            print!("\rFPS: {:6.1} | Particles: {:5} | Theme: {:10} | Complexity: {}/5",
-                self.current_fps, self.particle_count(), self.color_theme.name(), self.complexity_level + 1);
+            print!(
+                "\rFPS: {:6.1} | Particles: {:5} | Theme: {:10} | Complexity: {}/5",
+                self.current_fps,
+                self.particle_count(),
+                self.color_theme.name(),
+                self.complexity_level + 1
+            );
             use std::io::Write;
             let _ = std::io::stdout().flush();
             self.fps_frame_count = 0;
@@ -1246,7 +1384,8 @@ impl VisualizerApp {
         // would grow indefinitely.
         self.compositor.as_mut().unwrap().clear_materials();
 
-        let (background_quads, blur_regions, foreground_quads) = self.generate_instances(width, height, time);
+        let (background_quads, blur_regions, foreground_quads) =
+            self.generate_instances(width, height, time);
 
         let gpu = self.gpu.as_ref().unwrap();
         let compositor = self.compositor.as_mut().unwrap();
@@ -1275,13 +1414,22 @@ impl VisualizerApp {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
             }
         };
-        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Render Encoder"),
-        });
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
 
         let bg = self.color_theme.background_color(self.audio.energy());
-        let clear_color = wgpu::Color { r: bg.r as f64, g: bg.g as f64, b: bg.b as f64, a: 1.0 };
+        let clear_color = wgpu::Color {
+            r: bg.r as f64,
+            g: bg.g as f64,
+            b: bg.b as f64,
+            a: 1.0,
+        };
 
         // Combine all quads for scene, use backdrop if blur is enabled
         let mut all_quads = background_quads;
@@ -1301,7 +1449,7 @@ impl VisualizerApp {
                         time,
                         damage: None,
                         texture: None,
-                    textures: None,
+                        textures: None,
                         backdrop: Some(BackdropRequest {
                             regions: &blur_regions,
                             foreground: &[],
@@ -1323,7 +1471,7 @@ impl VisualizerApp {
                         time,
                         damage: None,
                         texture: None,
-                    textures: None,
+                        textures: None,
                         backdrop: None,
                         cursor: None,
                     },
@@ -1340,7 +1488,8 @@ impl VisualizerApp {
 
     fn print_status(&self) {
         println!();
-        println!("Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {} | Feedback: {}",
+        println!(
+            "Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {} | Feedback: {}",
             self.color_theme.name(),
             self.complexity_level + 1,
             self.particle_count(),
@@ -1374,7 +1523,11 @@ impl ApplicationHandler for VisualizerApp {
             .scale(scale_factor)
             .buffer_capacity(10000) // More capacity for complex scenes
             .with_feedback() // Enable feedback effects for tunnel/trails/warp
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         let (lw, lh) = compositor.logical_size();
@@ -1425,7 +1578,8 @@ impl ApplicationHandler for VisualizerApp {
                                 self.pause_time = self.start_time.elapsed().as_secs_f32();
                                 println!("\n⏸ Paused");
                             } else {
-                                self.start_time = Instant::now() - std::time::Duration::from_secs_f32(self.pause_time);
+                                self.start_time = Instant::now()
+                                    - std::time::Duration::from_secs_f32(self.pause_time);
                                 println!("\n▶ Playing");
                             }
                         }

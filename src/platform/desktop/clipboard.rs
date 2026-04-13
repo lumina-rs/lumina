@@ -52,7 +52,9 @@ pub enum ClipboardError {
     #[error("Content type not available: {0}")]
     ContentType(String),
     /// Invalid image data size.
-    #[error("Invalid image data: expected {expected} bytes for {width}x{height} RGBA, got {actual}")]
+    #[error(
+        "Invalid image data: expected {expected} bytes for {width}x{height} RGBA, got {actual}"
+    )]
     InvalidImageSize {
         /// Expected byte count
         expected: usize,
@@ -113,7 +115,11 @@ impl ClipboardImage {
                 height,
             });
         }
-        Ok(Self { width, height, rgba })
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
     }
 
     /// Create a new clipboard image without validation.
@@ -128,7 +134,11 @@ impl ClipboardImage {
             (width * height * 4) as usize,
             "RGBA data size mismatch"
         );
-        Self { width, height, rgba }
+        Self {
+            width,
+            height,
+            rgba,
+        }
     }
 
     /// Create a solid color image.
@@ -144,7 +154,11 @@ impl ClipboardImage {
         for _ in 0..pixel_count {
             rgba.extend_from_slice(&[r, g, b, a]);
         }
-        Self { width, height, rgba }
+        Self {
+            width,
+            height,
+            rgba,
+        }
     }
 
     /// Get the number of pixels.
@@ -212,8 +226,7 @@ impl Clipboard {
     ///
     /// Returns an error if the clipboard cannot be accessed.
     pub fn new() -> Result<Self, ClipboardError> {
-        let inner =
-            ArboardClipboard::new().map_err(|e| ClipboardError::Access(e.to_string()))?;
+        let inner = ArboardClipboard::new().map_err(|e| ClipboardError::Access(e.to_string()))?;
         Ok(Self { inner })
     }
 

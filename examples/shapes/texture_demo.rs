@@ -126,12 +126,7 @@ impl App {
 
         // Spectrogram texture (256 wide, 128 tall)
         let spec_pixels = [20u8, 20, 30, 255].repeat(256 * 128);
-        self.spectrogram = renderer.load_rgba_texture(
-            256,
-            128,
-            &spec_pixels,
-            Some("Spectrogram"),
-        );
+        self.spectrogram = renderer.load_rgba_texture(256, 128, &spec_pixels, Some("Spectrogram"));
 
         // Mipmapped texture (256x256)
         let gradient_pixels: Vec<u8> = (0..256)
@@ -154,38 +149,40 @@ impl App {
         );
 
         // Non-mipmapped version for comparison
-        self.no_mipmap_tex = renderer.load_rgba_texture(
-            256,
-            256,
-            &gradient_pixels,
-            Some("Non-Mipmapped Gradient"),
-        );
+        self.no_mipmap_tex =
+            renderer.load_rgba_texture(256, 256, &gradient_pixels, Some("Non-Mipmapped Gradient"));
     }
 
     fn update_noise(&self, time: f32) {
-        let Some(ref renderer) = self.renderer else { return };
+        let Some(ref renderer) = self.renderer else {
+            return;
+        };
         let Some(noise_id) = self.noise else { return };
 
         // Animated plasma-like noise
-        let _ = renderer.textures().update_procedural(renderer.queue(), noise_id, |x, y| {
-            let fx = x as f32 * 0.05;
-            let fy = y as f32 * 0.05;
-            let t = time * 2.0;
+        let _ = renderer
+            .textures()
+            .update_procedural(renderer.queue(), noise_id, |x, y| {
+                let fx = x as f32 * 0.05;
+                let fy = y as f32 * 0.05;
+                let t = time * 2.0;
 
-            let v1 = ((fx + t).sin() * 0.5 + 0.5) * 255.0;
-            let v2 = ((fy + t * 0.7).cos() * 0.5 + 0.5) * 255.0;
-            let v3 = (((fx + fy) * 0.5 + t * 0.5).sin() * 0.5 + 0.5) * 255.0;
+                let v1 = ((fx + t).sin() * 0.5 + 0.5) * 255.0;
+                let v2 = ((fy + t * 0.7).cos() * 0.5 + 0.5) * 255.0;
+                let v3 = (((fx + fy) * 0.5 + t * 0.5).sin() * 0.5 + 0.5) * 255.0;
 
-            let r = ((v1 + v2) / 2.0) as u8;
-            let g = ((v2 + v3) / 2.0) as u8;
-            let b = ((v1 + v3) / 2.0) as u8;
+                let r = ((v1 + v2) / 2.0) as u8;
+                let g = ((v2 + v3) / 2.0) as u8;
+                let b = ((v1 + v3) / 2.0) as u8;
 
-            [r, g, b, 255]
-        });
+                [r, g, b, 255]
+            });
     }
 
     fn update_spectrogram(&mut self, time: f32) {
-        let Some(ref renderer) = self.renderer else { return };
+        let Some(ref renderer) = self.renderer else {
+            return;
+        };
         let Some(spec_id) = self.spectrogram else {
             return;
         };
@@ -218,7 +215,15 @@ impl App {
             .collect();
 
         // Update single column (1 pixel wide, 128 tall)
-        let _ = renderer.textures().update_region(renderer.queue(), spec_id, column, 0, 1, 128, &column_data);
+        let _ = renderer.textures().update_region(
+            renderer.queue(),
+            spec_id,
+            column,
+            0,
+            1,
+            128,
+            &column_data,
+        );
 
         // Advance to next column
         self.spectrogram_column = (column + 1) % 256;
@@ -416,9 +421,13 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
 
         // Create renderer - it handles GPU setup and texture management
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -459,10 +468,7 @@ impl ApplicationHandler for App {
                     }
                     PhysicalKey::Code(KeyCode::Space) => {
                         self.animated = !self.animated;
-                        println!(
-                            "Animation: {}",
-                            if self.animated { "ON" } else { "OFF" }
-                        );
+                        println!("Animation: {}", if self.animated { "ON" } else { "OFF" });
                     }
                     PhysicalKey::Code(KeyCode::Digit1) => {
                         self.demo_mode = DemoMode::BlendLevels;

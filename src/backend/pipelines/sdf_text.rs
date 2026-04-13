@@ -39,7 +39,12 @@ impl SdfTextUniforms {
     /// Creates new uniforms with the given parameters.
     pub fn new(viewport_size: [f32; 2], atlas_size: [f32; 2], sdf_range: f32) -> Self {
         Self {
-            viewport_atlas: [viewport_size[0], viewport_size[1], atlas_size[0], atlas_size[1]],
+            viewport_atlas: [
+                viewport_size[0],
+                viewport_size[1],
+                atlas_size[0],
+                atlas_size[1],
+            ],
             params: [sdf_range, 0.0, 0.0, 0.0],
         }
     }
@@ -130,7 +135,10 @@ impl SdfTextPipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Text Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&atlas_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&atlas_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -177,7 +185,11 @@ impl SdfTextPipeline {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
+        queue.write_buffer(
+            &vertex_buffer,
+            0,
+            bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
+        );
 
         // Create uniform buffer
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -272,10 +284,14 @@ impl SdfTextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Option<Ref<'_, wgpu::BindGroup>> {
+    pub fn get_cached_atlas_bind_group(
+        &self,
+        cache_key: usize,
+    ) -> Option<Ref<'_, wgpu::BindGroup>> {
         Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
             cache.get(&cache_key)
-        }).ok()
+        })
+        .ok()
     }
 
     /// Clears the bind group cache.

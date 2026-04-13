@@ -97,9 +97,9 @@ impl TimerHandle {
     ///
     /// If no timer with this key exists, this is a no-op.
     pub fn cancel(&self, key: impl Into<Cow<'static, str>>) {
-        self.requests.borrow_mut().push(TimerRequest::Cancel {
-            key: key.into(),
-        });
+        self.requests
+            .borrow_mut()
+            .push(TimerRequest::Cancel { key: key.into() });
     }
 
     /// Returns the number of pending (not yet processed) requests.
@@ -266,10 +266,7 @@ impl std::fmt::Debug for TimerManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TimerManager")
             .field("active_timers", &self.timers.len())
-            .field(
-                "pending_requests",
-                &self.requests.borrow().len(),
-            )
+            .field("pending_requests", &self.requests.borrow().len())
             .finish()
     }
 }

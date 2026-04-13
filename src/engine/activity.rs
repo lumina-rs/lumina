@@ -149,7 +149,8 @@ impl ActivityState {
             self.idle_frames.set(0);
         } else {
             self.was_idle.set(true);
-            self.idle_frames.set(self.idle_frames.get().saturating_add(1));
+            self.idle_frames
+                .set(self.idle_frames.get().saturating_add(1));
         }
 
         needs

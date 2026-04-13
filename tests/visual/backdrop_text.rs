@@ -102,9 +102,11 @@ fn golden_text_without_backdrop() {
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Text Without Backdrop Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Text Without Backdrop Encoder"),
+        });
 
     compositor
         .render(
@@ -130,14 +132,20 @@ fn golden_text_without_backdrop() {
         )
         .expect("Render failed");
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("Readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("Readback failed");
     save_image("text_without_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
     // =========================================================================
@@ -150,9 +158,10 @@ fn golden_text_without_backdrop() {
         for y in y_range {
             for x in 20..400 {
                 if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
-                    && pixel_luminance(px) > 0.25 {
-                        count += 1;
-                    }
+                    && pixel_luminance(px) > 0.25
+                {
+                    count += 1;
+                }
             }
         }
         count
@@ -309,9 +318,11 @@ fn golden_text_with_backdrop() {
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Text With Backdrop Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Text With Backdrop Encoder"),
+        });
 
     // Use render_with_auto_backdrop which is what the Renderer uses internally
     compositor
@@ -338,14 +349,20 @@ fn golden_text_with_backdrop() {
         )
         .expect("Render failed");
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("Readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("Readback failed");
     save_image("text_with_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
     // =========================================================================
@@ -356,18 +373,20 @@ fn golden_text_with_backdrop() {
     // Background is dark (lum ~0.12).
     // =========================================================================
 
-    let count_bright_pixels = |x_range: std::ops::Range<u32>, y_range: std::ops::Range<u32>| -> usize {
-        let mut count = 0;
-        for y in y_range {
-            for x in x_range.clone() {
-                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
-                    && pixel_luminance(px) > 0.25 {
+    let count_bright_pixels =
+        |x_range: std::ops::Range<u32>, y_range: std::ops::Range<u32>| -> usize {
+            let mut count = 0;
+            for y in y_range {
+                for x in x_range.clone() {
+                    if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
+                        && pixel_luminance(px) > 0.25
+                    {
                         count += 1;
                     }
+                }
             }
-        }
-        count
-    };
+            count
+        };
 
     // Text outside glass (left side, x < 150): "Text Behind Glass" at y=40
     let outside_text = count_bright_pixels(20..140, 35..65);
@@ -443,29 +462,34 @@ fn golden_text_with_explicit_backdrop() {
 
     // Background quads
     let background = [Quad::new()
-            .at(0.0, 0.0)
-            .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-            .color(Color::srgb(0.1, 0.12, 0.18))];
+        .at(0.0, 0.0)
+        .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+        .color(Color::srgb(0.1, 0.12, 0.18))];
 
     // Explicit backdrop region
-    let regions = [
-        BackdropRegion::frosted_glass(150.0, 60.0, 300.0, 250.0).with_corner_radius(24.0)
-    ];
+    let regions =
+        [BackdropRegion::frosted_glass(150.0, 60.0, 300.0, 250.0).with_corner_radius(24.0)];
 
     // Foreground quads (the glass panel visual)
     let foreground = [Quad::new()
-            .at(150.0, 60.0)
-            .size(300.0, 250.0)
-            .z(1.0)
-            .with_style(
-                lumina::Style::new()
-                    .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
-                    .corner_radius(24.0),
-            )];
+        .at(150.0, 60.0)
+        .size(300.0, 250.0)
+        .z(1.0)
+        .with_style(
+            lumina::Style::new()
+                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                .corner_radius(24.0),
+        )];
 
     // Convert to instances for the render call
-    let bg_instances: Vec<_> = background.iter().map(|q| q.to_instance(&mut compositor)).collect();
-    let fg_instances: Vec<_> = foreground.iter().map(|q| q.to_instance(&mut compositor)).collect();
+    let bg_instances: Vec<_> = background
+        .iter()
+        .map(|q| q.to_instance(&mut compositor))
+        .collect();
+    let fg_instances: Vec<_> = foreground
+        .iter()
+        .map(|q| q.to_instance(&mut compositor))
+        .collect();
 
     // Render
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
@@ -486,9 +510,11 @@ fn golden_text_with_explicit_backdrop() {
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Text With Explicit Backdrop Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Text With Explicit Backdrop Encoder"),
+        });
 
     // Use the explicit backdrop render path
     compositor
@@ -517,15 +543,26 @@ fn golden_text_with_explicit_backdrop() {
         )
         .expect("Render failed");
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("Readback failed");
-    save_image("text_with_explicit_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("Readback failed");
+    save_image(
+        "text_with_explicit_backdrop",
+        &pixels,
+        TEST_WIDTH,
+        TEST_HEIGHT,
+    );
 
     // =========================================================================
     // Pixel assertions: text should be visible outside the glass panel.
@@ -534,18 +571,20 @@ fn golden_text_with_explicit_backdrop() {
     // Background is dark (lum ~0.12).
     // =========================================================================
 
-    let count_bright_pixels = |x_range: std::ops::Range<u32>, y_range: std::ops::Range<u32>| -> usize {
-        let mut count = 0;
-        for y in y_range {
-            for x in x_range.clone() {
-                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
-                    && pixel_luminance(px) > 0.25 {
+    let count_bright_pixels =
+        |x_range: std::ops::Range<u32>, y_range: std::ops::Range<u32>| -> usize {
+            let mut count = 0;
+            for y in y_range {
+                for x in x_range.clone() {
+                    if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH)
+                        && pixel_luminance(px) > 0.25
+                    {
                         count += 1;
                     }
+                }
             }
-        }
-        count
-    };
+            count
+        };
 
     // Text outside glass (left side): "Text Behind Glass" at y=40
     let outside_text = count_bright_pixels(20..140, 35..65);

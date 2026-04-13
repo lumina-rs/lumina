@@ -75,6 +75,13 @@ impl TextMeasurer for &mut dyn TextMeasurer {
         font_weight: Option<u16>,
         font_family: Option<&str>,
     ) -> (f32, f32) {
-        (*self).measure_text(text, font_size, line_height, max_width, font_weight, font_family)
+        (*self).measure_text(
+            text,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+        )
     }
 }

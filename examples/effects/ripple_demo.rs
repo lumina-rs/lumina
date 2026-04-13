@@ -267,11 +267,7 @@ fn build_section(
     card_width: f32,
     card_height: f32,
 ) -> View {
-    let mut row = View::new().with_style(|s| {
-        s.row()
-            .gap(16.0)
-            .justify(JustifyContent::Center)
-    });
+    let mut row = View::new().with_style(|s| s.row().gap(16.0).justify(JustifyContent::Center));
 
     for config in cards {
         row = row.child(build_card(config, theme, card_width, card_height));
@@ -511,8 +507,7 @@ impl App {
                     0.5
                 };
 
-                let reveal =
-                    self.interaction.get_or_create_reveal(key.clone(), color);
+                let reveal = self.interaction.get_or_create_reveal(key.clone(), color);
                 reveal.active = true;
                 reveal.position = [norm_x, norm_y];
             }
@@ -622,8 +617,7 @@ impl ApplicationHandler for App {
 
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) =
-                        event.physical_key
+                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
                 {
                     event_loop.exit();
                 }
@@ -631,8 +625,7 @@ impl ApplicationHandler for App {
 
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(renderer) = &self.renderer {
-                    self.mouse_pos =
-                        renderer.to_logical(position.x as f32, position.y as f32);
+                    self.mouse_pos = renderer.to_logical(position.x as f32, position.y as f32);
                 }
                 // Reveal updates happen in render() via update_reveal()
                 if let Some(window) = &self.window {

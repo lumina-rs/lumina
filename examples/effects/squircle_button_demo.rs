@@ -201,9 +201,7 @@ impl ButtonSettings {
 
     /// Build material for preview buttons
     fn build_preview_material(&self, shape: DisplacementShape, is_selected: bool) -> Material {
-        let mut preview_backdrop = BackdropConfig::default()
-            .blur_radius(8.0)
-            .vibrancy(1.1);
+        let mut preview_backdrop = BackdropConfig::default().blur_radius(8.0).vibrancy(1.1);
         preview_backdrop.displacement_shape = shape as u32;
         preview_backdrop.displacement_strength = 0.2;
         preview_backdrop.displacement_ior = 1.5;
@@ -232,25 +230,18 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
     let material = settings.build_preview_material(shape, is_selected);
 
     View::new()
-        .with_style(|s| {
-            s.column()
-                .align(AlignItems::Center)
-                .gap(6.0)
-        })
-        .child(
-            View::new()
-                .with_style(|s| {
-                    s.width(PREVIEW_SIZE)
-                        .height(PREVIEW_SIZE)
-                        .background(if is_selected {
-                            Color::srgba(0.2, 0.5, 0.8, 0.6)
-                        } else {
-                            Color::srgba(0.1, 0.1, 0.15, 0.6)
-                        })
-                        .corner_radius(14.0)
-                        .with_material(material)
-                }),
-        )
+        .with_style(|s| s.column().align(AlignItems::Center).gap(6.0))
+        .child(View::new().with_style(|s| {
+            s.width(PREVIEW_SIZE)
+                .height(PREVIEW_SIZE)
+                .background(if is_selected {
+                    Color::srgba(0.2, 0.5, 0.8, 0.6)
+                } else {
+                    Color::srgba(0.1, 0.1, 0.15, 0.6)
+                })
+                .corner_radius(14.0)
+                .with_material(material)
+        }))
         .child(
             View::new()
                 .text(label)
@@ -274,7 +265,11 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
         settings.corner_smoothing_name(),
         settings.blur_radius,
         settings.vibrancy,
-        if settings.specular_enabled { "ON" } else { "OFF" }
+        if settings.specular_enabled {
+            "ON"
+        } else {
+            "OFF"
+        }
     );
 
     View::new()
@@ -363,10 +358,7 @@ fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
         Quad::new()
             .at(0.0, 0.0)
             .size(w, h)
-            .gradient(
-                Color::srgb(0.08, 0.08, 0.12),
-                Color::srgb(0.15, 0.12, 0.18),
-            )
+            .gradient(Color::srgb(0.08, 0.08, 0.12), Color::srgb(0.15, 0.12, 0.18))
             .gradient_angle_degrees(135.0),
     );
 
@@ -513,8 +505,14 @@ impl App {
         );
         println!();
         println!("Displacement: {}", self.settings.displacement_name());
-        println!("  Center Strength: {:.2}", self.settings.displacement_strength);
-        println!("  Edge Strength: {:.2}", self.settings.displacement_edge_strength);
+        println!(
+            "  Center Strength: {:.2}",
+            self.settings.displacement_strength
+        );
+        println!(
+            "  Edge Strength: {:.2}",
+            self.settings.displacement_edge_strength
+        );
         println!("  IOR: {:.1}", self.settings.displacement_ior);
         println!();
         println!("Backdrop Blur:");
@@ -604,7 +602,9 @@ impl App {
         let positioned_text = tree.generate_positioned_text(None);
 
         // Queue positioned text
-        renderer.compositor_mut().queue_positioned_text(&positioned_text);
+        renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
 
         // Combine background and UI quads
         let mut all_quads = background_quads;
@@ -672,7 +672,8 @@ impl App {
 
         for (i, shape) in shapes.iter().enumerate() {
             let x = start_x + i as f32 * (PREVIEW_SIZE + gap);
-            self.preview_bounds.push((x, y, PREVIEW_SIZE, PREVIEW_SIZE, *shape));
+            self.preview_bounds
+                .push((x, y, PREVIEW_SIZE, PREVIEW_SIZE, *shape));
         }
     }
 }
@@ -690,9 +691,13 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
 
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);

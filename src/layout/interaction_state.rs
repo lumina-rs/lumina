@@ -396,10 +396,7 @@ impl InteractionContext {
     }
 
     /// Resolves all selected keys to `ViewId`s in the given tree.
-    pub fn resolve_selected<'a>(
-        &'a self,
-        tree: &'a ViewTree,
-    ) -> impl Iterator<Item = ViewId> + 'a {
+    pub fn resolve_selected<'a>(&'a self, tree: &'a ViewTree) -> impl Iterator<Item = ViewId> + 'a {
         self.selected
             .iter()
             .filter_map(|key| tree.find_view_by_key(key))
@@ -431,10 +428,7 @@ impl InteractionContext {
     }
 
     /// Resolves all disabled keys to `ViewId`s in the given tree.
-    pub fn resolve_disabled<'a>(
-        &'a self,
-        tree: &'a ViewTree,
-    ) -> impl Iterator<Item = ViewId> + 'a {
+    pub fn resolve_disabled<'a>(&'a self, tree: &'a ViewTree) -> impl Iterator<Item = ViewId> + 'a {
         self.disabled
             .iter()
             .filter_map(|key| tree.find_view_by_key(key))
@@ -500,7 +494,9 @@ impl InteractionContext {
     /// Returns whether any animation is currently in progress.
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        self.animations.values().any(ViewAnimationState::is_animating)
+        self.animations
+            .values()
+            .any(ViewAnimationState::is_animating)
     }
 
     /// Removes animation state for views that no longer exist in the tree.
@@ -524,14 +520,21 @@ impl InteractionContext {
             if let (Some(key), Some(interactive)) = (view.get_key(), view.interactive_styles()) {
                 let key_cow: Cow<'static, str> = Cow::Owned(key.to_owned());
                 if !self.animations.contains_key(&key_cow) {
-                    new_entries.push((key_cow, ViewAnimationState::new(
-                        interactive.hover_transition.unwrap_or(default_transition),
-                        interactive.focused_transition.unwrap_or(default_transition),
-                        interactive.selected_transition.unwrap_or(default_transition),
-                        interactive.pressed_transition.unwrap_or(default_transition),
-                        interactive.disabled_transition.unwrap_or(default_transition),
-                        interactive.value_transition.unwrap_or(default_transition),
-                    )));
+                    new_entries.push((
+                        key_cow,
+                        ViewAnimationState::new(
+                            interactive.hover_transition.unwrap_or(default_transition),
+                            interactive.focused_transition.unwrap_or(default_transition),
+                            interactive
+                                .selected_transition
+                                .unwrap_or(default_transition),
+                            interactive.pressed_transition.unwrap_or(default_transition),
+                            interactive
+                                .disabled_transition
+                                .unwrap_or(default_transition),
+                            interactive.value_transition.unwrap_or(default_transition),
+                        ),
+                    ));
                 }
             }
         });

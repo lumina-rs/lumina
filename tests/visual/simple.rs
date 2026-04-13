@@ -14,8 +14,8 @@ use lumina::testing::CompositorTestHarness;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_single_quad() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
@@ -38,8 +38,8 @@ fn golden_single_quad() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_multiple_quads() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = [
         // Red quad
@@ -74,8 +74,8 @@ fn golden_multiple_quads() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_empty_quad_list() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let quads: &[QuadInstance] = &[];
 
@@ -94,8 +94,8 @@ fn golden_empty_quad_list() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_quad_with_shadow() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = [QuadInstance::new()
         .at(80.0, 60.0)
@@ -127,8 +127,8 @@ fn golden_quad_with_shadow() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_quad_with_border() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)
@@ -151,8 +151,8 @@ fn golden_quad_with_border() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_varied_corner_radii() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 400)).expect("Failed to create harness");
 
     let quads = [
         // Top-left only rounded
@@ -196,8 +196,8 @@ fn golden_varied_corner_radii() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_transparency() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = [
         // Background quad

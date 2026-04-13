@@ -18,9 +18,9 @@ mod color;
 mod cursor;
 mod display;
 pub mod drag;
-mod foreign_texture;
-pub mod file_drop;
 pub mod events;
+pub mod file_drop;
+mod foreign_texture;
 pub mod ime;
 pub mod platform_keys;
 mod platform_output;
@@ -40,38 +40,48 @@ mod view_pool;
 #[cfg(feature = "hdr")]
 mod hdr;
 
-pub use color::{srgb_u8_to_linear, Color};
+pub use color::{Color, srgb_u8_to_linear};
 pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
+pub use drag::{
+    DEFAULT_DRAG_THRESHOLD, DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState,
+    DropResult, DropTarget,
+};
+pub use events::{
+    Event, EventResult, FilterResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers,
+    PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
+};
+pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
+pub(crate) use foreign_texture::ForeignTextureEntry;
+pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
+pub use ime::{ImeEvent, ImeState, PreeditStyle};
 pub use platform_output::PlatformOutput;
+pub use quad::Quad;
 pub use rotation3d::Rotation3D;
 pub use shape::{
-    CalloutConfig, CapStyle, DeferredShape, Edge, JoinStyle, Shape, ShapeError, StrokePattern,
-    TriangleDirection, CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN,
-    CALLOUT_POSITION_MAX, CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, MAX_POLYGON_VERTICES,
+    CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
+    CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, CalloutConfig, CapStyle, DeferredShape, Edge,
+    JoinStyle, MAX_POLYGON_VERTICES, Shape, ShapeError, StrokePattern, TriangleDirection,
 };
-pub use drag::{DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState, DropResult, DropTarget, DEFAULT_DRAG_THRESHOLD};
-pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
-pub use events::{Event, EventResult, FilterResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase};
-pub use ime::{ImeEvent, ImeState, PreeditStyle};
-pub use text_decoration::TextDecoration;
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
-pub use state::{batch, effect, memo, Computed, Effect, Signal, SignalId};
+pub use state::{Computed, Effect, Signal, SignalId, batch, effect, memo};
 pub use style::{
     AlignItems, BlendMode, Dimension, FlexDirection, ImageFit, ImageFitTransform, JustifyContent,
     Overflow, Position, Style, StyleOverride, TextureId,
 };
-pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
-pub(crate) use foreign_texture::ForeignTextureEntry;
-pub use transition::Transition;
 pub use text_content::{
-    CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
-    SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo, TextOutline, TextOverflow,
-    TextShadow, TextSpan, TextValign, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO,
+    CaretInfo, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO, FontFeature, FontFeatures, FontStyle,
+    FontWeight, RichText, SelectionInfo, SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo,
+    TextOutline, TextOverflow, TextShadow, TextSpan, TextValign,
 };
+pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};
-pub use quad::Quad;
-pub use view::{ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler, InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler, View, ViewId};
+pub use transition::Transition;
+pub use view::{
+    ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
+    InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler,
+    View, ViewId,
+};
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 
 #[cfg(feature = "hdr")]

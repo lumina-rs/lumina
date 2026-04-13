@@ -67,7 +67,12 @@ impl std::fmt::Debug for ViewTreeTarget {
 
 impl ViewTreeTarget {
     /// Creates a new render target with the given dimensions.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ViewTree RTT Target"),
             size: wgpu::Extent3d {
@@ -221,7 +226,12 @@ impl ViewTreeTargetPool {
     /// Use this when the render target must match the viewport exactly — e.g., content
     /// layers where the SDF shader's viewport uniform must agree with the texture size.
     #[allow(dead_code)]
-    pub fn acquire_exact(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
+    pub fn acquire_exact(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Option<usize> {
         if self.active.len() >= self.max_active {
             tracing::warn!(
                 max_active = self.max_active,
@@ -313,10 +323,19 @@ pub struct AlphaMaskTarget {
 }
 
 impl AlphaMaskTarget {
-    fn new(device: &wgpu::Device, rtt_format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        rtt_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
         let rtt_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Alpha Mask RTT"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -328,7 +347,11 @@ impl AlphaMaskTarget {
 
         let mask_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Alpha Mask R8"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -338,7 +361,14 @@ impl AlphaMaskTarget {
         });
         let mask_view = mask_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        Self { rtt_texture, rtt_view, mask_texture, mask_view, width, height }
+        Self {
+            rtt_texture,
+            rtt_view,
+            mask_texture,
+            mask_view,
+            width,
+            height,
+        }
     }
 
     fn fits(&self, width: u32, height: u32) -> bool {
@@ -380,7 +410,11 @@ impl AlphaMaskTargetPool {
     /// Rounds up to the next power of 2, with a minimum of 64.
     fn next_power_of_2(n: u32) -> u32 {
         let n = n.max(64);
-        if n.is_power_of_two() { n } else { n.next_power_of_two() }
+        if n.is_power_of_two() {
+            n
+        } else {
+            n.next_power_of_two()
+        }
     }
 
     /// Acquires a target pair for the given dimensions.
@@ -434,12 +468,12 @@ impl AlphaMaskTargetPool {
 
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
-use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
     MaskedBlitPipeline, MaterialPipeline, Pipeline, SdfMaskWritePipeline, SdfPipeline,
     SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
+use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
 use crate::compositor::region_blur_pool::RegionBlurPool;
 
@@ -617,7 +651,11 @@ impl InstanceBuffer {
     /// # Errors
     ///
     /// Returns `BufferCapacityError` if `instances.len() > capacity`.
-    pub fn upload(&mut self, queue: &wgpu::Queue, instances: &[CompactInstance]) -> Result<usize, BufferCapacityError> {
+    pub fn upload(
+        &mut self,
+        queue: &wgpu::Queue,
+        instances: &[CompactInstance],
+    ) -> Result<usize, BufferCapacityError> {
         if instances.len() > self.capacity {
             return Err(BufferCapacityError {
                 buffer_label: self.label,
@@ -663,7 +701,12 @@ impl InstanceBuffer {
     /// # Panics
     ///
     /// Panics in debug builds if `start_index + quads.len() > capacity`.
-    pub fn upload_range(&self, queue: &wgpu::Queue, start_index: usize, instances: &[CompactInstance]) {
+    pub fn upload_range(
+        &self,
+        queue: &wgpu::Queue,
+        start_index: usize,
+        instances: &[CompactInstance],
+    ) {
         debug_assert!(
             start_index + instances.len() <= self.capacity,
             "upload_range out of bounds: {}..{} exceeds capacity {}",
@@ -722,12 +765,15 @@ impl InstanceBuffer {
             if dirty_ranges.is_empty() {
                 // Nothing changed — skip GPU upload entirely.
                 // `self.len` is already correct from the previous frame.
-                return Ok((count, DeltaUploadStats {
-                    total_instances: count as u32,
-                    dirty_instances: 0,
-                    bytes_uploaded: 0,
-                    full_upload: false,
-                }));
+                return Ok((
+                    count,
+                    DeltaUploadStats {
+                        total_instances: count as u32,
+                        dirty_instances: 0,
+                        bytes_uploaded: 0,
+                        full_upload: false,
+                    },
+                ));
             }
 
             // Partial upload: write only dirty ranges
@@ -742,12 +788,15 @@ impl InstanceBuffer {
             self.previous.clear();
             self.previous.extend_from_slice(instances);
 
-            Ok((count, DeltaUploadStats {
-                total_instances: count as u32,
-                dirty_instances: dirty_count,
-                bytes_uploaded: bytes,
-                full_upload: false,
-            }))
+            Ok((
+                count,
+                DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: dirty_count,
+                    bytes_uploaded: bytes,
+                    full_upload: false,
+                },
+            ))
         } else {
             // Structural change — full re-upload
             self.previous.clear();
@@ -755,12 +804,15 @@ impl InstanceBuffer {
 
             let count = self.upload(queue, instances)?;
 
-            Ok((count, DeltaUploadStats {
-                total_instances: count as u32,
-                dirty_instances: count as u32,
-                bytes_uploaded: count as u64 * instance_size,
-                full_upload: true,
-            }))
+            Ok((
+                count,
+                DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: count as u32,
+                    bytes_uploaded: count as u64 * instance_size,
+                    full_upload: true,
+                },
+            ))
         }
     }
 
@@ -773,7 +825,6 @@ impl InstanceBuffer {
     pub fn raw_buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
-
 }
 
 /// Immutable GPU resources owned by the compositor.
@@ -917,7 +968,6 @@ pub struct CompositorResources {
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.
     // Requires the `text` feature.
-
     /// Text renderer for shaping and glyph rasterization (high-level text API)
     #[cfg(feature = "text")]
     pub text_renderer: Option<TextRenderer>,
@@ -961,7 +1011,6 @@ pub struct CompositorResources {
 
     // === SDF text resources (feature: text-sdf) ===
     // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
-
     /// SDF text rendering pipeline for resolution-independent text
     #[cfg(feature = "text-sdf")]
     pub sdf_text_pipeline: Option<SdfTextPipeline>,
@@ -982,7 +1031,6 @@ pub struct CompositorResources {
     pub sdf_text_instance_buffer: Option<wgpu::Buffer>,
 
     // === Feedback effect resources ===
-
     /// Feedback pipeline for render-to-texture effects (trails, tunnels, warp).
     pub feedback_pipeline: Option<FeedbackPipeline>,
 
@@ -1001,7 +1049,6 @@ pub struct CompositorResources {
     pub feedback_view_b: Option<wgpu::TextureView>,
 
     // === Render-to-Texture resources ===
-
     /// Pool of offscreen render targets for RTT ViewTrees.
     ///
     /// ViewTrees with non-identity transforms (scale != 1.0, opacity < 1.0)
@@ -1016,7 +1063,7 @@ impl CompositorResources {
     #[allow(dead_code)] // Useful for downstream API consumers
     pub fn has_pipeline(&self, pipeline: Pipeline) -> bool {
         match pipeline {
-            Pipeline::Sdf => true, // Always present (required)
+            Pipeline::Sdf => true,  // Always present (required)
             Pipeline::Blit => true, // Always present (required)
             Pipeline::Blur => self.blur_pipeline.is_some(),
             Pipeline::Kawase => self.kawase_pipeline.is_some(),
@@ -1065,7 +1112,9 @@ impl CompositorResources {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn has_text_support(&self) -> bool {
-        self.text_renderer.is_some() && self.glyph_atlas.is_some() && self.text_instance_buffer.is_some()
+        self.text_renderer.is_some()
+            && self.glyph_atlas.is_some()
+            && self.text_instance_buffer.is_some()
     }
 
     /// Returns false when the `text` feature is not enabled.
@@ -1328,5 +1377,4 @@ mod tests {
         assert_eq!(dirty_count, 1);
         assert_eq!(bytes, 68); // CompactInstance is 68 bytes (52 + 16 for clip_rect)
     }
-
 }

@@ -30,11 +30,8 @@
 
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use lumina::platform::{
-        DrmDevice, DisplayConfig, DumbBuffer,
-        InputProcessor, InputEvent,
-    };
     use lumina::platform::input::keys::KEY_ESC;
+    use lumina::platform::{DisplayConfig, DrmDevice, DumbBuffer, InputEvent, InputProcessor};
 
     println!("Lumina Kiosk Demo");
     println!("=================\n");
@@ -56,23 +53,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("    Physical size: {:?} mm", conn.physical_size_mm);
         for mode in &conn.modes {
             let pref = if mode.preferred { " (preferred)" } else { "" };
-            println!("    Mode: {}x{}@{}Hz{}", mode.width, mode.height, mode.refresh_hz, pref);
+            println!(
+                "    Mode: {}x{}@{}Hz{}",
+                mode.width, mode.height, mode.refresh_hz, pref
+            );
         }
     }
 
     // Find first connected display with modes
-    let conn = connectors.iter()
+    let conn = connectors
+        .iter()
         .find(|c| c.connected && !c.modes.is_empty())
         .ok_or("No display connected")?;
 
     // Use preferred mode or first available
-    let mode = conn.modes.iter()
+    let mode = conn
+        .modes
+        .iter()
         .find(|m| m.preferred)
         .or(conn.modes.first())
         .ok_or("No display modes available")?;
 
-    println!("\nUsing: {} at {}x{}@{}Hz",
-        conn.name, mode.width, mode.height, mode.refresh_hz);
+    println!(
+        "\nUsing: {} at {}x{}@{}Hz",
+        conn.name, mode.width, mode.height, mode.refresh_hz
+    );
 
     // Configure display
     println!("Configuring display output...");
@@ -134,7 +139,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // Get the back buffer
-        let buffer = if use_buffer_a { &mut buffer_a } else { &mut buffer_b };
+        let buffer = if use_buffer_a {
+            &mut buffer_a
+        } else {
+            &mut buffer_b
+        };
 
         // Clear to background color
         buffer.clear(0xFF1a1a2e);

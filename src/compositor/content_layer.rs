@@ -102,7 +102,12 @@ impl ContentLayerEntry {
     /// The source UV rect maps the viewport-sized window within that range.
     ///
     /// Returns `[u_min, v_min, u_max, v_max]` in 0.0-1.0 range.
-    pub fn source_uv_rect(&self, scroll_offset: (f32, f32), texture_width: u32, texture_height: u32) -> [f32; 4] {
+    pub fn source_uv_rect(
+        &self,
+        scroll_offset: (f32, f32),
+        texture_width: u32,
+        texture_height: u32,
+    ) -> [f32; 4] {
         let tex_w = texture_width as f32;
         let tex_h = texture_height as f32;
 

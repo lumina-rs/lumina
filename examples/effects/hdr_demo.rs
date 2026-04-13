@@ -64,16 +64,56 @@ struct Swatch {
 
 fn swatches() -> Vec<Swatch> {
     vec![
-        Swatch { label: "1x White",   color: Color::WHITE,                        brightness: 1.0 },
-        Swatch { label: "2x White",   color: Color::WHITE,                        brightness: 2.0 },
-        Swatch { label: "4x White",   color: Color::WHITE,                        brightness: 4.0 },
-        Swatch { label: "8x White",   color: Color::WHITE,                        brightness: 8.0 },
-        Swatch { label: "SDR Red",    color: Color::srgba(1.0, 0.15, 0.15, 1.0),   brightness: 1.0 },
-        Swatch { label: "3x Red",     color: Color::srgba(1.0, 0.15, 0.15, 1.0),   brightness: 3.0 },
-        Swatch { label: "SDR Cyan",   color: Color::srgba(0.1, 0.9, 0.9, 1.0),     brightness: 1.0 },
-        Swatch { label: "3x Cyan",    color: Color::srgba(0.1, 0.9, 0.9, 1.0),     brightness: 3.0 },
-        Swatch { label: "SDR Gold",   color: Color::srgba(1.0, 0.85, 0.3, 1.0),    brightness: 1.0 },
-        Swatch { label: "5x Gold",    color: Color::srgba(1.0, 0.85, 0.3, 1.0),    brightness: 5.0 },
+        Swatch {
+            label: "1x White",
+            color: Color::WHITE,
+            brightness: 1.0,
+        },
+        Swatch {
+            label: "2x White",
+            color: Color::WHITE,
+            brightness: 2.0,
+        },
+        Swatch {
+            label: "4x White",
+            color: Color::WHITE,
+            brightness: 4.0,
+        },
+        Swatch {
+            label: "8x White",
+            color: Color::WHITE,
+            brightness: 8.0,
+        },
+        Swatch {
+            label: "SDR Red",
+            color: Color::srgba(1.0, 0.15, 0.15, 1.0),
+            brightness: 1.0,
+        },
+        Swatch {
+            label: "3x Red",
+            color: Color::srgba(1.0, 0.15, 0.15, 1.0),
+            brightness: 3.0,
+        },
+        Swatch {
+            label: "SDR Cyan",
+            color: Color::srgba(0.1, 0.9, 0.9, 1.0),
+            brightness: 1.0,
+        },
+        Swatch {
+            label: "3x Cyan",
+            color: Color::srgba(0.1, 0.9, 0.9, 1.0),
+            brightness: 3.0,
+        },
+        Swatch {
+            label: "SDR Gold",
+            color: Color::srgba(1.0, 0.85, 0.3, 1.0),
+            brightness: 1.0,
+        },
+        Swatch {
+            label: "5x Gold",
+            color: Color::srgba(1.0, 0.85, 0.3, 1.0),
+            brightness: 5.0,
+        },
     ]
 }
 
@@ -107,13 +147,7 @@ fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
                 .flex_grow(1.0)
         })
         // Color swatch
-        .child(
-            View::new().with_style(|s| {
-                s.height(60.0)
-                    .background(hdr_color)
-                    .corner_radius(6.0)
-            }),
-        )
+        .child(View::new().with_style(|s| s.height(60.0).background(hdr_color).corner_radius(6.0)))
         // Label
         .child(
             View::new()
@@ -132,13 +166,11 @@ fn build_gradient_bar(theme: &Theme, width: f32) -> View {
         let t = i as f32 / (steps - 1) as f32;
         let brightness = 0.1 * (10.0_f32 / 0.1).powf(t); // 0.1 → 10.0 exponential
         let strip_w = (width - 48.0) / steps as f32;
-        row = row.child(
-            View::new().with_style(move |s| {
-                s.width(strip_w)
-                    .height(36.0)
-                    .background(Color::srgba(brightness, brightness, brightness, 1.0))
-            }),
-        );
+        row = row.child(View::new().with_style(move |s| {
+            s.width(strip_w)
+                .height(36.0)
+                .background(Color::srgba(brightness, brightness, brightness, 1.0))
+        }));
     }
 
     View::new()
@@ -162,12 +194,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
     let pulse = (time * 1.5).sin() * 0.5 + 0.5;
     let brightness = 2.0 + pulse * 6.0;
 
-    let glow_color = Color::srgba(
-        0.3 * brightness,
-        0.6 * brightness,
-        1.0 * brightness,
-        1.0,
-    );
+    let glow_color = Color::srgba(0.3 * brightness, 0.6 * brightness, 1.0 * brightness, 1.0);
 
     View::new()
         .with_style(|s| {
@@ -485,7 +512,10 @@ impl ApplicationHandler for App {
         self.hdr_config = *renderer.hdr_config();
 
         println!("Lumina HDR Demo v{}", lumina::VERSION);
-        println!("  Surface: {} (HDR: {})", self.surface_format_name, self.supports_hdr);
+        println!(
+            "  Surface: {} (HDR: {})",
+            self.surface_format_name, self.supports_hdr
+        );
         println!("  Peak luminance: {} nits", renderer.peak_luminance_nits());
         println!();
         self.print_status();

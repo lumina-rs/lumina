@@ -355,7 +355,10 @@ mod tests {
     #[test]
     fn role_conversion() {
         assert_eq!(convert_role(Role::Button), AkRole::Button);
-        assert_eq!(convert_role(Role::GenericContainer), AkRole::GenericContainer);
+        assert_eq!(
+            convert_role(Role::GenericContainer),
+            AkRole::GenericContainer
+        );
         assert_eq!(convert_role(Role::Slider), AkRole::Slider);
     }
 
@@ -474,9 +477,7 @@ mod tests {
 
     #[test]
     fn node_builder_with_bounds_scaled() {
-        let attrs = AccessibilityAttrs::new()
-            .label("Scaled")
-            .role(Role::Button);
+        let attrs = AccessibilityAttrs::new().label("Scaled").role(Role::Button);
 
         let rect = Rect::new(10.0, 20.0, 100.0, 50.0);
         let node = build_node(&attrs, vec![], Some(&rect), 2.0);
@@ -591,14 +592,17 @@ mod tests {
             .role(Role::TextField)
             .label("Input")
             .editable(true)
-            .text_cursor(3);  // Cursor at position 3
+            .text_cursor(3); // Cursor at position 3
 
         let text = "abcdef";
         let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 
         let selection = node.text_selection().unwrap();
         // Cursor is represented as anchor == focus
-        assert_eq!(selection.anchor.character_index, selection.focus.character_index);
+        assert_eq!(
+            selection.anchor.character_index,
+            selection.focus.character_index
+        );
         assert_eq!(selection.anchor.character_index, 3);
     }
 
@@ -613,7 +617,7 @@ mod tests {
             .role(Role::TextField)
             .label("Location")
             .editable(true)
-            .text_selection(6, 12);  // Select "東京" by bytes
+            .text_selection(6, 12); // Select "東京" by bytes
 
         let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
 

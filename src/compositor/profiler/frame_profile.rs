@@ -102,9 +102,18 @@ mod tests {
             timestamp: web_time::Instant::now(),
             wall_time_us: 8000.0,
             cpu_phases: vec![
-                CpuSpan { label: "layout", duration_us: 1200.0 },
-                CpuSpan { label: "upload", duration_us: 300.0 },
-                CpuSpan { label: "encode", duration_us: 500.0 },
+                CpuSpan {
+                    label: "layout",
+                    duration_us: 1200.0,
+                },
+                CpuSpan {
+                    label: "upload",
+                    duration_us: 300.0,
+                },
+                CpuSpan {
+                    label: "encode",
+                    duration_us: 500.0,
+                },
             ],
             #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
@@ -164,8 +173,14 @@ mod tests {
         let mut p = make_profile();
         p.gpu_timing = Some(GpuFrameTiming {
             passes: vec![
-                GpuPassTiming { label: "sdf".into(), gpu_us: 800.0 },
-                GpuPassTiming { label: "blur".into(), gpu_us: 200.0 },
+                GpuPassTiming {
+                    label: "sdf".into(),
+                    gpu_us: 800.0,
+                },
+                GpuPassTiming {
+                    label: "blur".into(),
+                    gpu_us: 200.0,
+                },
             ],
             gpu_total_us: 1000.0,
         });

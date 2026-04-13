@@ -252,12 +252,7 @@ impl StyledTextInstance {
     };
 
     /// Creates a new StyledTextInstance with no effects (equivalent to TextInstance).
-    pub const fn new(
-        position: [f32; 2],
-        size: [f32; 2],
-        uv: [f32; 4],
-        color: [f32; 4],
-    ) -> Self {
+    pub const fn new(position: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [f32; 4]) -> Self {
         Self {
             position,
             size,
@@ -377,12 +372,7 @@ impl StyledTextInstance {
             uv: self.uv,
             color: self.color,
             transform: self.transform,
-            origin: [
-                self.origin[0] * scale,
-                self.origin[1] * scale,
-                0.0,
-                0.0,
-            ],
+            origin: [self.origin[0] * scale, self.origin[1] * scale, 0.0, 0.0],
             outline_color: self.outline_color,
             outline_params: [
                 self.outline_params[0] * scale, // outline width scales
@@ -462,12 +452,7 @@ impl TextInstance {
     };
 
     /// Creates a new TextInstance with no transform (identity).
-    pub const fn new(
-        position: [f32; 2],
-        size: [f32; 2],
-        uv: [f32; 4],
-        color: [f32; 4],
-    ) -> Self {
+    pub const fn new(position: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [f32; 4]) -> Self {
         Self {
             position,
             size,
@@ -561,12 +546,7 @@ impl TextInstance {
             uv: self.uv,
             color: self.color,
             transform: self.transform, // angles and scale factors don't change
-            origin: [
-                self.origin[0] * scale,
-                self.origin[1] * scale,
-                0.0,
-                0.0,
-            ],
+            origin: [self.origin[0] * scale, self.origin[1] * scale, 0.0, 0.0],
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
         }
@@ -605,13 +585,31 @@ impl QuadVertex {
     /// The unit quad vertices (two triangles).
     pub const UNIT_QUAD: [Self; 6] = [
         // Triangle 1
-        Self { position: [0.0, 0.0], uv: [0.0, 0.0] },
-        Self { position: [1.0, 0.0], uv: [1.0, 0.0] },
-        Self { position: [1.0, 1.0], uv: [1.0, 1.0] },
+        Self {
+            position: [0.0, 0.0],
+            uv: [0.0, 0.0],
+        },
+        Self {
+            position: [1.0, 0.0],
+            uv: [1.0, 0.0],
+        },
+        Self {
+            position: [1.0, 1.0],
+            uv: [1.0, 1.0],
+        },
         // Triangle 2
-        Self { position: [0.0, 0.0], uv: [0.0, 0.0] },
-        Self { position: [1.0, 1.0], uv: [1.0, 1.0] },
-        Self { position: [0.0, 1.0], uv: [0.0, 1.0] },
+        Self {
+            position: [0.0, 0.0],
+            uv: [0.0, 0.0],
+        },
+        Self {
+            position: [1.0, 1.0],
+            uv: [1.0, 1.0],
+        },
+        Self {
+            position: [0.0, 1.0],
+            uv: [0.0, 1.0],
+        },
     ];
 }
 
@@ -1066,7 +1064,8 @@ impl QuadInstance {
     /// ```
     #[inline]
     pub const fn layer(mut self, layer: RenderLayer) -> Self {
-        self.flags = (self.flags & !Self::FLAG_LAYER_MASK) | ((layer as u32) << Self::FLAG_LAYER_SHIFT);
+        self.flags =
+            (self.flags & !Self::FLAG_LAYER_MASK) | ((layer as u32) << Self::FLAG_LAYER_SHIFT);
         self
     }
 
@@ -1243,7 +1242,7 @@ impl QuadInstance {
             ],
             size: [self.size[0] * scale, self.size[1] * scale],
             rotation: self.rotation,
-            scale: self.scale, // Scale factors don't scale
+            scale: self.scale,                       // Scale factors don't scale
             transform_origin: self.transform_origin, // Normalized, doesn't scale
             color: self.color,
             radii: [
@@ -1770,8 +1769,7 @@ mod tests {
     #[test]
     fn quad_instance_texture_layer_with_material_flags() {
         // texture_layer is stored in material_flags[2]
-        let instance = QuadInstance::new()
-            .with_texture_layer(10);
+        let instance = QuadInstance::new().with_texture_layer(10);
 
         assert_eq!(instance.texture_layer, 10);
         // texture_layer is the same as material_flags[2] in layout
@@ -1797,7 +1795,7 @@ mod tests {
     #[test]
     fn quad_instance_shape_type_accessors() {
         let instance = QuadInstance::new()
-            .with_shape_type(2)  // Polygon
+            .with_shape_type(2) // Polygon
             .with_vertex_count(6);
 
         assert_eq!(instance.shape_type(), 2);
@@ -1818,21 +1816,36 @@ mod tests {
     fn is_opaque_for_occlusion_default_opaque() {
         // Default quad with opaque color is an occluder
         let mut q = QuadInstance::new();
-        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         assert!(q.is_opaque_for_occlusion());
     }
 
     #[test]
     fn is_opaque_for_occlusion_transparent_color() {
         let mut q = QuadInstance::new();
-        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 };
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5,
+        };
         assert!(!q.is_opaque_for_occlusion());
     }
 
     #[test]
     fn is_opaque_for_occlusion_with_material() {
         let mut q = QuadInstance::new();
-        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         q.material_id = 1;
         assert!(!q.is_opaque_for_occlusion());
     }
@@ -1840,7 +1853,12 @@ mod tests {
     #[test]
     fn is_opaque_for_occlusion_ellipse_shape() {
         let mut q = QuadInstance::new();
-        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         q = q.with_shape_type(1); // Ellipse
         assert!(!q.is_opaque_for_occlusion());
     }
@@ -1848,7 +1866,12 @@ mod tests {
     #[test]
     fn is_opaque_for_occlusion_backdrop_quad() {
         let mut q = QuadInstance::new();
-        q.color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         q = q.needs_backdrop();
         assert!(!q.is_opaque_for_occlusion());
     }
@@ -1907,15 +1930,16 @@ mod tests {
 
     #[test]
     fn text_instance_z_builder_chain() {
-        let instance = TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0, 0.0, 0.0, 1.0])
-            .skew(-0.3)
-            .z(1000.0)
-            .rotation(0.1);
+        let instance =
+            TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0, 0.0, 0.0, 1.0])
+                .skew(-0.3)
+                .z(1000.0)
+                .rotation(0.1);
 
         assert_eq!(instance.z_index[0], 1000.0);
         assert_eq!(instance.position, [100.0, 200.0]);
         assert_eq!(instance.transform[0], -0.3); // skew
-        assert_eq!(instance.transform[1], 0.1);  // rotation
+        assert_eq!(instance.transform[1], 0.1); // rotation
     }
 
     #[test]
@@ -1934,7 +1958,11 @@ mod tests {
     fn text_instance_layout_z_index_offset() {
         // z_index is at offset 80 (after origin at 64 + vec4 = 80)
         let layout = &TextInstance::LAYOUT;
-        let z_attr = layout.attributes.iter().find(|a| a.shader_location == 8).unwrap();
+        let z_attr = layout
+            .attributes
+            .iter()
+            .find(|a| a.shader_location == 8)
+            .unwrap();
         assert_eq!(z_attr.offset, 80);
         assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
     }
@@ -1960,7 +1988,8 @@ mod tests {
 
     #[test]
     fn styled_text_instance_z_builder() {
-        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]).z(500.0);
+        let instance =
+            StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]).z(500.0);
         assert_eq!(instance.z_index[0], 500.0);
     }
 
@@ -1978,7 +2007,8 @@ mod tests {
 
     #[test]
     fn styled_text_instance_scaled_preserves_z_index() {
-        let instance = StyledTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4]).z(500.0);
+        let instance =
+            StyledTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4]).z(500.0);
         let scaled = instance.scaled(2.0);
 
         assert_eq!(scaled.position, [200.0, 400.0]);
@@ -1990,7 +2020,11 @@ mod tests {
     fn styled_text_instance_layout_z_index_offset() {
         // z_index is at offset 160 (after glyph_uv_bounds at 144 + vec4 = 160)
         let layout = &StyledTextInstance::LAYOUT;
-        let z_attr = layout.attributes.iter().find(|a| a.shader_location == 13).unwrap();
+        let z_attr = layout
+            .attributes
+            .iter()
+            .find(|a| a.shader_location == 13)
+            .unwrap();
         assert_eq!(z_attr.offset, 160);
         assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
     }
@@ -2013,7 +2047,8 @@ mod tests {
 
     #[test]
     fn sdf_text_instance_z_builder() {
-        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
+        let instance =
+            SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
         assert_eq!(instance.z_index[0], 500.0);
     }
 
@@ -2031,7 +2066,8 @@ mod tests {
 
     #[test]
     fn sdf_text_instance_scaled_preserves_z_index() {
-        let instance = SdfTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
+        let instance =
+            SdfTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
         let scaled = instance.scaled(2.0);
 
         assert_eq!(scaled.position, [200.0, 400.0]);
@@ -2043,7 +2079,11 @@ mod tests {
     fn sdf_text_instance_layout_z_index_offset() {
         // z_index is at offset 160 (same as StyledTextInstance)
         let layout = &SdfTextInstance::LAYOUT;
-        let z_attr = layout.attributes.iter().find(|a| a.shader_location == 13).unwrap();
+        let z_attr = layout
+            .attributes
+            .iter()
+            .find(|a| a.shader_location == 13)
+            .unwrap();
         assert_eq!(z_attr.offset, 160);
         assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
     }
@@ -2125,7 +2165,7 @@ mod tests {
     fn quad_instance_layer_does_not_affect_other_flags() {
         // Set shape type first, then layer - shape type should be preserved
         let instance = QuadInstance::new()
-            .with_shape_type(2)  // Polygon
+            .with_shape_type(2) // Polygon
             .with_vertex_count(6)
             .layer(RenderLayer::Overlay);
 
@@ -2138,7 +2178,7 @@ mod tests {
     fn quad_instance_layer_does_not_affect_backdrop_flag() {
         // Set layer first, then backdrop - backdrop flag should be set
         let instance = QuadInstance::new()
-            .layer(RenderLayer::Background)  // Will be overridden
+            .layer(RenderLayer::Background) // Will be overridden
             .needs_backdrop();
 
         assert!(instance.has_backdrop());

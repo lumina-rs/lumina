@@ -67,7 +67,6 @@ pub struct WidgetSnapshot {
     pub children: Vec<WidgetSnapshot>,
 
     // === Accessibility attributes ===
-
     /// Semantic role (e.g., "Button", "Tab", "MenuItem"). `None` for generic containers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,

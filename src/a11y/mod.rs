@@ -64,12 +64,11 @@ pub use announcer::TextAnnouncer;
 pub use bridge::AccessibilityBridge;
 pub use node::{AccessibilityAttrs, Live, Role};
 pub use tree::{
-    build_node, convert_action, convert_live, convert_role, convert_text_field_role,
-    view_id_to_node_id, AccessibilityAction, AccessibilityTreeBuilder,
+    AccessibilityAction, AccessibilityTreeBuilder, build_node, convert_action, convert_live,
+    convert_role, convert_text_field_role, view_id_to_node_id,
 };
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult,
-    WebAccessibilityBridge,
+    WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
 };

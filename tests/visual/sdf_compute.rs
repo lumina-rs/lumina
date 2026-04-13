@@ -253,10 +253,34 @@ fn build_arc_cases() -> (Vec<ArcCase>, Vec<f32>) {
     add(point_on_arc(0.0, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
     add(point_on_arc(FRAC_PI_2, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
     add(point_on_arc(FRAC_PI_4, 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
-    add(point_on_arc(FRAC_PI_2, 43.75), 0.0, 3.0 * FRAC_PI_2, 37.5, 50.0);
-    add(point_on_arc(100.0_f32.to_radians(), 40.0), 0.0, 270.0_f32.to_radians(), 30.0, 50.0);
-    add(point_on_arc(135.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
-    add(point_on_arc(315.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+    add(
+        point_on_arc(FRAC_PI_2, 43.75),
+        0.0,
+        3.0 * FRAC_PI_2,
+        37.5,
+        50.0,
+    );
+    add(
+        point_on_arc(100.0_f32.to_radians(), 40.0),
+        0.0,
+        270.0_f32.to_radians(),
+        30.0,
+        50.0,
+    );
+    add(
+        point_on_arc(135.0_f32.to_radians(), 25.0),
+        0.0,
+        FRAC_PI_2,
+        0.0,
+        50.0,
+    );
+    add(
+        point_on_arc(315.0_f32.to_radians(), 25.0),
+        0.0,
+        FRAC_PI_2,
+        0.0,
+        50.0,
+    );
     add(point_on_arc(FRAC_PI_4, 80.0), 0.0, FRAC_PI_2, 0.0, 50.0);
     add(point_on_arc(FRAC_PI_4, 10.0), 0.0, FRAC_PI_2, 37.5, 50.0);
     add([0.0, 0.0], 0.0, FRAC_PI_2, 37.5, 50.0);
@@ -264,17 +288,49 @@ fn build_arc_cases() -> (Vec<ArcCase>, Vec<f32>) {
         let sweep = sweep_deg.to_radians();
         let inner = if sweep_deg > 150.0 { 37.5 } else { 0.0 };
         let mid_r = (inner + 50.0) / 2.0;
-        add(point_on_arc(sweep - 2.0_f32.to_radians(), mid_r), 0.0, sweep, inner, 50.0);
-        add(point_on_arc(sweep + 5.0_f32.to_radians(), mid_r), 0.0, sweep, inner, 50.0);
+        add(
+            point_on_arc(sweep - 2.0_f32.to_radians(), mid_r),
+            0.0,
+            sweep,
+            inner,
+            50.0,
+        );
+        add(
+            point_on_arc(sweep + 5.0_f32.to_radians(), mid_r),
+            0.0,
+            sweep,
+            inner,
+            50.0,
+        );
     }
     add([0.0, 0.0], 0.0, TAU, 37.5, 50.0);
     add([0.0, -43.75], 0.0, TAU, 37.5, 50.0);
-    add(point_on_arc(135.0_f32.to_radians(), 25.0), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
-    add(point_on_arc(45.0_f32.to_radians(), 25.0), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
+    add(
+        point_on_arc(135.0_f32.to_radians(), 25.0),
+        FRAC_PI_2,
+        FRAC_PI_2,
+        0.0,
+        50.0,
+    );
+    add(
+        point_on_arc(45.0_f32.to_radians(), 25.0),
+        FRAC_PI_2,
+        FRAC_PI_2,
+        0.0,
+        50.0,
+    );
 
     let refs: Vec<f32> = cases
         .iter()
-        .map(|c| reference::sd_arc([c.point_x, c.point_y], c.start_angle, c.sweep_angle, c.inner_r, c.outer_r))
+        .map(|c| {
+            reference::sd_arc(
+                [c.point_x, c.point_y],
+                c.start_angle,
+                c.sweep_angle,
+                c.inner_r,
+                c.outer_r,
+            )
+        })
         .collect();
     (cases, refs)
 }
@@ -325,8 +381,14 @@ fn build_rounded_box_cases() -> (Vec<RoundedBoxCase>, Vec<f32>) {
     let mut cases = Vec::new();
     let mut add = |p: [f32; 2], b: [f32; 2], r: [f32; 4]| {
         cases.push(RoundedBoxCase {
-            px: p[0], py: p[1], bx: b[0], by: b[1],
-            r0: r[0], r1: r[1], r2: r[2], r3: r[3],
+            px: p[0],
+            py: p[1],
+            bx: b[0],
+            by: b[1],
+            r0: r[0],
+            r1: r[1],
+            r2: r[2],
+            r3: r[3],
         });
     };
 
@@ -336,10 +398,10 @@ fn build_rounded_box_cases() -> (Vec<RoundedBoxCase>, Vec<f32>) {
     // Center (inside)
     add([0.0, 0.0], b, r_uniform);
     // Edge midpoints (boundary)
-    add([50.0, 0.0], b, r_uniform);   // right
-    add([-50.0, 0.0], b, r_uniform);  // left
-    add([0.0, 30.0], b, r_uniform);   // bottom
-    add([0.0, -30.0], b, r_uniform);  // top
+    add([50.0, 0.0], b, r_uniform); // right
+    add([-50.0, 0.0], b, r_uniform); // left
+    add([0.0, 30.0], b, r_uniform); // bottom
+    add([0.0, -30.0], b, r_uniform); // top
     // Well outside
     add([80.0, 0.0], b, r_uniform);
     add([0.0, 60.0], b, r_uniform);
@@ -409,8 +471,14 @@ fn build_smooth_box_cases() -> (Vec<SmoothBoxCase>, Vec<f32>) {
     let mut cases = Vec::new();
     let mut add = |p: [f32; 2], b: [f32; 2], r: [f32; 4], s: f32| {
         cases.push(SmoothBoxCase {
-            px: p[0], py: p[1], bx: b[0], by: b[1],
-            r0: r[0], r1: r[1], r2: r[2], r3: r[3],
+            px: p[0],
+            py: p[1],
+            bx: b[0],
+            by: b[1],
+            r0: r[0],
+            r1: r[1],
+            r2: r[2],
+            r3: r[3],
             smoothing: s,
             _pad: [0.0; 3],
         });
@@ -499,21 +567,26 @@ struct EllipseCase {
 fn build_ellipse_cases() -> (Vec<EllipseCase>, Vec<f32>) {
     let mut cases = Vec::new();
     let mut add = |p: [f32; 2], ab: [f32; 2]| {
-        cases.push(EllipseCase { px: p[0], py: p[1], ax: ab[0], ay: ab[1] });
+        cases.push(EllipseCase {
+            px: p[0],
+            py: p[1],
+            ax: ab[0],
+            ay: ab[1],
+        });
     };
 
     // Circle (equal axes)
-    add([0.0, 0.0], [50.0, 50.0]);     // center
-    add([50.0, 0.0], [50.0, 50.0]);    // boundary right
-    add([0.0, 50.0], [50.0, 50.0]);    // boundary bottom
-    add([80.0, 0.0], [50.0, 50.0]);    // outside
-    add([25.0, 0.0], [50.0, 50.0]);    // inside
+    add([0.0, 0.0], [50.0, 50.0]); // center
+    add([50.0, 0.0], [50.0, 50.0]); // boundary right
+    add([0.0, 50.0], [50.0, 50.0]); // boundary bottom
+    add([80.0, 0.0], [50.0, 50.0]); // outside
+    add([25.0, 0.0], [50.0, 50.0]); // inside
 
     // Wide ellipse
-    add([0.0, 0.0], [80.0, 30.0]);     // center
-    add([80.0, 0.0], [80.0, 30.0]);    // major axis boundary
-    add([0.0, 30.0], [80.0, 30.0]);    // minor axis boundary
-    add([100.0, 0.0], [80.0, 30.0]);   // outside
+    add([0.0, 0.0], [80.0, 30.0]); // center
+    add([80.0, 0.0], [80.0, 30.0]); // major axis boundary
+    add([0.0, 30.0], [80.0, 30.0]); // minor axis boundary
+    add([100.0, 0.0], [80.0, 30.0]); // outside
 
     // Tall ellipse
     add([0.0, 0.0], [20.0, 60.0]);
@@ -576,8 +649,14 @@ fn build_line_cases() -> (Vec<LineCase>, Vec<f32>) {
     let mut cases = Vec::new();
     let mut add = |p: [f32; 2], s: [f32; 2], e: [f32; 2], hw: f32, cap: i32| {
         cases.push(LineCase {
-            px: p[0], py: p[1], sx: s[0], sy: s[1], ex: e[0], ey: e[1],
-            half_width: hw, cap_style: cap,
+            px: p[0],
+            py: p[1],
+            sx: s[0],
+            sy: s[1],
+            ex: e[0],
+            ey: e[1],
+            half_width: hw,
+            cap_style: cap,
         });
     };
 
@@ -586,34 +665,42 @@ fn build_line_cases() -> (Vec<LineCase>, Vec<f32>) {
     let hw = 5.0;
 
     // Round caps (0)
-    add([50.0, 50.0], s, e, hw, 0);   // on line center
-    add([50.0, 55.0], s, e, hw, 0);   // at boundary perpendicular
-    add([50.0, 60.0], s, e, hw, 0);   // outside perpendicular
-    add([10.0, 45.0], s, e, hw, 0);   // at boundary near start cap
-    add([5.0, 50.0], s, e, hw, 0);    // in round cap region
-    add([3.0, 50.0], s, e, hw, 0);    // outside start, but within round cap
+    add([50.0, 50.0], s, e, hw, 0); // on line center
+    add([50.0, 55.0], s, e, hw, 0); // at boundary perpendicular
+    add([50.0, 60.0], s, e, hw, 0); // outside perpendicular
+    add([10.0, 45.0], s, e, hw, 0); // at boundary near start cap
+    add([5.0, 50.0], s, e, hw, 0); // in round cap region
+    add([3.0, 50.0], s, e, hw, 0); // outside start, but within round cap
 
     // Square caps (1)
-    add([50.0, 50.0], s, e, hw, 1);   // on line center
-    add([50.0, 55.0], s, e, hw, 1);   // at perpendicular boundary
-    add([50.0, 60.0], s, e, hw, 1);   // outside
+    add([50.0, 50.0], s, e, hw, 1); // on line center
+    add([50.0, 55.0], s, e, hw, 1); // at perpendicular boundary
+    add([50.0, 60.0], s, e, hw, 1); // outside
 
     // Flat caps (2)
-    add([50.0, 50.0], s, e, hw, 2);   // on line center
-    add([50.0, 55.0], s, e, hw, 2);   // at boundary
-    add([50.0, 60.0], s, e, hw, 2);   // outside perpendicular
-    add([5.0, 50.0], s, e, hw, 2);    // before start: 1e10
+    add([50.0, 50.0], s, e, hw, 2); // on line center
+    add([50.0, 55.0], s, e, hw, 2); // at boundary
+    add([50.0, 60.0], s, e, hw, 2); // outside perpendicular
+    add([5.0, 50.0], s, e, hw, 2); // before start: 1e10
 
     // Diagonal line
     add([50.0, 50.0], [0.0, 0.0], [100.0, 100.0], 10.0, 0);
 
     // Degenerate (zero length)
-    add([5.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);  // at boundary
-    add([0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0);  // center
+    add([5.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0); // at boundary
+    add([0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 5.0, 0); // center
 
     let refs: Vec<f32> = cases
         .iter()
-        .map(|c| reference::sd_line([c.px, c.py], [c.sx, c.sy], [c.ex, c.ey], c.half_width, c.cap_style))
+        .map(|c| {
+            reference::sd_line(
+                [c.px, c.py],
+                [c.sx, c.sy],
+                [c.ex, c.ey],
+                c.half_width,
+                c.cap_style,
+            )
+        })
         .collect();
     (cases, refs)
 }
@@ -801,10 +888,10 @@ fn build_polygon_rounded_cases() -> (Vec<PolygonRoundedCase>, Vec<f32>) {
         make_polygon_rounded_case([50.0, 0.0], &square, &[0.0; 4], 4),
         make_polygon_rounded_case([80.0, 0.0], &square, &[0.0; 4], 4),
         // With rounding
-        make_polygon_rounded_case([0.0, 0.0], &square, &[10.0; 4], 4),   // center
-        make_polygon_rounded_case([50.0, 0.0], &square, &[10.0; 4], 4),  // edge mid
+        make_polygon_rounded_case([0.0, 0.0], &square, &[10.0; 4], 4), // center
+        make_polygon_rounded_case([50.0, 0.0], &square, &[10.0; 4], 4), // edge mid
         make_polygon_rounded_case([48.0, 48.0], &square, &[10.0; 4], 4), // near corner
-        make_polygon_rounded_case([80.0, 0.0], &square, &[10.0; 4], 4),  // outside
+        make_polygon_rounded_case([80.0, 0.0], &square, &[10.0; 4], 4), // outside
         // Triangle with rounding
         make_polygon_rounded_case([0.0, 0.0], &triangle, &[8.0; 3], 3),
         make_polygon_rounded_case([0.0, -50.0], &triangle, &[8.0; 3], 3), // vertex
@@ -879,22 +966,72 @@ struct BrightnessCase {
 fn build_brightness_cases() -> (Vec<BrightnessCase>, Vec<f32>) {
     let cases = vec![
         // Identity at neutral.
-        BrightnessCase { r: 0.5, g: 0.5, b: 0.5, brightness: 0.0 },
+        BrightnessCase {
+            r: 0.5,
+            g: 0.5,
+            b: 0.5,
+            brightness: 0.0,
+        },
         // Basic darken: 0.5x.
-        BrightnessCase { r: 0.5, g: 0.5, b: 0.5, brightness: -0.5 },
+        BrightnessCase {
+            r: 0.5,
+            g: 0.5,
+            b: 0.5,
+            brightness: -0.5,
+        },
         // Zero preservation — the property the multiplicative form exists for.
-        BrightnessCase { r: 0.0, g: 0.0, b: 0.0, brightness: -0.5 },
-        BrightnessCase { r: 0.0, g: 0.0, b: 0.0, brightness: -1.0 },
+        BrightnessCase {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            brightness: -0.5,
+        },
+        BrightnessCase {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            brightness: -1.0,
+        },
         // Mixed channels scale uniformly.
-        BrightnessCase { r: 0.6, g: 0.4, b: 0.2, brightness: -0.3 },
+        BrightnessCase {
+            r: 0.6,
+            g: 0.4,
+            b: 0.2,
+            brightness: -0.3,
+        },
         // Out-of-range below -1 must clamp to 0, not invert sign.
-        BrightnessCase { r: 0.5, g: 0.5, b: 0.5, brightness: -2.0 },
-        BrightnessCase { r: 1.0, g: 0.7, b: 0.3, brightness: -10.0 },
+        BrightnessCase {
+            r: 0.5,
+            g: 0.5,
+            b: 0.5,
+            brightness: -2.0,
+        },
+        BrightnessCase {
+            r: 1.0,
+            g: 0.7,
+            b: 0.3,
+            brightness: -10.0,
+        },
         // Positive: brighten by 1.5x and 2x.
-        BrightnessCase { r: 0.4, g: 0.5, b: 0.6, brightness: 0.5 },
-        BrightnessCase { r: 0.3, g: 0.3, b: 0.3, brightness: 1.0 },
+        BrightnessCase {
+            r: 0.4,
+            g: 0.5,
+            b: 0.6,
+            brightness: 0.5,
+        },
+        BrightnessCase {
+            r: 0.3,
+            g: 0.3,
+            b: 0.3,
+            brightness: 1.0,
+        },
         // Boundary: brightness exactly -1 → black.
-        BrightnessCase { r: 1.0, g: 1.0, b: 1.0, brightness: -1.0 },
+        BrightnessCase {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            brightness: -1.0,
+        },
     ];
     let refs: Vec<f32> = cases
         .iter()

@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::{
-    AlignItems, Color, Dimension, DisplacementShape, FlexDirection, JustifyContent, Material,
-    Quad, Renderer, Shape, Style, View, ViewTree,
+    AlignItems, Color, Dimension, DisplacementShape, FlexDirection, JustifyContent, Material, Quad,
+    Renderer, Shape, Style, View, ViewTree,
 };
 
 use winit::application::ApplicationHandler;
@@ -110,11 +110,11 @@ struct App {
     glass_variant: GlassVariant,
     glass_tinted: bool,
     glass_pos: (f32, f32),
-    lens_strength: f32,      // displacement strength from preset
-    edge_strength: f32,      // edge refraction strength from preset
-    ior: f32,                // index of refraction from preset
-    is_convex: bool,         // convex vs concave lens
-    rotation_degrees: f32,   // rotation angle in degrees
+    lens_strength: f32,    // displacement strength from preset
+    edge_strength: f32,    // edge refraction strength from preset
+    ior: f32,              // index of refraction from preset
+    is_convex: bool,       // convex vs concave lens
+    rotation_degrees: f32, // rotation angle in degrees
 
     // Drag state
     dragging: bool,
@@ -228,71 +228,58 @@ impl App {
         } else {
             base_material
         }
-        .displacement(displacement, self.lens_strength, self.edge_strength, self.ior);
+        .displacement(
+            displacement,
+            self.lens_strength,
+            self.edge_strength,
+            self.ior,
+        );
 
         // Build the glass quad based on shape with z=1.0 (above background)
         // Note: with_material() expects Material (builder), not QuadMaterial
         let rot = self.rotation_degrees;
         let glass_quad = match self.glass_shape {
-            GlassShape::Circle => Quad::new()
-                .at(gx, gy)
-                .size(gw, gh)
-                .z(1.0)
-                .with_style(
-                    Style::new()
-                        .shape(Shape::Ellipse)
-                        .background(Color::WHITE.with_alpha(0.1))
-                        .rotate_degrees(rot)
-                        .with_material(glass_material),
-                ),
+            GlassShape::Circle => Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
+                Style::new()
+                    .shape(Shape::Ellipse)
+                    .background(Color::WHITE.with_alpha(0.1))
+                    .rotate_degrees(rot)
+                    .with_material(glass_material),
+            ),
 
-            GlassShape::Squircle => Quad::new()
-                .at(gx, gy)
-                .size(gw, gh)
-                .z(1.0)
-                .with_style(
-                    Style::new()
-                        .background(Color::WHITE.with_alpha(0.1))
-                        .corner_radius(40.0)
-                        .rotate_degrees(rot)
-                        .with_material(glass_material),
-                ),
+            GlassShape::Squircle => Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
+                Style::new()
+                    .background(Color::WHITE.with_alpha(0.1))
+                    .corner_radius(40.0)
+                    .rotate_degrees(rot)
+                    .with_material(glass_material),
+            ),
 
-            GlassShape::HorizontalSquircle => Quad::new()
-                .at(gx, gy)
-                .size(gw, gh)
-                .z(1.0)
-                .with_style(
+            GlassShape::HorizontalSquircle => {
+                Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
                     Style::new()
                         .background(Color::WHITE.with_alpha(0.1))
                         .corner_radius(30.0)
                         .rotate_degrees(rot)
                         .with_material(glass_material),
-                ),
+                )
+            }
 
-            GlassShape::Pentagon => Quad::new()
-                .at(gx, gy)
-                .size(gw, gh)
-                .z(1.0)
-                .with_style(
-                    Style::new()
-                        .shape(Shape::regular_polygon(5))
-                        .background(Color::WHITE.with_alpha(0.1))
-                        .rotate_degrees(rot)
-                        .with_material(glass_material),
-                ),
+            GlassShape::Pentagon => Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
+                Style::new()
+                    .shape(Shape::regular_polygon(5))
+                    .background(Color::WHITE.with_alpha(0.1))
+                    .rotate_degrees(rot)
+                    .with_material(glass_material),
+            ),
 
-            GlassShape::Capsule => Quad::new()
-                .at(gx, gy)
-                .size(gw, gh)
-                .z(1.0)
-                .with_style(
-                    Style::new()
-                        .background(Color::WHITE.with_alpha(0.1))
-                        .corner_radius(30.0)
-                        .rotate_degrees(rot)
-                        .with_material(glass_material),
-                ),
+            GlassShape::Capsule => Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
+                Style::new()
+                    .background(Color::WHITE.with_alpha(0.1))
+                    .corner_radius(30.0)
+                    .rotate_degrees(rot)
+                    .with_material(glass_material),
+            ),
         };
 
         // === UI overlay (header/footer - not distorted, z=2.0) ===
@@ -360,7 +347,10 @@ impl App {
         let lens_type = if self.is_convex { "convex" } else { "concave" };
         let tint_str = if self.glass_tinted { "ON" } else { "off" };
         renderer
-            .text(&format!("Liquid Glass Demo — {} variant", self.glass_variant.name()))
+            .text(&format!(
+                "Liquid Glass Demo — {} variant",
+                self.glass_variant.name()
+            ))
             .at(15.0, 15.0)
             .size(18.0)
             .color(Color::WHITE)
@@ -415,29 +405,68 @@ impl App {
 fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
     // Create text lines
     let text_lines = [
-        ("The quick brown fox jumps over the lazy dog.", 24.0, Color::srgb(0.8, 0.2, 0.1)),
-        ("Pack my box with five dozen liquor jugs.", 24.0, Color::srgb(0.1, 0.4, 0.8)),
-        ("How vexingly quick daft zebras jump!", 24.0, Color::srgb(0.6, 0.1, 0.6)),
-        ("The five boxing wizards jump quickly.", 24.0, Color::srgb(0.1, 0.6, 0.2)),
-        ("Sphinx of black quartz, judge my vow.", 24.0, Color::srgb(0.7, 0.5, 0.1)),
+        (
+            "The quick brown fox jumps over the lazy dog.",
+            24.0,
+            Color::srgb(0.8, 0.2, 0.1),
+        ),
+        (
+            "Pack my box with five dozen liquor jugs.",
+            24.0,
+            Color::srgb(0.1, 0.4, 0.8),
+        ),
+        (
+            "How vexingly quick daft zebras jump!",
+            24.0,
+            Color::srgb(0.6, 0.1, 0.6),
+        ),
+        (
+            "The five boxing wizards jump quickly.",
+            24.0,
+            Color::srgb(0.1, 0.6, 0.2),
+        ),
+        (
+            "Sphinx of black quartz, judge my vow.",
+            24.0,
+            Color::srgb(0.7, 0.5, 0.1),
+        ),
         ("", 20.0, Color::TRANSPARENT),
-        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 22.0, Color::srgb(0.9, 0.3, 0.2)),
-        ("abcdefghijklmnopqrstuvwxyz", 22.0, Color::srgb(0.2, 0.3, 0.9)),
-        ("0123456789 !@#$%^&*()_+-=", 22.0, Color::srgb(0.2, 0.7, 0.3)),
+        (
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            22.0,
+            Color::srgb(0.9, 0.3, 0.2),
+        ),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            22.0,
+            Color::srgb(0.2, 0.3, 0.9),
+        ),
+        (
+            "0123456789 !@#$%^&*()_+-=",
+            22.0,
+            Color::srgb(0.2, 0.7, 0.3),
+        ),
         ("", 20.0, Color::TRANSPARENT),
-        ("Lorem ipsum dolor sit amet, consectetur adipiscing", 20.0, Color::BLACK),
-        ("elit. Sed do eiusmod tempor incididunt ut labore", 20.0, Color::BLACK),
-        ("et dolore magna aliqua. Ut enim ad minim veniam.", 20.0, Color::BLACK),
+        (
+            "Lorem ipsum dolor sit amet, consectetur adipiscing",
+            20.0,
+            Color::BLACK,
+        ),
+        (
+            "elit. Sed do eiusmod tempor incididunt ut labore",
+            20.0,
+            Color::BLACK,
+        ),
+        (
+            "et dolore magna aliqua. Ut enim ad minim veniam.",
+            20.0,
+            Color::BLACK,
+        ),
     ];
 
     let text_views: Vec<View> = text_lines
         .iter()
-        .map(|(text, size, color)| {
-            View::new()
-                .text(*text)
-                .font_size(*size)
-                .text_color(*color)
-        })
+        .map(|(text, size, color)| View::new().text(*text).font_size(*size).text_color(*color))
         .collect();
 
     // Root with white background (matches Apple's LiquidGlassPlayground)
@@ -477,9 +506,13 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
 
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);

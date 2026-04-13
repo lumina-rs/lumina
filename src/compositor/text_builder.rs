@@ -26,8 +26,8 @@
 
 use crate::api::Color;
 use crate::backend::buffers::RenderLayer;
-use crate::compositor::state::{QueuedText, VibrantTextConfig};
 use crate::compositor::Compositor;
+use crate::compositor::state::{QueuedText, VibrantTextConfig};
 use crate::text::TextStyle;
 
 /// Builder for configuring text to be queued for rendering.

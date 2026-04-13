@@ -58,10 +58,10 @@ mod ime;
 mod preferences;
 
 pub use bridge::{
-    cancel_animation_frame, now, request_animation_frame, BoolSignal, LuminaApp, NumberSignal,
-    StringSignal,
+    BoolSignal, LuminaApp, NumberSignal, StringSignal, cancel_animation_frame, now,
+    request_animation_frame,
 };
-pub use clipboard::{is_clipboard_available, WebClipboard, WebClipboardError, WebClipboardResult};
+pub use clipboard::{WebClipboard, WebClipboardError, WebClipboardResult, is_clipboard_available};
 pub use ime::{WebIme, WebImeError, WebImeResult};
 pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
@@ -70,5 +70,5 @@ pub use preferences::{
 // Re-export accessibility bridge for convenience (when a11y feature is enabled)
 #[cfg(feature = "a11y")]
 pub use crate::a11y::{
-    live_to_aria_string, role_to_aria_string, WebA11yError, WebA11yResult, WebAccessibilityBridge,
+    WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
 };

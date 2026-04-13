@@ -42,8 +42,7 @@ pub type FileFilter = Box<dyn Fn(&PathBuf) -> bool + Send + Sync>;
 /// - `Hovering` -> `None` (when files leave the window)
 /// - `Hovering` -> `Dropped` (when files are released)
 /// - `Dropped` -> `None` (after files are taken via `take_dropped()`)
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub enum FileDropState {
     /// No drag operation in progress.
     #[default]
@@ -98,7 +97,6 @@ impl FileDropState {
         }
     }
 }
-
 
 /// Handler for drag and drop operations.
 ///
@@ -272,10 +270,7 @@ impl FileDropHandler {
     /// Useful for implementing drop zone highlighting.
     pub fn is_hovering_at(&self, x: f32, y: f32, width: f32, height: f32) -> bool {
         if let FileDropState::Hovering { position, .. } = &self.state {
-            position.0 >= x
-                && position.0 < x + width
-                && position.1 >= y
-                && position.1 < y + height
+            position.0 >= x && position.0 < x + width && position.1 >= y && position.1 < y + height
         } else {
             false
         }
@@ -572,10 +567,7 @@ mod tests {
 
         let (_, _, paths) = handler.take_dropped().unwrap();
         assert_eq!(paths.len(), 1);
-        assert_eq!(
-            paths[0].extension().unwrap().to_str().unwrap(),
-            "png"
-        );
+        assert_eq!(paths[0].extension().unwrap().to_str().unwrap(), "png");
     }
 
     #[test]

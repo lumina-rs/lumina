@@ -11,14 +11,14 @@
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;
-use lumina::{CalloutConfig, Edge, Shape, TriangleDirection, CLASSIC_STAR_RATIO};
+use lumina::{CLASSIC_STAR_RATIO, CalloutConfig, Edge, Shape, TriangleDirection};
 
 /// Test rendering ellipse shapes (circles and ovals)
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_ellipse() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = [
         // Circle (equal width/height)
@@ -56,8 +56,8 @@ fn golden_shape_ellipse() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_triangles() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(500, 300)).expect("Failed to create harness");
 
     let directions = [
         (TriangleDirection::Up, Color::srgb(0.9, 0.3, 0.3)),
@@ -101,8 +101,8 @@ fn golden_shape_triangles() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_polygons() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(500, 200)).expect("Failed to create harness");
 
     let shapes = [
         (Shape::hexagon(), Color::srgb(0.4, 0.7, 0.3), 6u8),
@@ -144,11 +144,15 @@ fn golden_shape_polygons() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_stars() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(500, 200)).expect("Failed to create harness");
 
     let shapes = [
-        (Shape::star(5, CLASSIC_STAR_RATIO), Color::srgb(0.95, 0.8, 0.2), 10u8),
+        (
+            Shape::star(5, CLASSIC_STAR_RATIO),
+            Color::srgb(0.95, 0.8, 0.2),
+            10u8,
+        ),
         (Shape::star(6, 0.5), Color::srgb(0.9, 0.5, 0.2), 12u8),
         (Shape::star(4, 0.4), Color::srgb(0.8, 0.3, 0.6), 8u8),
     ];
@@ -191,19 +195,47 @@ fn golden_shape_stars() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_lines() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Thickness specified via .thickness() - element size is just the "canvas"
     let shapes = [
         // 4px thick horizontal line
-        (Shape::line_horizontal().thickness(4.0), 50.0, 30.0, 200.0, 20.0, Color::srgb(0.5, 0.5, 0.6)),
+        (
+            Shape::line_horizontal().thickness(4.0),
+            50.0,
+            30.0,
+            200.0,
+            20.0,
+            Color::srgb(0.5, 0.5, 0.6),
+        ),
         // 4px thick vertical line
-        (Shape::line_vertical().thickness(4.0), 300.0, 30.0, 20.0, 150.0, Color::srgb(0.4, 0.7, 0.4)),
+        (
+            Shape::line_vertical().thickness(4.0),
+            300.0,
+            30.0,
+            20.0,
+            150.0,
+            Color::srgb(0.4, 0.7, 0.4),
+        ),
         // 4px thick diagonal - now possible! (was impossible when thickness = element height)
-        (Shape::line_diagonal_down().thickness(4.0), 50.0, 100.0, 120.0, 120.0, Color::srgb(0.7, 0.4, 0.5)),
+        (
+            Shape::line_diagonal_down().thickness(4.0),
+            50.0,
+            100.0,
+            120.0,
+            120.0,
+            Color::srgb(0.7, 0.4, 0.5),
+        ),
         // 4px thick diagonal up
-        (Shape::line_diagonal_up().thickness(4.0), 200.0, 100.0, 120.0, 120.0, Color::srgb(0.5, 0.4, 0.7)),
+        (
+            Shape::line_diagonal_up().thickness(4.0),
+            200.0,
+            100.0,
+            120.0,
+            120.0,
+            Color::srgb(0.5, 0.4, 0.7),
+        ),
     ];
 
     let mut quads = Vec::new();
@@ -240,8 +272,8 @@ fn golden_shape_lines() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_callouts() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(600, 400)).expect("Failed to create harness");
 
     let edges = [
         (Edge::Top, 50.0, 50.0),
@@ -305,8 +337,8 @@ fn golden_shape_callouts() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_callouts_rounded() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(600, 300)).expect("Failed to create harness");
 
     // All callouts use the same element size so pointer proportions
     // are directly comparable across edges.
@@ -372,8 +404,8 @@ fn golden_shape_callouts_rounded() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_arrows() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(500, 200)).expect("Failed to create harness");
 
     let shapes = [
         (
@@ -431,8 +463,8 @@ fn golden_shape_arrows() {
 fn golden_shape_polylines() {
     use lumina::JoinStyle;
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(500, 300)).expect("Failed to create harness");
 
     let mut quads = Vec::new();
 
@@ -462,13 +494,7 @@ fn golden_shape_polylines() {
 
     // Zigzag pattern
     let zigzag = Shape::polyline(
-        &[
-            (0.0, 1.0),
-            (0.25, 0.0),
-            (0.5, 1.0),
-            (0.75, 0.0),
-            (1.0, 1.0),
-        ],
+        &[(0.0, 1.0), (0.25, 0.0), (0.5, 1.0), (0.75, 0.0), (1.0, 1.0)],
         0.06,
         JoinStyle::Miter,
     )
@@ -536,7 +562,14 @@ fn golden_shape_polylines() {
 
     // Arrow-like path (for flow diagrams)
     let arrow_path = Shape::polyline(
-        &[(0.0, 0.5), (0.7, 0.5), (0.7, 0.0), (1.0, 0.5), (0.7, 1.0), (0.7, 0.5)],
+        &[
+            (0.0, 0.5),
+            (0.7, 0.5),
+            (0.7, 0.0),
+            (1.0, 0.5),
+            (0.7, 1.0),
+            (0.7, 0.5),
+        ],
         0.05,
         JoinStyle::Miter,
     )
@@ -573,8 +606,8 @@ fn golden_shape_polylines() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_shape_mixed() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(600, 400)).expect("Failed to create harness");
 
     let mut quads = Vec::new();
 
@@ -659,7 +692,7 @@ fn golden_shape_mixed() {
     quads.push(
         QuadInstance::new()
             .at(40.0, 130.0)
-            .size(520.0, 10.0)  // Height is now just the canvas, not the line thickness
+            .size(520.0, 10.0) // Height is now just the canvas, not the line thickness
             .color(Color::srgb(0.3, 0.3, 0.35))
             .with_shape_type(3)
             .with_polygon(line_id)
@@ -692,8 +725,8 @@ fn golden_shape_mixed() {
 fn golden_shape_arcs() {
     use std::f32::consts::TAU;
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(600, 400)).expect("Failed to create harness");
 
     let arcs = [
         // 75% progress ring (thick ring, 3/4 sweep)

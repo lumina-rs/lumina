@@ -70,7 +70,10 @@ impl FileFilter {
     }
 
     /// Filter for common image formats.
-    pub const IMAGE: Self = Self::new("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico"]);
+    pub const IMAGE: Self = Self::new(
+        "Images",
+        &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico"],
+    );
 
     /// Filter for common audio formats.
     pub const AUDIO: Self = Self::new("Audio", &["mp3", "wav", "ogg", "flac", "aac", "m4a", "wma"]);
@@ -79,7 +82,10 @@ impl FileFilter {
     pub const VIDEO: Self = Self::new("Video", &["mp4", "mkv", "avi", "mov", "webm", "wmv", "flv"]);
 
     /// Filter for text and document files.
-    pub const TEXT: Self = Self::new("Text", &["txt", "md", "json", "toml", "yaml", "yml", "xml", "csv"]);
+    pub const TEXT: Self = Self::new(
+        "Text",
+        &["txt", "md", "json", "toml", "yaml", "yml", "xml", "csv"],
+    );
 
     /// Filter for PDF documents.
     pub const PDF: Self = Self::new("PDF Documents", &["pdf"]);
@@ -499,8 +505,11 @@ mod tests {
 
     #[test]
     fn test_config_filters() {
-        let config =
-            FileDialogConfig::new().filters([FileFilter::IMAGE, FileFilter::VIDEO, FileFilter::ALL]);
+        let config = FileDialogConfig::new().filters([
+            FileFilter::IMAGE,
+            FileFilter::VIDEO,
+            FileFilter::ALL,
+        ]);
         assert_eq!(config.filters.len(), 3);
     }
 

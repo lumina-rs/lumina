@@ -41,8 +41,8 @@
 mod evdev;
 mod touch;
 
-pub use evdev::{InputProcessor, InputEvent, InputError};
-pub use touch::{TouchGesture, TouchState, GestureRecognizer};
+pub use evdev::{InputError, InputEvent, InputProcessor};
+pub use touch::{GestureRecognizer, TouchGesture, TouchState};
 
 #[cfg(test)]
 pub mod mock;

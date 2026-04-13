@@ -31,7 +31,6 @@ use crate::api::Color;
 #[derive(Debug, Clone, Default)]
 pub struct StyleOverride {
     // === Visual Properties ===
-
     /// Background color override.
     pub background: Option<Color>,
     /// Border width override in pixels.
@@ -48,7 +47,6 @@ pub struct StyleOverride {
     pub corner_radii: Option<[f32; 4]>,
 
     // === Transform Properties ===
-
     /// 3D scale override [x, y, z].
     pub scale_3d: Option<[f32; 3]>,
     /// 2D rotation override in radians.
@@ -63,12 +61,10 @@ pub struct StyleOverride {
     pub subtree_scale: Option<f32>,
 
     // === Text Properties ===
-
     /// Text color override for this view's text content.
     pub text_color: Option<Color>,
 
     // === Color Adjustment Properties ===
-
     /// Brightness adjustment (-1.0 to 1.0).
     /// Positive values lighten, negative values darken.
     /// Applied to background color. 0.0 = no change.
@@ -79,20 +75,17 @@ pub struct StyleOverride {
     pub saturation: Option<f32>,
 
     // === Opacity ===
-
     /// Opacity multiplier (0.0 = transparent, 1.0 = opaque).
     /// Applied to the background color's alpha.
     pub opacity: Option<f32>,
 
     // === Backdrop Properties ===
-
     /// Backdrop blur radius override.
     /// Animates from the base style's blur (or 0.0) to this value.
     /// When the interpolated blur is > 0, backdrop is automatically enabled.
     pub backdrop_blur: Option<f32>,
 
     // === Layout Properties ===
-
     /// Width as percentage of parent.
     ///
     /// Unlike visual properties, layout overrides must be applied before
@@ -100,7 +93,6 @@ pub struct StyleOverride {
     pub width_percent: Option<f32>,
 
     // === Outline (Focus Ring) Properties ===
-
     /// Outline width in pixels (for focus rings).
     pub outline_width: Option<f32>,
     /// Outline color.
@@ -620,9 +612,7 @@ mod tests {
 
     #[test]
     fn apply_override_at_t_zero_matches_base() {
-        let base = Style::new()
-            .background(Color::RED)
-            .corner_radius(8.0);
+        let base = Style::new().background(Color::RED).corner_radius(8.0);
         let so = StyleOverride::new()
             .background(Color::BLUE)
             .corner_radius(16.0)
@@ -753,9 +743,7 @@ mod tests {
 
     #[test]
     fn apply_override_partial_leaves_others_unchanged() {
-        let base = Style::new()
-            .background(Color::RED)
-            .corner_radius(8.0);
+        let base = Style::new().background(Color::RED).corner_radius(8.0);
         let so = StyleOverride::new().corner_radius(16.0);
         let result = base.apply_override(&so, 1.0);
         // Background unchanged

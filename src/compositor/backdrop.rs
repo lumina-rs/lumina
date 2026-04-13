@@ -234,7 +234,12 @@ impl BackdropRegion {
         // For a pure Z rotation: quat = [0, 0, sin(θ/2), cos(θ/2)]
         let rotation = 2.0 * quad.rotation[2].atan2(quad.rotation[3]);
         Self {
-            rect: [quad.position[0], quad.position[1], quad.size[0], quad.size[1]],
+            rect: [
+                quad.position[0],
+                quad.position[1],
+                quad.size[0],
+                quad.size[1],
+            ],
             corner_radii: quad.radii,
             config,
             rotation,
@@ -337,7 +342,11 @@ pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
         }
     }
 
-    PartitionedQuads { background, foreground, overlay }
+    PartitionedQuads {
+        background,
+        foreground,
+        overlay,
+    }
 }
 
 /// Creates BackdropRegions from quads that have the backdrop flag set.
@@ -377,7 +386,8 @@ mod tests {
     #[test]
     fn backdrop_region_new_rounded() {
         let radii = [5.0, 10.0, 15.0, 20.0];
-        let region = BackdropRegion::new_rounded(0.0, 0.0, 200.0, 100.0, radii, BackdropConfig::default());
+        let region =
+            BackdropRegion::new_rounded(0.0, 0.0, 200.0, 100.0, radii, BackdropConfig::default());
         assert_eq!(region.corner_radii, radii);
     }
 
@@ -407,7 +417,10 @@ mod tests {
     #[test]
     fn backdrop_region_has_rounded_corners_single_corner() {
         let region = BackdropRegion::new_rounded(
-            0.0, 0.0, 100.0, 100.0,
+            0.0,
+            0.0,
+            100.0,
+            100.0,
             [5.0, 0.0, 0.0, 0.0], // Only top-left
             BackdropConfig::default(),
         );
@@ -475,9 +488,7 @@ mod tests {
 
     #[test]
     fn backdrop_region_from_quad_default() {
-        let quad = QuadInstance::new()
-            .at(50.0, 60.0)
-            .size(200.0, 100.0);
+        let quad = QuadInstance::new().at(50.0, 60.0).size(200.0, 100.0);
 
         let region = BackdropRegion::from_quad_default(&quad);
         assert_eq!(region.rect, [50.0, 60.0, 200.0, 100.0]);
@@ -519,8 +530,14 @@ mod tests {
     #[test]
     fn partition_quads_all_foreground() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0).needs_backdrop(),
-            QuadInstance::new().at(200.0, 0.0).size(100.0, 100.0).needs_backdrop(),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(100.0, 100.0)
+                .needs_backdrop(),
+            QuadInstance::new()
+                .at(200.0, 0.0)
+                .size(100.0, 100.0)
+                .needs_backdrop(),
         ];
         let partitioned = partition_quads(&quads);
         assert!(partitioned.background.is_empty());
@@ -531,10 +548,16 @@ mod tests {
     #[test]
     fn partition_quads_mixed() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // background
-            QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
-            QuadInstance::new().at(50.0, 50.0).size(50.0, 50.0),  // background
-            QuadInstance::new().at(400.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
+            QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0), // background
+            QuadInstance::new()
+                .at(100.0, 100.0)
+                .size(200.0, 150.0)
+                .needs_backdrop(), // foreground
+            QuadInstance::new().at(50.0, 50.0).size(50.0, 50.0), // background
+            QuadInstance::new()
+                .at(400.0, 100.0)
+                .size(200.0, 150.0)
+                .needs_backdrop(), // foreground
         ];
         let partitioned = partition_quads(&quads);
         assert_eq!(partitioned.background.len(), 2);
@@ -545,9 +568,15 @@ mod tests {
     #[test]
     fn partition_quads_with_overlay() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0),  // background
-            QuadInstance::new().at(100.0, 100.0).size(200.0, 150.0).needs_backdrop(),  // foreground
-            QuadInstance::new().at(10.0, 10.0).size(50.0, 20.0).layer(RenderLayer::Overlay),  // overlay
+            QuadInstance::new().at(0.0, 0.0).size(800.0, 600.0), // background
+            QuadInstance::new()
+                .at(100.0, 100.0)
+                .size(200.0, 150.0)
+                .needs_backdrop(), // foreground
+            QuadInstance::new()
+                .at(10.0, 10.0)
+                .size(50.0, 20.0)
+                .layer(RenderLayer::Overlay), // overlay
         ];
         let partitioned = partition_quads(&quads);
         assert_eq!(partitioned.background.len(), 1);
@@ -558,9 +587,15 @@ mod tests {
     #[test]
     fn partition_quads_explicit_layers() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).layer(RenderLayer::Background),
-            QuadInstance::new().at(100.0, 100.0).layer(RenderLayer::Foreground),
-            QuadInstance::new().at(200.0, 200.0).layer(RenderLayer::Overlay),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new()
+                .at(100.0, 100.0)
+                .layer(RenderLayer::Foreground),
+            QuadInstance::new()
+                .at(200.0, 200.0)
+                .layer(RenderLayer::Overlay),
         ];
         let partitioned = partition_quads(&quads);
         assert_eq!(partitioned.background.len(), 1);
@@ -578,8 +613,11 @@ mod tests {
     #[test]
     fn regions_from_quads_filters_non_backdrop() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0),  // no backdrop
-            QuadInstance::new().at(200.0, 0.0).size(100.0, 100.0).needs_backdrop(),  // backdrop
+            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0), // no backdrop
+            QuadInstance::new()
+                .at(200.0, 0.0)
+                .size(100.0, 100.0)
+                .needs_backdrop(), // backdrop
         ];
         let regions = regions_from_quads(&quads, BackdropConfig::frosted_glass());
         assert_eq!(regions.len(), 1);

@@ -208,10 +208,10 @@ fn create_panel_view_tree(
 
     // Calculate positions for 2x2 grid
     let positions = [
-        (margin, top_margin),                                            // Top-left
-        (width - panel_width - margin, top_margin),                      // Top-right
-        (margin, height - panel_height - margin),                        // Bottom-left
-        (width - panel_width - margin, height - panel_height - margin),  // Bottom-right
+        (margin, top_margin),                                           // Top-left
+        (width - panel_width - margin, top_margin),                     // Top-right
+        (margin, height - panel_height - margin),                       // Bottom-left
+        (width - panel_width - margin, height - panel_height - margin), // Bottom-right
     ];
 
     // Create the four material panels
@@ -224,14 +224,13 @@ fn create_panel_view_tree(
             // Inner content areas
             let inner_views: Vec<View> = (0..3)
                 .map(|_| {
-                    View::new()
-                        .with_style(|mut s| {
-                            s.background = Color::srgba(1.0, 1.0, 1.0, 0.08);
-                            s.width = Dimension::Percent(100.0);
-                            s.height = Dimension::Px(50.0);
-                            s.corner_radii = [12.0, 12.0, 12.0, 12.0];
-                            s
-                        })
+                    View::new().with_style(|mut s| {
+                        s.background = Color::srgba(1.0, 1.0, 1.0, 0.08);
+                        s.width = Dimension::Percent(100.0);
+                        s.height = Dimension::Px(50.0);
+                        s.corner_radii = [12.0, 12.0, 12.0, 12.0];
+                        s
+                    })
                 })
                 .collect();
 
@@ -271,29 +270,27 @@ fn create_panel_view_tree(
     let info_x = (width - info_width) / 2.0;
     let info_y = (height - info_height) / 2.0;
 
-    let info_panel = View::new()
-        .label("Algorithm Info")
-        .with_style(|mut s| {
-            s.position = Position::Absolute;
-            s.inset_left = Dimension::Px(info_x);
-            s.inset_top = Dimension::Px(info_y);
-            s.width = Dimension::Px(info_width);
-            s.height = Dimension::Px(info_height);
-            s.background = Color::srgba(0.1, 0.1, 0.15, 0.85);
-            s.corner_radii = [20.0, 20.0, 20.0, 20.0];
-            let bc = Color::srgba(1.0, 1.0, 1.0, 0.4);
-            s.border_top = Some((2.0, bc));
-            s.border_right = Some((2.0, bc));
-            s.border_bottom = Some((2.0, bc));
-            s.border_left = Some((2.0, bc));
-            s.shadow_softness = 24.0;
-            s.shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.5);
-            s.shadow_offset = [0.0, 12.0];
-            // Enable backdrop blur for info panel too
-            s.backdrop = true;
-            s.backdrop_blur = blur_radius;
-            s
-        });
+    let info_panel = View::new().label("Algorithm Info").with_style(|mut s| {
+        s.position = Position::Absolute;
+        s.inset_left = Dimension::Px(info_x);
+        s.inset_top = Dimension::Px(info_y);
+        s.width = Dimension::Px(info_width);
+        s.height = Dimension::Px(info_height);
+        s.background = Color::srgba(0.1, 0.1, 0.15, 0.85);
+        s.corner_radii = [20.0, 20.0, 20.0, 20.0];
+        let bc = Color::srgba(1.0, 1.0, 1.0, 0.4);
+        s.border_top = Some((2.0, bc));
+        s.border_right = Some((2.0, bc));
+        s.border_bottom = Some((2.0, bc));
+        s.border_left = Some((2.0, bc));
+        s.shadow_softness = 24.0;
+        s.shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.5);
+        s.shadow_offset = [0.0, 12.0];
+        // Enable backdrop blur for info panel too
+        s.backdrop = true;
+        s.backdrop_blur = blur_radius;
+        s
+    });
 
     // Root view
     let root = View::new()
@@ -322,10 +319,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
         Quad::new()
             .at(0.0, 0.0)
             .size(width, height)
-            .gradient(
-                Color::srgb(0.18, 0.20, 0.28),
-                Color::srgb(0.25, 0.20, 0.22),
-            )
+            .gradient(Color::srgb(0.18, 0.20, 0.28), Color::srgb(0.25, 0.20, 0.22))
             .gradient_angle_degrees(150.0),
     );
 
@@ -415,9 +409,13 @@ impl ApplicationHandler for VibrancyApp {
         let size = window.inner_size();
 
         // Create renderer - handles all GPU setup internally
-        let mut renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let mut renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         // Enable all blur algorithms since this demo lets users switch between them
         renderer

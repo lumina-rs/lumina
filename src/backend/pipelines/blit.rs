@@ -205,7 +205,10 @@ impl BlitPipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Blit Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&texture_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&texture_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -383,9 +386,7 @@ impl BlitPipeline {
         }
 
         // Return a mapped Ref to the bind group
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&key)
-        }).ok()
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
     }
 
     /// Clears the bind group cache.
@@ -433,7 +434,12 @@ impl BlitPipeline {
     ) {
         let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
             (
-                [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32],
+                [
+                    rect[0] as f32,
+                    rect[1] as f32,
+                    rect[2] as f32,
+                    rect[3] as f32,
+                ],
                 params.corner_radii,
             )
         } else {
@@ -481,7 +487,14 @@ impl BlitPipeline {
 
         // Set scissor rect if provided (for region-specific blitting)
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -512,7 +525,12 @@ impl BlitPipeline {
     ) {
         let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
             (
-                [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32],
+                [
+                    rect[0] as f32,
+                    rect[1] as f32,
+                    rect[2] as f32,
+                    rect[3] as f32,
+                ],
                 params.corner_radii,
             )
         } else {
@@ -592,7 +610,14 @@ impl BlitPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -629,7 +654,12 @@ impl BlitPipeline {
     ) {
         let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
             (
-                [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32],
+                [
+                    rect[0] as f32,
+                    rect[1] as f32,
+                    rect[2] as f32,
+                    rect[3] as f32,
+                ],
                 params.corner_radii,
             )
         } else {
@@ -690,7 +720,14 @@ impl BlitPipeline {
         });
 
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 return;
@@ -837,7 +874,11 @@ impl BlitPipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Masked Blit Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout), Some(&mask_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_layout),
+                Some(&texture_layout),
+                Some(&mask_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 

@@ -134,7 +134,10 @@ impl RegionIndexAllocator {
     /// # Errors
     ///
     /// Returns [`RegionCapacityError`] if the requested count would exceed capacity.
-    pub fn allocate_batch(&mut self, count: usize) -> Result<Vec<RegionIndex>, RegionCapacityError> {
+    pub fn allocate_batch(
+        &mut self,
+        count: usize,
+    ) -> Result<Vec<RegionIndex>, RegionCapacityError> {
         if self.count + count > self.capacity {
             return Err(RegionCapacityError {
                 requested: self.count + count,

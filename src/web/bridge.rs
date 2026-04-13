@@ -34,8 +34,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
 
 use crate::api::{AlignItems, Color, JustifyContent, Quad, Signal, View};
 use crate::backend::web::WebContext;
@@ -293,7 +293,8 @@ impl LuminaApp {
     /// * `logical_height` - Height in CSS pixels
     #[wasm_bindgen]
     pub fn resize_to_logical(&mut self, logical_width: u32, logical_height: u32) {
-        self.context.resize_to_logical(logical_width, logical_height);
+        self.context
+            .resize_to_logical(logical_width, logical_height);
         self.handle_resize();
     }
 
@@ -478,8 +479,15 @@ impl LuminaApp {
             .size(width, height)
             .color(Color::linear(r, g, b, a))
             .corner_radius(radius)
-            .border(border_width, Color::linear(border_r, border_g, border_b, border_a))
-            .shadow(shadow_blur, Color::linear(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
+            .border(
+                border_width,
+                Color::linear(border_r, border_g, border_b, border_a),
+            )
+            .shadow(
+                shadow_blur,
+                Color::linear(0.0, 0.0, 0.0, 0.5),
+                [shadow_offset_x, shadow_offset_y],
+            );
 
         self.render_internal(&[quad], bg_r, bg_g, bg_b)
     }
@@ -601,8 +609,15 @@ impl LuminaApp {
             .size(width, height)
             .color(Color::linear(r, g, b, a))
             .corner_radius(radius)
-            .border(border_width, Color::linear(border_r, border_g, border_b, border_a))
-            .shadow(shadow_blur, Color::linear(0.0, 0.0, 0.0, 0.5), [shadow_offset_x, shadow_offset_y]);
+            .border(
+                border_width,
+                Color::linear(border_r, border_g, border_b, border_a),
+            )
+            .shadow(
+                shadow_blur,
+                Color::linear(0.0, 0.0, 0.0, 0.5),
+                [shadow_offset_x, shadow_offset_y],
+            );
 
         self.pending_quads.push(quad);
     }
@@ -642,12 +657,12 @@ impl LuminaApp {
             });
 
         // Create command encoder
-        let mut encoder = self
-            .context
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Lumina Render Encoder"),
-            });
+        let mut encoder =
+            self.context
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Lumina Render Encoder"),
+                });
 
         // Render using the high-level RenderRequest API
         self.compositor
@@ -658,7 +673,12 @@ impl LuminaApp {
                     encoder: &mut encoder,
                     output: &view,
                     quads,
-                    clear_color: wgpu::Color { r: bg_r, g: bg_g, b: bg_b, a: 1.0 },
+                    clear_color: wgpu::Color {
+                        r: bg_r,
+                        g: bg_g,
+                        b: bg_b,
+                        a: 1.0,
+                    },
                     time: self.time,
                     damage: None,
                     texture: None,
@@ -670,7 +690,9 @@ impl LuminaApp {
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         // Submit and present
-        self.context.queue().submit(std::iter::once(encoder.finish()));
+        self.context
+            .queue()
+            .submit(std::iter::once(encoder.finish()));
         surface_texture.present();
 
         Ok(())
@@ -928,10 +950,10 @@ impl Drop for LuminaApp {
     fn drop(&mut self) {
         // Remove the mousemove event listener to prevent memory leaks
         if let Some(closure) = self.mousemove_closure.take() {
-            let _ = self.context.canvas().remove_event_listener_with_callback(
-                "mousemove",
-                closure.as_ref().unchecked_ref(),
-            );
+            let _ = self
+                .context
+                .canvas()
+                .remove_event_listener_with_callback("mousemove", closure.as_ref().unchecked_ref());
         }
     }
 }
@@ -1149,14 +1171,18 @@ impl WebView {
     /// Set horizontal padding (left and right).
     #[wasm_bindgen]
     pub fn padding_x(mut self, value: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.padding_left(value).padding_right(value));
+        self.inner = self
+            .inner
+            .with_style(|s| s.padding_left(value).padding_right(value));
         self
     }
 
     /// Set vertical padding (top and bottom).
     #[wasm_bindgen]
     pub fn padding_y(mut self, value: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.padding_top(value).padding_bottom(value));
+        self.inner = self
+            .inner
+            .with_style(|s| s.padding_top(value).padding_bottom(value));
         self
     }
 
@@ -1191,21 +1217,38 @@ impl WebView {
     /// Set border width and color.
     #[wasm_bindgen]
     pub fn border(mut self, width: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.border(width, Color::linear(r, g, b, a)));
+        self.inner = self
+            .inner
+            .with_style(|s| s.border(width, Color::linear(r, g, b, a)));
         self
     }
 
     /// Add a shadow effect.
     #[wasm_bindgen]
-    pub fn shadow(mut self, blur: f32, offset_x: f32, offset_y: f32, r: f32, g: f32, b: f32, a: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.shadow(blur, Color::linear(r, g, b, a), [offset_x, offset_y]));
+    pub fn shadow(
+        mut self,
+        blur: f32,
+        offset_x: f32,
+        offset_y: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .with_style(|s| s.shadow(blur, Color::linear(r, g, b, a), [offset_x, offset_y]));
         self
     }
 
     /// Set text content.
     #[wasm_bindgen]
     pub fn text(mut self, content: &str, font_size: f32, line_height: f32) -> Self {
-        self.inner = self.inner.text(content).font_size(font_size).line_height(line_height);
+        self.inner = self
+            .inner
+            .text(content)
+            .font_size(font_size)
+            .line_height(line_height);
         self
     }
 
@@ -1240,7 +1283,9 @@ impl WebView {
     /// Distribute space between children.
     #[wasm_bindgen]
     pub fn justify_between(mut self) -> Self {
-        self.inner = self.inner.with_style(|s| s.justify(JustifyContent::SpaceBetween));
+        self.inner = self
+            .inner
+            .with_style(|s| s.justify(JustifyContent::SpaceBetween));
         self
     }
 
@@ -1348,9 +1393,14 @@ impl LuminaApp {
     /// * `width` - Available width for layout
     /// * `height` - Available height for layout
     #[wasm_bindgen]
-    pub fn create_view_tree(&self, root: WebView, width: f32, height: f32) -> Result<WebViewTree, JsValue> {
-        let mut tree = ViewTree::new(root.into_view())
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    pub fn create_view_tree(
+        &self,
+        root: WebView,
+        width: f32,
+        height: f32,
+    ) -> Result<WebViewTree, JsValue> {
+        let mut tree =
+            ViewTree::new(root.into_view()).map_err(|e| JsValue::from_str(&e.to_string()))?;
         tree.compute_layout(width, height)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(WebViewTree { tree })

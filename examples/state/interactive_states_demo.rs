@@ -81,17 +81,22 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
                 .scale(0.98),
         )
         // Selected: add border indicator
-        .selected_style(
-            StyleOverride::new()
-                .border(3.0, TEXT_WHITE)
-                .shadow(12.0, base_color.with_alpha(0.5), [0.0, 0.0]),
-        )
+        .selected_style(StyleOverride::new().border(3.0, TEXT_WHITE).shadow(
+            12.0,
+            base_color.with_alpha(0.5),
+            [0.0, 0.0],
+        ))
         // Disabled: reduce opacity and desaturate
         .disabled_style(StyleOverride::new().opacity(0.5).saturation(0.3))
         // Smooth transitions for all states
         .transition(Transition::SMOOTH)
         // Add text label as child
-        .child(View::new().text(label).font_size(16.0).text_color(TEXT_WHITE))
+        .child(
+            View::new()
+                .text(label)
+                .font_size(16.0)
+                .text_color(TEXT_WHITE),
+        )
 }
 
 /// Creates a card with hover effect.

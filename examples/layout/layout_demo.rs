@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::{PresentationMode, RenderError};
-use lumina::{AlignItems, Color, Compositor, CompositorBuilder, JustifyContent, RenderRequest, View, ViewTree};
+use lumina::{
+    AlignItems, Color, Compositor, CompositorBuilder, JustifyContent, RenderRequest, View, ViewTree,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -44,7 +46,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -96,136 +101,143 @@ impl GpuState {
 fn create_ui() -> View {
     // Root container - full size, column layout
     View::new()
-        .with_style(|s| s
-            .width_percent(100.0)
-            .height_percent(100.0)
-            .column()
-            .padding(20.0)
-            .gap(20.0)
-            .background(Color::srgb(0.1, 0.1, 0.15)))
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(20.0)
+                .gap(20.0)
+                .background(Color::srgb(0.1, 0.1, 0.15))
+        })
         // Header
         .child(
             View::new()
-                .with_style(|s| s
-                    .height(60.0)
-                    .width_percent(100.0)
-                    .row()
-                    .align(AlignItems::Center)
-                    .justify(JustifyContent::SpaceBetween)
-                    .padding(16.0)
-                    .corner_radius(12.0)
-                    .background(Color::srgba(0.2, 0.2, 0.3, 1.0))
-                    .shadow(10.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [2.0, 2.0]))
+                .with_style(|s| {
+                    s.height(60.0)
+                        .width_percent(100.0)
+                        .row()
+                        .align(AlignItems::Center)
+                        .justify(JustifyContent::SpaceBetween)
+                        .padding(16.0)
+                        .corner_radius(12.0)
+                        .background(Color::srgba(0.2, 0.2, 0.3, 1.0))
+                        .shadow(10.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [2.0, 2.0])
+                })
                 // Logo area
-                .child(View::new().with_style(|s| s
-                    .size(40.0, 40.0)
-                    .corner_radius(8.0)
-                    .background(Color::srgb(0.4, 0.6, 1.0))))
+                .child(View::new().with_style(|s| {
+                    s.size(40.0, 40.0)
+                        .corner_radius(8.0)
+                        .background(Color::srgb(0.4, 0.6, 1.0))
+                }))
                 // Nav items
-                .child(View::new().with_style(|s| s
-                    .row()
-                    .gap(12.0))
-                    .child(View::new().with_style(|s| s
-                        .size(80.0, 32.0)
-                        .corner_radius(6.0)
-                        .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
-                    .child(View::new().with_style(|s| s
-                        .size(80.0, 32.0)
-                        .corner_radius(6.0)
-                        .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
-                    .child(View::new().with_style(|s| s
-                        .size(80.0, 32.0)
-                        .corner_radius(6.0)
-                        .background(Color::srgba(1.0, 1.0, 1.0, 0.1)))))
+                .child(
+                    View::new()
+                        .with_style(|s| s.row().gap(12.0))
+                        .child(View::new().with_style(|s| {
+                            s.size(80.0, 32.0)
+                                .corner_radius(6.0)
+                                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        }))
+                        .child(View::new().with_style(|s| {
+                            s.size(80.0, 32.0)
+                                .corner_radius(6.0)
+                                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        }))
+                        .child(View::new().with_style(|s| {
+                            s.size(80.0, 32.0)
+                                .corner_radius(6.0)
+                                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        })),
+                ),
         )
         // Main content area
         .child(
             View::new()
-                .with_style(|s| s
-                    .flex_grow(1.0)
-                    .row()
-                    .gap(20.0))
+                .with_style(|s| s.flex_grow(1.0).row().gap(20.0))
                 // Sidebar
                 .child(
                     View::new()
-                        .with_style(|s| s
-                            .width(200.0)
-                            .column()
-                            .padding(16.0)
-                            .gap(12.0)
-                            .corner_radius(12.0)
-                            .background(Color::srgba(0.15, 0.15, 0.2, 1.0)))
+                        .with_style(|s| {
+                            s.width(200.0)
+                                .column()
+                                .padding(16.0)
+                                .gap(12.0)
+                                .corner_radius(12.0)
+                                .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
+                        })
                         // Sidebar items
-                        .child(View::new().with_style(|s| s
-                            .height(40.0)
-                            .corner_radius(8.0)
-                            .background(Color::srgba(0.4, 0.6, 1.0, 0.8))))
-                        .child(View::new().with_style(|s| s
-                            .height(40.0)
-                            .corner_radius(8.0)
-                            .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
-                        .child(View::new().with_style(|s| s
-                            .height(40.0)
-                            .corner_radius(8.0)
-                            .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
-                        .child(View::new().with_style(|s| s
-                            .height(40.0)
-                            .corner_radius(8.0)
-                            .background(Color::srgba(1.0, 1.0, 1.0, 0.1))))
+                        .child(View::new().with_style(|s| {
+                            s.height(40.0)
+                                .corner_radius(8.0)
+                                .background(Color::srgba(0.4, 0.6, 1.0, 0.8))
+                        }))
+                        .child(View::new().with_style(|s| {
+                            s.height(40.0)
+                                .corner_radius(8.0)
+                                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        }))
+                        .child(View::new().with_style(|s| {
+                            s.height(40.0)
+                                .corner_radius(8.0)
+                                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        }))
+                        .child(View::new().with_style(|s| {
+                            s.height(40.0)
+                                .corner_radius(8.0)
+                                .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        })),
                 )
                 // Content area
                 .child(
                     View::new()
-                        .with_style(|s| s
-                            .flex_grow(1.0)
-                            .column()
-                            .padding(24.0)
-                            .gap(16.0)
-                            .corner_radius(12.0)
-                            .background(Color::srgba(0.15, 0.15, 0.2, 1.0)))
+                        .with_style(|s| {
+                            s.flex_grow(1.0)
+                                .column()
+                                .padding(24.0)
+                                .gap(16.0)
+                                .corner_radius(12.0)
+                                .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
+                        })
                         // Content cards in a row
                         .child(
                             View::new()
-                                .with_style(|s| s
-                                    .row()
-                                    .gap(16.0))
-                                .child(View::new().with_style(|s| s
-                                    .flex_grow(1.0)
-                                    .height(120.0)
-                                    .corner_radius(8.0)
-                                    .background(Color::srgba(0.9, 0.4, 0.4, 0.8))))
-                                .child(View::new().with_style(|s| s
-                                    .flex_grow(1.0)
-                                    .height(120.0)
-                                    .corner_radius(8.0)
-                                    .background(Color::srgba(0.4, 0.9, 0.4, 0.8))))
-                                .child(View::new().with_style(|s| s
-                                    .flex_grow(1.0)
-                                    .height(120.0)
-                                    .corner_radius(8.0)
-                                    .background(Color::srgba(0.4, 0.4, 0.9, 0.8))))
+                                .with_style(|s| s.row().gap(16.0))
+                                .child(View::new().with_style(|s| {
+                                    s.flex_grow(1.0)
+                                        .height(120.0)
+                                        .corner_radius(8.0)
+                                        .background(Color::srgba(0.9, 0.4, 0.4, 0.8))
+                                }))
+                                .child(View::new().with_style(|s| {
+                                    s.flex_grow(1.0)
+                                        .height(120.0)
+                                        .corner_radius(8.0)
+                                        .background(Color::srgba(0.4, 0.9, 0.4, 0.8))
+                                }))
+                                .child(View::new().with_style(|s| {
+                                    s.flex_grow(1.0)
+                                        .height(120.0)
+                                        .corner_radius(8.0)
+                                        .background(Color::srgba(0.4, 0.4, 0.9, 0.8))
+                                })),
                         )
                         // Main content area
-                        .child(
-                            View::new()
-                                .with_style(|s| s
-                                    .flex_grow(1.0)
-                                    .corner_radius(8.0)
-                                    .background(Color::srgba(0.1, 0.1, 0.15, 1.0))
-                                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1)))
-                        )
-                )
+                        .child(View::new().with_style(|s| {
+                            s.flex_grow(1.0)
+                                .corner_radius(8.0)
+                                .background(Color::srgba(0.1, 0.1, 0.15, 1.0))
+                                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1))
+                        })),
+                ),
         )
         // Footer
-        .child(
-            View::new()
-                .with_style(|s| s
-                    .height(40.0)
-                    .row()
-                    .center()
-                    .corner_radius(8.0)
-                    .background(Color::srgba(0.15, 0.15, 0.2, 1.0)))
-        )
+        .child(View::new().with_style(|s| {
+            s.height(40.0)
+                .row()
+                .center()
+                .corner_radius(8.0)
+                .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
+        }))
 }
 
 /// Application state.
@@ -262,7 +274,8 @@ impl App {
         let (width, height) = gpu.size();
 
         // Compute layout for current window size
-        view_tree.compute_layout(width as f32, height as f32)
+        view_tree
+            .compute_layout(width as f32, height as f32)
             .expect("layout computation failed");
 
         // Generate quads from the view tree
@@ -288,34 +301,40 @@ impl App {
                 return Err(RenderError::SurfaceAcquire("validation error".into()));
             }
         };
-        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
 
         // Render using compositor
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Layout Demo Encoder"),
-        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Layout Demo Encoder"),
+            });
 
-        compositor.render(
-            &gpu.device,
-            &gpu.queue,
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &quads,
-                clear_color: wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
-                },
-                time: self.start_time.elapsed().as_secs_f32(),
-                damage: None,
-                texture: None,
+        compositor
+            .render(
+                &gpu.device,
+                &gpu.queue,
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &quads,
+                    clear_color: wgpu::Color {
+                        r: 0.05,
+                        g: 0.05,
+                        b: 0.08,
+                        a: 1.0,
+                    },
+                    time: self.start_time.elapsed().as_secs_f32(),
+                    damage: None,
+                    texture: None,
                     textures: None,
-                backdrop: None,
-                cursor: None,
-            },
-        ).map_err(RenderError::Compositor)?;
+                    backdrop: None,
+                    cursor: None,
+                },
+            )
+            .map_err(RenderError::Compositor)?;
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
 
@@ -341,7 +360,11 @@ impl ApplicationHandler for App {
         // Create compositor for rendering
         let compositor = CompositorBuilder::new()
             .size(size.width, size.height)
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         // Create the view tree with our UI
@@ -366,9 +389,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                        event_loop.exit();
-                    }
+                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+                {
+                    event_loop.exit();
+                }
             }
             WindowEvent::Resized(size) => {
                 if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {

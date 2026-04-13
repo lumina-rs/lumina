@@ -86,15 +86,10 @@ impl LateLatchApp {
         let mut quads = Vec::with_capacity(64);
 
         // Background gradient
-        quads.push(
-            Quad::new()
-                .at(0.0, 0.0)
-                .size(width, height)
-                .gradient(
-                    Color::srgba(0.1, 0.1, 0.18, 1.0),
-                    Color::srgba(0.09, 0.13, 0.24, 1.0),
-                ),
-        );
+        quads.push(Quad::new().at(0.0, 0.0).size(width, height).gradient(
+            Color::srgba(0.1, 0.1, 0.18, 1.0),
+            Color::srgba(0.09, 0.13, 0.24, 1.0),
+        ));
 
         // Draw cursor trail (older = smaller & more transparent)
         if self.show_trail {
@@ -231,9 +226,13 @@ impl ApplicationHandler for LateLatchApp {
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
 
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         // Initialize smoothed cursor at center
         self.smoothed_cursor = (640.0, 360.0);

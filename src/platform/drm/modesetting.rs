@@ -6,9 +6,7 @@
 use super::device::{ConnectorHandle, CrtcHandle, DrmDevice, DrmError, ModeInfo};
 
 #[cfg(feature = "platform-drm")]
-use drm::control::{
-    connector, crtc, framebuffer, Device as ControlDevice, PageFlipFlags,
-};
+use drm::control::{Device as ControlDevice, PageFlipFlags, connector, crtc, framebuffer};
 
 /// Active display configuration binding a CRTC to a connector with a specific mode.
 ///
@@ -98,13 +96,15 @@ impl<'a> DisplayConfig<'a> {
         let drm_connector = connector::Handle::from(self.connector.0);
         let drm_crtc = crtc::Handle::from(self.crtc.0);
 
-        self.device.set_crtc(
-            drm_crtc,
-            Some(drm_fb),
-            (0, 0),
-            &[drm_connector],
-            Some(self.mode.raw.clone()),
-        ).map_err(|e| DrmError::ModeSetting(e.to_string()))?;
+        self.device
+            .set_crtc(
+                drm_crtc,
+                Some(drm_fb),
+                (0, 0),
+                &[drm_connector],
+                Some(self.mode.raw.clone()),
+            )
+            .map_err(|e| DrmError::ModeSetting(e.to_string()))?;
 
         self.current_fb = Some(fb);
         self.mode_set = true;
@@ -124,19 +124,16 @@ impl<'a> DisplayConfig<'a> {
     pub fn page_flip(&mut self, fb: FramebufferHandle) -> Result<(), DrmError> {
         if !self.mode_set {
             return Err(DrmError::ModeSetting(
-                "must call set_framebuffer before page_flip".to_string()
+                "must call set_framebuffer before page_flip".to_string(),
             ));
         }
 
         let drm_fb = framebuffer::Handle::from(fb.0);
         let drm_crtc = crtc::Handle::from(self.crtc.0);
 
-        self.device.page_flip(
-            drm_crtc,
-            drm_fb,
-            PageFlipFlags::EVENT,
-            None::<Box<()>>,
-        ).map_err(|e| DrmError::ModeSetting(format!("page flip failed: {}", e)))?;
+        self.device
+            .page_flip(drm_crtc, drm_fb, PageFlipFlags::EVENT, None::<Box<()>>)
+            .map_err(|e| DrmError::ModeSetting(format!("page flip failed: {}", e)))?;
 
         self.current_fb = Some(fb);
         Ok(())
@@ -186,7 +183,8 @@ impl<'a> DisplayConfig<'a> {
     ) -> Result<CrtcHandle, DrmError> {
         let drm_connector = connector::Handle::from(connector_handle.0);
 
-        let connector_info = device.get_connector(drm_connector, false)
+        let connector_info = device
+            .get_connector(drm_connector, false)
             .map_err(|e| DrmError::ResourceQuery(e.to_string()))?;
 
         // Try each encoder the connector supports
@@ -269,8 +267,10 @@ mod tests {
 
             if let Some(conn) = connectors.iter().find(|c| c.connected) {
                 if let Some(mode) = conn.modes.iter().find(|m| m.preferred) {
-                    println!("Would configure: {} at {}x{}@{}Hz",
-                        conn.name, mode.width, mode.height, mode.refresh_hz);
+                    println!(
+                        "Would configure: {} at {}x{}@{}Hz",
+                        conn.name, mode.width, mode.height, mode.refresh_hz
+                    );
 
                     // Actually setting the mode would take over the display,
                     // so we just verify we can create the config

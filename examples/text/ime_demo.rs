@@ -224,7 +224,9 @@ impl App {
                     style.underline_offset,
                     style.underline_thickness,
                 );
-                let color = style.underline_color.unwrap_or(Color::srgba(0.4, 0.6, 1.0, 1.0));
+                let color = style
+                    .underline_color
+                    .unwrap_or(Color::srgba(0.4, 0.6, 1.0, 1.0));
                 rects
                     .into_iter()
                     .map(|(x, y, w, h)| {
@@ -312,7 +314,12 @@ impl App {
         let mut y_offset = instructions_y + 15.0;
         for (text, size, color) in instructions {
             if !text.is_empty() {
-                renderer.text(text).at(PADDING + 15.0, y_offset).size(size).color(color).queue();
+                renderer
+                    .text(text)
+                    .at(PADDING + 15.0, y_offset)
+                    .size(size)
+                    .color(color)
+                    .queue();
             }
             y_offset += size + 8.0;
         }

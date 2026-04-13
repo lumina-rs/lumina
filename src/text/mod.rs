@@ -83,20 +83,22 @@ mod sdf_generator;
 
 // Re-exports
 pub use atlas::{AtlasStats, GlyphAtlas, GlyphLocation, GlyphUv};
-pub use instance_cache::TextInstanceCacheStats;
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use field::TextField;
+pub use instance_cache::TextInstanceCacheStats;
 pub use renderer::{BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextSelection};
 pub use selection::{
-    expand_selection, find_line_boundaries, find_paragraph_boundaries, find_word_boundaries,
-    grapheme_at, line_end, line_start, next_grapheme, next_word, prev_grapheme, prev_word,
-    SelectionGranularity,
+    SelectionGranularity, expand_selection, find_line_boundaries, find_paragraph_boundaries,
+    find_word_boundaries, grapheme_at, line_end, line_start, next_grapheme, next_word,
+    prev_grapheme, prev_word,
 };
-pub use shortcuts::{base_movement_action, is_selection_action, match_text_edit_action, TextEditAction};
+pub use shortcuts::{
+    TextEditAction, base_movement_action, is_selection_action, match_text_edit_action,
+};
 pub use style::TextStyle;
 pub use transform::TextTransform;
-pub use undo::{UndoManager, DEFAULT_GROUP_TIMEOUT_MS, DEFAULT_MAX_HISTORY};
+pub use undo::{DEFAULT_GROUP_TIMEOUT_MS, DEFAULT_MAX_HISTORY, UndoManager};
 
 #[cfg(feature = "text-sdf")]
 pub use sdf_atlas::{SdfAtlas, SdfCacheKey, SdfGlyphLocation, SdfGlyphMetrics, SdfGlyphUv};

@@ -88,7 +88,9 @@ impl ViewAnimationState {
 
     /// Creates animation state with uniform transition for all states.
     pub fn uniform(transition: Transition) -> Self {
-        Self::new(transition, transition, transition, transition, transition, transition)
+        Self::new(
+            transition, transition, transition, transition, transition, transition,
+        )
     }
 
     /// Updates all springs with the given delta time.
@@ -260,9 +262,21 @@ mod tests {
         }
 
         // Should be at or very near target
-        assert!(state.hover.position() > 0.95, "hover: {}", state.hover.position());
-        assert!(state.focused.position() > 0.95, "focused: {}", state.focused.position());
-        assert!(state.selected.position() > 0.95, "selected: {}", state.selected.position());
+        assert!(
+            state.hover.position() > 0.95,
+            "hover: {}",
+            state.hover.position()
+        );
+        assert!(
+            state.focused.position() > 0.95,
+            "focused: {}",
+            state.focused.position()
+        );
+        assert!(
+            state.selected.position() > 0.95,
+            "selected: {}",
+            state.selected.position()
+        );
     }
 
     #[test]

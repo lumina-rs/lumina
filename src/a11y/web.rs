@@ -226,8 +226,7 @@ impl WebAccessibilityBridge {
             .create_element("div")
             .map_err(|_| WebA11yError::ElementCreationFailed)?;
 
-        container
-            .set_id(container_id);
+        container.set_id(container_id);
 
         // Set ARIA attributes on container
         container
@@ -425,7 +424,9 @@ impl WebAccessibilityBridge {
             if let Some(placeholder) = &attrs.placeholder {
                 // Use aria-placeholder for consistency with custom textboxes
                 elem.set_attribute("aria-placeholder", placeholder)
-                    .map_err(|_| WebA11yError::AttributeSetFailed("aria-placeholder".to_string()))?;
+                    .map_err(|_| {
+                        WebA11yError::AttributeSetFailed("aria-placeholder".to_string())
+                    })?;
             }
 
             // Editable state - use contenteditable for proper screen reader behavior
@@ -581,7 +582,11 @@ mod tests {
 
         for role in roles {
             let aria = role_to_aria_string(role);
-            assert!(!aria.is_empty(), "Role {:?} should have non-empty ARIA string", role);
+            assert!(
+                !aria.is_empty(),
+                "Role {:?} should have non-empty ARIA string",
+                role
+            );
         }
     }
 
@@ -609,8 +614,14 @@ mod tests {
         let container = bridge.container();
 
         // Verify container was created with correct attributes
-        assert_eq!(container.get_attribute("role"), Some("application".to_string()));
-        assert_eq!(container.get_attribute("aria-label"), Some("Lumina Application".to_string()));
+        assert_eq!(
+            container.get_attribute("role"),
+            Some("application".to_string())
+        );
+        assert_eq!(
+            container.get_attribute("aria-label"),
+            Some("Lumina Application".to_string())
+        );
 
         // Clean up
         container.remove();
@@ -634,7 +645,10 @@ mod tests {
         // Check that ARIA element was created
         let aria_elem = container.first_element_child().unwrap();
         assert_eq!(aria_elem.get_attribute("role"), Some("button".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-label"), Some("Click me".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-label"),
+            Some("Click me".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -678,9 +692,7 @@ mod tests {
         assert_eq!(container.child_element_count(), 3);
 
         // Second sync with 1 node
-        let nodes2 = vec![
-            AccessibilityAttrs::new().role(Role::Button).label("X"),
-        ];
+        let nodes2 = vec![AccessibilityAttrs::new().role(Role::Button).label("X")];
         bridge.sync(&nodes2).unwrap();
         assert_eq!(bridge.node_count(), 1);
         assert_eq!(container.child_element_count(), 1);
@@ -694,9 +706,16 @@ mod tests {
         let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
 
         let nodes = vec![
-            AccessibilityAttrs::new().role(Role::Button).label("Visible"),
-            AccessibilityAttrs::new().role(Role::Button).label("Hidden").hidden(true),
-            AccessibilityAttrs::new().role(Role::Button).label("Also Visible"),
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Visible"),
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Hidden")
+                .hidden(true),
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Also Visible"),
         ];
 
         bridge.sync(&nodes).unwrap();
@@ -720,7 +739,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-disabled"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-disabled"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -740,7 +762,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-live"), Some("assertive".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-live"),
+            Some("assertive".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -762,9 +787,18 @@ mod tests {
 
         let aria_elem = container.first_element_child().unwrap();
         assert_eq!(aria_elem.get_attribute("role"), Some("slider".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-valuenow"), Some("50".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-valuemin"), Some("0".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-valuemax"), Some("100".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-valuenow"),
+            Some("50".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("aria-valuemin"),
+            Some("0".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("aria-valuemax"),
+            Some("100".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -784,7 +818,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-expanded"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-expanded"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -804,7 +841,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-selected"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-selected"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -824,7 +864,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-checked"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-checked"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -844,7 +887,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-required"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-required"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -864,7 +910,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-keyshortcuts"), Some("Ctrl+S".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-keyshortcuts"),
+            Some("Ctrl+S".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -898,7 +947,9 @@ mod tests {
             AccessibilityAttrs::new().role(Role::Button).label("Button"),
             AccessibilityAttrs::new().role(Role::Link).label("Link"),
             AccessibilityAttrs::new().role(Role::Main).label("Main"),
-            AccessibilityAttrs::new().role(Role::Navigation).label("Nav"),
+            AccessibilityAttrs::new()
+                .role(Role::Navigation)
+                .label("Nav"),
         ];
 
         bridge.sync(&nodes).unwrap();
@@ -922,9 +973,14 @@ mod tests {
 
         let nodes = vec![
             // Focusable role, enabled
-            AccessibilityAttrs::new().role(Role::Button).label("Enabled"),
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Enabled"),
             // Focusable role, disabled (should not get tabindex)
-            AccessibilityAttrs::new().role(Role::Button).label("Disabled").disabled(true),
+            AccessibilityAttrs::new()
+                .role(Role::Button)
+                .label("Disabled")
+                .disabled(true),
             // Non-focusable role
             AccessibilityAttrs::new().role(Role::Label).label("Label"),
         ];
@@ -1004,7 +1060,10 @@ mod tests {
 
         let aria_elem = container.first_element_child().unwrap();
         assert_eq!(aria_elem.get_attribute("role"), Some("textbox".to_string()));
-        assert_eq!(aria_elem.get_attribute("contenteditable"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("contenteditable"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -1024,7 +1083,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-readonly"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-readonly"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -1045,7 +1107,10 @@ mod tests {
         bridge.sync(&nodes).unwrap();
 
         let aria_elem = container.first_element_child().unwrap();
-        assert_eq!(aria_elem.get_attribute("aria-multiline"), Some("true".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-multiline"),
+            Some("true".to_string())
+        );
 
         cleanup_container(&container);
     }
@@ -1095,12 +1160,30 @@ mod tests {
 
         let aria_elem = container.first_element_child().unwrap();
         assert_eq!(aria_elem.get_attribute("role"), Some("textbox".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-label"), Some("Bio".to_string()));
-        assert_eq!(aria_elem.get_attribute("contenteditable"), Some("true".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-multiline"), Some("true".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-placeholder"), Some("Tell us about yourself".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-required"), Some("true".to_string()));
-        assert_eq!(aria_elem.get_attribute("aria-valuenow"), Some("Hello, I'm a developer.".to_string()));
+        assert_eq!(
+            aria_elem.get_attribute("aria-label"),
+            Some("Bio".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("contenteditable"),
+            Some("true".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("aria-multiline"),
+            Some("true".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("aria-placeholder"),
+            Some("Tell us about yourself".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("aria-required"),
+            Some("true".to_string())
+        );
+        assert_eq!(
+            aria_elem.get_attribute("aria-valuenow"),
+            Some("Hello, I'm a developer.".to_string())
+        );
 
         cleanup_container(&container);
     }

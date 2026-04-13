@@ -133,7 +133,6 @@ pub enum HeadlessError {
     GpuError(String),
 }
 
-
 /// Headless rendering context for GPU rendering without a window.
 ///
 /// Uses [`Compositor`] internally for all rendering, ensuring consistent
@@ -175,7 +174,11 @@ impl HeadlessContext {
     /// This is an async operation because wgpu device creation is async.
     /// Use `pollster::block_on` in tests.
     pub async fn new(config: HeadlessConfig) -> Result<Self, HeadlessError> {
-        tracing::info!(width = config.width, height = config.height, "Creating headless context");
+        tracing::info!(
+            width = config.width,
+            height = config.height,
+            "Creating headless context"
+        );
         // Create instance - use all backends to maximize compatibility
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
@@ -190,16 +193,14 @@ impl HeadlessContext {
                 .await
             {
                 Ok(adapter) => adapter,
-                Err(_) => {
-                    instance
-                        .request_adapter(&wgpu::RequestAdapterOptions {
-                            power_preference: wgpu::PowerPreference::LowPower,
-                            compatible_surface: None,
-                            force_fallback_adapter: false,
-                        })
-                        .await
-                        .map_err(|_| HeadlessError::AdapterRequest)?
-                }
+                Err(_) => instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::LowPower,
+                        compatible_surface: None,
+                        force_fallback_adapter: false,
+                    })
+                    .await
+                    .map_err(|_| HeadlessError::AdapterRequest)?,
             }
         } else {
             instance
@@ -238,8 +239,7 @@ impl HeadlessContext {
         );
 
         // Create compositor - this handles all rendering
-        let mut builder = CompositorBuilder::new()
-            .size(config.width, config.height);
+        let mut builder = CompositorBuilder::new().size(config.width, config.height);
 
         if config.with_text {
             builder = builder.with_text();
@@ -252,7 +252,11 @@ impl HeadlessContext {
 
         let compositor = builder.build(device.clone(), queue.clone(), config.format)?;
         let textures = TextureManager::new(&device);
-        tracing::debug!(width = config.width, height = config.height, "Headless TextureManager created");
+        tracing::debug!(
+            width = config.width,
+            height = config.height,
+            "Headless TextureManager created"
+        );
 
         Ok(Self {
             device,
@@ -301,7 +305,12 @@ impl HeadlessContext {
     }
 
     /// Renders quad instances with a specific time value for animations.
-    pub fn render_at_time(&mut self, instances: &[QuadInstance], clear_color: wgpu::Color, time: f32) {
+    pub fn render_at_time(
+        &mut self,
+        instances: &[QuadInstance],
+        clear_color: wgpu::Color,
+        time: f32,
+    ) {
         use crate::Color;
 
         #[cfg(feature = "profiler")]
@@ -318,9 +327,11 @@ impl HeadlessContext {
         ));
 
         // Use compositor's render_to_view which handles everything
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Headless Render Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Render Encoder"),
+            });
 
         #[cfg(feature = "profiler")]
         let render_start = web_time::Instant::now();
@@ -337,7 +348,9 @@ impl HeadlessContext {
         }
 
         #[cfg(feature = "profiler")]
-        self.compositor.profiler.record_phase("render", render_start.elapsed());
+        self.compositor
+            .profiler
+            .record_phase("render", render_start.elapsed());
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
 
@@ -345,7 +358,9 @@ impl HeadlessContext {
 
         #[cfg(feature = "profiler")]
         {
-            self.compositor.profiler.record_phase("submit", submit_start.elapsed());
+            self.compositor
+                .profiler
+                .record_phase("submit", submit_start.elapsed());
             let stats = self.compositor.render_stats();
             let snapshot = crate::compositor::FrameSnapshot {
                 #[cfg(feature = "gpu-profiler")]
@@ -387,8 +402,14 @@ impl HeadlessContext {
     /// Saves the current render target to a PNG file.
     pub fn save_png(&self, path: &str) -> Result<(), HeadlessError> {
         let pixels = self.read_pixels()?;
-        image::save_buffer(path, &pixels, self.width, self.height, image::ColorType::Rgba8)
-            .map_err(|e| HeadlessError::ImageError(e.to_string()))
+        image::save_buffer(
+            path,
+            &pixels,
+            self.width,
+            self.height,
+            image::ColorType::Rgba8,
+        )
+        .map_err(|e| HeadlessError::ImageError(e.to_string()))
     }
 
     /// Renders an animation sequence and saves each frame as a PNG.
@@ -621,7 +642,13 @@ impl HeadlessContext {
         scale_factor: f32,
         label: Option<&str>,
     ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
-        tracing::debug!(width, height, scale_factor, label, "HeadlessContext loading SVG texture");
+        tracing::debug!(
+            width,
+            height,
+            scale_factor,
+            label,
+            "HeadlessContext loading SVG texture"
+        );
         let layout = self.compositor.texture_bind_group_layout()?;
         Some(self.textures.load_svg(
             &self.device,
@@ -725,9 +752,11 @@ impl HeadlessContext {
             clear_color.a as f32,
         ));
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Headless ViewTree Render Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless ViewTree Render Encoder"),
+            });
 
         // Collect all quads and RTT composites
         let mut all_quads: Vec<QuadInstance> = Vec::new();
@@ -735,12 +764,7 @@ impl HeadlessContext {
 
         // Process background trees
         for tree in bg_trees {
-            self.process_tree_for_render(
-                tree,
-                &mut encoder,
-                &mut all_quads,
-                &mut rtt_composites,
-            );
+            self.process_tree_for_render(tree, &mut encoder, &mut all_quads, &mut rtt_composites);
         }
 
         // Add explicit quads
@@ -750,12 +774,7 @@ impl HeadlessContext {
 
         // Process foreground trees
         for tree in fg_trees {
-            self.process_tree_for_render(
-                tree,
-                &mut encoder,
-                &mut all_quads,
-                &mut rtt_composites,
-            );
+            self.process_tree_for_render(tree, &mut encoder, &mut all_quads, &mut rtt_composites);
         }
 
         // Render everything
@@ -788,9 +807,9 @@ impl HeadlessContext {
         rtt_composites: &mut Vec<RttComposite>,
     ) {
         // Get bounds - use cached bounds or default to viewport size
-        let bounds = tree.cached_bounds().unwrap_or_else(|| {
-            Rect::new(0.0, 0.0, self.width as f32, self.height as f32)
-        });
+        let bounds = tree
+            .cached_bounds()
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, self.width as f32, self.height as f32));
 
         if tree.needs_rtt() {
             // Get transform (guaranteed to exist since needs_rtt() is true)
@@ -879,9 +898,11 @@ impl HeadlessContext {
     ) -> Result<Vec<u8>, HeadlessError> {
         use crate::compositor::AutoBackdropRequest;
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Headless Frame API Path Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Frame API Path Encoder"),
+            });
 
         // Collect quads and RTT composites like Frame API does
         let mut all_quads: Vec<crate::api::Quad> = Vec::new();
@@ -891,14 +912,14 @@ impl HeadlessContext {
         for tree in trees.iter() {
             if tree.needs_rtt() {
                 // RTT path - matches Frame::add_animated_view_tree
-                let bounds = tree.cached_bounds().unwrap_or_else(|| {
-                    Rect::new(0.0, 0.0, self.width as f32, self.height as f32)
-                });
+                let bounds = tree
+                    .cached_bounds()
+                    .unwrap_or_else(|| Rect::new(0.0, 0.0, self.width as f32, self.height as f32));
                 let transform = tree.transform().cloned().unwrap_or_default();
 
                 // Use animated version like Frame API with external interaction state
-                let (quads, text) = tree
-                    .generate_animated_render_data_untransformed(&self.interaction_state);
+                let (quads, text) =
+                    tree.generate_animated_render_data_untransformed(&self.interaction_state);
 
                 // Calculate base z-index
                 let base_z = quads
@@ -938,8 +959,7 @@ impl HeadlessContext {
                 }
             } else {
                 // Direct rendering path - matches Frame API non-RTT path
-                let (quads, text) =
-                    tree.generate_animated_render_data(&self.interaction_state);
+                let (quads, text) = tree.generate_animated_render_data(&self.interaction_state);
                 self.compositor.queue_positioned_text(&text);
                 all_quads.extend(quads);
             }
@@ -1007,9 +1027,11 @@ impl HeadlessContext {
             clear_color.a as f32,
         );
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Headless Clipped Groups Render Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Clipped Groups Render Encoder"),
+            });
 
         if let Err(e) = self.compositor.render_clipped_quads(
             &mut encoder,
@@ -1053,9 +1075,9 @@ impl HeadlessContext {
         tree: &ViewTree,
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, HeadlessError> {
+        use crate::Color;
         use crate::api::{Quad, Style};
         use crate::layout::ClippedQuadGroup;
-        use crate::Color;
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
@@ -1066,9 +1088,11 @@ impl HeadlessContext {
             clear_color.a as f32,
         ));
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Headless Clipped ViewTree Render Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless Clipped ViewTree Render Encoder"),
+            });
 
         // 1. Generate clipped quad groups from the main tree
         let mut groups = tree.generate_animated_clipped_quads(&self.interaction_state, 0.0);
@@ -1126,14 +1150,12 @@ impl HeadlessContext {
             }
 
             // 3b. Generate clipped quads and text from the overlay tree
-            let content_groups = overlay.tree.generate_animated_clipped_quads(
-                &self.interaction_state,
-                1.0,
-            );
-            let content_text = overlay.tree.generate_clipped_positioned_text(
-                Some(&self.interaction_state),
-                1.0,
-            );
+            let content_groups = overlay
+                .tree
+                .generate_animated_clipped_quads(&self.interaction_state, 1.0);
+            let content_text = overlay
+                .tree
+                .generate_clipped_positioned_text(Some(&self.interaction_state), 1.0);
 
             let overlay_bounds = overlay
                 .tree
@@ -1164,7 +1186,10 @@ impl HeadlessContext {
                         &mut quad.style.border_right,
                         &mut quad.style.border_bottom,
                         &mut quad.style.border_left,
-                    ].into_iter().flatten() {
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
                         c.a *= opacity;
                     }
                     quad.position[2] += z_offset;
@@ -1256,7 +1281,7 @@ impl HeadlessContext {
             clear,
             0.0,
             Some(&self.textures),
-            0, // headless: no caching (rebuild_counter always 0 = always miss)
+            0,   // headless: no caching (rebuild_counter always 0 = always miss)
             &[], // headless: no scroll container caching
         )?;
 

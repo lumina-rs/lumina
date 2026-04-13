@@ -27,8 +27,8 @@ fn create_test_button(key: &'static str, base_color: Color, focus_color: Color) 
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_focus_ring_visible() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 100))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 100)).expect("Failed to create harness");
 
     let button = create_test_button(
         "test-button",
@@ -86,8 +86,8 @@ fn golden_focus_ring_visible() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_focus_ring_hidden() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 100))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 100)).expect("Failed to create harness");
 
     let button = create_test_button(
         "test-button",

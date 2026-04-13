@@ -266,11 +266,11 @@ impl GestureRecognizer {
             initial_distance: None,
             initial_angle: None,
             active_gesture: None,
-            swipe_threshold: 0.1,        // 10% of screen
+            swipe_threshold: 0.1,          // 10% of screen
             swipe_velocity_threshold: 0.5, // 50% of screen per second
             long_press_duration: Duration::from_millis(500),
             tap_max_duration: Duration::from_millis(200),
-            tap_max_movement: 0.02,      // 2% of screen
+            tap_max_movement: 0.02, // 2% of screen
         }
     }
 
@@ -315,7 +315,11 @@ impl GestureRecognizer {
     }
 
     /// Recognize a gesture when touch ends.
-    fn recognize_completed_gesture(&mut self, _state: &TouchState, now: Instant) -> Option<TouchGesture> {
+    fn recognize_completed_gesture(
+        &mut self,
+        _state: &TouchState,
+        now: Instant,
+    ) -> Option<TouchGesture> {
         let start = self.gesture_start?;
         let duration = now.duration_since(start);
 
@@ -358,9 +362,17 @@ impl GestureRecognizer {
 
                 if distance > self.swipe_threshold && velocity > self.swipe_velocity_threshold {
                     let direction = if dx.abs() > dy.abs() {
-                        if dx > 0.0 { SwipeDirection::Right } else { SwipeDirection::Left }
+                        if dx > 0.0 {
+                            SwipeDirection::Right
+                        } else {
+                            SwipeDirection::Left
+                        }
                     } else {
-                        if dy > 0.0 { SwipeDirection::Down } else { SwipeDirection::Up }
+                        if dy > 0.0 {
+                            SwipeDirection::Down
+                        } else {
+                            SwipeDirection::Up
+                        }
                     };
 
                     self.reset();
@@ -423,7 +435,11 @@ impl GestureRecognizer {
     }
 
     /// Recognize ongoing gestures.
-    fn recognize_ongoing_gesture(&mut self, state: &TouchState, now: Instant) -> Option<TouchGesture> {
+    fn recognize_ongoing_gesture(
+        &mut self,
+        state: &TouchState,
+        now: Instant,
+    ) -> Option<TouchGesture> {
         let start = self.gesture_start?;
         let duration = now.duration_since(start);
 
@@ -438,11 +454,7 @@ impl GestureRecognizer {
             let movement = ((x - start_x).powi(2) + (y - start_y).powi(2)).sqrt();
 
             if movement < self.tap_max_movement {
-                return Some(TouchGesture::LongPress {
-                    x,
-                    y,
-                    duration,
-                });
+                return Some(TouchGesture::LongPress { x, y, duration });
             }
         }
 

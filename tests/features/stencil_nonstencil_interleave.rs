@@ -24,11 +24,7 @@ fn plain_group(x: f32, y: f32, w: f32, h: f32, color: Color) -> ClippedQuadGroup
 }
 
 /// Helper: a stencil-clipped group (simulates overflow:hidden + border-radius).
-fn stencil_group(
-    bounds: [f32; 4],
-    corner_radii: [f32; 4],
-    quads: Vec<Quad>,
-) -> ClippedQuadGroup {
+fn stencil_group(bounds: [f32; 4], corner_radii: [f32; 4], quads: Vec<Quad>) -> ClippedQuadGroup {
     ClippedQuadGroup {
         clip_rect: Some(bounds),
         clip_shapes: vec![ClipRegion {
@@ -59,18 +55,20 @@ fn stencil_group(
 #[test]
 #[ignore = "requires GPU backend"]
 fn nonstencil_after_stencil_paints_on_top() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![
         // Group 0: stencil-clipped red content (renders first = underneath)
         stencil_group(
             [20.0, 20.0, 160.0, 160.0],
             [16.0; 4],
-            vec![Quad::new()
-                .at(20.0, 20.0)
-                .size(160.0, 160.0)
-                .color(Color::srgb(0.9, 0.1, 0.1))],
+            vec![
+                Quad::new()
+                    .at(20.0, 20.0)
+                    .size(160.0, 160.0)
+                    .color(Color::srgb(0.9, 0.1, 0.1)),
+            ],
         ),
         // Group 1: non-stencil blue content (renders second = on top)
         plain_group(60.0, 60.0, 80.0, 80.0, Color::srgb(0.1, 0.1, 0.9)),
@@ -98,8 +96,8 @@ fn nonstencil_after_stencil_paints_on_top() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn stencil_after_nonstencil_paints_on_top() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![
         // Group 0: non-stencil green content (renders first = underneath)
@@ -108,10 +106,12 @@ fn stencil_after_nonstencil_paints_on_top() {
         stencil_group(
             [60.0, 60.0, 80.0, 80.0],
             [12.0; 4],
-            vec![Quad::new()
-                .at(60.0, 60.0)
-                .size(80.0, 80.0)
-                .color(Color::srgb(0.9, 0.1, 0.1))],
+            vec![
+                Quad::new()
+                    .at(60.0, 60.0)
+                    .size(80.0, 80.0)
+                    .color(Color::srgb(0.9, 0.1, 0.1)),
+            ],
         ),
     ];
 
@@ -141,18 +141,20 @@ fn stencil_after_nonstencil_paints_on_top() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn multiple_interleaved_groups_paint_in_order() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![
         // Group 0: stencil red (bottom)
         stencil_group(
             [40.0, 40.0, 120.0, 120.0],
             [8.0; 4],
-            vec![Quad::new()
-                .at(40.0, 40.0)
-                .size(120.0, 120.0)
-                .color(Color::srgb(0.9, 0.1, 0.1))],
+            vec![
+                Quad::new()
+                    .at(40.0, 40.0)
+                    .size(120.0, 120.0)
+                    .color(Color::srgb(0.9, 0.1, 0.1)),
+            ],
         ),
         // Group 1: non-stencil green (middle)
         plain_group(40.0, 40.0, 120.0, 120.0, Color::srgb(0.1, 0.9, 0.1)),
@@ -160,10 +162,12 @@ fn multiple_interleaved_groups_paint_in_order() {
         stencil_group(
             [40.0, 40.0, 120.0, 120.0],
             [8.0; 4],
-            vec![Quad::new()
-                .at(40.0, 40.0)
-                .size(120.0, 120.0)
-                .color(Color::srgb(0.1, 0.1, 0.9))],
+            vec![
+                Quad::new()
+                    .at(40.0, 40.0)
+                    .size(120.0, 120.0)
+                    .color(Color::srgb(0.1, 0.1, 0.9)),
+            ],
         ),
     ];
 

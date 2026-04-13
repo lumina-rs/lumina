@@ -204,7 +204,8 @@ impl DamageRegion {
         let phys_y = (uv_rect[1] * viewport_height as f32) as u32;
         let phys_w = (uv_rect[2] * viewport_width as f32).ceil() as u32;
         let phys_h = (uv_rect[3] * viewport_height as f32).ceil() as u32;
-        self.intersect_physical([phys_x, phys_y, phys_w, phys_h]).is_some()
+        self.intersect_physical([phys_x, phys_y, phys_w, phys_h])
+            .is_some()
     }
 
     /// Returns true if this region covers the entire viewport.
@@ -241,7 +242,7 @@ impl DamageTracker {
             regions: Vec::with_capacity(16),
             viewport_width: width,
             viewport_height: height,
-            full_redraw: true, // First frame is always full redraw
+            full_redraw: true,    // First frame is always full redraw
             merge_threshold: 0.5, // If damage > 50% of viewport, do full redraw
         }
     }
@@ -293,7 +294,14 @@ impl DamageTracker {
     /// Marks a quad as damaged based on its position and size.
     ///
     /// Includes extra padding for shadows and effects.
-    pub fn mark_quad_damaged(&mut self, x: f32, y: f32, width: f32, height: f32, shadow_padding: f32) {
+    pub fn mark_quad_damaged(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        shadow_padding: f32,
+    ) {
         let padding = (shadow_padding + 1.0) as u32;
         let region = DamageRegion::new(
             (x - padding as f32).max(0.0) as u32,

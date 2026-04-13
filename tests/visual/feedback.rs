@@ -66,19 +66,23 @@ fn golden_feedback_basic_pipeline() {
         .expect("Failed to enable feedback");
 
     // Frame 1: Render a bright red square in center
-    let red_square = vec![QuadInstance::new()
-        .at(175.0, 125.0)
-        .size(50.0, 50.0)
-        .color(Color::srgb(1.0, 0.0, 0.0))];
+    let red_square = vec![
+        QuadInstance::new()
+            .at(175.0, 125.0)
+            .size(50.0, 50.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+    ];
     let _ = harness
         .render_feedback_frame(&red_square, wgpu::Color::BLACK)
         .expect("Frame 1 failed");
 
     // Frame 2: Render a small GREEN square offset (should see red from frame 1)
-    let green_square = vec![QuadInstance::new()
-        .at(50.0, 50.0)
-        .size(30.0, 30.0)
-        .color(Color::srgb(0.0, 1.0, 0.0))];
+    let green_square = vec![
+        QuadInstance::new()
+            .at(50.0, 50.0)
+            .size(30.0, 30.0)
+            .color(Color::srgb(0.0, 1.0, 0.0)),
+    ];
     let pixels = harness
         .render_feedback_frame(&green_square, wgpu::Color::BLACK)
         .expect("Frame 2 failed");
@@ -247,11 +251,13 @@ fn golden_feedback_trails() {
     let mut pixels = vec![];
     for frame in 0..15 {
         let x = 50.0 + (frame as f32 * 20.0).min(300.0);
-        let particle = vec![QuadInstance::new()
-            .at(x, 135.0)
-            .size(30.0, 30.0)
-            .color(Color::srgb(1.0, 0.8, 0.2))
-            .corner_radii([15.0, 15.0, 15.0, 15.0])];
+        let particle = vec![
+            QuadInstance::new()
+                .at(x, 135.0)
+                .size(30.0, 30.0)
+                .color(Color::srgb(1.0, 0.8, 0.2))
+                .corner_radii([15.0, 15.0, 15.0, 15.0]),
+        ];
 
         pixels = harness
             .render_feedback_frame(&particle, wgpu::Color::BLACK)
@@ -286,7 +292,10 @@ fn golden_feedback_swirl() {
             zoom: 1.0,
             rotation: 0.0,
             translation: [0.0, 0.0],
-            warp: WarpMode::Swirl { strength: 0.3, center: [0.5, 0.5] },
+            warp: WarpMode::Swirl {
+                strength: 0.3,
+                center: [0.5, 0.5],
+            },
             additive_blend: false,
         })
         .expect("Failed to enable feedback");

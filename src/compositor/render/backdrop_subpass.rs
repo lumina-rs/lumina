@@ -37,8 +37,8 @@
 use crate::backend::pipelines::{
     BlitCopyParams, BlurPassParams, KawasePipeline, MaterialUniforms, RegionIndex,
 };
-use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::BlurAlgorithm;
+use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::resources::CompositorResources;
@@ -90,7 +90,11 @@ pub(crate) fn build_material_uniforms(
     // and the physical/scissor rects contain all fragments that need compositing.
     let aabb = region.aabb();
     let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
-    let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, (logical_width, logical_height));
+    let expanded = ExpandedRect::new(
+        aabb_rect,
+        config.blur_radius,
+        (logical_width, logical_height),
+    );
 
     let (rx, ry, rw, rh) = aabb;
     let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
@@ -103,7 +107,9 @@ pub(crate) fn build_material_uniforms(
 
     // Displacement-expanded scissor for the composite pass.
     let scissor_rect = if config.displacement_strength > 0.001 {
-        let effective_strength = config.displacement_strength.max(config.displacement_edge_strength);
+        let effective_strength = config
+            .displacement_strength
+            .max(config.displacement_edge_strength);
         let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
         let region_size = rw.max(rh);
         let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
@@ -112,14 +118,21 @@ pub(crate) fn build_material_uniforms(
         let sy = (physical_rect_f[1] - padding).max(0.0);
         let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(source_w as f32);
         let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(source_h as f32);
-        [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
+        [
+            sx as u32,
+            sy as u32,
+            (sr - sx).ceil() as u32,
+            (sb - sy).ceil() as u32,
+        ]
     } else {
         physical_rect
     };
 
     let scissor_rect_f = [
-        scissor_rect[0] as f32, scissor_rect[1] as f32,
-        scissor_rect[2] as f32, scissor_rect[3] as f32,
+        scissor_rect[0] as f32,
+        scissor_rect[1] as f32,
+        scissor_rect[2] as f32,
+        scissor_rect[3] as f32,
     ];
     let adjusted_source_rect = expanded
         .adjusted_source_rect_for_scissor(scissor_rect_f, (source_w as f32, source_h as f32));
@@ -134,9 +147,14 @@ pub(crate) fn build_material_uniforms(
     let composite_uv = expanded.composite_uv_rect();
 
     let mut uniform = MaterialUniforms::from_config(
-        config.tint.into(), config.vibrancy, config.brightness,
-        config.noise_intensity, config.linear_space, config.noise_stable,
-        config.blue_noise, time,
+        config.tint.into(),
+        config.vibrancy,
+        config.brightness,
+        config.noise_intensity,
+        config.linear_space,
+        config.noise_stable,
+        config.blue_noise,
+        time,
     );
     uniform.source_rect = adjusted_source_rect;
     // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
@@ -145,9 +163,24 @@ pub(crate) fn build_material_uniforms(
     let (urx, ury, urw, urh) = region.bounds();
     uniform.clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
     uniform.corner_radii = physical_corner_radii;
-    uniform.corner_smoothing = [config.corner_smoothing, config.displacement_edge_strength, 0.0, 0.0];
-    uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
-    uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
+    uniform.corner_smoothing = [
+        config.corner_smoothing,
+        config.displacement_edge_strength,
+        0.0,
+        0.0,
+    ];
+    uniform.displacement = [
+        config.displacement_shape as f32,
+        config.displacement_strength,
+        config.displacement_ior,
+        time,
+    ];
+    uniform.composite_uv_scale = [
+        composite_uv[0],
+        composite_uv[1],
+        composite_uv[2],
+        composite_uv[3],
+    ];
     uniform.shape_type = region.shape_type as f32;
     uniform.polygon_id = region.polygon_id as f32;
     uniform.vertex_count = region.vertex_count as f32;
@@ -459,7 +492,13 @@ fn encode_one_region(
     // Geometry is computed in physical pixels and then translated into the
     // target's local coordinate space if the target is an RTT. For Scene and
     // ScrollRtt the translation is a no-op (both use screen-space).
-    let geometry = compute_composite_geometry(region, scale_factor, source_w_phys, source_h_phys, &expanded);
+    let geometry = compute_composite_geometry(
+        region,
+        scale_factor,
+        source_w_phys,
+        source_h_phys,
+        &expanded,
+    );
     let (target_view, target_dims, geometry) = translate_for_target(target, geometry);
 
     // Dispatch to stencil or standard composite based on target variant.
@@ -600,8 +639,10 @@ fn compute_composite_geometry(
         scissor_rect[2] as f32,
         scissor_rect[3] as f32,
     ];
-    let adjusted_source_rect = expanded
-        .adjusted_source_rect_for_scissor(scissor_rect_f, (source_w_phys as f32, source_h_phys as f32));
+    let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(
+        scissor_rect_f,
+        (source_w_phys as f32, source_h_phys as f32),
+    );
 
     let physical_corner_radii = [
         region.corner_radii[0] * scale,
@@ -684,7 +725,12 @@ fn translate_for_target<'a>(
 #[allow(dead_code)]
 fn subtract_origin(rect: [u32; 4], origin: (u32, u32)) -> [u32; 4] {
     let (ox, oy) = origin;
-    [rect[0].saturating_sub(ox), rect[1].saturating_sub(oy), rect[2], rect[3]]
+    [
+        rect[0].saturating_sub(ox),
+        rect[1].saturating_sub(oy),
+        rect[2],
+        rect[3],
+    ]
 }
 
 /// Translates a rect by subtracting `origin`, then scales by `pool_scale`.
@@ -726,7 +772,10 @@ mod tests {
 
     #[test]
     fn subtract_origin_translates_position() {
-        assert_eq!(subtract_origin([100, 50, 200, 80], (40, 20)), [60, 30, 200, 80]);
+        assert_eq!(
+            subtract_origin([100, 50, 200, 80], (40, 20)),
+            [60, 30, 200, 80]
+        );
     }
 
     #[test]
@@ -756,14 +805,20 @@ mod tests {
     fn intersect_scissor_no_overlap() {
         // a entirely to the left of b
         let result = intersect_scissor([0, 0, 30, 30], [50, 50, 30, 30]);
-        assert!(result[2] == 0 || result[3] == 0, "expected empty rect, got {result:?}");
+        assert!(
+            result[2] == 0 || result[3] == 0,
+            "expected empty rect, got {result:?}"
+        );
     }
 
     #[test]
     fn intersect_scissor_touching_edges_is_empty() {
         // a's right edge exactly meets b's left edge — no interior overlap
         let result = intersect_scissor([0, 0, 50, 50], [50, 0, 50, 50]);
-        assert!(result[2] == 0 || result[3] == 0, "expected empty rect, got {result:?}");
+        assert!(
+            result[2] == 0 || result[3] == 0,
+            "expected empty rect, got {result:?}"
+        );
     }
 
     /// Verifies the Scene/stencil pattern-match arm compiles and extracts the

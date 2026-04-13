@@ -619,12 +619,8 @@ mod static_buffer_tests {
     #[test]
     fn static_quad_buffer_get_returns_correct_element() {
         let mut buffer: StaticQuadBuffer<10> = StaticQuadBuffer::new();
-        buffer
-            .push(QuadInstance::DEFAULT.at(10.0, 20.0))
-            .unwrap();
-        buffer
-            .push(QuadInstance::DEFAULT.at(30.0, 40.0))
-            .unwrap();
+        buffer.push(QuadInstance::DEFAULT.at(10.0, 20.0)).unwrap();
+        buffer.push(QuadInstance::DEFAULT.at(30.0, 40.0)).unwrap();
 
         // position is now [x, y, z]
         assert_eq!(buffer.get(0).unwrap().position, [10.0, 20.0, 0.0]);

@@ -15,8 +15,8 @@ use lumina::testing::CompositorTestHarness;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_reduced_transparency() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -49,8 +49,8 @@ fn golden_reduced_transparency() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_solid_fallback_dark() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -83,8 +83,8 @@ fn golden_solid_fallback_dark() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_multiple_solid_regions() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -127,8 +127,8 @@ fn golden_multiple_solid_regions() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_vs_solid_comparison() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -167,20 +167,20 @@ fn golden_blur_vs_solid_comparison() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_custom_fallback_colors() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
     // Custom colored fallbacks
-    let config_blue = BackdropConfig::default()
-        .with_reduced_transparency(Some(Color::srgba(0.2, 0.4, 0.8, 0.9)));
+    let config_blue =
+        BackdropConfig::default().with_reduced_transparency(Some(Color::srgba(0.2, 0.4, 0.8, 0.9)));
 
-    let config_green = BackdropConfig::default()
-        .with_reduced_transparency(Some(Color::srgba(0.2, 0.7, 0.3, 0.9)));
+    let config_green =
+        BackdropConfig::default().with_reduced_transparency(Some(Color::srgba(0.2, 0.7, 0.3, 0.9)));
 
-    let config_red = BackdropConfig::default()
-        .with_reduced_transparency(Some(Color::srgba(0.8, 0.2, 0.2, 0.9)));
+    let config_red =
+        BackdropConfig::default().with_reduced_transparency(Some(Color::srgba(0.8, 0.2, 0.2, 0.9)));
 
     let regions = [
         BackdropRegion::new(30.0, 100.0, 100.0, 100.0, config_blue).with_corner_radius(12.0),
@@ -211,8 +211,8 @@ fn golden_custom_fallback_colors() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_fallback_corner_radii() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 

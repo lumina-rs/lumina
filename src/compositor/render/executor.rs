@@ -32,13 +32,15 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline};
+use crate::backend::pipelines::{
+    BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline,
+};
+use crate::compositor::Compositor;
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::state::BlurCacheEntry;
 use crate::compositor::state::SortedRenderData;
-use crate::compositor::Compositor;
 use crate::engine::DamageRegion;
 use crate::layout::Rect;
 
@@ -46,7 +48,7 @@ use crate::layout::Rect;
 use crate::compositor::render::TextBatchRange;
 use crate::compositor::state::RenderBatch;
 
-use super::{simple, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+use super::{Effect, LoadOp, RenderPlan, RenderStep, RenderTarget, simple};
 
 #[cfg(feature = "text")]
 use super::feedback;
@@ -172,7 +174,11 @@ impl Compositor {
                 step,
                 ctx,
                 step_damage,
-                super::Viewport { width, height, scale },
+                super::Viewport {
+                    width,
+                    height,
+                    scale,
+                },
                 #[cfg(feature = "text")]
                 &mut text_range_idx,
                 #[cfg(feature = "text")]
@@ -203,7 +209,13 @@ impl Compositor {
         let mut cached = HashSet::new();
 
         for step in &plan.steps {
-            let Some(Effect::Blur { source, algorithm, radius, linear_space }) = &step.effect else {
+            let Some(Effect::Blur {
+                source,
+                algorithm,
+                radius,
+                linear_space,
+            }) = &step.effect
+            else {
                 continue;
             };
             let RenderTarget::RegionBlur { region, .. } = source else {
@@ -233,13 +245,17 @@ impl Compositor {
 
             // Validate no damage overlaps this region's source area
             let source_undamaged = match &ctx.damage {
-                Some(damage) => !damage.overlaps_uv_rect(source_rect, viewport_width, viewport_height),
+                Some(damage) => {
+                    !damage.overlaps_uv_rect(source_rect, viewport_width, viewport_height)
+                }
                 None => false, // No damage tracking → must recompute
             };
 
             if source_undamaged {
                 // Cache hit: populate blur_results_in_a from cache
-                self.state.blur_results_in_a.insert(region_index, entry.result_in_a);
+                self.state
+                    .blur_results_in_a
+                    .insert(region_index, entry.result_in_a);
                 cached.insert(region_index);
             }
         }
@@ -370,27 +386,31 @@ impl Compositor {
         // visible — skip the step entirely.
         if let Some(ref tracker_cell) = ctx.occlusion
             && let Some(region_idx) = Self::step_region_index(step)
-                && let Some(physical_rect) = ctx.composite_physical_rects.get(region_idx) {
-                    let logical_rect = Rect::new(
-                        physical_rect[0] as f32 / scale,
-                        physical_rect[1] as f32 / scale,
-                        physical_rect[2] as f32 / scale,
-                        physical_rect[3] as f32 / scale,
-                    );
-                    // Use z_threshold=0 — any opaque quad above z=0 can
-                    // occlude the backdrop region result.
-                    // Backdrop composites render before foreground content,
-                    // so any foreground occluder fully covers them.
-                    let z_threshold = ctx.sorted_data.layer_z_threshold() as i32;
-                    if tracker_cell.borrow_mut().is_fully_occluded(&logical_rect, z_threshold) {
-                        // For blur steps, record a default result so the
-                        // MaterialComposite step doesn't error on missing blur.
-                        if let Some(Effect::Blur { .. }) = &step.effect {
-                            self.state.blur_results_in_a.insert(region_idx, true);
-                        }
-                        return Ok(());
-                    }
+            && let Some(physical_rect) = ctx.composite_physical_rects.get(region_idx)
+        {
+            let logical_rect = Rect::new(
+                physical_rect[0] as f32 / scale,
+                physical_rect[1] as f32 / scale,
+                physical_rect[2] as f32 / scale,
+                physical_rect[3] as f32 / scale,
+            );
+            // Use z_threshold=0 — any opaque quad above z=0 can
+            // occlude the backdrop region result.
+            // Backdrop composites render before foreground content,
+            // so any foreground occluder fully covers them.
+            let z_threshold = ctx.sorted_data.layer_z_threshold() as i32;
+            if tracker_cell
+                .borrow_mut()
+                .is_fully_occluded(&logical_rect, z_threshold)
+            {
+                // For blur steps, record a default result so the
+                // MaterialComposite step doesn't error on missing blur.
+                if let Some(Effect::Blur { .. }) = &step.effect {
+                    self.state.blur_results_in_a.insert(region_idx, true);
                 }
+                return Ok(());
+            }
+        }
 
         // wgpu debug group — visible in RenderDoc/Xcode GPU Debugger
         let step_label = format!("lumina::step::{}", step.target.debug_label());
@@ -437,15 +457,21 @@ impl Compositor {
         }
 
         // Handle case where step has neither content nor effect (just clear)
-        if step.content.is_none() && step.effect.is_none()
-            && let LoadOp::Clear(color) = step.load_op {
-                self.clear_target(encoder, &target_view, color)?;
-            }
+        if step.content.is_none()
+            && step.effect.is_none()
+            && let LoadOp::Clear(color) = step.load_op
+        {
+            self.clear_target(encoder, &target_view, color)?;
+        }
 
         // Record phase into the frame capture tracker
         if let Some(ref mut tracker) = self.frame_tracker {
             let (target_w, target_h) = self.state.physical_size;
-            let draw_calls = if step.content.is_some() || step.effect.is_some() { 1 } else { 0 };
+            let draw_calls = if step.content.is_some() || step.effect.is_some() {
+                1
+            } else {
+                0
+            };
             tracker.record_phase(step.label, draw_calls, 0, (target_w, target_h));
         }
 
@@ -460,24 +486,23 @@ impl Compositor {
         target: &RenderTarget,
         output: &wgpu::TextureView,
     ) -> Result<wgpu::TextureView, CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
 
         match target {
             RenderTarget::Output => Ok(output.clone()),
             RenderTarget::Scene => Ok(resources.render_targets.scene.view.clone()),
             RenderTarget::Feedback(buffer) => {
                 if *buffer == 0 {
-                    resources
-                        .feedback_view_a
-                        .as_ref()
-                        .cloned()
-                        .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
+                    resources.feedback_view_a.as_ref().cloned().ok_or_else(|| {
+                        CompositorError::RenderFailed("Feedback A not initialized".to_string())
+                    })
                 } else {
-                    resources
-                        .feedback_view_b
-                        .as_ref()
-                        .cloned()
-                        .ok_or_else(|| CompositorError::RenderFailed("Feedback B not initialized".to_string()))
+                    resources.feedback_view_b.as_ref().cloned().ok_or_else(|| {
+                        CompositorError::RenderFailed("Feedback B not initialized".to_string())
+                    })
                 }
             }
             RenderTarget::RegionBlur { region, buffer } => {
@@ -512,11 +537,18 @@ impl Compositor {
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
-        let super::Viewport { width, height, scale } = viewport;
+        let super::Viewport {
+            width,
+            height,
+            scale,
+        } = viewport;
         // Handle SolidRegions special case - renders from solid_region_buffer
         if let super::ContentSelector::SolidRegions { count } = selector {
             if *count > 0 {
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
                 let clear = matches!(load_op, LoadOp::Clear(_));
                 let clear_color = if let LoadOp::Clear(color) = load_op {
                     color
@@ -525,9 +557,14 @@ impl Compositor {
                 };
 
                 #[cfg(feature = "gpu-profiler")]
-                let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("solid_regions", encoder));
+                let query = self
+                    .gpu_timestamps
+                    .as_ref()
+                    .map(|ts| ts.begin_pass_query("solid_regions", encoder));
                 #[cfg(feature = "gpu-profiler")]
-                let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+                let timestamp_writes = query
+                    .as_ref()
+                    .and_then(|q| q.render_pass_timestamp_writes());
 
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Lumina Solid Backdrop Regions"),
@@ -547,17 +584,29 @@ impl Compositor {
                     depth_stencil_attachment: None,
                     timestamp_writes: {
                         #[cfg(feature = "gpu-profiler")]
-                        { timestamp_writes }
+                        {
+                            timestamp_writes
+                        }
                         #[cfg(not(feature = "gpu-profiler"))]
-                        { None }
+                        {
+                            None
+                        }
                     },
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+                render_pass.set_bind_group(
+                    0,
+                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                    &[],
+                );
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[ctx.frame_uniforms_offset]);
+                render_pass.set_bind_group(
+                    2,
+                    resources.sdf_pipeline.frame_uniforms_bind_group(),
+                    &[ctx.frame_uniforms_offset],
+                );
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
                 render_pass.draw(0..6, 0..*count);
@@ -578,7 +627,9 @@ impl Compositor {
 
         // Select batches based on selector
         #[cfg(feature = "text")]
-        let batches = ctx.sorted_data.select_batches(selector, &ctx.text_ranges)
+        let batches = ctx
+            .sorted_data
+            .select_batches(selector, &ctx.text_ranges)
             .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
         #[cfg(not(feature = "text"))]
@@ -603,7 +654,9 @@ impl Compositor {
                         if let Some(bounds) = batch_bounds {
                             // Use the minimum z in the batch — if even the frontmost
                             // quad in the batch is fully occluded, skip the whole batch
-                            let min_z = ctx.sorted_data.sorted_quads
+                            let min_z = ctx
+                                .sorted_data
+                                .sorted_quads
                                 .get(*start as usize)
                                 .map(|q| q.position[2] as i32)
                                 .unwrap_or(0);
@@ -616,7 +669,10 @@ impl Compositor {
                     if is_feedback_target {
                         // Render to feedback target
                         let current_buffer = self.state.feedback_buffer_index;
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
                         #[cfg(feature = "gpu-profiler")]
                         let ts = self.gpu_timestamps.as_ref();
                         feedback::render_quad_batch_to_feedback_target(
@@ -634,7 +690,10 @@ impl Compositor {
                         )?;
                     } else {
                         // Render to output/scene
-                        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
                         #[cfg(feature = "gpu-profiler")]
                         let ts = self.gpu_timestamps.as_ref();
                         simple::render_quad_batch(
@@ -650,7 +709,11 @@ impl Compositor {
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
                             damage,
-                            super::Viewport { width, height, scale },
+                            super::Viewport {
+                                width,
+                                height,
+                                scale,
+                            },
                             #[cfg(feature = "gpu-profiler")]
                             ts,
                         )?;
@@ -663,9 +726,15 @@ impl Compositor {
                         if count > 0 {
                             if is_feedback_target {
                                 let current_buffer = self.state.feedback_buffer_index;
-                                let stored_queue = self.state.stored_queue.clone()
+                                let stored_queue = self
+                                    .state
+                                    .stored_queue
+                                    .clone()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
                                 #[cfg(feature = "gpu-profiler")]
                                 let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_text_instance_range_to_feedback_target(
@@ -676,7 +745,11 @@ impl Compositor {
                                     super::FeedbackTarget { current_buffer },
                                     super::InstanceRange { start, count },
                                     self.state.text_buffer_capacity as u32,
-                                    super::Viewport { width, height, scale },
+                                    super::Viewport {
+                                        width,
+                                        height,
+                                        scale,
+                                    },
                                     #[cfg(feature = "gpu-profiler")]
                                     ts,
                                 )?;
@@ -701,9 +774,15 @@ impl Compositor {
                         if count > 0 {
                             if is_feedback_target {
                                 let current_buffer = self.state.feedback_buffer_index;
-                                let stored_queue = self.state.stored_queue.clone()
+                                let stored_queue = self
+                                    .state
+                                    .stored_queue
+                                    .clone()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
                                 #[cfg(feature = "gpu-profiler")]
                                 let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_styled_text_instance_range_to_feedback_target(
@@ -714,7 +793,11 @@ impl Compositor {
                                     super::FeedbackTarget { current_buffer },
                                     super::InstanceRange { start, count },
                                     self.state.text_buffer_capacity as u32,
-                                    super::Viewport { width, height, scale },
+                                    super::Viewport {
+                                        width,
+                                        height,
+                                        scale,
+                                    },
                                     #[cfg(feature = "gpu-profiler")]
                                     ts,
                                 )?;
@@ -741,19 +824,30 @@ impl Compositor {
                         let (start, count) = *range;
                         if count > 0 {
                             // Get config from first text item
-                            let config = texts.first()
-                                .and_then(|t| t.vibrant)
-                                .unwrap_or_default();
+                            let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
 
                             if is_feedback_target {
                                 // Blit current target to scene for backdrop sampling
                                 let current_buffer = self.state.feedback_buffer_index;
                                 let target_view = self.get_feedback_target_view()?;
-                                self.blit_output_to_scene(device, queue, encoder, &target_view, width, height)?;
+                                self.blit_output_to_scene(
+                                    device,
+                                    queue,
+                                    encoder,
+                                    &target_view,
+                                    width,
+                                    height,
+                                )?;
 
-                                let stored_queue = self.state.stored_queue.clone()
+                                let stored_queue = self
+                                    .state
+                                    .stored_queue
+                                    .clone()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
                                 #[cfg(feature = "gpu-profiler")]
                                 let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_vibrant_text_instance_range_to_feedback_target(
@@ -765,24 +859,23 @@ impl Compositor {
                                     super::InstanceRange { start, count },
                                     &config,
                                     self.state.text_buffer_capacity as u32,
-                                    super::Viewport { width, height, scale },
+                                    super::Viewport {
+                                        width,
+                                        height,
+                                        scale,
+                                    },
                                     #[cfg(feature = "gpu-profiler")]
                                     ts,
                                 )?;
                             } else {
                                 // Blit output to scene for backdrop sampling
-                                self.blit_output_to_scene(device, queue, encoder, target, width, height)?;
+                                self.blit_output_to_scene(
+                                    device, queue, encoder, target, width, height,
+                                )?;
 
                                 self.render_vibrant_text_instance_range(
-                                    device,
-                                    encoder,
-                                    target,
-                                    start,
-                                    count,
-                                    &config,
-                                    is_first,
-                                    width,
-                                    height,
+                                    device, encoder, target, start, count, &config, is_first,
+                                    width, height,
                                 )?;
                             }
                             is_first = false;
@@ -790,8 +883,18 @@ impl Compositor {
                     }
                     *vibrant_range_idx += 1;
                 }
-                RenderBatch::TextureQuad { target_index, dest_rect, opacity, corner_radii, content_size, .. } => {
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                RenderBatch::TextureQuad {
+                    target_index,
+                    dest_rect,
+                    opacity,
+                    corner_radii,
+                    content_size,
+                    ..
+                } => {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
                     let rtt_target = resources.view_tree_targets.get(*target_index);
                     let source_rect = [
                         0.0,
@@ -825,8 +928,16 @@ impl Compositor {
                     );
                     is_first = false;
                 }
-                RenderBatch::ForeignTextureQuad { view, dest_rect, opacity, .. } => {
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                RenderBatch::ForeignTextureQuad {
+                    view,
+                    dest_rect,
+                    opacity,
+                    ..
+                } => {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
                     resources.blit_pipeline.encode_positioned(
                         encoder,
                         device,
@@ -854,7 +965,10 @@ impl Compositor {
         // Non-text path: just render quads
         #[cfg(not(feature = "text"))]
         {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
             if count > 0 {
                 #[cfg(feature = "gpu-profiler")]
@@ -872,7 +986,11 @@ impl Compositor {
                     ctx.textures,
                     &ctx.sorted_data.sorted_quads,
                     damage,
-                    super::Viewport { width, height, scale },
+                    super::Viewport {
+                        width,
+                        height,
+                        scale,
+                    },
                     #[cfg(feature = "gpu-profiler")]
                     ts,
                 )?;
@@ -880,10 +998,9 @@ impl Compositor {
         }
 
         // Clear if nothing was rendered
-        if is_first
-            && let LoadOp::Clear(color) = load_op {
-                self.clear_target(encoder, target, color)?;
-            }
+        if is_first && let LoadOp::Clear(color) = load_op {
+            self.clear_target(encoder, target, color)?;
+        }
 
         Ok(())
     }
@@ -907,11 +1024,13 @@ impl Compositor {
         match effect {
             Effect::FeedbackTransform { source, config } => {
                 let source_view = self.resolve_target(source, output)?;
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                let feedback_pipeline = resources
-                    .feedback_pipeline
+                let resources = self
+                    .resources
                     .as_ref()
-                    .ok_or_else(|| CompositorError::RenderFailed("Feedback pipeline not initialized".to_string()))?;
+                    .ok_or(CompositorError::NotInitialized)?;
+                let feedback_pipeline = resources.feedback_pipeline.as_ref().ok_or_else(|| {
+                    CompositorError::RenderFailed("Feedback pipeline not initialized".to_string())
+                })?;
 
                 // Clear target first if needed
                 if let LoadOp::Clear(color) = load_op {
@@ -930,9 +1049,15 @@ impl Compositor {
                     },
                 );
             }
-            Effect::Blit { source, source_rect } => {
+            Effect::Blit {
+                source,
+                source_rect,
+            } => {
                 let source_view = self.resolve_target(source, output)?;
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
 
                 // Convert damage to scissor rect if provided
                 let scissor_rect = damage.and_then(|d| {
@@ -974,7 +1099,12 @@ impl Compositor {
                     },
                 );
             }
-            Effect::Blur { source, algorithm, radius, linear_space } => {
+            Effect::Blur {
+                source,
+                algorithm,
+                radius,
+                linear_space,
+            } => {
                 // Extract region index from source (must be a RegionBlur target)
                 let region_index = match source {
                     RenderTarget::RegionBlur { region, .. } => *region,
@@ -986,7 +1116,10 @@ impl Compositor {
                 };
 
                 // Get blur pool and dimensions
-                let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
                 let pool = resources
                     .region_blur_pool
                     .as_ref()
@@ -996,24 +1129,27 @@ impl Compositor {
                 let blur_b = pool.blur_b_view(region_index);
 
                 // Helper closure to apply Kawase blur
-                let apply_kawase = |encoder: &mut wgpu::CommandEncoder, resources: &crate::compositor::resources::CompositorResources| -> bool {
-                    if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
-                        let iterations = KawasePipeline::radius_to_iterations(*radius);
-                        kawase_pipeline.encode_blur_isolated(
-                            encoder,
-                            device,
-                            blur_a,
-                            blur_b,
-                            blur_width,
-                            blur_height,
-                            iterations,
-                            *linear_space,
-                        )
-                    } else {
-                        tracing::warn!("No Kawase pipeline available — backdrop blur disabled");
-                        true // No blur applied, result stays in A
-                    }
-                };
+                let apply_kawase =
+                    |encoder: &mut wgpu::CommandEncoder,
+                     resources: &crate::compositor::resources::CompositorResources|
+                     -> bool {
+                        if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
+                            let iterations = KawasePipeline::radius_to_iterations(*radius);
+                            kawase_pipeline.encode_blur_isolated(
+                                encoder,
+                                device,
+                                blur_a,
+                                blur_b,
+                                blur_width,
+                                blur_height,
+                                iterations,
+                                *linear_space,
+                            )
+                        } else {
+                            tracing::warn!("No Kawase pipeline available — backdrop blur disabled");
+                            true // No blur applied, result stays in A
+                        }
+                    };
 
                 let result_in_a = match algorithm {
                     BlurAlgorithm::Gaussian => {
@@ -1045,7 +1181,9 @@ impl Compositor {
                             true // Gaussian result ends in A (H: A→B, V: B→A)
                         } else {
                             // Fall back to Kawase
-                            tracing::debug!("Gaussian blur pipeline not available, falling back to Kawase");
+                            tracing::debug!(
+                                "Gaussian blur pipeline not available, falling back to Kawase"
+                            );
                             apply_kawase(encoder, resources)
                         }
                     }
@@ -1056,7 +1194,9 @@ impl Compositor {
                 };
 
                 // Track which buffer has the result for this region
-                self.state.blur_results_in_a.insert(region_index, result_in_a);
+                self.state
+                    .blur_results_in_a
+                    .insert(region_index, result_in_a);
 
                 // Update blur cache for next frame
                 let cache_source_rect = ctx
@@ -1064,13 +1204,16 @@ impl Compositor {
                     .get(region_index)
                     .copied()
                     .unwrap_or([0.0; 4]);
-                self.state.blur_cache.insert(region_index, BlurCacheEntry {
-                    result_in_a,
-                    algorithm: *algorithm,
-                    radius: *radius,
-                    linear_space: *linear_space,
-                    source_rect: cache_source_rect,
-                });
+                self.state.blur_cache.insert(
+                    region_index,
+                    BlurCacheEntry {
+                        result_in_a,
+                        algorithm: *algorithm,
+                        radius: *radius,
+                        linear_space: *linear_space,
+                        source_rect: cache_source_rect,
+                    },
+                );
             }
             Effect::MaterialComposite {
                 region_index,
@@ -1111,19 +1254,23 @@ impl Compositor {
                     })?;
 
                 // Use dynamic position data if available (region may have moved since plan was cached)
-                let effective_physical_rect = ctx.composite_physical_rects
+                let effective_physical_rect = ctx
+                    .composite_physical_rects
                     .get(*region_index)
                     .copied()
                     .unwrap_or(*physical_rect);
-                let effective_scissor_rect = ctx.composite_scissor_rects
+                let effective_scissor_rect = ctx
+                    .composite_scissor_rects
                     .get(*region_index)
                     .copied()
                     .unwrap_or(*scissor_rect);
-                let effective_source_rect = ctx.composite_source_rects
+                let effective_source_rect = ctx
+                    .composite_source_rects
                     .get(*region_index)
                     .copied()
                     .unwrap_or(*source_rect);
-                let effective_corner_radii = ctx.composite_corner_radii
+                let effective_corner_radii = ctx
+                    .composite_corner_radii
                     .get(*region_index)
                     .copied()
                     .unwrap_or(*corner_radii);
@@ -1134,12 +1281,14 @@ impl Compositor {
                         .resources
                         .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let adaptive_config = config
-                        .adaptive
-                        .as_ref()
-                        .ok_or(CompositorError::RenderFailed(
-                            "MaterialComposite marked adaptive but config.adaptive is None".to_string(),
-                        ))?;
+                    let adaptive_config =
+                        config
+                            .adaptive
+                            .as_ref()
+                            .ok_or(CompositorError::RenderFailed(
+                                "MaterialComposite marked adaptive but config.adaptive is None"
+                                    .to_string(),
+                            ))?;
                     super::composite::composite_region_adaptive(
                         resources,
                         (width, height),
@@ -1160,7 +1309,10 @@ impl Compositor {
                     )?;
                 } else {
                     // Standard path: single-sample vibrancy
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
                     super::composite::composite_region_standard(
                         resources,
                         (width, height),
@@ -1214,20 +1366,19 @@ impl Compositor {
     /// Gets the current feedback target view (opposite of current buffer).
     #[cfg(feature = "text")]
     fn get_feedback_target_view(&self) -> Result<wgpu::TextureView, CompositorError> {
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
         let current_buffer = self.state.feedback_buffer_index;
         if current_buffer == 0 {
-            resources
-                .feedback_view_b
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| CompositorError::RenderFailed("Feedback B not initialized".to_string()))
+            resources.feedback_view_b.as_ref().cloned().ok_or_else(|| {
+                CompositorError::RenderFailed("Feedback B not initialized".to_string())
+            })
         } else {
-            resources
-                .feedback_view_a
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| CompositorError::RenderFailed("Feedback A not initialized".to_string()))
+            resources.feedback_view_a.as_ref().cloned().ok_or_else(|| {
+                CompositorError::RenderFailed("Feedback A not initialized".to_string())
+            })
         }
     }
 
@@ -1243,12 +1394,11 @@ impl Compositor {
         }
         // Check effect (Blur source or MaterialComposite)
         match &step.effect {
-            Some(Effect::Blur { source: RenderTarget::RegionBlur { region, .. }, .. }) => {
-                Some(*region)
-            }
-            Some(Effect::MaterialComposite { region_index, .. }) => {
-                Some(*region_index)
-            }
+            Some(Effect::Blur {
+                source: RenderTarget::RegionBlur { region, .. },
+                ..
+            }) => Some(*region),
+            Some(Effect::MaterialComposite { region_index, .. }) => Some(*region_index),
             _ => None,
         }
     }
@@ -1290,7 +1440,9 @@ impl Compositor {
 mod tests {
     use crate::compositor::config::BlurAlgorithm;
     use crate::compositor::feedback::{FeedbackConfig, WarpMode};
-    use crate::compositor::render::plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
+    use crate::compositor::render::plan::{
+        ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget,
+    };
     use crate::engine::DamageRegion;
 
     /// Helper to call propagate_damage without a full Compositor.
@@ -1361,15 +1513,13 @@ mod tests {
     fn test_damage_propagation_no_damage() {
         let propagator = DamagePropagator::new(2.0);
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Step 1",
-                    target: RenderTarget::Output,
-                    content: Some(ContentSelector::All),
-                    effect: None,
-                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
-                },
-            ],
+            steps: vec![RenderStep {
+                label: "Step 1",
+                target: RenderTarget::Output,
+                content: Some(ContentSelector::All),
+                effect: None,
+                load_op: LoadOp::Clear(wgpu::Color::BLACK),
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1384,15 +1534,13 @@ mod tests {
         let propagator = DamagePropagator::new(1.0);
         let input = DamageRegion::new(100, 100, 200, 200);
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Content only",
-                    target: RenderTarget::Output,
-                    content: Some(ContentSelector::All),
-                    effect: None,
-                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
-                },
-            ],
+            steps: vec![RenderStep {
+                label: "Content only",
+                target: RenderTarget::Output,
+                content: Some(ContentSelector::All),
+                effect: None,
+                load_op: LoadOp::Clear(wgpu::Color::BLACK),
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1409,20 +1557,21 @@ mod tests {
         let blur_radius = 10.0; // In logical pixels
 
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Blur",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
-                    content: None,
-                    effect: Some(Effect::Blur {
-                        source: RenderTarget::Scene,
-                        algorithm: BlurAlgorithm::Kawase,
-                        radius: blur_radius,
-                        linear_space: false,
-                    }),
-                    load_op: LoadOp::Load,
+            steps: vec![RenderStep {
+                label: "Blur",
+                target: RenderTarget::RegionBlur {
+                    region: 0,
+                    buffer: 0,
                 },
-            ],
+                content: None,
+                effect: Some(Effect::Blur {
+                    source: RenderTarget::Scene,
+                    algorithm: BlurAlgorithm::Kawase,
+                    radius: blur_radius,
+                    linear_space: false,
+                }),
+                load_op: LoadOp::Load,
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1432,9 +1581,9 @@ mod tests {
 
         let expanded = damages[0].unwrap();
         // Physical radius = 10.0 * 2.0 = 20.0, ceil = 20
-        assert_eq!(expanded.x, 80);  // 100 - 20
-        assert_eq!(expanded.y, 80);  // 100 - 20
-        assert_eq!(expanded.width, 240);  // 200 + 40
+        assert_eq!(expanded.x, 80); // 100 - 20
+        assert_eq!(expanded.y, 80); // 100 - 20
+        assert_eq!(expanded.width, 240); // 200 + 40
         assert_eq!(expanded.height, 240); // 200 + 40
     }
 
@@ -1444,18 +1593,16 @@ mod tests {
         let input = DamageRegion::new(50, 50, 100, 100);
 
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Blit",
-                    target: RenderTarget::Output,
-                    content: None,
-                    effect: Some(Effect::Blit {
-                        source: RenderTarget::Scene,
-                        source_rect: None,
-                    }),
-                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
-                },
-            ],
+            steps: vec![RenderStep {
+                label: "Blit",
+                target: RenderTarget::Output,
+                content: None,
+                effect: Some(Effect::Blit {
+                    source: RenderTarget::Scene,
+                    source_rect: None,
+                }),
+                load_op: LoadOp::Clear(wgpu::Color::BLACK),
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1472,23 +1619,21 @@ mod tests {
         let physical_rect = [150, 150, 100, 100]; // Region rect
 
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Composite",
-                    target: RenderTarget::Output,
-                    content: None,
-                    effect: Some(Effect::MaterialComposite {
-                        region_index: 0,
-                        config: crate::compositor::config::BackdropConfig::default(),
-                        physical_rect,
-                        corner_radii: [0.0; 4],
-                        source_rect: [0.0, 0.0, 1.0, 1.0],
-                        scissor_rect: physical_rect,
-                        adaptive: false,
-                    }),
-                    load_op: LoadOp::Load,
-                },
-            ],
+            steps: vec![RenderStep {
+                label: "Composite",
+                target: RenderTarget::Output,
+                content: None,
+                effect: Some(Effect::MaterialComposite {
+                    region_index: 0,
+                    config: crate::compositor::config::BackdropConfig::default(),
+                    physical_rect,
+                    corner_radii: [0.0; 4],
+                    source_rect: [0.0, 0.0, 1.0, 1.0],
+                    scissor_rect: physical_rect,
+                    adaptive: false,
+                }),
+                load_op: LoadOp::Load,
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1519,18 +1664,16 @@ mod tests {
         };
 
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Feedback Transform",
-                    target: RenderTarget::Feedback(1),
-                    content: None,
-                    effect: Some(Effect::FeedbackTransform {
-                        source: RenderTarget::Feedback(0),
-                        config,
-                    }),
-                    load_op: LoadOp::Clear(wgpu::Color::BLACK),
-                },
-            ],
+            steps: vec![RenderStep {
+                label: "Feedback Transform",
+                target: RenderTarget::Feedback(1),
+                content: None,
+                effect: Some(Effect::FeedbackTransform {
+                    source: RenderTarget::Feedback(0),
+                    config,
+                }),
+                load_op: LoadOp::Clear(wgpu::Color::BLACK),
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1555,20 +1698,21 @@ mod tests {
         let input = DamageRegion::new(10, 10, 100, 100);
 
         let plan = RenderPlan {
-            steps: vec![
-                RenderStep {
-                    label: "Blur",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
-                    content: None,
-                    effect: Some(Effect::Blur {
-                        source: RenderTarget::Scene,
-                        algorithm: BlurAlgorithm::Kawase,
-                        radius: 50.0, // Large blur radius
-                        linear_space: false,
-                    }),
-                    load_op: LoadOp::Load,
+            steps: vec![RenderStep {
+                label: "Blur",
+                target: RenderTarget::RegionBlur {
+                    region: 0,
+                    buffer: 0,
                 },
-            ],
+                content: None,
+                effect: Some(Effect::Blur {
+                    source: RenderTarget::Scene,
+                    algorithm: BlurAlgorithm::Kawase,
+                    radius: 50.0, // Large blur radius
+                    linear_space: false,
+                }),
+                load_op: LoadOp::Load,
+            }],
             min_z: 0.0,
             max_z: 100.0,
         };
@@ -1603,7 +1747,10 @@ mod tests {
                 // Step 1: Blur (damage expands)
                 RenderStep {
                     label: "Blur",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 0,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blur {
                         source: RenderTarget::Scene,
@@ -1619,7 +1766,10 @@ mod tests {
                     target: RenderTarget::Output,
                     content: None,
                     effect: Some(Effect::Blit {
-                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        source: RenderTarget::RegionBlur {
+                            region: 0,
+                            buffer: 0,
+                        },
                         source_rect: None,
                     }),
                     load_op: LoadOp::Load,
@@ -1654,7 +1804,6 @@ mod tests {
         use super::*;
         use crate::backend::buffers::QuadInstance;
         use crate::compositor::Compositor;
-
 
         fn make_quad(x: f32, y: f32, w: f32, h: f32, z: f32) -> QuadInstance {
             QuadInstance {
@@ -1714,7 +1863,10 @@ mod tests {
         fn step_region_index_region_blur_target() {
             let step = RenderStep {
                 label: "test",
-                target: RenderTarget::RegionBlur { region: 3, buffer: 0 },
+                target: RenderTarget::RegionBlur {
+                    region: 3,
+                    buffer: 0,
+                },
                 content: None,
                 effect: None,
                 load_op: LoadOp::Load,
@@ -1729,7 +1881,10 @@ mod tests {
                 target: RenderTarget::Output,
                 content: None,
                 effect: Some(Effect::Blur {
-                    source: RenderTarget::RegionBlur { region: 2, buffer: 0 },
+                    source: RenderTarget::RegionBlur {
+                        region: 2,
+                        buffer: 0,
+                    },
                     algorithm: BlurAlgorithm::Kawase,
                     radius: 10.0,
                     linear_space: false,
@@ -1776,8 +1931,8 @@ mod tests {
     // Blur caching tests
     // =====================================================================
 
-    use std::collections::HashSet;
     use crate::compositor::state::BlurCacheEntry;
+    use std::collections::HashSet;
 
     /// Helper to build a typical backdrop blur plan (Blit → Blur → Composite) for one region.
     fn single_region_blur_plan() -> RenderPlan {
@@ -1785,7 +1940,10 @@ mod tests {
             steps: vec![
                 RenderStep {
                     label: "Blit to blur",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 0,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blit {
                         source: RenderTarget::Scene,
@@ -1795,10 +1953,16 @@ mod tests {
                 },
                 RenderStep {
                     label: "Blur",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 0,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blur {
-                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        source: RenderTarget::RegionBlur {
+                            region: 0,
+                            buffer: 0,
+                        },
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
                         linear_space: false,
@@ -1826,7 +1990,12 @@ mod tests {
         }
     }
 
-    fn make_cache_entry(algorithm: BlurAlgorithm, radius: f32, linear_space: bool, source_rect: [f32; 4]) -> BlurCacheEntry {
+    fn make_cache_entry(
+        algorithm: BlurAlgorithm,
+        radius: f32,
+        linear_space: bool,
+        source_rect: [f32; 4],
+    ) -> BlurCacheEntry {
         BlurCacheEntry {
             result_in_a: true,
             algorithm,
@@ -1844,7 +2013,10 @@ mod tests {
 
         // Blit step targets RegionBlur(0) — should be skipped when region 0 is cached
         let blit_step = &plan.steps[0];
-        assert!(matches!(blit_step.target, RenderTarget::RegionBlur { region: 0, .. }));
+        assert!(matches!(
+            blit_step.target,
+            RenderTarget::RegionBlur { region: 0, .. }
+        ));
 
         // Helper: inline the logic from is_cached_blur_step
         let is_cached = |step: &RenderStep, regions: &HashSet<usize>| -> bool {
@@ -1934,7 +2106,10 @@ mod tests {
                 // Region 0: Blit + Blur + Composite
                 RenderStep {
                     label: "Blit region 0",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 0,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blit {
                         source: RenderTarget::Scene,
@@ -1944,10 +2119,16 @@ mod tests {
                 },
                 RenderStep {
                     label: "Blur region 0",
-                    target: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 0,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blur {
-                        source: RenderTarget::RegionBlur { region: 0, buffer: 0 },
+                        source: RenderTarget::RegionBlur {
+                            region: 0,
+                            buffer: 0,
+                        },
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
                         linear_space: false,
@@ -1957,7 +2138,10 @@ mod tests {
                 // Region 1: Blit + Blur + Composite
                 RenderStep {
                     label: "Blit region 1",
-                    target: RenderTarget::RegionBlur { region: 1, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 1,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blit {
                         source: RenderTarget::Scene,
@@ -1967,10 +2151,16 @@ mod tests {
                 },
                 RenderStep {
                     label: "Blur region 1",
-                    target: RenderTarget::RegionBlur { region: 1, buffer: 0 },
+                    target: RenderTarget::RegionBlur {
+                        region: 1,
+                        buffer: 0,
+                    },
                     content: None,
                     effect: Some(Effect::Blur {
-                        source: RenderTarget::RegionBlur { region: 1, buffer: 0 },
+                        source: RenderTarget::RegionBlur {
+                            region: 1,
+                            buffer: 0,
+                        },
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
                         linear_space: false,
@@ -1995,7 +2185,9 @@ mod tests {
 
         // With both cache entries present, only region 0 should be cached
         let is_cached = |step: &RenderStep, regions: &HashSet<usize>| -> bool {
-            if regions.is_empty() { return false; }
+            if regions.is_empty() {
+                return false;
+            }
             match &step.effect {
                 Some(Effect::Blit { .. }) => {
                     matches!(step.target, RenderTarget::RegionBlur { region, .. } if regions.contains(&region))
@@ -2008,8 +2200,8 @@ mod tests {
         };
 
         let cached: HashSet<usize> = [0].into_iter().collect(); // Only region 0 cached
-        assert!(is_cached(&plan.steps[0], &cached));  // Blit region 0: skip
-        assert!(is_cached(&plan.steps[1], &cached));  // Blur region 0: skip
+        assert!(is_cached(&plan.steps[0], &cached)); // Blit region 0: skip
+        assert!(is_cached(&plan.steps[1], &cached)); // Blur region 0: skip
         assert!(!is_cached(&plan.steps[2], &cached)); // Blit region 1: execute
         assert!(!is_cached(&plan.steps[3], &cached)); // Blur region 1: execute
     }
@@ -2019,9 +2211,10 @@ mod tests {
         use crate::compositor::state::CompositorState;
 
         let mut state = CompositorState::new(800, 600, 1.0);
-        state.blur_cache.insert(0, make_cache_entry(
-            BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8],
-        ));
+        state.blur_cache.insert(
+            0,
+            make_cache_entry(BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8]),
+        );
         assert_eq!(state.blur_cache.len(), 1);
 
         // Invalidating the plan should clear the blur cache

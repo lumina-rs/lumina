@@ -65,11 +65,13 @@ fn save_png(ctx: &HeadlessContext, filename: &str) {
 fn render_simple_quad(ctx: &mut HeadlessContext) {
     println!("1. Simple red quad...");
 
-    let instances = vec![Quad::new()
-        .at(100.0, 75.0)
-        .size(200.0, 150.0)
-        .color(Color::srgba(1.0, 0.2, 0.2, 1.0))
-        .to_instance(ctx.compositor_mut())];
+    let instances = vec![
+        Quad::new()
+            .at(100.0, 75.0)
+            .size(200.0, 150.0)
+            .color(Color::srgba(1.0, 0.2, 0.2, 1.0))
+            .to_instance(ctx.compositor_mut()),
+    ];
 
     ctx.render(&instances, wgpu::Color::WHITE);
     save_png(ctx, "simple_quad.png");
@@ -78,12 +80,14 @@ fn render_simple_quad(ctx: &mut HeadlessContext) {
 fn render_rounded_rect(ctx: &mut HeadlessContext) {
     println!("2. Rounded rectangle...");
 
-    let instances = vec![Quad::new()
-        .at(100.0, 75.0)
-        .size(200.0, 150.0)
-        .color(Color::srgba(0.2, 0.6, 1.0, 1.0))
-        .corner_radii([20.0, 20.0, 20.0, 20.0])
-        .to_instance(ctx.compositor_mut())];
+    let instances = vec![
+        Quad::new()
+            .at(100.0, 75.0)
+            .size(200.0, 150.0)
+            .color(Color::srgba(0.2, 0.6, 1.0, 1.0))
+            .corner_radii([20.0, 20.0, 20.0, 20.0])
+            .to_instance(ctx.compositor_mut()),
+    ];
 
     ctx.render(&instances, wgpu::Color::WHITE);
     save_png(ctx, "rounded_rect.png");
@@ -93,13 +97,15 @@ fn render_shadow(ctx: &mut HeadlessContext) {
     println!("3. Shadow demo...");
 
     // Materials are automatically registered by the compositor
-    let instances = vec![Quad::new()
-        .at(100.0, 75.0)
-        .size(200.0, 150.0)
-        .color(Color::srgba(0.98, 0.98, 0.98, 1.0))
-        .corner_radii([12.0, 12.0, 12.0, 12.0])
-        .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [4.0, 4.0])
-        .to_instance(ctx.compositor_mut())];
+    let instances = vec![
+        Quad::new()
+            .at(100.0, 75.0)
+            .size(200.0, 150.0)
+            .color(Color::srgba(0.98, 0.98, 0.98, 1.0))
+            .corner_radii([12.0, 12.0, 12.0, 12.0])
+            .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [4.0, 4.0])
+            .to_instance(ctx.compositor_mut()),
+    ];
 
     ctx.render(&instances, wgpu::Color::WHITE);
     save_png(ctx, "shadow_demo.png");
@@ -108,20 +114,25 @@ fn render_shadow(ctx: &mut HeadlessContext) {
 fn render_border(ctx: &mut HeadlessContext) {
     println!("4. Border demo...");
 
-    let instances = vec![Quad::new()
-        .at(100.0, 75.0)
-        .size(200.0, 150.0)
-        .color(Color::srgba(1.0, 1.0, 1.0, 1.0))
-        .corner_radii([16.0, 16.0, 16.0, 16.0])
-        .border(3.0, Color::srgba(0.2, 0.5, 0.9, 1.0))
-        .to_instance(ctx.compositor_mut())];
+    let instances = vec![
+        Quad::new()
+            .at(100.0, 75.0)
+            .size(200.0, 150.0)
+            .color(Color::srgba(1.0, 1.0, 1.0, 1.0))
+            .corner_radii([16.0, 16.0, 16.0, 16.0])
+            .border(3.0, Color::srgba(0.2, 0.5, 0.9, 1.0))
+            .to_instance(ctx.compositor_mut()),
+    ];
 
-    ctx.render(&instances, wgpu::Color {
-        r: 0.95,
-        g: 0.95,
-        b: 0.95,
-        a: 1.0,
-    });
+    ctx.render(
+        &instances,
+        wgpu::Color {
+            r: 0.95,
+            g: 0.95,
+            b: 0.95,
+            a: 1.0,
+        },
+    );
     save_png(ctx, "border_demo.png");
 }
 
@@ -165,12 +176,15 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             .to_instance(compositor),
     ];
 
-    ctx.render(&instances, wgpu::Color {
-        r: 0.9,
-        g: 0.9,
-        b: 0.92,
-        a: 1.0,
-    });
+    ctx.render(
+        &instances,
+        wgpu::Color {
+            r: 0.9,
+            g: 0.9,
+            b: 0.92,
+            a: 1.0,
+        },
+    );
     save_png(ctx, "multiple_quads.png");
 }
 

@@ -162,8 +162,7 @@ impl ApplicationHandler for App {
                 if self.show_overlay {
                     let overlay_view = build_overlay_content();
                     let overlay_tree = ViewTree::new(overlay_view).expect("overlay tree");
-                    let mut layer = OverlayLayer::new("test-overlay", overlay_tree)
-                        .as_modal(0.7);
+                    let mut layer = OverlayLayer::new("test-overlay", overlay_tree).as_modal(0.7);
                     // Skip animation — set to fully visible so we can verify
                     // that overlay quads properly occlude main-tree text.
                     layer.animation_progress = 1.0;
@@ -181,11 +180,9 @@ impl ApplicationHandler for App {
                     a: 1.0,
                 };
 
-                let result = renderer.frame(clear_color, time).map(|frame| {
-                    frame
-                        .animated_clipped_view_tree(&mut tree, 0.0)
-                        .present()
-                });
+                let result = renderer
+                    .frame(clear_color, time)
+                    .map(|frame| frame.animated_clipped_view_tree(&mut tree, 0.0).present());
 
                 match result {
                     Ok(Ok(_)) => {}

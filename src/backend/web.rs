@@ -55,9 +55,7 @@ impl WebContext {
         let element = document
             .get_element_by_id(canvas_id)
             .ok_or_else(|| WebError::CanvasNotFound(canvas_id.to_string()))?;
-        let canvas: HtmlCanvasElement = element
-            .dyn_into()
-            .map_err(|_| WebError::NotACanvas)?;
+        let canvas: HtmlCanvasElement = element.dyn_into().map_err(|_| WebError::NotACanvas)?;
 
         Self::from_canvas(canvas).await
     }
@@ -245,18 +243,12 @@ impl WebContext {
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                Err(WebError::SurfaceTexture("timeout".into()))
-            }
+            wgpu::CurrentSurfaceTexture::Timeout => Err(WebError::SurfaceTexture("timeout".into())),
             wgpu::CurrentSurfaceTexture::Outdated => {
                 Err(WebError::SurfaceTexture("outdated".into()))
             }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                Err(WebError::SurfaceTexture("lost".into()))
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                Err(WebError::SurfaceOccluded)
-            }
+            wgpu::CurrentSurfaceTexture::Lost => Err(WebError::SurfaceTexture("lost".into())),
+            wgpu::CurrentSurfaceTexture::Occluded => Err(WebError::SurfaceOccluded),
             wgpu::CurrentSurfaceTexture::Validation => {
                 Err(WebError::SurfaceTexture("validation error".into()))
             }

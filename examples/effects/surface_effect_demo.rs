@@ -159,14 +159,12 @@ fn build_effect_card(config: &EffectConfig, theme: &Theme, width: f32) -> View {
                 .gap(12.0)
         })
         // Effect panel with surface effect
-        .child(
-            View::new().with_style(|s| {
-                s.height(140.0)
-                    .background(config.color)
-                    .corner_radius(12.0)
-                    .with_material(material)
-            }),
-        )
+        .child(View::new().with_style(|s| {
+            s.height(140.0)
+                .background(config.color)
+                .corner_radius(12.0)
+                .with_material(material)
+        }))
         // Title
         .child(
             View::new()
@@ -375,9 +373,13 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
 
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);

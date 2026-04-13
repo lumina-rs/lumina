@@ -13,9 +13,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{
-    AlignItems, Color, JustifyContent, Overflow, Renderer, Shape, View, ViewTree,
-};
+use lumina::{AlignItems, Color, JustifyContent, Overflow, Renderer, Shape, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -111,8 +109,7 @@ fn ellipse_clip_demo(theme: &Theme) -> View {
                 .with_style(|s| s.size(140.0, 140.0).column())
                 // Horizontal stripes
                 .child(
-                    View::new()
-                        .with_style(|s| s.width(140.0).height(28.0).background(theme.red)),
+                    View::new().with_style(|s| s.width(140.0).height(28.0).background(theme.red)),
                 )
                 .child(
                     View::new()
@@ -123,12 +120,10 @@ fn ellipse_clip_demo(theme: &Theme) -> View {
                         .with_style(|s| s.width(140.0).height(28.0).background(theme.yellow)),
                 )
                 .child(
-                    View::new()
-                        .with_style(|s| s.width(140.0).height(28.0).background(theme.green)),
+                    View::new().with_style(|s| s.width(140.0).height(28.0).background(theme.green)),
                 )
                 .child(
-                    View::new()
-                        .with_style(|s| s.width(140.0).height(28.0).background(theme.blue)),
+                    View::new().with_style(|s| s.width(140.0).height(28.0).background(theme.blue)),
                 ),
         );
 
@@ -145,33 +140,26 @@ fn hexagon_clip_demo(theme: &Theme) -> View {
     let hex = Shape::hexagon();
 
     let clipped_container = View::new()
-        .with_style(|s| s.size(150.0, 150.0).clip_shape(hex).overflow(Overflow::Hidden))
+        .with_style(|s| {
+            s.size(150.0, 150.0)
+                .clip_shape(hex)
+                .overflow(Overflow::Hidden)
+        })
         // Gradient-like content: concentric boxes
         .child(
             View::new()
-                .with_style(|s| {
-                    s.size(150.0, 150.0)
-                        .background(theme.purple)
-                        .center()
-                })
+                .with_style(|s| s.size(150.0, 150.0).background(theme.purple).center())
                 .child(
                     View::new()
-                        .with_style(|s| {
-                            s.size(110.0, 110.0)
-                                .background(theme.blue)
-                                .center()
-                        })
+                        .with_style(|s| s.size(110.0, 110.0).background(theme.blue).center())
                         .child(
                             View::new()
                                 .with_style(|s| {
-                                    s.size(70.0, 70.0)
-                                        .background(theme.accent)
-                                        .center()
+                                    s.size(70.0, 70.0).background(theme.accent).center()
                                 })
                                 .child(
-                                    View::new().with_style(|s| {
-                                        s.size(30.0, 30.0).background(theme.green)
-                                    }),
+                                    View::new()
+                                        .with_style(|s| s.size(30.0, 30.0).background(theme.green)),
                                 ),
                         ),
                 ),
@@ -200,8 +188,7 @@ fn triangle_clip_demo(theme: &Theme) -> View {
             View::new()
                 .with_style(|s| s.size(150.0, 140.0).column())
                 .child(
-                    View::new()
-                        .with_style(|s| s.width(150.0).flex_grow(1.0).background(theme.red)),
+                    View::new().with_style(|s| s.width(150.0).flex_grow(1.0).background(theme.red)),
                 )
                 .child(
                     View::new()
@@ -237,45 +224,37 @@ fn triangle_clip_demo(theme: &Theme) -> View {
 fn nested_clip_demo(theme: &Theme) -> View {
     // Outer: rounded rect clip (via corner_radius + overflow hidden)
     // Inner: ellipse clip
-    let clipped_container = View::new()
-        .with_style(|s| {
-            s.size(160.0, 120.0)
-                .corner_radius(20.0)
-                .overflow(Overflow::Hidden)
-                .background(theme.card)
-                .center()
-        })
-        // Inner ellipse-clipped area
-        .child(
-            View::new()
-                .with_style(|s| {
-                    s.size(120.0, 100.0)
-                        .clip_shape(Shape::Ellipse)
-                        .overflow(Overflow::Hidden)
-                })
-                .child(
-                    View::new()
-                        .with_style(|s| {
-                            s.size(120.0, 100.0)
-                                .column()
-                        })
-                        .child(
-                            View::new().with_style(|s| {
+    let clipped_container =
+        View::new()
+            .with_style(|s| {
+                s.size(160.0, 120.0)
+                    .corner_radius(20.0)
+                    .overflow(Overflow::Hidden)
+                    .background(theme.card)
+                    .center()
+            })
+            // Inner ellipse-clipped area
+            .child(
+                View::new()
+                    .with_style(|s| {
+                        s.size(120.0, 100.0)
+                            .clip_shape(Shape::Ellipse)
+                            .overflow(Overflow::Hidden)
+                    })
+                    .child(
+                        View::new()
+                            .with_style(|s| s.size(120.0, 100.0).column())
+                            .child(View::new().with_style(|s| {
                                 s.width(120.0).flex_grow(1.0).background(theme.accent)
-                            }),
-                        )
-                        .child(
-                            View::new().with_style(|s| {
+                            }))
+                            .child(View::new().with_style(|s| {
                                 s.width(120.0).flex_grow(1.0).background(theme.purple)
-                            }),
-                        )
-                        .child(
-                            View::new().with_style(|s| {
+                            }))
+                            .child(View::new().with_style(|s| {
                                 s.width(120.0).flex_grow(1.0).background(theme.orange)
-                            }),
-                        ),
-                ),
-        );
+                            })),
+                    ),
+            );
 
     demo_card(
         theme,
@@ -423,11 +402,7 @@ impl ApplicationHandler for App {
 
                 let result = renderer
                     .frame(clear_color, time)
-                    .map(|frame| {
-                        frame
-                            .animated_clipped_view_tree(&mut tree, 0.0)
-                            .present()
-                    });
+                    .map(|frame| frame.animated_clipped_view_tree(&mut tree, 0.0).present());
 
                 match result {
                     Ok(Ok(_)) => {}

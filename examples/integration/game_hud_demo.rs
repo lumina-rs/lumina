@@ -19,13 +19,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::Quad;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
     AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm,
     Compositor, MaterialQuality, RenderRequest, VibrancyBlendMode,
 };
-use lumina::Quad;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -64,7 +64,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -191,7 +194,14 @@ impl GameHudApp {
 
     fn print_status(&self) {
         println!("\n--- Adaptive Vibrancy Status ---");
-        println!("Mode: {}", if self.adaptive_enabled { "ADAPTIVE" } else { "STANDARD" });
+        println!(
+            "Mode: {}",
+            if self.adaptive_enabled {
+                "ADAPTIVE"
+            } else {
+                "STANDARD"
+            }
+        );
         println!("Quality: {}", self.quality_name());
         println!("Temporal Blend: {:.2}", self.temporal_blend);
         println!("Sample Radius: {:.1}", self.sample_radius);
@@ -332,7 +342,10 @@ fn create_hud_foreground(
     // Minimap player dot
     instances.push(
         Quad::new()
-            .at(minimap_x + minimap_size / 2.0 - 6.0, minimap_y + minimap_size / 2.0 - 6.0)
+            .at(
+                minimap_x + minimap_size / 2.0 - 6.0,
+                minimap_y + minimap_size / 2.0 - 6.0,
+            )
             .size(12.0, 12.0)
             .color(Color::srgba(0.2, 0.6, 1.0, 1.0))
             .corner_radii([6.0; 4]),
@@ -342,7 +355,8 @@ fn create_hud_foreground(
     if notification_visible {
         let notif_width = 350.0;
         let notif_height = 80.0;
-        let notif_x = width - notif_width - 30.0 + (1.0 - notification_slide) * (notif_width + 50.0);
+        let notif_x =
+            width - notif_width - 30.0 + (1.0 - notification_slide) * (notif_width + 50.0);
         let notif_y = height - notif_height - 30.0;
 
         instances.push(
@@ -489,7 +503,11 @@ impl ApplicationHandler for GameHudApp {
                             self.adaptive_enabled = !self.adaptive_enabled;
                             println!(
                                 "Mode: {}",
-                                if self.adaptive_enabled { "ADAPTIVE" } else { "STANDARD" }
+                                if self.adaptive_enabled {
+                                    "ADAPTIVE"
+                                } else {
+                                    "STANDARD"
+                                }
                             );
                         }
 
@@ -586,7 +604,13 @@ impl ApplicationHandler for GameHudApp {
 
                 // Create game scene
                 let background = create_game_background(width, height, time);
-                let foreground = create_hud_foreground(compositor, width, height, notification_visible, notification_slide);
+                let foreground = create_hud_foreground(
+                    compositor,
+                    width,
+                    height,
+                    notification_visible,
+                    notification_slide,
+                );
 
                 // Get surface texture
                 let output = match gpu.surface.get_current_texture() {
@@ -613,11 +637,11 @@ impl ApplicationHandler for GameHudApp {
                     .texture
                     .create_view(&wgpu::TextureViewDescriptor::default());
 
-                let mut encoder = gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Render Encoder"),
-                    });
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Render Encoder"),
+                        });
 
                 let clear_color = wgpu::Color {
                     r: 0.02,
@@ -641,28 +665,18 @@ impl ApplicationHandler for GameHudApp {
                 let health_region = BackdropRegion::new(30.0, 30.0, 300.0, 40.0, hud_config)
                     .with_corner_radii([8.0; 4]);
 
-                let minimap_region = BackdropRegion::new(
-                    width - 180.0 - 30.0,
-                    30.0,
-                    180.0,
-                    180.0,
-                    hud_config,
-                )
-                .with_corner_radii([12.0; 4]);
+                let minimap_region =
+                    BackdropRegion::new(width - 180.0 - 30.0, 30.0, 180.0, 180.0, hud_config)
+                        .with_corner_radii([12.0; 4]);
 
                 let mut regions = vec![health_region, minimap_region];
 
                 // Notification region (if visible)
                 if self.notification_visible && notification_slide > 0.5 {
                     let notif_x = width - 350.0 - 30.0 + (1.0 - notification_slide) * 400.0;
-                    let notif_region = BackdropRegion::new(
-                        notif_x,
-                        height - 80.0 - 30.0,
-                        350.0,
-                        80.0,
-                        hud_config,
-                    )
-                    .with_corner_radii([16.0; 4]);
+                    let notif_region =
+                        BackdropRegion::new(notif_x, height - 80.0 - 30.0, 350.0, 80.0, hud_config)
+                            .with_corner_radii([16.0; 4]);
                     regions.push(notif_region);
                 }
 
@@ -678,7 +692,7 @@ impl ApplicationHandler for GameHudApp {
                             time,
                             damage: None,
                             texture: None,
-                    textures: None,
+                            textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &regions,
                                 foreground: &foreground,
@@ -704,7 +718,11 @@ impl ApplicationHandler for GameHudApp {
                     println!(
                         "FPS: {:.1} | {} | {} | Temporal: {:.2}",
                         self.avg_fps(),
-                        if self.adaptive_enabled { "ADAPTIVE" } else { "STANDARD" },
+                        if self.adaptive_enabled {
+                            "ADAPTIVE"
+                        } else {
+                            "STANDARD"
+                        },
                         self.quality_name(),
                         self.temporal_blend
                     );

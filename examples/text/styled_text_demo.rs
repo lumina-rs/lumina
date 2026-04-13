@@ -247,7 +247,6 @@ impl App {
 
     #[cfg(feature = "text-sdf")]
     fn queue_sdf_text(renderer: &mut Renderer<'static>, time: f32, width: f32) {
-
         let x_offset = width / 2.0 + 40.0;
 
         // SDF section title
@@ -347,9 +346,13 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
 
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);

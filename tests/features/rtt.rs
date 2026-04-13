@@ -158,12 +158,14 @@ fn transform_doesnt_affect_z_order() {
                 .height(100.0)
                 .background(Color::RED),
         )
-        .child(View::new().style(
-            Style::new()
-                .width(50.0)
-                .height(50.0)
-                .background(Color::BLUE),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
+        );
     let mut tree = ViewTree::new(root).expect("Failed to create tree");
     tree.compute_layout(200.0, 100.0).expect("Layout failed");
 
@@ -233,8 +235,8 @@ fn needs_rtt_threshold_edge_cases() {
 #[ignore = "requires GPU backend"]
 fn golden_rtt_scaled_button() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Create a button with text that exactly fits
     let button = View::new()
@@ -261,7 +263,10 @@ fn golden_rtt_scaled_button() {
 
     let mut tree = ViewTree::new(container).expect("Failed to create tree");
     {
-        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        let text_renderer = ctx
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
         tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
     }
@@ -294,8 +299,8 @@ fn golden_rtt_scaled_button() {
 #[ignore = "requires GPU backend"]
 fn golden_rtt_z_interleaving() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Main UI tree (no transform - direct rendering)
     let main_content = View::new()
@@ -312,7 +317,10 @@ fn golden_rtt_z_interleaving() {
 
     let mut main_tree = ViewTree::new(main_content).expect("Failed to create tree");
     {
-        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        let text_renderer = ctx
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
         main_tree
             .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
@@ -351,7 +359,10 @@ fn golden_rtt_z_interleaving() {
 
     let mut modal_tree = ViewTree::new(modal_container).expect("Failed to create tree");
     {
-        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        let text_renderer = ctx
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
         modal_tree
             .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
@@ -359,7 +370,9 @@ fn golden_rtt_z_interleaving() {
     modal_tree.set_transform(RenderTransform::new().scale(0.95));
 
     // Render all three layers
-    let pixels = ctx.render_mixed(&[&main_tree], &[scrim], &[&modal_tree], wgpu::Color::BLACK).unwrap();
+    let pixels = ctx
+        .render_mixed(&[&main_tree], &[scrim], &[&modal_tree], wgpu::Color::BLACK)
+        .unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -383,8 +396,8 @@ fn golden_rtt_z_interleaving() {
 #[ignore = "requires GPU backend"]
 fn golden_rtt_mixed_trees() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Tree 1: No transform (direct rendering)
     let box1 = View::new()
@@ -410,7 +423,10 @@ fn golden_rtt_mixed_trees() {
 
     let mut tree1 = ViewTree::new(container1).expect("Failed to create tree");
     {
-        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        let text_renderer = ctx
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
         tree1
             .compute_layout_with_text(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
@@ -441,7 +457,10 @@ fn golden_rtt_mixed_trees() {
 
     let mut tree2 = ViewTree::new(container2).expect("Failed to create tree");
     {
-        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        let text_renderer = ctx
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
         tree2
             .compute_layout_with_text(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
@@ -449,7 +468,9 @@ fn golden_rtt_mixed_trees() {
     tree2.set_transform(RenderTransform::new().scale(0.9).opacity(0.8));
 
     // Render both trees
-    let pixels = ctx.render_view_trees(&[&tree1, &tree2], wgpu::Color::BLACK).unwrap();
+    let pixels = ctx
+        .render_view_trees(&[&tree1, &tree2], wgpu::Color::BLACK)
+        .unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
@@ -470,8 +491,8 @@ fn golden_rtt_mixed_trees() {
 #[ignore = "requires GPU backend"]
 fn golden_rtt_opacity_only() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let content = View::new()
         .style(
@@ -497,7 +518,10 @@ fn golden_rtt_opacity_only() {
 
     let mut tree = ViewTree::new(container).expect("Failed to create tree");
     {
-        let text_renderer = ctx.compositor_mut().text_renderer_mut().expect("text renderer");
+        let text_renderer = ctx
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
         tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
     }

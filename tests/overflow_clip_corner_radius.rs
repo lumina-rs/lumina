@@ -54,16 +54,14 @@ fn test_scene() -> View {
 #[ignore = "requires GPU backend"]
 fn overflow_hidden_corner_radius_clips_child_headless() {
     let config = HeadlessConfig::new(W, H);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let ui = test_scene();
     let mut tree = ViewTree::new(ui).expect("tree");
     tree.compute_layout(W as f32, H as f32).unwrap();
 
-    let pixels = ctx
-        .render_clipped_view_tree(&tree, BG)
-        .expect("render");
+    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
 
     // The container is centered: at (10, 10) with size 180x80 in a 200x100 viewport.
     // The child fills the container with red. Corners should be clipped (black).
@@ -71,7 +69,12 @@ fn overflow_hidden_corner_radius_clips_child_headless() {
 
     let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
         let idx = ((y * W + x) * 4) as usize;
-        (pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3])
+        (
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        )
     };
 
     // Center of the container should be red
@@ -220,8 +223,8 @@ fn overflow_hidden_corner_radius_at_scale_2() {
 
     // Create headless context at 2x physical size
     let config = HeadlessConfig::new(phys_w, phys_h);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Set scale factor to 2.0 on the compositor (simulating Retina)
     ctx.compositor_mut().set_scale_factor(2.0);
@@ -264,7 +267,12 @@ fn overflow_hidden_corner_radius_at_scale_2() {
     // Center of the physical viewport should be red.
     let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
         let idx = ((y * phys_w + x) * 4) as usize;
-        (pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3])
+        (
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        )
     };
 
     // Center of the physical viewport (logical center scaled by 2)
@@ -336,11 +344,16 @@ fn number_input_buttons_visible_headless() {
     let h = 60u32;
 
     let config = HeadlessConfig::new(w, h);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let ui = View::new()
-        .with_style(|s| s.width_percent(100.0).height_percent(100.0).center().background(Color::BLACK))
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .center()
+                .background(Color::BLACK)
+        })
         .child(number_input_like());
 
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -352,7 +365,12 @@ fn number_input_buttons_visible_headless() {
 
     let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
         let idx = ((y * w + x) * 4) as usize;
-        (pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3])
+        (
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        )
     };
 
     // Container is centered: at (10, 10) with size 180x40
@@ -388,13 +406,18 @@ fn number_input_buttons_visible_at_scale_2() {
     let phys_h = h * 2;
 
     let config = HeadlessConfig::new(phys_w, phys_h);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     ctx.compositor_mut().set_scale_factor(2.0);
 
     let ui = View::new()
-        .with_style(|s| s.width_percent(100.0).height_percent(100.0).center().background(Color::BLACK))
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .center()
+                .background(Color::BLACK)
+        })
         .child(number_input_like());
 
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -430,7 +453,12 @@ fn number_input_buttons_visible_at_scale_2() {
 
     let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
         let idx = ((y * phys_w + x) * 4) as usize;
-        (pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3])
+        (
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        )
     };
 
     // At 2x scale, logical (25, 30) → physical (50, 60)

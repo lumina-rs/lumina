@@ -45,8 +45,8 @@
 //! Quad wraps Style rather than duplicating its fields. This follows the same
 //! pattern as Renderer wrapping Compositor - no duplication, single source of truth.
 
-use crate::api::style::Style;
 use crate::api::Color;
+use crate::api::style::Style;
 
 /// A positioned, sized shape with visual styling for direct GPU rendering.
 ///
@@ -481,7 +481,12 @@ impl Quad {
     /// Returns the bounding rectangle [x, y, width, height].
     #[inline]
     pub fn bounds(&self) -> [f32; 4] {
-        [self.position[0], self.position[1], self.size[0], self.size[1]]
+        [
+            self.position[0],
+            self.position[1],
+            self.size[0],
+            self.size[1],
+        ]
     }
 }
 
@@ -512,9 +517,10 @@ impl Quad {
 
         // Add border if uniform (per-edge borders are rendered as separate quads)
         if let Some((width, color)) = self.style.uniform_border()
-            && width > 0.0 {
-                mat = mat.border(width, color);
-            }
+            && width > 0.0
+        {
+            mat = mat.border(width, color);
+        }
 
         // Add skew if non-zero
         if self.style.skew_x != 0.0 {
@@ -556,9 +562,8 @@ impl Quad {
         // Add backdrop blur if enabled
         if self.style.backdrop {
             use crate::compositor::BackdropConfig;
-            mat = mat.backdrop_blur(
-                BackdropConfig::default().blur_radius(self.style.backdrop_blur),
-            );
+            mat =
+                mat.backdrop_blur(BackdropConfig::default().blur_radius(self.style.backdrop_blur));
         }
 
         mat.build()
@@ -594,7 +599,10 @@ impl Quad {
 
         // Resolve inline gradient → gradient_id (auto-register with GradientBuffer)
         let resolved_gradient_id = if let Some(ref gradient_def) = self.style.inline_gradient {
-            compositor.gradients_mut().map(|g| g.add(**gradient_def)).unwrap_or(0)
+            compositor
+                .gradients_mut()
+                .map(|g| g.add(**gradient_def))
+                .unwrap_or(0)
         } else {
             0
         };
@@ -661,7 +669,10 @@ impl Quad {
 
         // Backdrop flag: set when blur is requested OR when displacement needs
         // the composite pass (displacement runs in material.wgsl).
-        let has_displacement = self.style.inline_material.as_ref()
+        let has_displacement = self
+            .style
+            .inline_material
+            .as_ref()
             .is_some_and(|m| m.has_displacement());
         if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
@@ -682,7 +693,10 @@ impl Quad {
                 self.style.transform_origin[1],
                 self.style.transform_origin_z,
             ],
-            color: self.style.background.with_alpha(self.style.background.a * self.style.opacity),
+            color: self
+                .style
+                .background
+                .with_alpha(self.style.background.a * self.style.opacity),
             radii: self.style.corner_radii,
             material_id,
             flags,
@@ -724,21 +738,19 @@ impl Quad {
 
             for (i, edge) in edges.iter().enumerate() {
                 if let Some((bw, bc)) = edge
-                    && *bw > 0.0 && bc.a > 0.0 {
-                        let (ex, ey, ew, eh) = match i {
-                            0 => (x, y, w, *bw),                // top
-                            1 => (x + w - *bw, y, *bw, h),      // right
-                            2 => (x, y + h - *bw, w, *bw),      // bottom
-                            3 => (x, y, *bw, h),                 // left
-                            _ => continue,
-                        };
-                        let edge_quad = Quad::new()
-                            .at(ex, ey)
-                            .z(border_z)
-                            .size(ew, eh)
-                            .color(*bc);
-                        result.push(edge_quad.to_instance(compositor));
-                    }
+                    && *bw > 0.0
+                    && bc.a > 0.0
+                {
+                    let (ex, ey, ew, eh) = match i {
+                        0 => (x, y, w, *bw),           // top
+                        1 => (x + w - *bw, y, *bw, h), // right
+                        2 => (x, y + h - *bw, w, *bw), // bottom
+                        3 => (x, y, *bw, h),           // left
+                        _ => continue,
+                    };
+                    let edge_quad = Quad::new().at(ex, ey).z(border_z).size(ew, eh).color(*bc);
+                    result.push(edge_quad.to_instance(compositor));
+                }
             }
         }
 
@@ -772,7 +784,10 @@ impl Quad {
         };
 
         let mut flags = self.style.shape.shape_type_id() as u32;
-        let has_displacement = self.style.inline_material.as_ref()
+        let has_displacement = self
+            .style
+            .inline_material
+            .as_ref()
             .is_some_and(|m| m.has_displacement());
         if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
@@ -792,7 +807,10 @@ impl Quad {
                 self.style.transform_origin[1],
                 self.style.transform_origin_z,
             ],
-            color: self.style.background.with_alpha(self.style.background.a * self.style.opacity),
+            color: self
+                .style
+                .background
+                .with_alpha(self.style.background.a * self.style.opacity),
             radii: self.style.corner_radii,
             material_id: self.style.material_id,
             flags,

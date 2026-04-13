@@ -3,8 +3,8 @@
 //! Separated from view_tree.rs to keep the main module under 1500 lines.
 
 use super::*;
-use crate::api::{Color, Overflow, Style, View};
 use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
+use crate::api::{Color, Overflow, Style, View};
 use crate::layout::InteractionContext;
 use std::time::Duration;
 
@@ -92,8 +92,12 @@ fn view_tree_generate_quads_empty_for_transparent() {
 
 #[test]
 fn view_tree_generate_quads_with_background() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -107,8 +111,13 @@ fn view_tree_generate_quads_with_border() {
     // Note: Border/shadow are now material effects. A view with just border
     // and no background won't generate a quad unless it has a material.
     // This test uses a visible background to ensure quad generation.
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).background(Color::WHITE).border(2.0, Color::BLACK));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE)
+            .border(2.0, Color::BLACK),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -120,9 +129,31 @@ fn view_tree_generate_quads_with_border() {
 #[test]
 fn view_tree_generate_quads_sorted_by_z_index() {
     let root = View::new()
-        .style(Style::new().width(200.0).height(200.0).background(Color::WHITE).z_index(0.0))
-        .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::BLACK).z_index(2.0)))
-        .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::BLACK).z_index(1.0)));
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .background(Color::WHITE)
+                .z_index(0.0),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::BLACK)
+                    .z_index(2.0),
+            ),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::BLACK)
+                    .z_index(1.0),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -134,8 +165,12 @@ fn view_tree_generate_quads_sorted_by_z_index() {
 
 #[test]
 fn view_tree_generate_clipped_quads() {
-    let root = View::new()
-        .style(Style::new().width(200.0).height(200.0).background(Color::WHITE));
+    let root = View::new().style(
+        Style::new()
+            .width(200.0)
+            .height(200.0)
+            .background(Color::WHITE),
+    );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -148,8 +183,7 @@ fn view_tree_generate_clipped_quads() {
 
 #[test]
 fn view_tree_node_at_finds_root() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -160,8 +194,7 @@ fn view_tree_node_at_finds_root() {
 
 #[test]
 fn view_tree_node_at_returns_none_outside_bounds() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -171,8 +204,7 @@ fn view_tree_node_at_returns_none_outside_bounds() {
 
 #[test]
 fn view_tree_node_at_finds_deepest_child() {
-    let inner_child = View::new()
-        .style(Style::new().width(50.0).height(50.0));
+    let inner_child = View::new().style(Style::new().width(50.0).height(50.0));
     let inner_id = inner_child.id();
 
     let root = View::new()
@@ -189,8 +221,7 @@ fn view_tree_node_at_finds_deepest_child() {
 
 #[test]
 fn view_tree_node_at_pos() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -201,8 +232,7 @@ fn view_tree_node_at_pos() {
 
 #[test]
 fn view_tree_is_point_over_ui() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -214,8 +244,7 @@ fn view_tree_is_point_over_ui() {
 
 #[test]
 fn view_tree_get_bounds() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -229,8 +258,7 @@ fn view_tree_get_bounds() {
 
 #[test]
 fn view_tree_get_bounds_for_child() {
-    let child = View::new()
-        .style(Style::new().width(50.0).height(30.0));
+    let child = View::new().style(Style::new().width(50.0).height(30.0));
     let child_id = child.id();
 
     let root = View::new()
@@ -252,8 +280,7 @@ fn view_tree_get_bounds_for_child() {
 
 #[test]
 fn view_tree_get_padding() {
-    let root = View::new()
-        .style(Style::new().padding(16.0));
+    let root = View::new().style(Style::new().padding(16.0));
     let root_id = root.id();
     let tree = ViewTree::new(root).expect("failed to create view tree");
 
@@ -264,8 +291,7 @@ fn view_tree_get_padding() {
 
 #[test]
 fn view_tree_get_margin() {
-    let root = View::new()
-        .style(Style::new().margin(8.0));
+    let root = View::new().style(Style::new().margin(8.0));
     let root_id = root.id();
     let tree = ViewTree::new(root).expect("failed to create view tree");
 
@@ -367,8 +393,12 @@ fn view_tree_view_to_node_id_nonexistent() {
 
 #[test]
 fn view_tree_generate_render_data() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -409,8 +439,12 @@ fn view_tree_intersect_clip_rects_no_overlap() {
 
 #[test]
 fn view_tree_get_style_summary() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(50.0).background(Color::WHITE));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(50.0)
+            .background(Color::WHITE),
+    );
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -434,8 +468,12 @@ fn view_tree_get_style_summary_nonexistent() {
 
 #[test]
 fn view_tree_get_display_label() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE),
+    );
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -473,8 +511,7 @@ fn view_tree_get_view_path_child() {
 
 #[test]
 fn view_tree_get_computed_padding() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).padding(10.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0).padding(10.0));
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -491,8 +528,7 @@ fn view_tree_get_computed_padding() {
 
 #[test]
 fn view_tree_get_computed_margin() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).margin(5.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0).margin(5.0));
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -511,8 +547,12 @@ fn view_tree_get_computed_margin() {
 
 #[test]
 fn view_tree_generate_render_data_returns_quads_and_text() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).background(Color::WHITE));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -526,8 +566,7 @@ fn view_tree_generate_render_data_returns_quads_and_text() {
 
 #[test]
 fn view_tree_generate_render_data_empty_for_transparent() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -541,9 +580,21 @@ fn view_tree_generate_render_data_empty_for_transparent() {
 #[test]
 fn view_tree_generate_render_data_multiple_quads() {
     let root = View::new()
-        .style(Style::new().width(200.0).height(200.0).background(Color::WHITE))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .background(Color::WHITE),
+        )
         .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::RED)))
-        .child(View::new().style(Style::new().width(50.0).height(50.0).background(Color::BLUE)));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -561,14 +612,13 @@ fn view_tree_generate_quads_with_outline() {
     // View with outline (focus ring) should generate 2 quads:
     // 1. Main element quad (lower z)
     // 2. Outline quad (border only, slightly higher z to avoid being covered by parent backgrounds)
-    let root = View::new()
-        .style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::WHITE)
-                .outline(2.0, Color::BLUE),
-        );
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE)
+            .outline(2.0, Color::BLUE),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -605,7 +655,10 @@ fn view_tree_generate_quads_with_outline() {
     // Outline quad should have border but transparent background
     assert_eq!(outline_quad.style.background.a, 0.0);
     assert!(outline_quad.style.has_visible_border());
-    let (bw, bc) = outline_quad.style.uniform_border().expect("outline should have uniform border");
+    let (bw, bc) = outline_quad
+        .style
+        .uniform_border()
+        .expect("outline should have uniform border");
     assert!(bw > 0.0);
     assert_eq!(bc, Color::BLUE);
 }
@@ -613,14 +666,13 @@ fn view_tree_generate_quads_with_outline() {
 #[test]
 fn view_tree_generate_quads_no_outline_when_transparent() {
     // Outline with transparent color should not generate extra quad
-    let root = View::new()
-        .style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::WHITE)
-                .outline(2.0, Color::TRANSPARENT),
-        );
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE)
+            .outline(2.0, Color::TRANSPARENT),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -631,14 +683,13 @@ fn view_tree_generate_quads_no_outline_when_transparent() {
 #[test]
 fn view_tree_generate_quads_no_outline_when_zero_width() {
     // Zero-width outline should not generate extra quad
-    let root = View::new()
-        .style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::WHITE)
-                .outline(0.0, Color::BLUE),
-        );
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE)
+            .outline(0.0, Color::BLUE),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -649,16 +700,15 @@ fn view_tree_generate_quads_no_outline_when_zero_width() {
 #[test]
 fn view_tree_outline_respects_corner_radii() {
     // Outline corner radii should be expanded to maintain consistent gap
-    let root = View::new()
-        .style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::WHITE)
-                .corner_radius(8.0)
-                .outline(2.0, Color::BLUE)
-                .outline_offset(4.0),
-        );
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::WHITE)
+            .corner_radius(8.0)
+            .outline(2.0, Color::BLUE)
+            .outline_offset(4.0),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -714,8 +764,12 @@ fn view_tree_animated_quads_with_outline() {
 #[test]
 fn view_tree_outline_only_view() {
     // View with only outline, no background - should still generate outline quad
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0).outline(2.0, Color::BLUE));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .outline(2.0, Color::BLUE),
+    );
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -775,10 +829,13 @@ fn view_tree_text_min_size_prevents_shrinking() {
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     let mut measurer = MockMeasurer;
-    tree.compute_layout_with_text(50.0, 100.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(50.0, 100.0, &mut measurer)
+        .unwrap();
 
     // Get button bounds - should NOT be shrunk below text width + padding
-    let bounds = tree.get_bounds(button_id).expect("button should have bounds");
+    let bounds = tree
+        .get_bounds(button_id)
+        .expect("button should have bounds");
     let expected_min_width = 9.0 * 14.0 * 0.6 + 32.0; // text_width + padding
 
     assert!(
@@ -813,11 +870,15 @@ fn view_tree_text_positioned_width_matches_content_area() {
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     let mut measurer = MockMeasurer;
-    tree.compute_layout_with_text(200.0, 100.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(200.0, 100.0, &mut measurer)
+        .unwrap();
 
     let text_items = tree.generate_positioned_text(None);
     let positioned = text_items.iter().find(|t| t.view_id == button_id);
-    assert!(positioned.is_some(), "should have positioned text for button");
+    assert!(
+        positioned.is_some(),
+        "should have positioned text for button"
+    );
 
     let positioned = positioned.unwrap();
     let expected_text_width = 9.0 * 14.0 * 0.6; // "Secondary" = 9 chars
@@ -864,12 +925,19 @@ fn view_tree_multiple_buttons_in_row_respect_min_size() {
 
     // VStack container with padding
     let vstack = View::new()
-        .style(Style::new().column().padding(32.0).width(800.0).height(600.0))
+        .style(
+            Style::new()
+                .column()
+                .padding(32.0)
+                .width(800.0)
+                .height(600.0),
+        )
         .child(hstack);
 
     let mut tree = ViewTree::new(vstack).expect("failed to create view tree");
     let mut measurer = MockMeasurer;
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     // Calculate expected widths
     let btn1_text_width = 9.0 * 14.0 * 0.6; // "Secondary"
@@ -949,9 +1017,12 @@ fn view_tree_constrained_container_with_text_buttons() {
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     let mut measurer = MockMeasurer;
-    tree.compute_layout_with_text(100.0, 100.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(100.0, 100.0, &mut measurer)
+        .unwrap();
 
-    let bounds = tree.get_bounds(button_id).expect("button should have bounds");
+    let bounds = tree
+        .get_bounds(button_id)
+        .expect("button should have bounds");
     let text_width = 18.0 * 14.0 * 0.6;
     let expected_min_width = text_width + 32.0;
 
@@ -971,8 +1042,7 @@ fn view_tree_constrained_container_with_text_buttons() {
 
 #[test]
 fn focus_next_returns_none_without_focusable() {
-    let root = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root = View::new().style(Style::new().width(100.0).height(100.0));
 
     let tree = ViewTree::new(root).expect("failed to create view tree");
     let state = InteractionContext::new();
@@ -1001,18 +1071,9 @@ fn focus_next_finds_focusable_view() {
 
 #[test]
 fn focus_next_respects_tab_index_order() {
-    let btn3 = View::new()
-        .key("btn3")
-        .tab_index(3)
-        .on_click(|| {});
-    let btn1 = View::new()
-        .key("btn1")
-        .tab_index(1)
-        .on_click(|| {});
-    let btn2 = View::new()
-        .key("btn2")
-        .tab_index(2)
-        .on_click(|| {});
+    let btn3 = View::new().key("btn3").tab_index(3).on_click(|| {});
+    let btn1 = View::new().key("btn1").tab_index(1).on_click(|| {});
+    let btn2 = View::new().key("btn2").tab_index(2).on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn2_id = btn2.id();
@@ -1042,18 +1103,9 @@ fn focus_next_respects_tab_index_order() {
 
 #[test]
 fn focus_next_skips_negative_tab_index() {
-    let btn1 = View::new()
-        .key("btn1")
-        .tab_index(1)
-        .on_click(|| {});
-    let skipped = View::new()
-        .key("skipped")
-        .tab_index(-1)
-        .on_click(|| {});
-    let btn2 = View::new()
-        .key("btn2")
-        .tab_index(2)
-        .on_click(|| {});
+    let btn1 = View::new().key("btn1").tab_index(1).on_click(|| {});
+    let skipped = View::new().key("skipped").tab_index(-1).on_click(|| {});
+    let btn2 = View::new().key("btn2").tab_index(2).on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn2_id = btn2.id();
@@ -1080,14 +1132,8 @@ fn focus_next_skips_negative_tab_index() {
 
 #[test]
 fn focus_next_reverse_navigates_backward() {
-    let btn1 = View::new()
-        .key("btn1")
-        .tab_index(1)
-        .on_click(|| {});
-    let btn2 = View::new()
-        .key("btn2")
-        .tab_index(2)
-        .on_click(|| {});
+    let btn1 = View::new().key("btn1").tab_index(1).on_click(|| {});
+    let btn2 = View::new().key("btn2").tab_index(2).on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn2_id = btn2.id();
@@ -1116,19 +1162,13 @@ fn focus_next_reverse_navigates_backward() {
 
 #[test]
 fn focusable_false_excludes_from_navigation() {
-    let btn1 = View::new()
-        .key("btn1")
-        .tab_index(1)
-        .on_click(|| {});
+    let btn1 = View::new().key("btn1").tab_index(1).on_click(|| {});
     let not_focusable = View::new()
         .key("not_focusable")
         .tab_index(2)
         .focusable(false)
         .on_click(|| {});
-    let btn3 = View::new()
-        .key("btn3")
-        .tab_index(3)
-        .on_click(|| {});
+    let btn3 = View::new().key("btn3").tab_index(3).on_click(|| {});
 
     let btn1_id = btn1.id();
     let btn3_id = btn3.id();
@@ -1175,12 +1215,10 @@ fn focusable_true_makes_view_focusable() {
 fn focus_visible_tracks_keyboard_navigation() {
     // focus_visible is now tracked in InteractionContext, not ViewTree
     // This test verifies handle_key_event sets it properly
-    use crate::api::events::KeyEvent;
     use crate::api::Key;
+    use crate::api::events::KeyEvent;
 
-    let btn = View::new()
-        .key("btn")
-        .on_click(|| {});
+    let btn = View::new().key("btn").on_click(|| {});
 
     let root = View::new()
         .style(Style::new().width(400.0).height(100.0))
@@ -1207,14 +1245,22 @@ fn focus_visible_tracks_keyboard_navigation() {
 #[test]
 fn view_tree_merge_render_data_combines_quads() {
     let tree1 = ViewTree::new(
-        View::new()
-            .style(Style::new().width(100.0).height(100.0).background(Color::RED)),
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ),
     )
     .unwrap();
 
     let tree2 = ViewTree::new(
-        View::new()
-            .style(Style::new().width(100.0).height(100.0).background(Color::BLUE)),
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::BLUE),
+        ),
     )
     .unwrap();
 
@@ -1275,14 +1321,22 @@ fn view_tree_merge_render_data_empty_trees() {
 fn view_tree_merge_render_data_preserves_tree_order_for_equal_z() {
     // Both trees have z_index 0 (default)
     let tree1 = ViewTree::new(
-        View::new()
-            .style(Style::new().width(100.0).height(100.0).background(Color::RED)),
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::RED),
+        ),
     )
     .unwrap();
 
     let tree2 = ViewTree::new(
-        View::new()
-            .style(Style::new().width(100.0).height(100.0).background(Color::BLUE)),
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(100.0)
+                .background(Color::BLUE),
+        ),
     )
     .unwrap();
 
@@ -1513,7 +1567,10 @@ fn view_tree_needs_rtt_releases_at_identity() {
 
     // Verify force_rtt was set
     let force_rtt = tree.transform().unwrap().force_rtt;
-    assert!(force_rtt, "force_rtt should be set when scale/opacity need RTT");
+    assert!(
+        force_rtt,
+        "force_rtt should be set when scale/opacity need RTT"
+    );
 
     // Animation progress: scale approaches 1.0, opacity approaches 1.0
     // Still needs RTT because values haven't crossed the threshold yet
@@ -1525,11 +1582,17 @@ fn view_tree_needs_rtt_releases_at_identity() {
     // This enables sharp direct rendering when animation completes
     tree.set_transform(RenderTransform::new().scale(1.0).opacity(1.0));
     assert!(!tree.needs_rtt(), "RTT should be off at identity values");
-    assert!(!tree.transform().unwrap().force_rtt, "force_rtt should be released");
+    assert!(
+        !tree.transform().unwrap().force_rtt,
+        "force_rtt should be released"
+    );
 
     // Offset-only transform doesn't need RTT
     tree.set_transform(RenderTransform::new().offset(10.0, 20.0));
-    assert!(!tree.needs_rtt(), "Offset-only transform should not need RTT");
+    assert!(
+        !tree.needs_rtt(),
+        "Offset-only transform should not need RTT"
+    );
 
     // Starting a new animation that needs RTT locks it again
     tree.set_transform(RenderTransform::new().scale(0.98).opacity(0.8));
@@ -1616,7 +1679,7 @@ fn view_tree_view_by_key_finds_nested_keyed_view() {
         .child(
             View::new()
                 .key("nested-button")
-                .style(Style::new().width(50.0).height(30.0))
+                .style(Style::new().width(50.0).height(30.0)),
         );
     let mut tree = ViewTree::new(view).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -1654,10 +1717,19 @@ fn captured_view_survives_set_root() {
 
     // Pointer down captures
     let event = PointerEvent {
-        x: 50.0, y: 50.0, local_x: 50.0, local_y: 50.0,
-        button: 0, click_count: 1, pointer_type: PointerType::Mouse,
-        modifiers: Modifiers::default(), buttons_down: 1,
-        view_width: 0.0, view_height: 0.0, parent_width: 0.0, parent_height: 0.0,
+        x: 50.0,
+        y: 50.0,
+        local_x: 50.0,
+        local_y: 50.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+        buttons_down: 1,
+        view_width: 0.0,
+        view_height: 0.0,
+        parent_width: 0.0,
+        parent_height: 0.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(tree.captured_view.is_some());
@@ -1697,10 +1769,19 @@ fn pointer_down_view_survives_set_root() {
 
     // Pointer down sets pointer_down_view
     let event = PointerEvent {
-        x: 50.0, y: 50.0, local_x: 50.0, local_y: 50.0,
-        button: 0, click_count: 1, pointer_type: PointerType::Mouse,
-        modifiers: Modifiers::default(), buttons_down: 1,
-        view_width: 0.0, view_height: 0.0, parent_width: 0.0, parent_height: 0.0,
+        x: 50.0,
+        y: 50.0,
+        local_x: 50.0,
+        local_y: 50.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+        buttons_down: 1,
+        view_width: 0.0,
+        view_height: 0.0,
+        parent_width: 0.0,
+        parent_height: 0.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(tree.pointer_down_view.is_some());
@@ -1755,8 +1836,7 @@ fn scroll_offsets_survive_set_root() {
 fn content_size_reports_child_extent_for_scroll_container() {
     // A scroll container (overflow: scroll) whose child is taller than the
     // viewport should report the child's full height via content_size().
-    let child = View::new()
-        .style(Style::new().width(200.0).height(500.0));
+    let child = View::new().style(Style::new().width(200.0).height(500.0));
     let viewport = View::new()
         .key("viewport")
         .style(
@@ -1775,15 +1855,17 @@ fn content_size_reports_child_extent_for_scroll_container() {
 
     let (_, h) = tree.content_size_by_key("viewport").unwrap();
     // content_size should reflect the child's 500px height, not the viewport's 300px
-    assert!(h > 300.0, "content_size height ({h}) should exceed viewport height (300)");
+    assert!(
+        h > 300.0,
+        "content_size height ({h}) should exceed viewport height (300)"
+    );
 }
 
 #[test]
 fn content_size_when_content_fits() {
     // When content fits within the scroll container, content_size should
     // still report the actual content extent (not inflated to viewport size).
-    let child = View::new()
-        .style(Style::new().width(200.0).height(100.0));
+    let child = View::new().style(Style::new().width(200.0).height(100.0));
     let viewport = View::new()
         .key("viewport")
         .style(
@@ -1801,15 +1883,17 @@ fn content_size_when_content_fits() {
     tree.compute_layout(200.0, 300.0).unwrap();
 
     let (_, h) = tree.content_size_by_key("viewport").unwrap();
-    assert!(h <= 300.0, "content_size height ({h}) should not exceed viewport when content fits");
+    assert!(
+        h <= 300.0,
+        "content_size height ({h}) should not exceed viewport when content fits"
+    );
 }
 
 #[test]
 fn scroll_overflow_does_not_grow_parent() {
     // With overflow: scroll, the container should stay at its defined size
     // even when its child is taller.
-    let child = View::new()
-        .style(Style::new().width(200.0).height(800.0));
+    let child = View::new().style(Style::new().width(200.0).height(800.0));
     let scroll_container = View::new()
         .key("scroll")
         .style(
@@ -1850,10 +1934,19 @@ fn removed_view_state_cleaned_up_on_set_root() {
 
     // Capture pointer on the ephemeral view
     let event = PointerEvent {
-        x: 50.0, y: 50.0, local_x: 50.0, local_y: 50.0,
-        button: 0, click_count: 1, pointer_type: PointerType::Mouse,
-        modifiers: Modifiers::default(), buttons_down: 1,
-        view_width: 0.0, view_height: 0.0, parent_width: 0.0, parent_height: 0.0,
+        x: 50.0,
+        y: 50.0,
+        local_x: 50.0,
+        local_y: 50.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+        buttons_down: 1,
+        view_width: 0.0,
+        view_height: 0.0,
+        parent_width: 0.0,
+        parent_height: 0.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(tree.captured_view.is_some());
@@ -1863,8 +1956,7 @@ fn removed_view_state_cleaned_up_on_set_root() {
     tree.set_scroll_offset(eph_id, 10.0, 20.0);
 
     // Rebuild WITHOUT the ephemeral view
-    let root2 = View::new()
-        .style(Style::new().width(100.0).height(100.0));
+    let root2 = View::new().style(Style::new().width(100.0).height(100.0));
     tree.set_root(root2).unwrap();
 
     // State should be gone — the view no longer exists
@@ -1882,7 +1974,7 @@ fn view_tree_multiple_keys_in_hierarchy() {
         .child(
             View::new()
                 .key("header")
-                .style(Style::new().width(400.0).height(50.0))
+                .style(Style::new().width(400.0).height(50.0)),
         )
         .child(
             View::new()
@@ -1891,8 +1983,8 @@ fn view_tree_multiple_keys_in_hierarchy() {
                 .child(
                     View::new()
                         .key("button")
-                        .style(Style::new().width(100.0).height(40.0))
-                )
+                        .style(Style::new().width(100.0).height(40.0)),
+                ),
         );
     let mut tree = ViewTree::new(view).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -1959,7 +2051,10 @@ fn query_user_data_finds_matching_views() {
     assert_eq!(results.len(), 2);
 
     // Verify content (tuple is now: ViewId, Option<&str>, &T, Rect)
-    let contents: Vec<_> = results.iter().map(|(_, _, reg, _)| reg.content.as_str()).collect();
+    let contents: Vec<_> = results
+        .iter()
+        .map(|(_, _, reg, _)| reg.content.as_str())
+        .collect();
     assert!(contents.contains(&"First tooltip"));
     assert!(contents.contains(&"Second tooltip"));
 }
@@ -1988,9 +2083,7 @@ fn query_user_data_returns_bounds() {
         .child(
             View::new()
                 .key("positioned")
-                .style(Style::new()
-                    .width(100.0)
-                    .height(50.0))
+                .style(Style::new().width(100.0).height(50.0))
                 .user_data(TooltipRegistration {
                     content: "test".into(),
                     placement: 0,
@@ -2068,7 +2161,10 @@ fn query_user_data_nested_views() {
     assert_eq!(results.len(), 2);
 
     // Should find both root and nested
-    let contents: Vec<_> = results.iter().map(|(_, _, reg, _)| reg.content.as_str()).collect();
+    let contents: Vec<_> = results
+        .iter()
+        .map(|(_, _, reg, _)| reg.content.as_str())
+        .collect();
     assert!(contents.contains(&"root"));
     assert!(contents.contains(&"nested"));
 }
@@ -2082,21 +2178,33 @@ fn query_user_data_depth_first_order() {
     //   └── child2 (tooltip "child2")
     let view = View::new()
         .style(Style::new().width(800.0).height(600.0))
-        .user_data(TooltipRegistration { content: "root".into(), placement: 0 })
+        .user_data(TooltipRegistration {
+            content: "root".into(),
+            placement: 0,
+        })
         .child(
             View::new()
                 .style(Style::new().width(200.0).height(100.0))
-                .user_data(TooltipRegistration { content: "child1".into(), placement: 1 })
+                .user_data(TooltipRegistration {
+                    content: "child1".into(),
+                    placement: 1,
+                })
                 .child(
                     View::new()
                         .style(Style::new().width(50.0).height(50.0))
-                        .user_data(TooltipRegistration { content: "grandchild".into(), placement: 2 }),
+                        .user_data(TooltipRegistration {
+                            content: "grandchild".into(),
+                            placement: 2,
+                        }),
                 ),
         )
         .child(
             View::new()
                 .style(Style::new().width(200.0).height(100.0))
-                .user_data(TooltipRegistration { content: "child2".into(), placement: 3 }),
+                .user_data(TooltipRegistration {
+                    content: "child2".into(),
+                    placement: 3,
+                }),
         );
 
     let mut tree = ViewTree::new(view).unwrap();
@@ -2106,7 +2214,10 @@ fn query_user_data_depth_first_order() {
     assert_eq!(results.len(), 4);
 
     // Verify depth-first order: root, child1, grandchild, child2
-    let order: Vec<_> = results.iter().map(|(_, _, reg, _)| reg.content.as_str()).collect();
+    let order: Vec<_> = results
+        .iter()
+        .map(|(_, _, reg, _)| reg.content.as_str())
+        .collect();
     assert_eq!(order, vec!["root", "child1", "grandchild", "child2"]);
 }
 
@@ -2221,9 +2332,18 @@ fn overlay_clear_removes_all() {
 
     let mut tree = ViewTree::new(View::new()).unwrap();
 
-    tree.set_overlay(OverlayLayer::new("modal1", ViewTree::new(View::new()).unwrap()));
-    tree.set_overlay(OverlayLayer::new("modal2", ViewTree::new(View::new()).unwrap()));
-    tree.set_overlay(OverlayLayer::new("tooltip", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new(
+        "modal1",
+        ViewTree::new(View::new()).unwrap(),
+    ));
+    tree.set_overlay(OverlayLayer::new(
+        "modal2",
+        ViewTree::new(View::new()).unwrap(),
+    ));
+    tree.set_overlay(OverlayLayer::new(
+        "tooltip",
+        ViewTree::new(View::new()).unwrap(),
+    ));
 
     assert_eq!(tree.overlay_count(), 3);
 
@@ -2237,9 +2357,18 @@ fn overlay_iterator_returns_in_order() {
 
     let mut tree = ViewTree::new(View::new()).unwrap();
 
-    tree.set_overlay(OverlayLayer::new("first", ViewTree::new(View::new()).unwrap()));
-    tree.set_overlay(OverlayLayer::new("second", ViewTree::new(View::new()).unwrap()));
-    tree.set_overlay(OverlayLayer::new("third", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new(
+        "first",
+        ViewTree::new(View::new()).unwrap(),
+    ));
+    tree.set_overlay(OverlayLayer::new(
+        "second",
+        ViewTree::new(View::new()).unwrap(),
+    ));
+    tree.set_overlay(OverlayLayer::new(
+        "third",
+        ViewTree::new(View::new()).unwrap(),
+    ));
 
     let keys: Vec<_> = tree.overlays().map(|o| o.key.as_str()).collect();
     assert_eq!(keys, vec!["first", "second", "third"]);
@@ -2376,18 +2505,24 @@ fn overlay_resolver_can_be_set() {
 
 #[test]
 fn overlay_pointer_event_hits_overlay_content() {
-    use crate::api::{PointerEvent, PointerEventKind, PointerType, Modifiers};
+    use crate::api::{Modifiers, PointerEvent, PointerEventKind, PointerType};
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Create overlay with size 200x200
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
 
     tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
@@ -2417,18 +2552,24 @@ fn overlay_pointer_event_hits_overlay_content() {
 
 #[test]
 fn overlay_blocking_prevents_main_tree_events() {
-    use crate::api::{PointerEvent, PointerEventKind, PointerType, Modifiers};
+    use crate::api::{Modifiers, PointerEvent, PointerEventKind, PointerType};
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Create small overlay
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(100.0).height(100.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(100.0).height(100.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(100.0, 100.0).unwrap();
 
     // Add blocking overlay
@@ -2459,18 +2600,24 @@ fn overlay_blocking_prevents_main_tree_events() {
 
 #[test]
 fn overlay_non_blocking_allows_passthrough() {
-    use crate::api::{PointerEvent, PointerEventKind, PointerType, Modifiers};
+    use crate::api::{Modifiers, PointerEvent, PointerEventKind, PointerType};
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Create small non-blocking overlay (like a tooltip)
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(100.0).height(100.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(100.0).height(100.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(100.0, 100.0).unwrap();
 
     // Add non-blocking overlay
@@ -2505,13 +2652,19 @@ fn overlay_scroll_routes_to_overlay() {
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
 
     tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
@@ -2539,13 +2692,19 @@ fn overlay_scroll_blocked_outside_blocking_overlay() {
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(100.0).height(100.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(100.0).height(100.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(100.0, 100.0).unwrap();
 
     tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
@@ -2573,13 +2732,19 @@ fn overlay_key_event_routes_to_focus_trap() {
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
 
     // Add focus-trapping overlay
@@ -2603,13 +2768,19 @@ fn overlay_key_event_passes_through_without_focus_trap() {
     use crate::layout::OverlayLayer;
 
     let mut tree = ViewTree::new(
-        View::new().style(Style::new().width(800.0).height(600.0)).background(Color::WHITE)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .background(Color::WHITE),
+    )
+    .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let mut overlay_tree = ViewTree::new(
-        View::new().style(Style::new().width(200.0).height(200.0)).background(Color::RED)
-    ).unwrap();
+        View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .background(Color::RED),
+    )
+    .unwrap();
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
 
     // Add non-focus-trapping overlay (like a tooltip)
@@ -2814,8 +2985,8 @@ fn overlay_layer_as_dropdown_sets_transition() {
 
 #[test]
 fn overlay_layer_custom_entry_exit_transitions() {
-    use crate::layout::OverlayTransition;
     use crate::layout::OverlayLayer;
+    use crate::layout::OverlayTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("custom", overlay_tree)
@@ -2829,8 +3000,8 @@ fn overlay_layer_custom_entry_exit_transitions() {
 
 #[test]
 fn overlay_layer_current_transition_uses_entry_when_not_closing() {
-    use crate::layout::OverlayTransition;
     use crate::layout::OverlayLayer;
+    use crate::layout::OverlayTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("test", overlay_tree)
@@ -2905,7 +3076,11 @@ fn update_overlay_animations_ticks_springs() {
 
     // Should have progressed toward 1.0
     let progress = tree.overlay("modal").unwrap().animation_progress;
-    assert!(progress > 0.9, "Progress should be near 1.0, got {}", progress);
+    assert!(
+        progress > 0.9,
+        "Progress should be near 1.0, got {}",
+        progress
+    );
 }
 
 #[test]
@@ -2948,7 +3123,10 @@ fn has_pending_overlay_animation_reports_freshly_inserted_overlay() {
     // this is exactly the state after the resolver discovers a right-click
     // context menu. The frame scheduler must see it as "pending" so another
     // frame is requested to tick the entry spring.
-    tree.set_overlay(OverlayLayer::new("menu", ViewTree::new(View::new()).unwrap()));
+    tree.set_overlay(OverlayLayer::new(
+        "menu",
+        ViewTree::new(View::new()).unwrap(),
+    ));
     assert!(
         tree.has_pending_overlay_animation(),
         "just-inserted overlay must be reported as pending"
@@ -2985,12 +3163,14 @@ fn alpha_mask_region_created_from_style() {
                 .alpha_mask(Shape::Ellipse)
                 .alpha_mask_feather(4.0),
         )
-        .child(View::new().style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::RED),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -3011,20 +3191,30 @@ fn alpha_mask_region_created_from_style() {
 #[test]
 fn alpha_mask_not_set_when_style_has_no_mask() {
     let root = View::new()
-        .style(Style::new().width(200.0).height(200.0).background(Color::WHITE))
-        .child(View::new().style(
+        .style(
             Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::RED),
-        ));
+                .width(200.0)
+                .height(200.0)
+                .background(Color::WHITE),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let groups = tree.generate_clipped_quads();
     let masked = groups.iter().any(|g| g.alpha_mask.is_some());
-    assert!(!masked, "No group should have alpha mask when style has none");
+    assert!(
+        !masked,
+        "No group should have alpha mask when style has none"
+    );
 }
 
 #[test]
@@ -3040,18 +3230,22 @@ fn alpha_mask_groups_children_separately() {
                 .alpha_mask(Shape::Ellipse)
                 .column(),
         )
-        .child(View::new().style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::RED),
-        ))
-        .child(View::new().style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::BLUE),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::BLUE),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -3075,12 +3269,14 @@ fn alpha_mask_preserves_corner_radii() {
                 .corner_radii([10.0, 20.0, 30.0, 40.0])
                 .alpha_mask(Shape::RoundedRect),
         )
-        .child(View::new().style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::RED),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -3102,21 +3298,26 @@ fn alpha_mask_default_feather() {
                 .height(200.0)
                 .alpha_mask(Shape::Ellipse),
         )
-        .child(View::new().style(
-            Style::new()
-                .width(100.0)
-                .height(100.0)
-                .background(Color::RED),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let groups = tree.generate_clipped_quads();
-    let mask = groups.iter()
+    let mask = groups
+        .iter()
         .find(|g| g.alpha_mask.is_some())
         .unwrap()
-        .alpha_mask.as_ref().unwrap();
+        .alpha_mask
+        .as_ref()
+        .unwrap();
     // Default feather is 1.0
     assert!((mask.feather - 1.0).abs() < f32::EPSILON);
 }
@@ -3139,10 +3340,10 @@ fn view_alpha_mask_convenience_method() {
 
 mod drag_drop_tests {
     use super::*;
-    use crate::api::drag::{accepts, DragData, DragState};
+    use crate::api::StyleOverride;
+    use crate::api::drag::{DragData, DragState, accepts};
     use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
     use crate::api::shortcuts::Key;
-    use crate::api::StyleOverride;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -3226,9 +3427,17 @@ mod drag_drop_tests {
     fn small_move_stays_pending() {
         let (mut tree, mut state) = build_drag_test_tree();
 
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
         // Move 2px — below 5px threshold
-        tree.handle_pointer_event(&mut state, make_pointer_event(52.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(52.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         assert_eq!(tree.drag_phase(), DragState::Pending);
     }
@@ -3237,9 +3446,17 @@ mod drag_drop_tests {
     fn move_past_threshold_activates() {
         let (mut tree, mut state) = build_drag_test_tree();
 
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
         // Move 6px — past threshold
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         assert_eq!(tree.drag_phase(), DragState::Active);
     }
@@ -3249,11 +3466,23 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Start drag
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Move over target (center at 150, 50)
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         assert!(state.is_drag_over("target"));
     }
@@ -3263,13 +3492,29 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Start drag and enter target
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert!(state.is_drag_over("target"));
 
         // Move back to source area (but source is the captured view, so no drop target)
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         assert!(state.drag_over().is_none());
     }
@@ -3320,10 +3565,26 @@ mod drag_drop_tests {
         let mut state = InteractionContext::new();
 
         // Drag from source to target and release
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Up);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Up,
+        );
 
         assert!(dropped.get());
         assert_eq!(dropped_value.get(), 42);
@@ -3335,12 +3596,28 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Start drag
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Move outside both views and release
-        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Up);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(250.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(250.0, 50.0),
+            PointerEventKind::Up,
+        );
 
         assert_eq!(tree.drag_phase(), DragState::Idle);
         assert!(tree.captured_view.is_none());
@@ -3351,8 +3628,16 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Start drag
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert_eq!(tree.drag_phase(), DragState::Active);
 
         // Press escape
@@ -3371,9 +3656,21 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Start drag and enter target
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert!(state.is_drag_over("target"));
 
         // Escape
@@ -3421,9 +3718,21 @@ mod drag_drop_tests {
         let mut state = InteractionContext::new();
 
         // Drag over the incompatible target
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Target should NOT be in drag_over state since it doesn't accept u32
         assert!(state.drag_over().is_none());
@@ -3476,16 +3785,32 @@ mod drag_drop_tests {
         let mut state = InteractionContext::new();
 
         // Start drag
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Enter target
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert!(entered.get());
         assert!(!left.get());
 
         // Leave target (move outside)
-        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(250.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert!(left.get());
     }
 
@@ -3520,11 +3845,19 @@ mod drag_drop_tests {
         let mut state = InteractionContext::new();
 
         // Pointer down
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
         assert!(!started.get());
 
         // Move past threshold — should fire on_drag_start
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert!(started.get());
     }
 
@@ -3533,11 +3866,19 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Pointer down
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
         assert_eq!(tree.drag_phase(), DragState::Pending);
 
         // Pointer up without moving past threshold
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Up);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Up,
+        );
 
         assert_eq!(tree.drag_phase(), DragState::Idle);
         assert!(tree.captured_view.is_none());
@@ -3550,8 +3891,16 @@ mod drag_drop_tests {
         assert!(state.cursor_override().is_none());
 
         // Start drag
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Cursor should be overridden during drag
         assert!(state.cursor_override().is_some());
@@ -3614,9 +3963,21 @@ mod drag_drop_tests {
         assert_eq!(style_before.background, target_bg);
 
         // Start drag and move over target
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // During drag-over: effective style should have drag_over background
         let target_view = tree.view_at(target_id).unwrap();
@@ -3624,7 +3985,11 @@ mod drag_drop_tests {
         assert_eq!(style_during.background, drag_over_bg);
 
         // Move off target
-        tree.handle_pointer_event(&mut state, make_pointer_event(250.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(250.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // After leaving: back to original
         let target_view = tree.view_at(target_id).unwrap();
@@ -3659,11 +4024,23 @@ mod drag_drop_tests {
         let mut state = InteractionContext::new();
 
         // Start drag
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Move back over the same view
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Move,
+        );
 
         // Should NOT be drag_over because you can't drop on yourself
         assert!(state.drag_over().is_none());
@@ -3736,14 +4113,26 @@ mod drag_drop_tests {
         tree.compute_layout(100.0, 100.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
 
         // Move 15px — below 20px threshold
-        tree.handle_pointer_event(&mut state, make_pointer_event(65.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(65.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert_eq!(tree.drag_phase(), DragState::Pending);
 
         // Move 21px — above threshold
-        tree.handle_pointer_event(&mut state, make_pointer_event(71.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(71.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert_eq!(tree.drag_phase(), DragState::Active);
     }
 
@@ -3770,7 +4159,10 @@ mod drag_drop_tests {
         assert!(ctx.cursor_override().is_none());
 
         ctx.set_cursor(crate::api::CursorStyle::Grabbing);
-        assert_eq!(ctx.cursor_override(), Some(crate::api::CursorStyle::Grabbing));
+        assert_eq!(
+            ctx.cursor_override(),
+            Some(crate::api::CursorStyle::Grabbing)
+        );
 
         ctx.clear_cursor_override();
         assert!(ctx.cursor_override().is_none());
@@ -3781,8 +4173,16 @@ mod drag_drop_tests {
         let (mut tree, mut state) = build_drag_test_tree();
 
         // Start drag and activate
-        tree.handle_pointer_event(&mut state, make_pointer_event(50.0, 50.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, make_pointer_event(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(50.0, 50.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(56.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert_eq!(tree.drag_phase(), DragState::Active);
 
         // Rebuild the tree (simulating reactive UI rebuild)
@@ -3821,10 +4221,18 @@ mod drag_drop_tests {
         assert!(tree.captured_view.is_some());
 
         // Should still be able to move over target and drop
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Move,
+        );
         assert!(state.is_drag_over("target"));
 
-        tree.handle_pointer_event(&mut state, make_pointer_event(150.0, 50.0), PointerEventKind::Up);
+        tree.handle_pointer_event(
+            &mut state,
+            make_pointer_event(150.0, 50.0),
+            PointerEventKind::Up,
+        );
         assert_eq!(tree.drag_phase(), DragState::Idle);
     }
 }
@@ -3838,7 +4246,12 @@ fn value_spring_width_animates_layout() {
     // Build a track (200px wide) with a fill child using value_style
     let fill = View::new()
         .key("fill")
-        .style(Style::new().width_percent(0.0).height_percent(100.0).background(Color::RED))
+        .style(
+            Style::new()
+                .width_percent(0.0)
+                .height_percent(100.0)
+                .background(Color::RED),
+        )
         .value_style(StyleOverride::new().width_percent(100.0))
         .value_transition(Transition::SMOOTH);
 
@@ -3855,7 +4268,11 @@ fn value_spring_width_animates_layout() {
 
     // Value spring should be snapped to 0.5 (initial)
     let anim = ctx.get_animation("fill").expect("animation should exist");
-    assert_eq!(anim.value.position(), 0.5, "spring should snap to initial value");
+    assert_eq!(
+        anim.value.position(),
+        0.5,
+        "spring should snap to initial value"
+    );
 
     // Apply override and re-layout
     assert!(tree.apply_value_overrides_to_layout(&ctx));
@@ -3914,9 +4331,9 @@ fn value_spring_width_animates_layout() {
 
     // Also verify quads reflect the layout
     let quads = tree.generate_animated_quads(&ctx);
-    let fill_quad = quads.iter().find(|q| {
-        (q.size[0] - prev_width).abs() < 1.0 && q.size[1] > 0.0
-    });
+    let fill_quad = quads
+        .iter()
+        .find(|q| (q.size[0] - prev_width).abs() < 1.0 && q.size[1] > 0.0);
     assert!(
         fill_quad.is_some(),
         "should find a quad with width ~{prev_width}, got widths: {:?}",
@@ -3931,8 +4348,12 @@ fn value_spring_width_animates_layout() {
 #[test]
 fn keyed_node_reuse_same_style() {
     // Build tree with a keyed child
-    let child = View::new().key("child-a").style(Style::new().width(100.0).height(50.0));
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
+    let child = View::new()
+        .key("child-a")
+        .style(Style::new().width(100.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -3941,48 +4362,75 @@ fn keyed_node_reuse_same_style() {
     let node_id_a = tree.view_to_node_id(view_id_a).unwrap();
 
     // Rebuild with same key + same style
-    let child2 = View::new().key("child-a").style(Style::new().width(100.0).height(50.0));
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
+    let child2 = View::new()
+        .key("child-a")
+        .style(Style::new().width(100.0).height(50.0));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
     tree.set_root(root2).unwrap();
 
     // Should reuse the same Taffy NodeId
     let view_id_a2 = tree.id_for_key("child-a").unwrap();
     let node_id_a2 = tree.view_to_node_id(view_id_a2).unwrap();
-    assert_eq!(node_id_a, node_id_a2, "Same key + same style should reuse Taffy NodeId");
+    assert_eq!(
+        node_id_a, node_id_a2,
+        "Same key + same style should reuse Taffy NodeId"
+    );
 }
 
 #[test]
 fn keyed_node_update_changed_style() {
-    let child = View::new().key("child-a").style(Style::new().width(100.0).height(50.0));
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
+    let child = View::new()
+        .key("child-a")
+        .style(Style::new().width(100.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
     let view_id_a = tree.id_for_key("child-a").unwrap();
     let node_id_a = tree.view_to_node_id(view_id_a).unwrap();
 
     // Rebuild with same key but different padding
-    let child2 = View::new().key("child-a").style(Style::new().width(100.0).height(50.0).padding(10.0));
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
+    let child2 = View::new()
+        .key("child-a")
+        .style(Style::new().width(100.0).height(50.0).padding(10.0));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
     tree.set_root(root2).unwrap();
 
     let view_id_a2 = tree.id_for_key("child-a").unwrap();
     let node_id_a2 = tree.view_to_node_id(view_id_a2).unwrap();
-    assert_eq!(node_id_a, node_id_a2, "Same key should reuse Taffy NodeId even with style change");
+    assert_eq!(
+        node_id_a, node_id_a2,
+        "Same key should reuse Taffy NodeId even with style change"
+    );
 }
 
 #[test]
 fn keyed_node_create_new_key() {
-    let child_a = View::new().key("a").style(Style::new().width(50.0).height(50.0));
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child_a);
+    let child_a = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child_a);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
     let view_id_a = tree.id_for_key("a").unwrap();
     let node_id_a = tree.view_to_node_id(view_id_a).unwrap();
 
     // Rebuild with keys "a" and "b"
-    let child_a2 = View::new().key("a").style(Style::new().width(50.0).height(50.0));
-    let child_b = View::new().key("b").style(Style::new().width(60.0).height(60.0));
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0))
+    let child_a2 = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let child_b = View::new()
+        .key("b")
+        .style(Style::new().width(60.0).height(60.0));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
         .child(child_a2)
         .child(child_b);
     tree.set_root(root2).unwrap();
@@ -3994,14 +4442,22 @@ fn keyed_node_create_new_key() {
 
     let view_id_b = tree.id_for_key("b").unwrap();
     let node_id_b = tree.view_to_node_id(view_id_b).unwrap();
-    assert_ne!(node_id_a, node_id_b, "Key 'b' should get a different NodeId");
+    assert_ne!(
+        node_id_a, node_id_b,
+        "Key 'b' should get a different NodeId"
+    );
 }
 
 #[test]
 fn keyed_node_remove_old_key() {
-    let child_a = View::new().key("a").style(Style::new().width(50.0).height(50.0));
-    let child_b = View::new().key("b").style(Style::new().width(60.0).height(60.0));
-    let root = View::new().style(Style::new().width(800.0).height(600.0))
+    let child_a = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let child_b = View::new()
+        .key("b")
+        .style(Style::new().width(60.0).height(60.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
         .child(child_a)
         .child(child_b);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
@@ -4010,8 +4466,12 @@ fn keyed_node_remove_old_key() {
     assert_eq!(initial_count, 3, "root + 2 children = 3 nodes");
 
     // Rebuild with only "a" — "b" should be removed
-    let child_a2 = View::new().key("a").style(Style::new().width(50.0).height(50.0));
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child_a2);
+    let child_a2 = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child_a2);
     tree.set_root(root2).unwrap();
 
     // "b"'s NodeId should have been removed from the Taffy tree
@@ -4029,13 +4489,18 @@ fn auto_key_reuses_taffy_node() {
     let child = View::new()
         .style(Style::new().width(50.0).height(50.0))
         .on_click(|| {});
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
     // Use a specific auto-key (child at path "0" = "__0"), not `find` which
     // is non-deterministic across HashMap iteration orders.
     let child_key: Cow<'static, str> = Cow::Borrowed("__0");
-    assert!(tree.key_to_id.contains_key(&child_key), "Child should get auto-key __0");
+    assert!(
+        tree.key_to_id.contains_key(&child_key),
+        "Child should get auto-key __0"
+    );
 
     let view_id = tree.key_to_id[&child_key];
     let node_id = tree.view_to_node_id(view_id).unwrap();
@@ -4044,22 +4509,38 @@ fn auto_key_reuses_taffy_node() {
     let child2 = View::new()
         .style(Style::new().width(50.0).height(50.0))
         .on_click(|| {});
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
     tree.set_root(root2).unwrap();
 
-    assert!(tree.key_to_id.contains_key(&child_key), "Should still have auto-key __0");
+    assert!(
+        tree.key_to_id.contains_key(&child_key),
+        "Should still have auto-key __0"
+    );
     let view_id2 = tree.key_to_id[&child_key];
     let node_id2 = tree.view_to_node_id(view_id2).unwrap();
-    assert_eq!(node_id, node_id2, "Auto-keyed views should reuse Taffy NodeIds");
+    assert_eq!(
+        node_id, node_id2,
+        "Auto-keyed views should reuse Taffy NodeIds"
+    );
 }
 
 #[test]
 fn keyed_view_reparented() {
     // Build: parent_a > child(key="x")
-    let child = View::new().key("x").style(Style::new().width(50.0).height(50.0));
-    let parent_a = View::new().key("parent-a").style(Style::new().width(400.0).height(300.0)).child(child);
-    let parent_b = View::new().key("parent-b").style(Style::new().width(400.0).height(300.0));
-    let root = View::new().style(Style::new().width(800.0).height(600.0))
+    let child = View::new()
+        .key("x")
+        .style(Style::new().width(50.0).height(50.0));
+    let parent_a = View::new()
+        .key("parent-a")
+        .style(Style::new().width(400.0).height(300.0))
+        .child(child);
+    let parent_b = View::new()
+        .key("parent-b")
+        .style(Style::new().width(400.0).height(300.0));
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
         .child(parent_a)
         .child(parent_b);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
@@ -4068,17 +4549,28 @@ fn keyed_view_reparented() {
     let node_id_x = tree.view_to_node_id(view_id_x).unwrap();
 
     // Rebuild: parent_b > child(key="x") — moved to different parent
-    let child2 = View::new().key("x").style(Style::new().width(50.0).height(50.0));
-    let parent_a2 = View::new().key("parent-a").style(Style::new().width(400.0).height(300.0));
-    let parent_b2 = View::new().key("parent-b").style(Style::new().width(400.0).height(300.0)).child(child2);
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0))
+    let child2 = View::new()
+        .key("x")
+        .style(Style::new().width(50.0).height(50.0));
+    let parent_a2 = View::new()
+        .key("parent-a")
+        .style(Style::new().width(400.0).height(300.0));
+    let parent_b2 = View::new()
+        .key("parent-b")
+        .style(Style::new().width(400.0).height(300.0))
+        .child(child2);
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
         .child(parent_a2)
         .child(parent_b2);
     tree.set_root(root2).unwrap();
 
     let view_id_x2 = tree.id_for_key("x").unwrap();
     let node_id_x2 = tree.view_to_node_id(view_id_x2).unwrap();
-    assert_eq!(node_id_x, node_id_x2, "Reparented keyed view should reuse same Taffy NodeId");
+    assert_eq!(
+        node_id_x, node_id_x2,
+        "Reparented keyed view should reuse same Taffy NodeId"
+    );
 }
 
 #[test]
@@ -4136,7 +4628,9 @@ fn interaction_state_preserved_with_reuse() {
         .key("hover-target")
         .style(Style::new().width(100.0).height(50.0))
         .hover_style(StyleOverride::new().background(Color::RED));
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -4149,11 +4643,16 @@ fn interaction_state_preserved_with_reuse() {
         .key("hover-target")
         .style(Style::new().width(100.0).height(50.0))
         .hover_style(StyleOverride::new().background(Color::RED));
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
     tree.set_root(root2).unwrap();
 
     // Hover state should still be active (already preserved by key — verify no regression)
-    assert!(ctx.is_hovered("hover-target"), "Hover state should persist across rebuild");
+    assert!(
+        ctx.is_hovered("hover-target"),
+        "Hover state should persist across rebuild"
+    );
 }
 
 // =============================================================================
@@ -4165,18 +4664,31 @@ fn for_each_basic() {
     let items = vec![(1u64, "Hello"), (2, "World"), (3, "!")];
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items, |item| item.0, |item| {
-            View::new()
-                .style(Style::new().width(100.0).height(30.0))
-                .text(item.1)
-        });
+        .for_each(
+            &items,
+            |item| item.0,
+            |item| {
+                View::new()
+                    .style(Style::new().width(100.0).height(30.0))
+                    .text(item.1)
+            },
+        );
 
     let tree = ViewTree::new(root).expect("failed to create tree");
 
     // Verify children are keyed with "fe-" prefix
-    assert!(tree.id_for_key("fe-1").is_some(), "Item 1 should have key 'fe-1'");
-    assert!(tree.id_for_key("fe-2").is_some(), "Item 2 should have key 'fe-2'");
-    assert!(tree.id_for_key("fe-3").is_some(), "Item 3 should have key 'fe-3'");
+    assert!(
+        tree.id_for_key("fe-1").is_some(),
+        "Item 1 should have key 'fe-1'"
+    );
+    assert!(
+        tree.id_for_key("fe-2").is_some(),
+        "Item 2 should have key 'fe-2'"
+    );
+    assert!(
+        tree.id_for_key("fe-3").is_some(),
+        "Item 3 should have key 'fe-3'"
+    );
 }
 
 #[test]
@@ -4184,11 +4696,15 @@ fn for_each_append_item() {
     let items: Vec<u64> = (0..5).collect();
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -4205,11 +4721,15 @@ fn for_each_append_item() {
     let items2: Vec<u64> = (0..6).collect();
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items2, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items2,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
     tree.set_root(root2).unwrap();
 
     // Original 5 should reuse NodeIds
@@ -4217,7 +4737,10 @@ fn for_each_append_item() {
         let key = format!("fe-{i}");
         let vid = tree.id_for_key(&key).unwrap();
         let new_node = tree.view_to_node_id(vid).unwrap();
-        assert_eq!(old_node_ids[i as usize], new_node, "Item {i} should reuse NodeId");
+        assert_eq!(
+            old_node_ids[i as usize], new_node,
+            "Item {i} should reuse NodeId"
+        );
     }
 
     // New item should exist
@@ -4229,11 +4752,15 @@ fn for_each_remove_item() {
     let items: Vec<u64> = (0..5).collect();
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
@@ -4241,19 +4768,29 @@ fn for_each_remove_item() {
     let items2: Vec<u64> = vec![0, 1, 3, 4];
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items2, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items2,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
     tree.set_root(root2).unwrap();
 
     // Item 2 should be gone
-    assert!(tree.id_for_key("fe-2").is_none(), "Removed item should not exist");
+    assert!(
+        tree.id_for_key("fe-2").is_none(),
+        "Removed item should not exist"
+    );
 
     // Other items should still be present
     for id in [0, 1, 3, 4] {
-        assert!(tree.id_for_key(&format!("fe-{id}")).is_some(), "Item {id} should still exist");
+        assert!(
+            tree.id_for_key(&format!("fe-{id}")).is_some(),
+            "Item {id} should still exist"
+        );
     }
 }
 
@@ -4262,11 +4799,15 @@ fn for_each_reorder_items() {
     let items: Vec<u64> = vec![0, 1, 2, 3, 4];
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -4283,11 +4824,15 @@ fn for_each_reorder_items() {
     let items2: Vec<u64> = vec![4, 0, 1, 2, 3];
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items2, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items2,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
     tree.set_root(root2).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
@@ -4296,7 +4841,10 @@ fn for_each_reorder_items() {
         let key = format!("fe-{i}");
         let vid = tree.id_for_key(&key).unwrap();
         let new_node = tree.view_to_node_id(vid).unwrap();
-        assert_eq!(old_node_ids[&i], new_node, "Item {i} should reuse NodeId after reorder");
+        assert_eq!(
+            old_node_ids[&i], new_node,
+            "Item {i} should reuse NodeId after reorder"
+        );
     }
 }
 
@@ -4305,11 +4853,15 @@ fn for_each_replace_all() {
     let items: Vec<u64> = vec![0, 1, 2];
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
 
     let mut tree = ViewTree::new(root).expect("failed to create tree");
 
@@ -4317,21 +4869,31 @@ fn for_each_replace_all() {
     let items2: Vec<u64> = vec![10, 11, 12];
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0).column())
-        .for_each(&items2, |&id| id, |&id| {
-            View::new()
-                .key(format!("fe-{id}"))
-                .style(Style::new().width(100.0).height(30.0))
-        });
+        .for_each(
+            &items2,
+            |&id| id,
+            |&id| {
+                View::new()
+                    .key(format!("fe-{id}"))
+                    .style(Style::new().width(100.0).height(30.0))
+            },
+        );
     tree.set_root(root2).unwrap();
 
     // Old items should be gone
     for id in [0, 1, 2] {
-        assert!(tree.id_for_key(&format!("fe-{id}")).is_none(), "Old item {id} should be removed");
+        assert!(
+            tree.id_for_key(&format!("fe-{id}")).is_none(),
+            "Old item {id} should be removed"
+        );
     }
 
     // New items should exist
     for id in [10, 11, 12] {
-        assert!(tree.id_for_key(&format!("fe-{id}")).is_some(), "New item {id} should exist");
+        assert!(
+            tree.id_for_key(&format!("fe-{id}")).is_some(),
+            "New item {id} should exist"
+        );
     }
 }
 
@@ -4346,7 +4908,10 @@ fn for_count_basic() {
     let tree = ViewTree::new(root).expect("failed to create tree");
 
     for i in 0..3 {
-        assert!(tree.id_for_key(&format!("fc-{i}")).is_some(), "Count item {i} should exist");
+        assert!(
+            tree.id_for_key(&format!("fc-{i}")).is_some(),
+            "Count item {i} should exist"
+        );
     }
 }
 
@@ -4357,11 +4922,15 @@ fn for_each_layout_matches_fresh_build() {
     let make_root = |items: &[u64]| {
         View::new()
             .style(Style::new().width(800.0).height(600.0).column())
-            .for_each(items, |&id| id, |&id| {
-                View::new()
-                    .key(format!("fe-{id}"))
-                    .style(Style::new().width(100.0).height(30.0 + id as f32))
-            })
+            .for_each(
+                items,
+                |&id| id,
+                |&id| {
+                    View::new()
+                        .key(format!("fe-{id}"))
+                        .style(Style::new().width(100.0).height(30.0 + id as f32))
+                },
+            )
     };
 
     let mut reuse_tree = ViewTree::new(make_root(&items)).expect("failed to create tree");
@@ -4418,13 +4987,18 @@ fn text_measurement_cached_by_key() {
         }
     }
 
-    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+    let mut measurer = CountingMeasurer {
+        count: AtomicUsize::new(0),
+    };
 
     // Build tree with keyed text view
     let child = View::new().key("msg-1").text("Hello").font_size(14.0);
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     let first_count = measurer.count.load(Ordering::Relaxed);
     assert!(first_count > 0, "Should have measured at least once");
@@ -4432,12 +5006,18 @@ fn text_measurement_cached_by_key() {
     // Rebuild with same key + same text
     measurer.count.store(0, Ordering::Relaxed);
     let child2 = View::new().key("msg-1").text("Hello").font_size(14.0);
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
     tree.set_root(root2).unwrap();
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     let second_count = measurer.count.load(Ordering::Relaxed);
-    assert_eq!(second_count, 0, "Cached text should NOT re-measure (got {second_count} calls)");
+    assert_eq!(
+        second_count, 0,
+        "Cached text should NOT re-measure (got {second_count} calls)"
+    );
 }
 
 #[test]
@@ -4462,22 +5042,33 @@ fn text_measurement_invalidated_on_change() {
         }
     }
 
-    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+    let mut measurer = CountingMeasurer {
+        count: AtomicUsize::new(0),
+    };
 
     let child = View::new().key("msg-1").text("Hello").font_size(14.0);
-    let root = View::new().style(Style::new().width(800.0).height(600.0)).child(child);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child);
     let mut tree = ViewTree::new(root).expect("failed to create tree");
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     // Rebuild with same key but different text
     measurer.count.store(0, Ordering::Relaxed);
     let child2 = View::new().key("msg-1").text("World").font_size(14.0);
-    let root2 = View::new().style(Style::new().width(800.0).height(600.0)).child(child2);
+    let root2 = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(child2);
     tree.set_root(root2).unwrap();
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     let second_count = measurer.count.load(Ordering::Relaxed);
-    assert!(second_count > 0, "Changed text should force re-measurement (got {second_count} calls)");
+    assert!(
+        second_count > 0,
+        "Changed text should force re-measurement (got {second_count} calls)"
+    );
 }
 
 // =============================================================================
@@ -4687,13 +5278,12 @@ fn scroll_culling_skips_offscreen_quads() {
     // Overflow::Scroll auto-sets flex_shrink=0 so children don't squeeze.
     let children: Vec<View> = (0..50)
         .map(|i| {
-            View::new()
-                .key(format!("item-{i}"))
-                .style(Style::new().width(200.0).height(40.0).background(Color::srgb(
-                    (i * 5) as f32 / 255.0,
-                    0.5,
-                    0.5,
-                )))
+            View::new().key(format!("item-{i}")).style(
+                Style::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .background(Color::srgb((i * 5) as f32 / 255.0, 0.5, 0.5)),
+            )
         })
         .collect();
 
@@ -4741,13 +5331,12 @@ fn scroll_culling_with_offset_shows_middle_items() {
     // Same setup but with scroll offset to show middle items.
     let children: Vec<View> = (0..50)
         .map(|i| {
-            View::new()
-                .key(format!("item-{i}"))
-                .style(Style::new().width(200.0).height(40.0).background(Color::srgb(
-                    (i * 5) as f32 / 255.0,
-                    0.5,
-                    0.5,
-                )))
+            View::new().key(format!("item-{i}")).style(
+                Style::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .background(Color::srgb((i * 5) as f32 / 255.0, 0.5, 0.5)),
+            )
         })
         .collect();
 
@@ -4794,13 +5383,12 @@ fn scroll_culling_no_clip_renders_all() {
     // Without Overflow::Hidden, no culling should happen.
     let children: Vec<View> = (0..20)
         .map(|i| {
-            View::new()
-                .key(format!("item-{i}"))
-                .style(Style::new().width(100.0).height(40.0).background(Color::srgb(
-                    (i * 10) as f32 / 255.0,
-                    0.5,
-                    0.5,
-                )))
+            View::new().key(format!("item-{i}")).style(
+                Style::new()
+                    .width(100.0)
+                    .height(40.0)
+                    .background(Color::srgb((i * 10) as f32 / 255.0, 0.5, 0.5)),
+            )
         })
         .collect();
 
@@ -4831,10 +5419,12 @@ fn generate_clipped_scene_matches_separate_walks() {
     let root = View::new()
         .style(Style::new().width(400.0).height(300.0).column())
         .child(
-            View::new()
-                .key("header")
-                .text("Header")
-                .style(Style::new().width(400.0).height(50.0).background(Color::srgb(0.2, 0.3, 0.4))),
+            View::new().key("header").text("Header").style(
+                Style::new()
+                    .width(400.0)
+                    .height(50.0)
+                    .background(Color::srgb(0.2, 0.3, 0.4)),
+            ),
         )
         .child(
             View::new()
@@ -4905,11 +5495,17 @@ fn generate_clipped_scene_matches_separate_walks() {
 
     // Verify text content matches
     for (i, (scene_t, sep_t)) in scene.text.iter().zip(separate_text.iter()).enumerate() {
-        assert_eq!(scene_t.text, sep_t.text, "Text content mismatch at index {i}");
+        assert_eq!(
+            scene_t.text, sep_t.text,
+            "Text content mismatch at index {i}"
+        );
         assert!(
             (scene_t.x - sep_t.x).abs() < 0.1 && (scene_t.y - sep_t.y).abs() < 0.1,
             "Text position mismatch at index {i}: scene=({}, {}), separate=({}, {})",
-            scene_t.x, scene_t.y, sep_t.x, sep_t.y
+            scene_t.x,
+            scene_t.y,
+            sep_t.x,
+            sep_t.y
         );
     }
 }
@@ -5166,7 +5762,10 @@ fn incremental_layout_style_hash_stable_across_identical_rebuild() {
     tree.set_root(build()).unwrap();
     let hash2 = tree.persistent_nodes.get("child").unwrap().style_hash;
 
-    assert_eq!(hash1, hash2, "Style hash should be stable for identical styles");
+    assert_eq!(
+        hash1, hash2,
+        "Style hash should be stable for identical styles"
+    );
 }
 
 #[test]
@@ -5191,7 +5790,10 @@ fn incremental_layout_style_hash_changes_on_layout_change() {
     tree.set_root(root2).unwrap();
     let hash2 = tree.persistent_nodes.get("child").unwrap().style_hash;
 
-    assert_ne!(hash1, hash2, "Style hash should change when padding changes");
+    assert_ne!(
+        hash1, hash2,
+        "Style hash should change when padding changes"
+    );
 }
 
 #[test]
@@ -5207,9 +5809,11 @@ fn incremental_layout_visual_only_change_preserves_hash() {
     let hash1 = tree.persistent_nodes.get("child").unwrap().style_hash;
 
     // Change background (visual field) → hash should NOT change
-    let child2 = View::new()
-        .key("child")
-        .style(Style::new().width(100.0).background(crate::api::Color::BLUE));
+    let child2 = View::new().key("child").style(
+        Style::new()
+            .width(100.0)
+            .background(crate::api::Color::BLUE),
+    );
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(child2);
@@ -5265,7 +5869,10 @@ fn incremental_layout_child_list_tracked() {
         .child_node_ids
         .clone();
 
-    assert_eq!(child_ids_1, child_ids_2, "Child NodeIds should be reused for identical keyed children");
+    assert_eq!(
+        child_ids_1, child_ids_2,
+        "Child NodeIds should be reused for identical keyed children"
+    );
 }
 
 #[test]
@@ -5340,7 +5947,10 @@ fn incremental_layout_removed_key_cleaned_up() {
         .child(child_a2);
     tree.set_root(root2).unwrap();
 
-    assert!(tree.persistent_nodes.contains_key("a"), "'a' should still exist");
+    assert!(
+        tree.persistent_nodes.contains_key("a"),
+        "'a' should still exist"
+    );
     assert!(
         !tree.persistent_nodes.contains_key("b"),
         "'b' should be removed from persistent_nodes"
@@ -5370,7 +5980,8 @@ fn incremental_layout_correctness_with_structural_change() {
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Change one child's width and add a fourth child
-    tree.set_root(build_full(&[100.0, 300.0, 150.0, 80.0])).unwrap();
+    tree.set_root(build_full(&[100.0, 300.0, 150.0, 80.0]))
+        .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Build a completely fresh tree with the same spec (no incremental state)
@@ -5595,11 +6206,19 @@ fn gen_scene(tree: &mut ViewTree) -> crate::layout::SceneOutput {
 fn scene_cache_populates_on_first_generation() {
     let root = View::new()
         .key("root")
-        .style(Style::new().width(200.0).height(100.0).background(Color::RED))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
         .child(
-            View::new()
-                .key("child")
-                .style(Style::new().width(100.0).height(50.0).background(Color::BLUE)),
+            View::new().key("child").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -5610,19 +6229,30 @@ fn scene_cache_populates_on_first_generation() {
     assert!(!scene1.quad_groups.is_empty(), "should produce quads");
 
     // Cache should have entries for both keyed views
-    assert!(tree.scene_cache.cached_count() >= 2, "expected >= 2 cached fragments, got {}", tree.scene_cache.cached_count());
+    assert!(
+        tree.scene_cache.cached_count() >= 2,
+        "expected >= 2 cached fragments, got {}",
+        tree.scene_cache.cached_count()
+    );
 }
 
 #[test]
 fn scene_cache_hit_produces_identical_output() {
     let root = View::new()
         .key("root")
-        .style(Style::new().width(200.0).height(100.0).background(Color::RED))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
         .child(
-            View::new()
-                .key("child")
-                .text("Hello")
-                .style(Style::new().width(100.0).height(50.0).background(Color::BLUE)),
+            View::new().key("child").text("Hello").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -5633,12 +6263,24 @@ fn scene_cache_hit_produces_identical_output() {
     let scene2 = gen_scene(&mut tree);
 
     // Output should be identical
-    assert_eq!(scene1.quad_groups.len(), scene2.quad_groups.len(), "quad group count should match");
-    assert_eq!(scene1.text.len(), scene2.text.len(), "text count should match");
+    assert_eq!(
+        scene1.quad_groups.len(),
+        scene2.quad_groups.len(),
+        "quad group count should match"
+    );
+    assert_eq!(
+        scene1.text.len(),
+        scene2.text.len(),
+        "text count should match"
+    );
 
     // Verify quad positions match
     for (g1, g2) in scene1.quad_groups.iter().zip(&scene2.quad_groups) {
-        assert_eq!(g1.quads.len(), g2.quads.len(), "quads per group should match");
+        assert_eq!(
+            g1.quads.len(),
+            g2.quads.len(),
+            "quads per group should match"
+        );
         for (q1, q2) in g1.quads.iter().zip(&g2.quads) {
             assert_eq!(q1.position, q2.position, "quad position should match");
             assert_eq!(q1.size, q2.size, "quad size should match");
@@ -5652,9 +6294,12 @@ fn scene_cache_miss_on_style_change() {
         .key("root")
         .style(Style::new().width(200.0).height(100.0))
         .child(
-            View::new()
-                .key("widget")
-                .style(Style::new().width(100.0).height(50.0).background(Color::RED)),
+            View::new().key("widget").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -5668,9 +6313,12 @@ fn scene_cache_miss_on_style_change() {
         .key("root")
         .style(Style::new().width(200.0).height(100.0))
         .child(
-            View::new()
-                .key("widget")
-                .style(Style::new().width(100.0).height(50.0).background(Color::GREEN)),
+            View::new().key("widget").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::GREEN),
+            ),
         );
     tree.set_root(root2).unwrap();
     tree.compute_layout(200.0, 100.0).unwrap();
@@ -5684,14 +6332,20 @@ fn scene_cache_miss_on_style_change() {
 
     // The background color should differ
     let find_color = |scene: &crate::layout::SceneOutput| -> Option<Color> {
-        scene.quad_groups.iter().flat_map(|g| &g.quads).find(|q| {
-            q.size == [100.0, 50.0]
-        }).map(|q| q.style.background)
+        scene
+            .quad_groups
+            .iter()
+            .flat_map(|g| &g.quads)
+            .find(|q| q.size == [100.0, 50.0])
+            .map(|q| q.style.background)
     };
 
     let color1 = find_color(&scene1).expect("should find widget quad in scene1");
     let color2 = find_color(&scene2).expect("should find widget quad in scene2");
-    assert_ne!(color1, color2, "background color should differ after style change");
+    assert_ne!(
+        color1, color2,
+        "background color should differ after style change"
+    );
 }
 
 #[test]
@@ -5771,11 +6425,19 @@ fn scene_cache_ancestor_invalidation() {
     // output includes widget's quads.
     let root = View::new()
         .key("container")
-        .style(Style::new().width(200.0).height(100.0).background(Color::WHITE))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::WHITE),
+        )
         .child(
-            View::new()
-                .key("widget")
-                .style(Style::new().width(100.0).height(50.0).background(Color::RED)),
+            View::new().key("widget").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -5785,18 +6447,32 @@ fn scene_cache_ancestor_invalidation() {
     // Change widget
     let root2 = View::new()
         .key("container")
-        .style(Style::new().width(200.0).height(100.0).background(Color::WHITE))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::WHITE),
+        )
         .child(
-            View::new()
-                .key("widget")
-                .style(Style::new().width(100.0).height(50.0).background(Color::GREEN)),
+            View::new().key("widget").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::GREEN),
+            ),
         );
     tree.set_root(root2).unwrap();
     tree.compute_layout(200.0, 100.0).unwrap();
 
     // "container" should be dirty because "widget" (its descendant) is dirty
-    assert!(tree.scene_cache.is_dirty("widget"), "widget should be dirty");
-    assert!(tree.scene_cache.is_dirty("container"), "container should be dirty due to child change");
+    assert!(
+        tree.scene_cache.is_dirty("widget"),
+        "widget should be dirty"
+    );
+    assert!(
+        tree.scene_cache.is_dirty("container"),
+        "container should be dirty due to child change"
+    );
 }
 
 #[test]
@@ -5826,8 +6502,10 @@ fn scene_cache_cleanup_removes_stale_keys() {
 
     // After rebuild, "ephemeral" key is gone → stale cache cleaned
     gen_scene(&mut tree);
-    assert!(!tree.scene_cache.fragments.contains_key("ephemeral"),
-        "stale key 'ephemeral' should be cleaned from cache");
+    assert!(
+        !tree.scene_cache.fragments.contains_key("ephemeral"),
+        "stale key 'ephemeral' should be cleaned from cache"
+    );
 }
 
 #[test]
@@ -5837,14 +6515,20 @@ fn scene_cache_sibling_independence() {
         .key("root")
         .style(Style::new().width(200.0).height(100.0).column())
         .child(
-            View::new()
-                .key("A")
-                .style(Style::new().width(200.0).height(50.0).background(Color::RED)),
+            View::new().key("A").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
-            View::new()
-                .key("B")
-                .style(Style::new().width(200.0).height(50.0).background(Color::BLUE)),
+            View::new().key("B").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -5856,23 +6540,35 @@ fn scene_cache_sibling_independence() {
         .key("root")
         .style(Style::new().width(200.0).height(100.0).column())
         .child(
-            View::new()
-                .key("A")
-                .style(Style::new().width(200.0).height(50.0).background(Color::GREEN)),
+            View::new().key("A").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::GREEN),
+            ),
         )
         .child(
-            View::new()
-                .key("B")
-                .style(Style::new().width(200.0).height(50.0).background(Color::BLUE)),
+            View::new().key("B").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
         );
     tree.set_root(root2).unwrap();
     tree.compute_layout(200.0, 100.0).unwrap();
 
     // A should be dirty, B should not
     assert!(tree.scene_cache.is_dirty("A"), "A should be dirty");
-    assert!(!tree.scene_cache.is_dirty("B"), "B should NOT be dirty — sibling independence");
+    assert!(
+        !tree.scene_cache.is_dirty("B"),
+        "B should NOT be dirty — sibling independence"
+    );
     // root IS dirty because A (a child) is dirty
-    assert!(tree.scene_cache.is_dirty("root"), "root should be dirty due to child A");
+    assert!(
+        tree.scene_cache.is_dirty("root"),
+        "root should be dirty due to child A"
+    );
 }
 
 #[test]
@@ -5902,7 +6598,7 @@ fn scene_cache_visual_hash_stability() {
 fn scene_cache_visual_hash_edit_info_caret_change() {
     // Two views with same text but different caret byte_offset must produce
     // different visual hashes so the scene cache invalidates on cursor move.
-    use crate::api::text_content::{TextEditInfo, CaretInfo};
+    use crate::api::text_content::{CaretInfo, TextEditInfo};
 
     let v1 = View::new()
         .key("t")
@@ -5942,12 +6638,16 @@ fn scene_cache_visual_hash_edit_info_caret_change() {
         hasher.finish()
     };
 
-    assert_ne!(hash(&v1), hash(&v2), "different caret byte_offset must produce different hash");
+    assert_ne!(
+        hash(&v1),
+        hash(&v2),
+        "different caret byte_offset must produce different hash"
+    );
 }
 
 #[test]
 fn scene_cache_visual_hash_edit_info_selection_change() {
-    use crate::api::text_content::{TextEditInfo, CaretInfo, SelectionInfo};
+    use crate::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
 
     let caret = CaretInfo {
         byte_offset: 5,
@@ -5987,7 +6687,11 @@ fn scene_cache_visual_hash_edit_info_selection_change() {
         hasher.finish()
     };
 
-    assert_ne!(hash(&v1), hash(&v2), "selection presence must produce different hash");
+    assert_ne!(
+        hash(&v1),
+        hash(&v2),
+        "selection presence must produce different hash"
+    );
 }
 
 #[test]
@@ -5998,7 +6702,11 @@ fn scene_cache_large_tree_partial_update() {
             .key("dashboard")
             .style(Style::new().width(500.0).height(500.0).column());
         for i in 0..50 {
-            let bg = if i == changed_idx { color } else { Color::srgb(0.1, 0.1, 0.1) };
+            let bg = if i == changed_idx {
+                color
+            } else {
+                Color::srgb(0.1, 0.1, 0.1)
+            };
             root = root.child(
                 View::new()
                     .key(format!("widget-{i}"))
@@ -6017,11 +6725,23 @@ fn scene_cache_large_tree_partial_update() {
     tree.compute_layout(500.0, 500.0).unwrap();
 
     // Only widget-25 and dashboard (ancestor) should be dirty
-    assert!(tree.scene_cache.is_dirty("widget-25"), "changed widget should be dirty");
-    assert!(tree.scene_cache.is_dirty("dashboard"), "dashboard should be dirty (ancestor)");
+    assert!(
+        tree.scene_cache.is_dirty("widget-25"),
+        "changed widget should be dirty"
+    );
+    assert!(
+        tree.scene_cache.is_dirty("dashboard"),
+        "dashboard should be dirty (ancestor)"
+    );
     // Spot-check a few siblings that should be clean
-    assert!(!tree.scene_cache.is_dirty("widget-0"), "unchanged widget should be clean");
-    assert!(!tree.scene_cache.is_dirty("widget-49"), "unchanged widget should be clean");
+    assert!(
+        !tree.scene_cache.is_dirty("widget-0"),
+        "unchanged widget should be clean"
+    );
+    assert!(
+        !tree.scene_cache.is_dirty("widget-49"),
+        "unchanged widget should be clean"
+    );
 
     // Generate scene — should use cache for 49 widgets
     let scene = gen_scene(&mut tree);
@@ -6051,14 +6771,20 @@ fn scene_cache_delta_replay_does_not_shift_clip_rects() {
                 .overflow(Overflow::Hidden),
         )
         .child(
-            View::new()
-                .key("spacer")
-                .style(Style::new().width(200.0).height(50.0).background(Color::RED)),
+            View::new().key("spacer").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
-            View::new()
-                .key("target")
-                .style(Style::new().width(200.0).height(40.0).background(Color::BLUE)),
+            View::new().key("target").style(
+                Style::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .background(Color::BLUE),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -6093,14 +6819,20 @@ fn scene_cache_delta_replay_does_not_shift_clip_rects() {
                 .overflow(Overflow::Hidden),
         )
         .child(
-            View::new()
-                .key("spacer")
-                .style(Style::new().width(200.0).height(80.0).background(Color::RED)),
+            View::new().key("spacer").style(
+                Style::new()
+                    .width(200.0)
+                    .height(80.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
-            View::new()
-                .key("target")
-                .style(Style::new().width(200.0).height(40.0).background(Color::BLUE)),
+            View::new().key("target").style(
+                Style::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .background(Color::BLUE),
+            ),
         );
     tree.set_root(root2).unwrap();
     tree.compute_layout(200.0, 200.0).unwrap();
@@ -6160,9 +6892,12 @@ fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
         .key("root")
         .style(Style::new().width(300.0).height(400.0).column())
         .child(
-            View::new()
-                .key("spacer")
-                .style(Style::new().width(300.0).height(50.0).background(Color::RED)),
+            View::new().key("spacer").style(
+                Style::new()
+                    .width(300.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
             View::new()
@@ -6175,9 +6910,12 @@ fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
                         .background(Color::WHITE),
                 )
                 .child(
-                    View::new()
-                        .key("card-content")
-                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                    View::new().key("card-content").style(
+                        Style::new()
+                            .width(200.0)
+                            .height(80.0)
+                            .background(Color::BLUE),
+                    ),
                 ),
         );
 
@@ -6207,9 +6945,12 @@ fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
         .key("root")
         .style(Style::new().width(300.0).height(400.0).column())
         .child(
-            View::new()
-                .key("spacer")
-                .style(Style::new().width(300.0).height(120.0).background(Color::RED)),
+            View::new().key("spacer").style(
+                Style::new()
+                    .width(300.0)
+                    .height(120.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
             View::new()
@@ -6222,9 +6963,12 @@ fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
                         .background(Color::WHITE),
                 )
                 .child(
-                    View::new()
-                        .key("card-content")
-                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                    View::new().key("card-content").style(
+                        Style::new()
+                            .width(200.0)
+                            .height(80.0)
+                            .background(Color::BLUE),
+                    ),
                 ),
         );
     tree.set_root(root2).unwrap();
@@ -6279,9 +7023,12 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
         .key("root")
         .style(Style::new().width(300.0).height(400.0).column())
         .child(
-            View::new()
-                .key("spacer")
-                .style(Style::new().width(300.0).height(50.0).background(Color::RED)),
+            View::new().key("spacer").style(
+                Style::new()
+                    .width(300.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
             View::new()
@@ -6295,9 +7042,12 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
                         .background(Color::WHITE),
                 )
                 .child(
-                    View::new()
-                        .key("card-inner")
-                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                    View::new().key("card-inner").style(
+                        Style::new()
+                            .width(200.0)
+                            .height(80.0)
+                            .background(Color::BLUE),
+                    ),
                 ),
         );
 
@@ -6311,9 +7061,7 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
     let inner_group_1 = scene1
         .quad_groups
         .iter()
-        .find(|g| {
-            g.alpha_mask.is_some() && g.quads.iter().any(|q| q.size == [200.0, 80.0])
-        })
+        .find(|g| g.alpha_mask.is_some() && g.quads.iter().any(|q| q.size == [200.0, 80.0]))
         .expect("card-inner should have an alpha mask from card's overflow:Hidden + corner_radius");
     let mask_bounds_1 = inner_group_1.alpha_mask.as_ref().unwrap().bounds;
     assert_eq!(
@@ -6327,9 +7075,12 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
         .key("root")
         .style(Style::new().width(300.0).height(400.0).column())
         .child(
-            View::new()
-                .key("spacer")
-                .style(Style::new().width(300.0).height(120.0).background(Color::RED)),
+            View::new().key("spacer").style(
+                Style::new()
+                    .width(300.0)
+                    .height(120.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
             View::new()
@@ -6343,9 +7094,12 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
                         .background(Color::WHITE),
                 )
                 .child(
-                    View::new()
-                        .key("card-inner")
-                        .style(Style::new().width(200.0).height(80.0).background(Color::BLUE)),
+                    View::new().key("card-inner").style(
+                        Style::new()
+                            .width(200.0)
+                            .height(80.0)
+                            .background(Color::BLUE),
+                    ),
                 ),
         );
     tree.set_root(root2).unwrap();
@@ -6356,9 +7110,7 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
     let inner_group_2 = scene2
         .quad_groups
         .iter()
-        .find(|g| {
-            g.alpha_mask.is_some() && g.quads.iter().any(|q| q.size == [200.0, 80.0])
-        })
+        .find(|g| g.alpha_mask.is_some() && g.quads.iter().any(|q| q.size == [200.0, 80.0]))
         .expect("card-inner should still have alpha mask after move");
     let mask_bounds_2 = inner_group_2.alpha_mask.as_ref().unwrap().bounds;
     assert_eq!(
@@ -6389,14 +7141,12 @@ fn scene_cache_multiple_scroll_containers_invalidate_independently() {
                             .overflow(Overflow::Scroll),
                     )
                     .child(
-                        View::new()
-                            .key("content-a")
-                            .style(
-                                Style::new()
-                                    .width(200.0)
-                                    .height(1000.0)
-                                    .background(Color::RED),
-                            ),
+                        View::new().key("content-a").style(
+                            Style::new()
+                                .width(200.0)
+                                .height(1000.0)
+                                .background(Color::RED),
+                        ),
                     ),
             )
             .child(
@@ -6409,14 +7159,12 @@ fn scene_cache_multiple_scroll_containers_invalidate_independently() {
                             .overflow(Overflow::Scroll),
                     )
                     .child(
-                        View::new()
-                            .key("content-b")
-                            .style(
-                                Style::new()
-                                    .width(200.0)
-                                    .height(1000.0)
-                                    .background(Color::BLUE),
-                            ),
+                        View::new().key("content-b").style(
+                            Style::new()
+                                .width(200.0)
+                                .height(1000.0)
+                                .background(Color::BLUE),
+                        ),
                     ),
             )
     };
@@ -6462,14 +7210,20 @@ fn scene_cache_stationary_keyed_view_still_uses_cache() {
         .key("root")
         .style(Style::new().width(200.0).height(200.0).column())
         .child(
-            View::new()
-                .key("widget-a")
-                .style(Style::new().width(200.0).height(50.0).background(Color::RED)),
+            View::new().key("widget-a").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            ),
         )
         .child(
-            View::new()
-                .key("widget-b")
-                .style(Style::new().width(200.0).height(50.0).background(Color::BLUE)),
+            View::new().key("widget-b").style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
         );
 
     let mut tree = ViewTree::new(root).expect("tree");
@@ -6593,7 +7347,10 @@ fn scene_text_outside_scroll_has_no_key() {
     let scrolled_text = scene.text.iter().find(|t| t.text == "Scrolled").unwrap();
 
     assert_eq!(header_text.scroll_container_key, None);
-    assert_eq!(scrolled_text.scroll_container_key.as_deref(), Some("scroller"));
+    assert_eq!(
+        scrolled_text.scroll_container_key.as_deref(),
+        Some("scroller")
+    );
 }
 
 #[test]
@@ -6631,16 +7388,20 @@ fn text_only_scroll_container_emits_scroll_info() {
     let scene = gen_scene(&mut tree);
 
     // No quad groups should have the scroll key (text-only content)
-    let has_scroll_quads = scene.quad_groups.iter().any(|g| {
-        g.scroll_container_key.as_deref() == Some("text-scroller")
-    });
+    let has_scroll_quads = scene
+        .quad_groups
+        .iter()
+        .any(|g| g.scroll_container_key.as_deref() == Some("text-scroller"));
     assert!(
         !has_scroll_quads,
         "text-only container should have no quad groups with scroll key"
     );
 
     // But ScrollContainerInfo MUST still be present
-    let has_scroll_info = scene.scroll_containers.iter().any(|sc| sc.key == "text-scroller");
+    let has_scroll_info = scene
+        .scroll_containers
+        .iter()
+        .any(|sc| sc.key == "text-scroller");
     assert!(
         has_scroll_info,
         "text-only scroll container must still emit ScrollContainerInfo"
@@ -6710,8 +7471,15 @@ fn scene_cache_replay_preserves_text_scroll_key() {
         .map(|t| t.scroll_container_key.clone())
         .collect();
 
-    assert_eq!(scene1.text.len(), scene2.text.len(), "text count should match across frames");
-    assert_eq!(text_keys1, text_keys2, "scroll_container_key must be preserved across cache replay");
+    assert_eq!(
+        scene1.text.len(),
+        scene2.text.len(),
+        "text count should match across frames"
+    );
+    assert_eq!(
+        text_keys1, text_keys2,
+        "scroll_container_key must be preserved across cache replay"
+    );
 
     // All should be Some("cached-scroller")
     for (i, key) in text_keys2.iter().enumerate() {
@@ -6797,9 +7565,18 @@ fn collect_text_info_generates_path_keys_for_unkeyed_views() {
     // Both should have path-based keys (since no manual .key() was set)
     let key0 = info[0].1.as_ref().expect("should have generated key");
     let key1 = info[1].1.as_ref().expect("should have generated key");
-    assert!(key0.starts_with("__t"), "path key should start with __t, got {key0}");
-    assert!(key1.starts_with("__t"), "path key should start with __t, got {key1}");
-    assert_ne!(key0, key1, "sibling text views should have different path keys");
+    assert!(
+        key0.starts_with("__t"),
+        "path key should start with __t, got {key0}"
+    );
+    assert!(
+        key1.starts_with("__t"),
+        "path key should start with __t, got {key1}"
+    );
+    assert_ne!(
+        key0, key1,
+        "sibling text views should have different path keys"
+    );
 }
 
 #[test]
@@ -6837,7 +7614,10 @@ fn collect_text_info_path_keys_stable_across_calls() {
 
     assert_eq!(info1.len(), info2.len());
     for (a, b) in info1.iter().zip(info2.iter()) {
-        assert_eq!(a.1, b.1, "path keys should be identical for same tree structure");
+        assert_eq!(
+            a.1, b.1,
+            "path keys should be identical for same tree structure"
+        );
     }
 }
 
@@ -6886,7 +7666,9 @@ fn text_measurement_cached_for_unkeyed_views() {
         }
     }
 
-    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+    let mut measurer = CountingMeasurer {
+        count: AtomicUsize::new(0),
+    };
 
     // Build tree with unkeyed text views (no .key() calls)
     let build = || {
@@ -6898,18 +7680,26 @@ fn text_measurement_cached_for_unkeyed_views() {
     };
 
     let mut tree = ViewTree::new(build()).expect("failed to create tree");
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     let first_count = measurer.count.load(Ordering::Relaxed);
-    assert!(first_count >= 3, "should measure all 3 text views on first pass");
+    assert!(
+        first_count >= 3,
+        "should measure all 3 text views on first pass"
+    );
 
     // Rebuild with identical structure and text — should be fully cached
     measurer.count.store(0, Ordering::Relaxed);
     tree.set_root(build()).unwrap();
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     let second_count = measurer.count.load(Ordering::Relaxed);
-    assert_eq!(second_count, 0, "identical unkeyed text should hit cache (got {second_count} calls)");
+    assert_eq!(
+        second_count, 0,
+        "identical unkeyed text should hit cache (got {second_count} calls)"
+    );
 }
 
 #[test]
@@ -6934,7 +7724,9 @@ fn text_measurement_cache_invalidated_when_text_changes() {
         }
     }
 
-    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+    let mut measurer = CountingMeasurer {
+        count: AtomicUsize::new(0),
+    };
 
     let root1 = View::new()
         .style(Style::new().width(800.0).height(600.0))
@@ -6942,7 +7734,8 @@ fn text_measurement_cache_invalidated_when_text_changes() {
         .child(View::new().text("Static").font_size(14.0));
 
     let mut tree = ViewTree::new(root1).expect("failed to create tree");
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     // Change text of first child, keep second the same
     measurer.count.store(0, Ordering::Relaxed);
@@ -6952,10 +7745,14 @@ fn text_measurement_cache_invalidated_when_text_changes() {
         .child(View::new().text("Static").font_size(14.0));
 
     tree.set_root(root2).unwrap();
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     let count = measurer.count.load(Ordering::Relaxed);
-    assert_eq!(count, 1, "only the changed text should re-measure (got {count} calls)");
+    assert_eq!(
+        count, 1,
+        "only the changed text should re-measure (got {count} calls)"
+    );
 }
 
 #[test]
@@ -6980,7 +7777,9 @@ fn text_measurement_cache_pruned_on_removal() {
         }
     }
 
-    let mut measurer = CountingMeasurer { count: AtomicUsize::new(0) };
+    let mut measurer = CountingMeasurer {
+        count: AtomicUsize::new(0),
+    };
 
     // Start with 3 text views
     let root1 = View::new()
@@ -6990,7 +7789,8 @@ fn text_measurement_cache_pruned_on_removal() {
         .child(View::new().text("C").font_size(14.0));
 
     let mut tree = ViewTree::new(root1).expect("failed to create tree");
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     assert_eq!(tree.text_measurement_cache.len(), 3);
 
     // Remove middle child — cache should shrink
@@ -7000,7 +7800,8 @@ fn text_measurement_cache_pruned_on_removal() {
         .child(View::new().text("C").font_size(14.0));
 
     tree.set_root(root2).unwrap();
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
 
     // "B" had path key __t1, which no longer exists. But "C" moved from
     // path __t2 to __t1, so it gets a cache miss. The old __t2 entry is pruned.
@@ -7025,10 +7826,20 @@ fn animated_subtree_stays_dirty_across_frames_without_rebuild() {
         .child(
             View::new()
                 .key("card")
-                .style(Style::new().width(100.0).height(100.0).background(Color::WHITE))
+                .style(
+                    Style::new()
+                        .width(100.0)
+                        .height(100.0)
+                        .background(Color::WHITE),
+                )
                 .child(
                     View::new()
-                        .style(Style::new().width(20.0).height(20.0).background(Color::BLUE))
+                        .style(
+                            Style::new()
+                                .width(20.0)
+                                .height(20.0)
+                                .background(Color::BLUE),
+                        )
                         .animate(ContinuousAnimation::Rotate(1.0)),
                 ),
         );
@@ -7062,7 +7873,10 @@ fn animated_subtree_stays_dirty_across_frames_without_rebuild() {
 
     // Frame 2: full scene generation — force_dirty_animated runs internally
     let scene2 = gen_scene(&mut tree);
-    assert!(!scene2.quad_groups.is_empty(), "scene should produce quads on non-rebuild frame");
+    assert!(
+        !scene2.quad_groups.is_empty(),
+        "scene should produce quads on non-rebuild frame"
+    );
 
     // Frame 3: still works
     tree.scene_cache.force_dirty_animated();
@@ -7090,7 +7904,10 @@ fn animated_keys_cleared_when_animation_removed() {
     tree.compute_layout(200.0, 200.0).unwrap();
 
     let _scene = gen_scene(&mut tree);
-    assert!(!tree.scene_cache.animated_keys.is_empty(), "should have animated keys");
+    assert!(
+        !tree.scene_cache.animated_keys.is_empty(),
+        "should have animated keys"
+    );
 
     // Rebuild without the animation
     let root2 = View::new()
@@ -7196,8 +8013,16 @@ fn overlay_hover_sets_hovered_state() {
         Some("item-1".to_string()),
         "item-1 should be hovered after pointer move"
     );
-    assert_eq!(enter_count.get(), 1, "on_mouse_enter should have fired exactly once");
-    assert_eq!(enter_index.get(), Some(1), "on_mouse_enter should have fired for item 1");
+    assert_eq!(
+        enter_count.get(),
+        1,
+        "on_mouse_enter should have fired exactly once"
+    );
+    assert_eq!(
+        enter_index.get(),
+        Some(1),
+        "on_mouse_enter should have fired for item 1"
+    );
 }
 
 // =============================================================================
@@ -7233,11 +8058,7 @@ fn build_dashboard(card_count: usize) -> View {
         cards.push(card);
     }
     let grid = View::new()
-        .with_style(|s| {
-            s.width_percent(100.0)
-                .height_percent(100.0)
-                .gap(16.0)
-        })
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0).gap(16.0))
         .children(cards);
     View::new()
         .with_style(|s| s.width(1920.0).height(1080.0))
@@ -7272,7 +8093,11 @@ fn bench_scene_cache_dashboard() {
     // Frame 1: cold cache — everything is dirty
     let empty_cache = std::collections::HashSet::new();
     let scene1 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
-    let quads_frame1 = scene1.quad_groups.iter().map(|g| g.quads.len()).sum::<usize>();
+    let quads_frame1 = scene1
+        .quad_groups
+        .iter()
+        .map(|g| g.quads.len())
+        .sum::<usize>();
     let cached_after_frame1 = tree.scene_cache().cached_count();
 
     assert!(
@@ -7288,7 +8113,11 @@ fn bench_scene_cache_dashboard() {
     // Frame 2: warm cache — nothing changed, all should be cache hits
     let dirty_before_frame2 = tree.scene_cache().dirty_count();
     let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
-    let quads_frame2 = scene2.quad_groups.iter().map(|g| g.quads.len()).sum::<usize>();
+    let quads_frame2 = scene2
+        .quad_groups
+        .iter()
+        .map(|g| g.quads.len())
+        .sum::<usize>();
 
     assert_eq!(
         dirty_before_frame2, 0,
@@ -7403,9 +8232,12 @@ fn bench_scene_cache_dashboard() {
 
 #[test]
 fn patch_subtree_replaces_keyed_view() {
-    let child = View::new()
-        .key("target")
-        .style(Style::new().width(100.0).height(50.0).background(Color::RED));
+    let child = View::new().key("target").style(
+        Style::new()
+            .width(100.0)
+            .height(50.0)
+            .background(Color::RED),
+    );
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(child);
@@ -7413,12 +8245,19 @@ fn patch_subtree_replaces_keyed_view() {
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Patch with a new view
-    let new_child = View::new()
-        .style(Style::new().width(100.0).height(50.0).background(Color::BLUE));
+    let new_child = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(50.0)
+            .background(Color::BLUE),
+    );
     let layout_changed = tree.patch_subtree("target", new_child).unwrap();
 
     // Layout hash is unchanged (same dimensions), only color changed
-    assert!(!layout_changed, "only visual change, layout should not change");
+    assert!(
+        !layout_changed,
+        "only visual change, layout should not change"
+    );
 
     // The key should still exist
     assert!(tree.key_to_id.contains_key("target"));
@@ -7436,8 +8275,7 @@ fn patch_subtree_detects_layout_change() {
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Patch with different dimensions
-    let new_child = View::new()
-        .style(Style::new().width(200.0).height(100.0));
+    let new_child = View::new().style(Style::new().width(200.0).height(100.0));
     let layout_changed = tree.patch_subtree("target", new_child).unwrap();
 
     assert!(layout_changed, "dimensions changed, layout should change");
@@ -7454,9 +8292,15 @@ fn patch_subtree_key_not_found() {
 
 #[test]
 fn patch_subtree_preserves_sibling_keys() {
-    let a = View::new().key("a").style(Style::new().width(50.0).height(50.0));
-    let b = View::new().key("b").style(Style::new().width(50.0).height(50.0));
-    let c = View::new().key("c").style(Style::new().width(50.0).height(50.0));
+    let a = View::new()
+        .key("a")
+        .style(Style::new().width(50.0).height(50.0));
+    let b = View::new()
+        .key("b")
+        .style(Style::new().width(50.0).height(50.0));
+    let c = View::new()
+        .key("c")
+        .style(Style::new().width(50.0).height(50.0));
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(a)
@@ -7466,8 +8310,12 @@ fn patch_subtree_preserves_sibling_keys() {
     tree.compute_layout(800.0, 600.0).unwrap();
 
     // Record sibling Taffy NodeIds
-    let a_node = tree.view_to_node_id(*tree.key_to_id.get("a").unwrap()).unwrap();
-    let c_node = tree.view_to_node_id(*tree.key_to_id.get("c").unwrap()).unwrap();
+    let a_node = tree
+        .view_to_node_id(*tree.key_to_id.get("a").unwrap())
+        .unwrap();
+    let c_node = tree
+        .view_to_node_id(*tree.key_to_id.get("c").unwrap())
+        .unwrap();
 
     // Patch only "b"
     let new_b = View::new().style(Style::new().width(100.0).height(100.0));
@@ -7477,17 +8325,24 @@ fn patch_subtree_preserves_sibling_keys() {
     assert!(tree.key_to_id.contains_key("a"));
     assert!(tree.key_to_id.contains_key("b"));
     assert!(tree.key_to_id.contains_key("c"));
-    let a_node2 = tree.view_to_node_id(*tree.key_to_id.get("a").unwrap()).unwrap();
-    let c_node2 = tree.view_to_node_id(*tree.key_to_id.get("c").unwrap()).unwrap();
+    let a_node2 = tree
+        .view_to_node_id(*tree.key_to_id.get("a").unwrap())
+        .unwrap();
+    let c_node2 = tree
+        .view_to_node_id(*tree.key_to_id.get("c").unwrap())
+        .unwrap();
     assert_eq!(a_node, a_node2, "sibling a should keep its Taffy node");
     assert_eq!(c_node, c_node2, "sibling c should keep its Taffy node");
 }
 
 #[test]
 fn patch_subtree_updates_scene_cache_dirty() {
-    let child = View::new()
-        .key("card")
-        .style(Style::new().width(100.0).height(50.0).background(Color::RED));
+    let child = View::new().key("card").style(
+        Style::new()
+            .width(100.0)
+            .height(50.0)
+            .background(Color::RED),
+    );
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(child);
@@ -7503,19 +8358,30 @@ fn patch_subtree_updates_scene_cache_dirty() {
     assert_eq!(tree.scene_cache().dirty_count(), 0);
 
     // Patch the card with a different color
-    let new_card = View::new()
-        .style(Style::new().width(100.0).height(50.0).background(Color::BLUE));
+    let new_card = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(50.0)
+            .background(Color::BLUE),
+    );
     tree.patch_subtree("card", new_card).unwrap();
 
     // The patched key and its ancestors should be dirty
-    assert!(tree.scene_cache().dirty_count() > 0, "patched subtree should be dirty");
+    assert!(
+        tree.scene_cache().dirty_count() > 0,
+        "patched subtree should be dirty"
+    );
 }
 
 #[test]
 fn patch_subtree_with_children() {
     // Original: card with two children
-    let title = View::new().key("title").style(Style::new().width(100.0).height(20.0));
-    let body = View::new().key("body").style(Style::new().width(100.0).height(80.0));
+    let title = View::new()
+        .key("title")
+        .style(Style::new().width(100.0).height(20.0));
+    let body = View::new()
+        .key("body")
+        .style(Style::new().width(100.0).height(80.0));
     let card = View::new()
         .key("card")
         .style(Style::new().width(100.0).height(100.0))
@@ -7532,8 +8398,12 @@ fn patch_subtree_with_children() {
     let total_keys_before = tree.key_to_id.len();
 
     // Patch card: replace children entirely
-    let new_header = View::new().key("header").style(Style::new().width(100.0).height(30.0));
-    let new_content = View::new().key("content").style(Style::new().width(100.0).height(70.0));
+    let new_header = View::new()
+        .key("header")
+        .style(Style::new().width(100.0).height(30.0));
+    let new_content = View::new()
+        .key("content")
+        .style(Style::new().width(100.0).height(70.0));
     let new_card = View::new()
         .style(Style::new().width(100.0).height(100.0))
         .child(new_header)
@@ -7541,11 +8411,26 @@ fn patch_subtree_with_children() {
     tree.patch_subtree("card", new_card).unwrap();
 
     // Old child keys should be gone, new ones present
-    assert!(!tree.key_to_id.contains_key("title"), "old child key should be removed");
-    assert!(!tree.key_to_id.contains_key("body"), "old child key should be removed");
-    assert!(tree.key_to_id.contains_key("header"), "new child key should exist");
-    assert!(tree.key_to_id.contains_key("content"), "new child key should exist");
-    assert!(tree.key_to_id.contains_key("card"), "patched key should still exist");
+    assert!(
+        !tree.key_to_id.contains_key("title"),
+        "old child key should be removed"
+    );
+    assert!(
+        !tree.key_to_id.contains_key("body"),
+        "old child key should be removed"
+    );
+    assert!(
+        tree.key_to_id.contains_key("header"),
+        "new child key should exist"
+    );
+    assert!(
+        tree.key_to_id.contains_key("content"),
+        "new child key should exist"
+    );
+    assert!(
+        tree.key_to_id.contains_key("card"),
+        "patched key should still exist"
+    );
 
     // Total keys should be similar (card + 2 children + root + auto-keys)
     let total_keys_after = tree.key_to_id.len();
@@ -7592,7 +8477,9 @@ fn patch_subtree_layout_correct_after_compute() {
 #[test]
 fn patch_subtree_adds_animation_to_static_subtree() {
     use crate::api::ContinuousAnimation;
-    let target = View::new().key("target").style(Style::new().width(50.0).height(50.0));
+    let target = View::new()
+        .key("target")
+        .style(Style::new().width(50.0).height(50.0));
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(target);
@@ -7604,7 +8491,10 @@ fn patch_subtree_adds_animation_to_static_subtree() {
         .style(Style::new().width(50.0).height(50.0))
         .animate(ContinuousAnimation::Rotate(1.0));
     tree.patch_subtree("target", animated).unwrap();
-    assert!(tree.has_continuous_animations(), "patch should have introduced an animation");
+    assert!(
+        tree.has_continuous_animations(),
+        "patch should have introduced an animation"
+    );
 }
 
 #[test]
@@ -7623,7 +8513,10 @@ fn patch_subtree_removes_animation_from_animated_subtree() {
     // Patch the animated target with a static replacement
     let still = View::new().style(Style::new().width(50.0).height(50.0));
     tree.patch_subtree("target", still).unwrap();
-    assert!(!tree.has_continuous_animations(), "patch should have removed the only animation");
+    assert!(
+        !tree.has_continuous_animations(),
+        "patch should have removed the only animation"
+    );
 }
 
 #[test]
@@ -7638,7 +8531,11 @@ fn patch_subtree_keeps_count_when_swapping_animated_for_animated() {
     let elsewhere = View::new()
         .key("elsewhere")
         .style(Style::new().width(50.0).height(50.0))
-        .animate(ContinuousAnimation::Pulse { frequency: 1.0, min: 0.0, max: 1.0 });
+        .animate(ContinuousAnimation::Pulse {
+            frequency: 1.0,
+            min: 0.0,
+            max: 1.0,
+        });
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(target)
@@ -7649,7 +8546,11 @@ fn patch_subtree_keeps_count_when_swapping_animated_for_animated() {
     // Replace `target` with a different animated view — count should be stable.
     let replacement = View::new()
         .style(Style::new().width(50.0).height(50.0))
-        .animate(ContinuousAnimation::Pulse { frequency: 1.0, min: 0.0, max: 1.0 });
+        .animate(ContinuousAnimation::Pulse {
+            frequency: 1.0,
+            min: 0.0,
+            max: 1.0,
+        });
     tree.patch_subtree("target", replacement).unwrap();
     assert!(
         tree.has_continuous_animations(),
@@ -7676,7 +8577,9 @@ fn patch_subtree_keeps_count_when_swapping_animated_for_animated() {
 #[test]
 fn patch_subtree_counts_nested_animations_in_replacement_subtree() {
     use crate::api::ContinuousAnimation;
-    let container = View::new().key("container").style(Style::new().width(200.0).height(200.0));
+    let container = View::new()
+        .key("container")
+        .style(Style::new().width(200.0).height(200.0));
     let root = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(container);

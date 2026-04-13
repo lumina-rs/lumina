@@ -114,8 +114,8 @@ pub use inspector::{
 };
 pub use inspector_protocol::{InspectorCommand, InspectorEvent, WidgetSnapshot};
 pub use physics_recorder::{
-    PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo, SpringSnapshot,
-    MAX_SPRINGS,
+    MAX_SPRINGS, PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo,
+    SpringSnapshot,
 };
 pub use style_cache::StyleCache;
 pub use style_format::{ColorPalette, StyleDef, ThemeFile};

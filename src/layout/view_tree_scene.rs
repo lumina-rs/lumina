@@ -46,7 +46,14 @@ pub fn generate_clipped_scene(
     cached_scroll_keys: &std::collections::HashSet<String>,
     scene_cache: &mut super::scene_cache::SceneCache,
 ) -> SceneOutput {
-    let mut raw_quads: Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)> = Vec::new();
+    let mut raw_quads: Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+        Option<String>,
+    )> = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
 
@@ -83,7 +90,14 @@ pub fn generate_clipped_scene(
 
     let mut groups = Vec::new();
     for (_z, clip, clip_shapes, alpha_mask, quad, scroll_key) in raw_quads {
-        add_quad_to_group_with_scroll_key(&mut groups, clip, clip_shapes, alpha_mask, quad, scroll_key);
+        add_quad_to_group_with_scroll_key(
+            &mut groups,
+            clip,
+            clip_shapes,
+            alpha_mask,
+            quad,
+            scroll_key,
+        );
     }
 
     SceneOutput {
@@ -105,12 +119,24 @@ fn generate_clipped_scene_recursive(
     view: &View,
     ctx: TraversalContext,
     cached_scroll_keys: &std::collections::HashSet<String>,
-    quads: &mut Vec<(f32, Option<[f32; 4]>, Vec<ClipRegion>, Option<AlphaMaskRegion>, Quad, Option<String>)>,
+    quads: &mut Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+        Option<String>,
+    )>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
     scene_cache: &mut super::scene_cache::SceneCache,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = ctx.pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = ctx.pos;
     let current_clip = ctx.clip;
     let current_clip_shapes = ctx.clip_shapes;
     let current_alpha_mask = ctx.alpha_mask;
@@ -137,66 +163,81 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
     if let Some(ref key) = view.key
         && !scene_cache.is_dirty(key)
-            && let Some(cached) = scene_cache.get(key) {
-                // Compute current position for delta
-                let (x, y) = compute_absolute_position(
-                    tree, base_x, base_y, base_width, base_height, accumulated_scale, apply_transform,
-                    &view.style,
-                );
-                let (dx, dy) = (x - cached.position.0, y - cached.position.1);
+        && let Some(cached) = scene_cache.get(key)
+    {
+        // Compute current position for delta
+        let (x, y) = compute_absolute_position(
+            tree,
+            base_x,
+            base_y,
+            base_width,
+            base_height,
+            accumulated_scale,
+            apply_transform,
+            &view.style,
+        );
+        let (dx, dy) = (x - cached.position.0, y - cached.position.1);
 
-                // If the keyed view has moved, we cannot safely replay the
-                // cached fragment. Clip rects, clip shapes, and alpha masks
-                // baked into the fragment may originate from the keyed view
-                // itself or its descendants (e.g. a card with overflow:Hidden
-                // and corner radii). These internal clip rects are expressed
-                // in absolute coordinates and become stale when the subtree
-                // moves. We can't distinguish internal clips (which should
-                // shift) from ancestor clips (which should not), so the only
-                // correct option is to regenerate the subtree from scratch.
-                if dx != 0.0 || dy != 0.0 {
-                    // Fall through to regeneration — clip rects will be
-                    // recomputed from the current clip chain.
-                } else {
-                    // Position unchanged — safe to replay cached fragment.
+        // If the keyed view has moved, we cannot safely replay the
+        // cached fragment. Clip rects, clip shapes, and alpha masks
+        // baked into the fragment may originate from the keyed view
+        // itself or its descendants (e.g. a card with overflow:Hidden
+        // and corner radii). These internal clip rects are expressed
+        // in absolute coordinates and become stale when the subtree
+        // moves. We can't distinguish internal clips (which should
+        // shift) from ancestor clips (which should not), so the only
+        // correct option is to regenerate the subtree from scratch.
+        if dx != 0.0 || dy != 0.0 {
+            // Fall through to regeneration — clip rects will be
+            // recomputed from the current clip chain.
+        } else {
+            // Position unchanged — safe to replay cached fragment.
 
-                    // If this view is a scroll container with a valid content
-                    // layer cache, skip the quads/text — the compositor will
-                    // blit the cached RTT. Only emit ScrollContainerInfo so
-                    // the compositor knows the container exists.
-                    if view.style.overflow == Overflow::Scroll
-                        && let Some(ref key) = view.key
-                        && cached_scroll_keys.contains(key.as_ref())
-                    {
-                        scroll_containers.extend(cached.scroll_containers.clone());
-                        return;
-                    }
-
-                    // If this keyed view is a scroll container, determine its
-                    // scroll key so we can re-tag cached items that were stored
-                    // before text scroll key propagation was complete.
-                    let replay_scroll_key = if view.style.overflow == Overflow::Scroll {
-                        view.key.as_deref()
-                    } else {
-                        None
-                    };
-
-                    for cq in &cached.raw_quads {
-                        quads.push((cq.z, cq.clip, cq.clip_shapes.clone(), cq.alpha_mask.clone(), cq.quad.clone(), cq.scroll_key.clone()));
-                    }
-                    for mut text in cached.text.clone() {
-                        // Re-tag text missing a scroll key when replaying inside
-                        // a scroll container — ensures text is routed to the RTT.
-                        if text.scroll_container_key.is_none()
-                            && let Some(sk) = replay_scroll_key {
-                                text.scroll_container_key = Some(sk.to_string());
-                            }
-                        text_items.push(text);
-                    }
-                    scroll_containers.extend(cached.scroll_containers.clone());
-                    return; // Skip entire subtree
-                }
+            // If this view is a scroll container with a valid content
+            // layer cache, skip the quads/text — the compositor will
+            // blit the cached RTT. Only emit ScrollContainerInfo so
+            // the compositor knows the container exists.
+            if view.style.overflow == Overflow::Scroll
+                && let Some(ref key) = view.key
+                && cached_scroll_keys.contains(key.as_ref())
+            {
+                scroll_containers.extend(cached.scroll_containers.clone());
+                return;
             }
+
+            // If this keyed view is a scroll container, determine its
+            // scroll key so we can re-tag cached items that were stored
+            // before text scroll key propagation was complete.
+            let replay_scroll_key = if view.style.overflow == Overflow::Scroll {
+                view.key.as_deref()
+            } else {
+                None
+            };
+
+            for cq in &cached.raw_quads {
+                quads.push((
+                    cq.z,
+                    cq.clip,
+                    cq.clip_shapes.clone(),
+                    cq.alpha_mask.clone(),
+                    cq.quad.clone(),
+                    cq.scroll_key.clone(),
+                ));
+            }
+            for mut text in cached.text.clone() {
+                // Re-tag text missing a scroll key when replaying inside
+                // a scroll container — ensures text is routed to the RTT.
+                if text.scroll_container_key.is_none()
+                    && let Some(sk) = replay_scroll_key
+                {
+                    text.scroll_container_key = Some(sk.to_string());
+                }
+                text_items.push(text);
+            }
+            scroll_containers.extend(cached.scroll_containers.clone());
+            return; // Skip entire subtree
+        }
+    }
 
     // Track output range for caching this subtree
     let quads_start = quads.len();
@@ -206,9 +247,9 @@ fn generate_clipped_scene_recursive(
     // --- Render transform (ONCE, was 2x) ---
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
-            let bounds = tree
-                .cached_root_bounds()
-                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let bounds =
+                tree.cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
             let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
             (
                 tx,
@@ -391,9 +432,12 @@ fn generate_clipped_scene_recursive(
         // Apply render transform to text position
         let (final_text_x, final_text_y) = if apply_transform {
             if let Some(transform) = tree.render_transform() {
-                let bounds = tree
-                    .cached_root_bounds()
-                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+                let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                    0.0,
+                    0.0,
+                    base_width,
+                    base_height,
+                ));
                 let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
                 (rt_x + tx, rt_y + ty)
             } else {
@@ -420,8 +464,7 @@ fn generate_clipped_scene_recursive(
                             base_width,
                             base_height,
                         ));
-                        let (clip_x, clip_y) =
-                            transform.apply_scale(content_x, content_y, &bounds);
+                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
                         Some([
                             clip_x + tx,
                             clip_y + ty,
@@ -429,10 +472,20 @@ fn generate_clipped_scene_recursive(
                             content_height * scale,
                         ])
                     } else {
-                        Some([content_x + tx, content_y + ty, content_width, content_height])
+                        Some([
+                            content_x + tx,
+                            content_y + ty,
+                            content_width,
+                            content_height,
+                        ])
                     }
                 } else {
-                    Some([content_x + tx, content_y + ty, content_width, content_height])
+                    Some([
+                        content_x + tx,
+                        content_y + ty,
+                        content_width,
+                        content_height,
+                    ])
                 }
             } else {
                 None
@@ -641,8 +694,7 @@ fn generate_clipped_scene_recursive(
         let text = text_items[text_start..].to_vec();
         let scroll_containers_cached = scroll_containers[scroll_start..].to_vec();
 
-        let interaction_hash =
-            super::scene_cache::compute_interaction_hash(key, state);
+        let interaction_hash = super::scene_cache::compute_interaction_hash(key, state);
 
         scene_cache.insert(
             key.clone(),
@@ -673,9 +725,9 @@ fn compute_absolute_position(
 ) -> (f32, f32) {
     let (x, y) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
-            let bounds = tree
-                .cached_root_bounds()
-                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let bounds =
+                tree.cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
             transform.apply_scale(base_x, base_y, &bounds)
         } else {
             (base_x, base_y)

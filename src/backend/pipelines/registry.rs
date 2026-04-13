@@ -394,11 +394,7 @@ mod tests {
 
     #[test]
     fn pipeline_set_builder() {
-        let set = PipelineSet::builder()
-            .sdf()
-            .text()
-            .kawase()
-            .build();
+        let set = PipelineSet::builder().sdf().text().kawase().build();
 
         assert!(set.contains(Pipeline::Sdf));
         assert!(set.contains(Pipeline::Text));

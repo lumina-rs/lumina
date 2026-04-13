@@ -590,7 +590,10 @@ impl RichText {
                 }
 
                 // Bold (use <strong> tag for semantics)
-                if matches!(style.weight, Some(FontWeight::Bold | FontWeight::ExtraBold | FontWeight::Black)) {
+                if matches!(
+                    style.weight,
+                    Some(FontWeight::Bold | FontWeight::ExtraBold | FontWeight::Black)
+                ) {
                     open_tags.push("<strong>");
                     close_tags.push("</strong>");
                 } else if let Some(weight) = style.weight {
@@ -619,18 +622,21 @@ impl RichText {
 
                 // Font features
                 if let Some(ref features) = style.font_features
-                    && !features.is_empty() {
-                        let css_features: Vec<String> = features
-                            .as_slice()
-                            .iter()
-                            .map(|f| {
-                                let tag = std::str::from_utf8(&f.tag).unwrap_or("????");
-                                format!("\"{tag}\" {}", f.value)
-                            })
-                            .collect();
-                        inline_styles
-                            .push(format!("font-feature-settings: {}", css_features.join(", ")));
-                    }
+                    && !features.is_empty()
+                {
+                    let css_features: Vec<String> = features
+                        .as_slice()
+                        .iter()
+                        .map(|f| {
+                            let tag = std::str::from_utf8(&f.tag).unwrap_or("????");
+                            format!("\"{tag}\" {}", f.value)
+                        })
+                        .collect();
+                    inline_styles.push(format!(
+                        "font-feature-settings: {}",
+                        css_features.join(", ")
+                    ));
+                }
 
                 // Build the HTML for this span
                 for tag in &open_tags {
@@ -1182,7 +1188,10 @@ mod tests {
         let content = TextContent::default();
         assert!(content.text.is_empty());
         assert_eq!(content.font_size, DEFAULT_FONT_SIZE);
-        assert_eq!(content.line_height, DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT_RATIO);
+        assert_eq!(
+            content.line_height,
+            DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT_RATIO
+        );
         assert_eq!(content.color, None);
         assert_eq!(content.align, TextAlign::Start);
         assert_eq!(content.valign, TextValign::Center);
@@ -1205,9 +1214,7 @@ mod tests {
 
     #[test]
     fn line_height_override() {
-        let content = TextContent::new("Test")
-            .font_size(20.0)
-            .line_height(30.0);
+        let content = TextContent::new("Test").font_size(20.0).line_height(30.0);
         assert_eq!(content.font_size, 20.0);
         assert_eq!(content.line_height, 30.0);
     }
@@ -1258,8 +1265,16 @@ mod tests {
     #[test]
     fn is_multiline() {
         assert!(!TextContent::new("Test").is_multiline());
-        assert!(!TextContent::new("Test").overflow(TextOverflow::Clip).is_multiline());
-        assert!(!TextContent::new("Test").overflow(TextOverflow::Ellipsis).is_multiline());
+        assert!(
+            !TextContent::new("Test")
+                .overflow(TextOverflow::Clip)
+                .is_multiline()
+        );
+        assert!(
+            !TextContent::new("Test")
+                .overflow(TextOverflow::Ellipsis)
+                .is_multiline()
+        );
         assert!(TextContent::new("Test").wrap(None).is_multiline());
         assert!(TextContent::new("Test").wrap(Some(3)).is_multiline());
     }
@@ -1323,8 +1338,7 @@ mod tests {
 
     #[test]
     fn text_content_shadow() {
-        let content = TextContent::new("Test")
-            .shadow(Color::BLACK, [2.0, 2.0]);
+        let content = TextContent::new("Test").shadow(Color::BLACK, [2.0, 2.0]);
 
         assert!(content.shadow.is_some());
         let shadow = content.shadow.unwrap();
@@ -1334,8 +1348,7 @@ mod tests {
 
     #[test]
     fn text_content_shadow_blur() {
-        let content = TextContent::new("Test")
-            .shadow_blur(Color::BLACK, [3.0, 3.0], 4.0);
+        let content = TextContent::new("Test").shadow_blur(Color::BLACK, [3.0, 3.0], 4.0);
 
         assert!(content.shadow.is_some());
         let shadow = content.shadow.unwrap();
@@ -1345,8 +1358,7 @@ mod tests {
 
     #[test]
     fn text_content_outline() {
-        let content = TextContent::new("Test")
-            .outline(Color::BLACK, 1.5);
+        let content = TextContent::new("Test").outline(Color::BLACK, 1.5);
 
         assert!(content.outline.is_some());
         let outline = content.outline.unwrap();
@@ -1359,12 +1371,10 @@ mod tests {
         let plain = TextContent::new("Test");
         assert!(!plain.has_effects());
 
-        let with_shadow = TextContent::new("Test")
-            .shadow(Color::BLACK, [2.0, 2.0]);
+        let with_shadow = TextContent::new("Test").shadow(Color::BLACK, [2.0, 2.0]);
         assert!(with_shadow.has_effects());
 
-        let with_outline = TextContent::new("Test")
-            .outline(Color::BLACK, 1.0);
+        let with_outline = TextContent::new("Test").outline(Color::BLACK, 1.0);
         assert!(with_outline.has_effects());
 
         let with_both = TextContent::new("Test")
@@ -1473,13 +1483,19 @@ mod tests {
         let span = TextSpan::bold("World");
         assert_eq!(span.text, "World");
         assert!(span.span_style.is_some());
-        assert_eq!(span.span_style.as_ref().unwrap().weight, Some(FontWeight::Bold));
+        assert_eq!(
+            span.span_style.as_ref().unwrap().weight,
+            Some(FontWeight::Bold)
+        );
     }
 
     #[test]
     fn text_span_italic() {
         let span = TextSpan::italic("Text");
-        assert_eq!(span.span_style.as_ref().unwrap().style, Some(FontStyle::Italic));
+        assert_eq!(
+            span.span_style.as_ref().unwrap().style,
+            Some(FontStyle::Italic)
+        );
     }
 
     #[test]
@@ -1499,10 +1515,7 @@ mod tests {
 
     #[test]
     fn rich_text_builder() {
-        let rt = RichText::new()
-            .text("Hello, ")
-            .bold("world")
-            .text("!");
+        let rt = RichText::new().text("Hello, ").bold("world").text("!");
 
         assert_eq!(rt.spans.len(), 3);
         assert_eq!(rt.plain_text(), "Hello, world!");
@@ -1518,10 +1531,7 @@ mod tests {
 
     #[test]
     fn rich_text_plain_text() {
-        let rt = RichText::new()
-            .italic("Hello")
-            .text(" ")
-            .bold("World");
+        let rt = RichText::new().italic("Hello").text(" ").bold("World");
 
         assert_eq!(rt.plain_text(), "Hello World");
     }
@@ -1536,40 +1546,33 @@ mod tests {
 
     #[test]
     fn rich_text_to_html_bold() {
-        let rt = RichText::new()
-            .text("Hello, ")
-            .bold("world")
-            .text("!");
+        let rt = RichText::new().text("Hello, ").bold("world").text("!");
         assert_eq!(rt.to_html(), "Hello, <strong>world</strong>!");
     }
 
     #[test]
     fn rich_text_to_html_italic() {
-        let rt = RichText::new()
-            .text("Hello, ")
-            .italic("world")
-            .text("!");
+        let rt = RichText::new().text("Hello, ").italic("world").text("!");
         assert_eq!(rt.to_html(), "Hello, <em>world</em>!");
     }
 
     #[test]
     fn rich_text_to_html_underline() {
-        let rt = RichText::new()
-            .push(TextSpan::new("underlined").style(SpanStyle::new().underline()));
+        let rt =
+            RichText::new().push(TextSpan::new("underlined").style(SpanStyle::new().underline()));
         assert_eq!(rt.to_html(), "<u>underlined</u>");
     }
 
     #[test]
     fn rich_text_to_html_strikethrough() {
-        let rt = RichText::new()
-            .push(TextSpan::new("deleted").style(SpanStyle::new().strikethrough()));
+        let rt =
+            RichText::new().push(TextSpan::new("deleted").style(SpanStyle::new().strikethrough()));
         assert_eq!(rt.to_html(), "<s>deleted</s>");
     }
 
     #[test]
     fn rich_text_to_html_color() {
-        let rt = RichText::new()
-            .colored("red text", Color::RED);
+        let rt = RichText::new().colored("red text", Color::RED);
         // Color::RED is (1.0, 0.0, 0.0)
         assert!(rt.to_html().contains("color: rgb(255, 0, 0)"));
     }
@@ -1591,8 +1594,8 @@ mod tests {
 
     #[test]
     fn rich_text_to_html_font_size() {
-        let rt = RichText::new()
-            .push(TextSpan::new("large").style(SpanStyle::new().font_size(24.0)));
+        let rt =
+            RichText::new().push(TextSpan::new("large").style(SpanStyle::new().font_size(24.0)));
         assert!(rt.to_html().contains("font-size: 24px"));
     }
 
@@ -1783,9 +1786,7 @@ mod tests {
 
     #[test]
     fn font_features_enable_disable() {
-        let features = FontFeatures::new()
-            .enable(b"liga")
-            .disable(b"kern");
+        let features = FontFeatures::new().enable(b"liga").disable(b"kern");
         assert_eq!(features.as_slice().len(), 2);
         assert_eq!(features.as_slice()[0].tag, *b"liga");
         assert_eq!(features.as_slice()[0].value, 1);

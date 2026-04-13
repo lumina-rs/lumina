@@ -45,13 +45,13 @@
 //! config.set_framebuffer(buffer.framebuffer())?;
 //! ```
 
+mod buffer;
 mod device;
 mod modesetting;
-mod buffer;
 
-pub use device::{DrmDevice, DrmError, ConnectorInfo, ConnectorHandle, CrtcHandle, ModeInfo};
-pub use modesetting::DisplayConfig;
 pub use buffer::DumbBuffer;
+pub use device::{ConnectorHandle, ConnectorInfo, CrtcHandle, DrmDevice, DrmError, ModeInfo};
+pub use modesetting::DisplayConfig;
 
 #[cfg(feature = "platform-gbm")]
 pub use buffer::GbmBuffer;
@@ -60,4 +60,4 @@ pub use buffer::GbmBuffer;
 pub mod mock;
 
 #[cfg(test)]
-pub use mock::{MockDrmDevice, MockConnector, MockMode};
+pub use mock::{MockConnector, MockDrmDevice, MockMode};

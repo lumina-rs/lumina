@@ -52,14 +52,14 @@
 use std::sync::Arc;
 use web_time::Instant;
 
-use lumina::api::shortcuts::Key;
 use lumina::api::AlignItems;
+use lumina::api::shortcuts::Key;
 use lumina::backend::Renderer;
 use lumina::layout::ViewTree;
 use lumina::text::{
-    expand_selection, match_text_edit_action, next_grapheme, next_word, prev_grapheme, prev_word,
     DeleteText, InsertText, ReplaceSelection, SelectionGranularity, TextCursor, TextEditAction,
-    TextSelection, UndoManager,
+    TextSelection, UndoManager, expand_selection, match_text_edit_action, next_grapheme, next_word,
+    prev_grapheme, prev_word,
 };
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
 // are automatically available via lumina::api::platform_keys
@@ -102,7 +102,7 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                 "The quick brown fox jumps over the lazy dog. This sentence contains every letter \
                  of the alphabet and is commonly used for typography testing.\n\n\
                  Double-click to select a word. Triple-click to select the entire line. \
-                 Use arrow keys to navigate, or Cmd+Arrow for word-by-word movement."
+                 Use arrow keys to navigate, or Cmd+Arrow for word-by-word movement.",
             ),
         ),
         (
@@ -117,21 +117,20 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                     .colored("colored", Color::srgba(0.4, 0.7, 1.0, 1.0))
                     .text(" spans.\n\n")
                     .text("You can combine ")
-                    .push(TextSpan::new("bold and italic").style(
-                        SpanStyle::new().bold().italic()
-                    ))
+                    .push(TextSpan::new("bold and italic").style(SpanStyle::new().bold().italic()))
                     .text(" together, or use ")
-                    .push(TextSpan::new("custom colors").style(
-                        SpanStyle::new().color(Color::srgba(1.0, 0.5, 0.3, 1.0))
-                    ))
+                    .push(
+                        TextSpan::new("custom colors")
+                            .style(SpanStyle::new().color(Color::srgba(1.0, 0.5, 0.3, 1.0))),
+                    )
                     .text(" for emphasis.\n\n")
-                    .text("The text cursor and selection work across all styled spans.")
+                    .text("The text cursor and selection work across all styled spans."),
             ),
         ),
         (
             "File Paths - Middle truncation preserves start and end",
             TextSample::FilePath(
-                "/Users/developer/Projects/lumina-ui-framework/src/components/text/rich_text_editor.rs"
+                "/Users/developer/Projects/lumina-ui-framework/src/components/text/rich_text_editor.rs",
             ),
         ),
         (
@@ -148,7 +147,7 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                     .colored("println!", Color::srgba(0.4, 0.7, 1.0, 1.0))
                     .text("(")
                     .colored("\"{message}\"", Color::srgba(0.6, 0.9, 0.6, 1.0))
-                    .text(");\n}")
+                    .text(");\n}"),
             ),
         ),
         (
@@ -171,7 +170,7 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
                  Proin faucibus arcu quis ante. In consectetuer turpis ut velit. Nulla sit amet \
                  est. Praesent metus tellus, elementum eu, semper a, adipiscing nec, purus.\n\n\
                  Scroll with mouse wheel or trackpad to see text clipping in action. \
-                 Selection and cursor should clip at the container boundaries."
+                 Selection and cursor should clip at the container boundaries.",
             ),
         ),
     ]
@@ -278,7 +277,8 @@ impl EditorState {
     fn handle_click(&mut self, x: f32, y: f32, cursor: Option<TextCursor>) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_click_time).as_millis();
-        let distance = ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
+        let distance =
+            ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
 
         // Detect multi-click (within 500ms and 5 pixels)
         if elapsed < 500 && distance < 5.0 {
@@ -309,12 +309,14 @@ impl EditorState {
             }
             2 => {
                 // Double click - select word
-                let (start, end) = expand_selection(&self.plain_text, index, SelectionGranularity::Word);
+                let (start, end) =
+                    expand_selection(&self.plain_text, index, SelectionGranularity::Word);
                 self.selection = TextSelection::new(start, end);
             }
             3 => {
                 // Triple click - select line
-                let (start, end) = expand_selection(&self.plain_text, index, SelectionGranularity::Line);
+                let (start, end) =
+                    expand_selection(&self.plain_text, index, SelectionGranularity::Line);
                 self.selection = TextSelection::new(start, end);
             }
             _ => {}
@@ -339,11 +341,19 @@ impl EditorState {
             CursorMove::WordLeft => prev_word(&self.plain_text, self.selection.active),
             CursorMove::WordRight => next_word(&self.plain_text, self.selection.active),
             CursorMove::LineStart => {
-                let (start, _) = expand_selection(&self.plain_text, self.selection.active, SelectionGranularity::Line);
+                let (start, _) = expand_selection(
+                    &self.plain_text,
+                    self.selection.active,
+                    SelectionGranularity::Line,
+                );
                 start
             }
             CursorMove::LineEnd => {
-                let (_, end) = expand_selection(&self.plain_text, self.selection.active, SelectionGranularity::Line);
+                let (_, end) = expand_selection(
+                    &self.plain_text,
+                    self.selection.active,
+                    SelectionGranularity::Line,
+                );
                 end
             }
             // Up/Down are handled separately in the keyboard handler
@@ -365,11 +375,7 @@ impl EditorState {
 
     /// Moves the cursor vertically, maintaining horizontal position affinity.
     /// Returns the new cursor position, or None if movement not possible.
-    fn move_cursor_vertical(
-        &mut self,
-        new_index: usize,
-        extend_selection: bool,
-    ) {
+    fn move_cursor_vertical(&mut self, new_index: usize, extend_selection: bool) {
         if extend_selection {
             self.selection.active = new_index;
         } else {
@@ -477,7 +483,10 @@ fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, last_activity: Instant
     cursor_pos.map(|(x, y, height)| {
         let alpha = cursor_blink_alpha(last_activity);
         Quad::new()
-            .at(TEXT_AREA_X + x - CARET_WIDTH / 2.0, TEXT_AREA_Y + y - CARET_PADDING)
+            .at(
+                TEXT_AREA_X + x - CARET_WIDTH / 2.0,
+                TEXT_AREA_Y + y - CARET_PADDING,
+            )
             .size(CARET_WIDTH, height + 2.0 * CARET_PADDING)
             .corner_radius(CARET_WIDTH / 2.0)
             .color(Color::srgba(0.4, 0.8, 1.0, alpha))
@@ -535,13 +544,14 @@ fn build_selection_quads_clipped(
     selection_rects
         .iter()
         .filter_map(|(x, y, w, h)| {
-            clip_rect_to_bounds(*x, *y, *w, *h, scroll_offset, TEXT_AREA_HEIGHT)
-                .map(|(cx, cy, cw, ch)| {
+            clip_rect_to_bounds(*x, *y, *w, *h, scroll_offset, TEXT_AREA_HEIGHT).map(
+                |(cx, cy, cw, ch)| {
                     Quad::new()
                         .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
                         .size(cw, ch)
                         .color(Color::srgba(0.3, 0.5, 0.8, 0.4))
-                })
+                },
+            )
         })
         .collect()
 }
@@ -556,15 +566,22 @@ fn build_cursor_quad_clipped(
     const CARET_PADDING: f32 = 1.0;
     cursor_pos.and_then(|(x, y, height)| {
         let padded_h = height + 2.0 * CARET_PADDING;
-        clip_rect_to_bounds(x - CARET_WIDTH / 2.0, y - CARET_PADDING, CARET_WIDTH, padded_h, scroll_offset, TEXT_AREA_HEIGHT)
-            .map(|(cx, cy, cw, ch)| {
-                let alpha = cursor_blink_alpha(last_activity);
-                Quad::new()
-                    .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
-                    .size(cw, ch)
-                    .corner_radius(CARET_WIDTH / 2.0)
-                    .color(Color::srgba(0.4, 0.8, 1.0, alpha))
-            })
+        clip_rect_to_bounds(
+            x - CARET_WIDTH / 2.0,
+            y - CARET_PADDING,
+            CARET_WIDTH,
+            padded_h,
+            scroll_offset,
+            TEXT_AREA_HEIGHT,
+        )
+        .map(|(cx, cy, cw, ch)| {
+            let alpha = cursor_blink_alpha(last_activity);
+            Quad::new()
+                .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
+                .size(cw, ch)
+                .corner_radius(CARET_WIDTH / 2.0)
+                .color(Color::srgba(0.4, 0.8, 1.0, alpha))
+        })
     })
 }
 
@@ -597,12 +614,7 @@ fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Qua
 
 fn build_file_path_display(path: &str, w: f32) -> View {
     View::new()
-        .with_style(|s| {
-            s.width(w - 160.0)
-                .column()
-                .gap(20.0)
-                .padding(20.0)
-        })
+        .with_style(|s| s.width(w - 160.0).column().gap(20.0).padding(20.0))
         .child(
             View::new()
                 .with_style(|s| s.column().gap(8.0))
@@ -667,11 +679,7 @@ fn build_stats_view(state: &EditorState) -> View {
     );
 
     View::new()
-        .with_style(|s| {
-            s.row()
-                .gap(40.0)
-                .margin_top(20.0)
-        })
+        .with_style(|s| s.row().gap(40.0).margin_top(20.0))
         .child(
             View::new()
                 .text(&selection_info)
@@ -737,7 +745,8 @@ impl App {
             return;
         };
 
-        let selected = &self.state.plain_text[self.state.selection.start()..self.state.selection.end()];
+        let selected =
+            &self.state.plain_text[self.state.selection.start()..self.state.selection.end()];
         if let Err(e) = clipboard.set_text(selected) {
             eprintln!("Copy failed: {}", e);
         } else {
@@ -778,7 +787,8 @@ impl App {
     /// Undo the last edit.
     fn undo(&mut self) {
         let mut cursor = self.state.selection.active;
-        if self.state
+        if self
+            .state
             .undo
             .undo(&mut self.state.plain_text, &mut cursor)
         {
@@ -792,7 +802,8 @@ impl App {
     /// Redo the last undone edit.
     fn redo(&mut self) {
         let mut cursor = self.state.selection.active;
-        if self.state
+        if self
+            .state
             .undo
             .redo(&mut self.state.plain_text, &mut cursor)
         {
@@ -848,10 +859,14 @@ impl App {
             let end = self.state.selection.end();
             let old = self.state.plain_text[start..end].to_string();
             let cmd = ReplaceSelection::new(start, end, old, text);
-            self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+            self.state
+                .undo
+                .execute(cmd, &mut self.state.plain_text, &mut cursor);
         } else {
             let cmd = InsertText::new(cursor, text);
-            self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+            self.state
+                .undo
+                .execute(cmd, &mut self.state.plain_text, &mut cursor);
         }
         self.state.selection = TextSelection::cursor(cursor);
         self.state.preferred_x = None;
@@ -886,7 +901,9 @@ impl App {
         let positioned_text = tree.generate_positioned_text(None);
 
         // Queue positioned text
-        renderer.compositor_mut().queue_positioned_text(&positioned_text);
+        renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
 
         // Build background
         let mut all_quads = vec![
@@ -940,7 +957,9 @@ impl App {
                 }
 
                 // Queue the text
-                renderer.compositor_mut().text(&self.state.plain_text)
+                renderer
+                    .compositor_mut()
+                    .text(&self.state.plain_text)
                     .at(TEXT_AREA_X, TEXT_AREA_Y)
                     .size(16.0)
                     .line_height(24.0)
@@ -951,13 +970,15 @@ impl App {
             TextSample::FilePath(path) => {
                 // Build file path display UI using native ellipsizing
                 let path_ui = build_file_path_display(path, w);
-                let mut path_tree = ViewTree::new(path_ui).expect("failed to create path view tree");
+                let mut path_tree =
+                    ViewTree::new(path_ui).expect("failed to create path view tree");
 
                 let text_renderer = renderer
                     .compositor_mut()
                     .text_renderer_mut()
                     .expect("text renderer");
-                path_tree.compute_layout_with_text(TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT, text_renderer)
+                path_tree
+                    .compute_layout_with_text(TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT, text_renderer)
                     .expect("path layout failed");
 
                 let path_quads = path_tree.generate_quads();
@@ -1002,23 +1023,34 @@ impl App {
                         self.state.selection.end(),
                     );
                     // Apply scroll offset and clipping
-                    all_quads.extend(build_selection_quads_clipped(&rects, self.state.scroll_offset));
+                    all_quads.extend(build_selection_quads_clipped(
+                        &rects,
+                        self.state.scroll_offset,
+                    ));
                 }
 
                 // Get cursor position (in content space, before scroll)
                 let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
                 // Apply scroll offset and clipping
-                if let Some(cursor_quad) = build_cursor_quad_clipped(cursor_pos, self.state.last_activity, self.state.scroll_offset) {
+                if let Some(cursor_quad) = build_cursor_quad_clipped(
+                    cursor_pos,
+                    self.state.last_activity,
+                    self.state.scroll_offset,
+                ) {
                     all_quads.push(cursor_quad);
                 }
 
                 // Add scroll indicator
-                if let Some(scrollbar) = build_scroll_indicator(self.state.scroll_offset, self.state.content_height) {
+                if let Some(scrollbar) =
+                    build_scroll_indicator(self.state.scroll_offset, self.state.content_height)
+                {
                     all_quads.push(scrollbar);
                 }
 
                 // Queue text with scroll offset and clip bounds for proper clipping
-                renderer.compositor_mut().text(&self.state.plain_text)
+                renderer
+                    .compositor_mut()
+                    .text(&self.state.plain_text)
                     .at(TEXT_AREA_X, TEXT_AREA_Y - self.state.scroll_offset)
                     .size(16.0)
                     .line_height(24.0)
@@ -1037,7 +1069,8 @@ impl App {
             .compositor_mut()
             .text_renderer_mut()
             .expect("text renderer");
-        stats_tree.compute_layout_with_text(w, 100.0, text_renderer)
+        stats_tree
+            .compute_layout_with_text(w, 100.0, text_renderer)
             .expect("stats layout failed");
 
         let stats_quads = stats_tree.generate_quads();
@@ -1076,7 +1109,9 @@ impl App {
                 );
 
                 // Queue feedback text
-                renderer.compositor_mut().text(message)
+                renderer
+                    .compositor_mut()
+                    .text(message)
                     .at(pill_x + pill_width / 2.0 - 25.0, pill_y + 10.0)
                     .size(14.0)
                     .line_height(18.0)
@@ -1135,7 +1170,9 @@ impl App {
             text_renderer
                 .cursor_pos_in_text(
                     &self.state.plain_text,
-                    16.0, 24.0, max_width,
+                    16.0,
+                    24.0,
+                    max_width,
                     self.state.selection.active,
                 )
                 .map(|(x, _, _)| x)
@@ -1146,13 +1183,17 @@ impl App {
         let new_index = match direction {
             CursorMove::Up => text_renderer.cursor_up_in_text(
                 &self.state.plain_text,
-                16.0, 24.0, max_width,
+                16.0,
+                24.0,
+                max_width,
                 self.state.selection.active,
                 preferred_x,
             ),
             CursorMove::Down => text_renderer.cursor_down_in_text(
                 &self.state.plain_text,
-                16.0, 24.0, max_width,
+                16.0,
+                24.0,
+                max_width,
                 self.state.selection.active,
                 preferred_x,
             ),
@@ -1223,9 +1264,13 @@ impl ApplicationHandler for App {
         window.set_ime_allowed(true);
         let size = window.inner_size();
 
-        let renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -1268,18 +1313,17 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                match (state, button) {
-                    (ElementState::Pressed, MouseButton::Left) => {
-                        let cursor = self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1);
-                        self.state.handle_click(self.cursor_pos.0, self.cursor_pos.1, cursor);
-                    }
-                    (ElementState::Released, MouseButton::Left) => {
-                        self.state.handle_release();
-                    }
-                    _ => {}
+            WindowEvent::MouseInput { state, button, .. } => match (state, button) {
+                (ElementState::Pressed, MouseButton::Left) => {
+                    let cursor = self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1);
+                    self.state
+                        .handle_click(self.cursor_pos.0, self.cursor_pos.1, cursor);
                 }
-            }
+                (ElementState::Released, MouseButton::Left) => {
+                    self.state.handle_release();
+                }
+                _ => {}
+            },
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size.width, size.height);
@@ -1308,7 +1352,9 @@ impl ApplicationHandler for App {
                     let mods: Modifiers = self.state.modifiers.into();
 
                     // Use platform-aware shortcut matching
-                    if let Some(action) = match_text_edit_action(key, mods.shift, mods.ctrl, mods.alt, mods.meta) {
+                    if let Some(action) =
+                        match_text_edit_action(key, mods.shift, mods.ctrl, mods.alt, mods.meta)
+                    {
                         match action {
                             // === Cursor Movement ===
                             TextEditAction::Left => {
@@ -1340,7 +1386,8 @@ impl ApplicationHandler for App {
                                 self.state.preferred_x = None;
                             }
                             TextEditAction::DocumentEnd => {
-                                self.state.selection = TextSelection::cursor(self.state.plain_text.len());
+                                self.state.selection =
+                                    TextSelection::cursor(self.state.plain_text.len());
                                 self.state.preferred_x = None;
                             }
 
@@ -1378,7 +1425,8 @@ impl ApplicationHandler for App {
                                 self.state.preferred_x = None;
                             }
                             TextEditAction::SelectAll => {
-                                self.state.selection = TextSelection::new(0, self.state.plain_text.len());
+                                self.state.selection =
+                                    TextSelection::new(0, self.state.plain_text.len());
                                 self.state.preferred_x = None;
                             }
 
@@ -1409,15 +1457,25 @@ impl ApplicationHandler for App {
                                     let end = self.state.selection.end();
                                     let old = self.state.plain_text[start..end].to_string();
                                     let cmd = DeleteText::new(start, end, &old);
-                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.undo.execute(
+                                        cmd,
+                                        &mut self.state.plain_text,
+                                        &mut cursor,
+                                    );
                                     self.state.selection = TextSelection::cursor(start);
                                 } else if cursor > 0 {
                                     let prev = self.state.plain_text[..cursor]
-                                        .char_indices().next_back()
-                                        .map(|(i, _)| i).unwrap_or(0);
+                                        .char_indices()
+                                        .next_back()
+                                        .map(|(i, _)| i)
+                                        .unwrap_or(0);
                                     let old = self.state.plain_text[prev..cursor].to_string();
                                     let cmd = DeleteText::new(prev, cursor, &old);
-                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.undo.execute(
+                                        cmd,
+                                        &mut self.state.plain_text,
+                                        &mut cursor,
+                                    );
                                     self.state.selection = TextSelection::cursor(prev);
                                 }
                                 self.state.preferred_x = None;
@@ -1429,16 +1487,25 @@ impl ApplicationHandler for App {
                                     let end = self.state.selection.end();
                                     let old = self.state.plain_text[start..end].to_string();
                                     let cmd = DeleteText::new(start, end, &old);
-                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.undo.execute(
+                                        cmd,
+                                        &mut self.state.plain_text,
+                                        &mut cursor,
+                                    );
                                     self.state.selection = TextSelection::cursor(start);
                                 } else if cursor < self.state.plain_text.len() {
                                     let next = self.state.plain_text[cursor..]
-                                        .char_indices().nth(1)
+                                        .char_indices()
+                                        .nth(1)
                                         .map(|(i, _)| cursor + i)
                                         .unwrap_or(self.state.plain_text.len());
                                     let old = self.state.plain_text[cursor..next].to_string();
                                     let cmd = DeleteText::new(cursor, next, &old);
-                                    self.state.undo.execute(cmd, &mut self.state.plain_text, &mut cursor);
+                                    self.state.undo.execute(
+                                        cmd,
+                                        &mut self.state.plain_text,
+                                        &mut cursor,
+                                    );
                                     self.state.selection = TextSelection::cursor(cursor);
                                 }
                                 self.state.preferred_x = None;
@@ -1463,7 +1530,10 @@ impl ApplicationHandler for App {
 
                 // Character input: insert typed text
                 if let Some(ref text) = event.text {
-                    let s: String = text.chars().filter(|c| !c.is_control() || *c == '\t').collect();
+                    let s: String = text
+                        .chars()
+                        .filter(|c| !c.is_control() || *c == '\t')
+                        .collect();
                     if !s.is_empty() {
                         self.insert_text(&s);
                     }

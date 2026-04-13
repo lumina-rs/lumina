@@ -148,7 +148,11 @@ fn generate_quads(
             let sz = cell_size * zoom.scale;
 
             // Frustum cull: skip tiles entirely off-screen
-            if sx + sz < -50.0 || sy + sz < -50.0 || sx > viewport_w + 50.0 || sy > viewport_h + 50.0 {
+            if sx + sz < -50.0
+                || sy + sz < -50.0
+                || sx > viewport_w + 50.0
+                || sy > viewport_h + 50.0
+            {
                 continue;
             }
 
@@ -268,14 +272,20 @@ fn generate_quads(
     let ch_color = Color::WHITE.with_alpha(0.25);
     quads.push(
         Quad::new()
-            .at(zoom.cursor_x - ch_thick / 2.0, zoom.cursor_y - ch_size / 2.0)
+            .at(
+                zoom.cursor_x - ch_thick / 2.0,
+                zoom.cursor_y - ch_size / 2.0,
+            )
             .size(ch_thick, ch_size)
             .color(ch_color)
             .corner_radii([1.0; 4]),
     );
     quads.push(
         Quad::new()
-            .at(zoom.cursor_x - ch_size / 2.0, zoom.cursor_y - ch_thick / 2.0)
+            .at(
+                zoom.cursor_x - ch_size / 2.0,
+                zoom.cursor_y - ch_thick / 2.0,
+            )
             .size(ch_size, ch_thick)
             .color(ch_color)
             .corner_radii([1.0; 4]),
@@ -407,9 +417,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
                     winit::event::MouseScrollDelta::LineDelta(x, y) => (x * 40.0, y * 40.0),
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        (pos.x as f32, pos.y as f32)
-                    }
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32),
                 };
                 self.zoom.pan(dx, dy);
                 if let Some(window) = &self.window {

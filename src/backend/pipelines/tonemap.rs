@@ -68,41 +68,40 @@ impl TonemapPipeline {
         });
 
         // Single bind group: texture + sampler + uniforms
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Tonemap Bind Group Layout"),
-                entries: &[
-                    // binding 0: source texture
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Tonemap Bind Group Layout"),
+            entries: &[
+                // binding 0: source texture
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    // binding 1: sampler
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
+                    count: None,
+                },
+                // binding 1: sampler
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // binding 2: uniforms
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    // binding 2: uniforms
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+            ],
+        });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Tonemap Pipeline Layout"),
@@ -277,9 +276,7 @@ mod tests {
         let c = 2.43_f32;
         let d = 0.59_f32;
         let e = 0.14_f32;
-        x.map(|v| {
-            ((v * (a * v + b)) / (v * (c * v + d) + e)).clamp(0.0, 1.0)
-        })
+        x.map(|v| ((v * (a * v + b)) / (v * (c * v + d) + e)).clamp(0.0, 1.0))
     }
 
     fn reinhard_extended(x: [f32; 3], max_white: f32) -> [f32; 3] {
@@ -311,7 +308,10 @@ mod tests {
         // Very bright values should approach but not exceed 1.0
         let result = aces_filmic([100.0, 100.0, 100.0]);
         for c in result {
-            assert!(c > 0.95 && c <= 1.0, "ACES(100) should be near 1.0, got {c}");
+            assert!(
+                c > 0.95 && c <= 1.0,
+                "ACES(100) should be near 1.0, got {c}"
+            );
         }
     }
 
@@ -319,8 +319,14 @@ mod tests {
     fn aces_preserves_channel_ratios() {
         // Color hue should be approximately preserved
         let result = aces_filmic([0.5, 0.25, 0.1]);
-        assert!(result[0] > result[1], "Red should remain brighter than green");
-        assert!(result[1] > result[2], "Green should remain brighter than blue");
+        assert!(
+            result[0] > result[1],
+            "Red should remain brighter than green"
+        );
+        assert!(
+            result[1] > result[2],
+            "Green should remain brighter than blue"
+        );
     }
 
     #[test]

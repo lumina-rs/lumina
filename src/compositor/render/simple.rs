@@ -37,7 +37,9 @@ pub(super) fn render_quad_batch(
     instances: &[QuadInstance],
     damage: Option<DamageRegion>,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
 ) -> Result<(), CompositorError> {
     let load_op = if is_first_batch {
         wgpu::LoadOp::Clear(clear_color)
@@ -48,7 +50,9 @@ pub(super) fn render_quad_batch(
     #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("quad_batch", encoder));
     #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+    let timestamp_writes = query
+        .as_ref()
+        .and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Lumina Quad Batch Pass"),
@@ -64,18 +68,20 @@ pub(super) fn render_quad_batch(
         depth_stencil_attachment: None,
         timestamp_writes: {
             #[cfg(feature = "gpu-profiler")]
-            { timestamp_writes }
+            {
+                timestamp_writes
+            }
             #[cfg(not(feature = "gpu-profiler"))]
-            { None }
+            {
+                None
+            }
         },
         occlusion_query_set: None,
         multiview_mask: None,
     });
 
     // Apply damage-aware scissor if provided (only on first batch)
-    if is_first_batch
-        && let Some(damage) = damage
-    {
+    if is_first_batch && let Some(damage) = damage {
         let physical_damage = damage.to_physical(viewport.scale);
         if !physical_damage.is_full_viewport(viewport.width, viewport.height) {
             let (x, y, w, h) = physical_damage.as_scissor_rect();
@@ -89,7 +95,11 @@ pub(super) fn render_quad_batch(
 
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-    render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+    render_pass.set_bind_group(
+        2,
+        resources.sdf_pipeline.frame_uniforms_bind_group(),
+        &[frame_uniforms_offset],
+    );
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 

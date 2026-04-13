@@ -414,9 +414,10 @@ impl PhysicsRecorder {
         let sample_interval_ns = 1_000_000_000 / self.config.sample_rate as u64;
 
         if let Some(last) = self.last_sample
-            && now.duration_since(last).as_nanos() < sample_interval_ns as u128 {
-                return;
-            }
+            && now.duration_since(last).as_nanos() < sample_interval_ns as u128
+        {
+            return;
+        }
         self.last_sample = Some(now);
 
         // Calculate timestamp
@@ -620,7 +621,10 @@ impl PhysicsRecorder {
     /// If no path is provided, saves to `.lumina/recordings/physics_recording.json`.
     /// Returns the path where the file was saved.
     #[cfg(feature = "dev-tools")]
-    pub fn save_to_file(&self, path: Option<&std::path::Path>) -> std::io::Result<std::path::PathBuf> {
+    pub fn save_to_file(
+        &self,
+        path: Option<&std::path::Path>,
+    ) -> std::io::Result<std::path::PathBuf> {
         let path = path
             .map(std::path::PathBuf::from)
             .unwrap_or_else(Self::default_output_path);
@@ -630,9 +634,9 @@ impl PhysicsRecorder {
             std::fs::create_dir_all(parent)?;
         }
 
-        let json = self.export_json().map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, e)
-        })?;
+        let json = self
+            .export_json()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         std::fs::write(&path, json)?;
         tracing::info!(path = %path.display(), "Saved physics recording");
@@ -649,9 +653,8 @@ impl PhysicsRecorder {
             .unwrap_or_else(Self::default_output_path);
 
         let json = std::fs::read_to_string(&path)?;
-        self.import_json(&json).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, e)
-        })?;
+        self.import_json(&json)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         tracing::info!(path = %path.display(), frames = self.frame_count(), "Loaded physics recording");
         Ok(())
@@ -1115,7 +1118,8 @@ mod tests {
         recorder1.frames[0].alpha = 0.0;
         recorder1.frames[0].spring_count = 2;
         recorder1.frames[0].springs[0] = SpringSnapshot::from_1d(1.0, 0.5, 2.0, true);
-        recorder1.frames[0].springs[1] = SpringSnapshot::from_2d([1.0, 2.0], [0.5, 0.5], [3.0, 4.0], true);
+        recorder1.frames[0].springs[1] =
+            SpringSnapshot::from_2d([1.0, 2.0], [0.5, 0.5], [3.0, 4.0], true);
 
         recorder1.frames[1].timestamp_ms = 100;
         recorder1.frames[1].alpha = 0.5;

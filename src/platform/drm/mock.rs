@@ -3,7 +3,9 @@
 //! This module provides mock implementations of DRM types that can be
 //! used in unit tests and CI environments where no GPU is available.
 
-use super::device::{ConnectorHandle, ConnectorInfo, ConnectorType, CrtcHandle, DrmError, ModeInfo};
+use super::device::{
+    ConnectorHandle, ConnectorInfo, ConnectorType, CrtcHandle, DrmError, ModeInfo,
+};
 use super::modesetting::FramebufferHandle;
 
 /// A mock DRM device for testing.
@@ -203,9 +205,7 @@ impl MockConnector {
             handle: ConnectorHandle(4),
             name: "eDP-1".to_string(),
             connected: true,
-            modes: vec![
-                MockMode::new(1920, 1200, 60, true),
-            ],
+            modes: vec![MockMode::new(1920, 1200, 60, true)],
             physical_size_mm: (344, 215), // ~15.6" laptop
             connector_type: ConnectorType::Edp,
         }

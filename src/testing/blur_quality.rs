@@ -165,8 +165,8 @@ impl<'a> BlurQualityAnalyzer<'a> {
                 let window_end = (i + 3).min(luminances.len());
                 let avg_prev: f32 =
                     luminances[window_start..i].iter().sum::<f32>() / (i - window_start) as f32;
-                let avg_curr: f32 = luminances[i..window_end].iter().sum::<f32>()
-                    / (window_end - i) as f32;
+                let avg_curr: f32 =
+                    luminances[i..window_end].iter().sum::<f32>() / (window_end - i) as f32;
 
                 if avg_curr > avg_prev + 0.02 {
                     monotonic_violations += 1;
@@ -350,11 +350,7 @@ mod tests {
         let avg = analyzer.average_luminance();
 
         // 128/255 ≈ 0.502
-        assert!(
-            (avg - 0.502).abs() < 0.01,
-            "Expected ~0.502, got {}",
-            avg
-        );
+        assert!((avg - 0.502).abs() < 0.01, "Expected ~0.502, got {}", avg);
     }
 
     #[test]

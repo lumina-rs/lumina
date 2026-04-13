@@ -38,17 +38,19 @@ fn stencil_group(
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_stencil_rounded_rect() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![stencil_group(
         Shape::RoundedRect,
         [10.0, 10.0, 180.0, 180.0],
         [24.0; 4],
-        vec![Quad::new()
-            .at(10.0, 10.0)
-            .size(180.0, 180.0)
-            .color(Color::srgb(0.9, 0.2, 0.2))],
+        vec![
+            Quad::new()
+                .at(10.0, 10.0)
+                .size(180.0, 180.0)
+                .color(Color::srgb(0.9, 0.2, 0.2)),
+        ],
     )];
 
     let result = harness
@@ -70,17 +72,19 @@ fn golden_stencil_rounded_rect() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_stencil_ellipse() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![stencil_group(
         Shape::Ellipse,
         [10.0, 10.0, 180.0, 180.0],
         [0.0; 4],
-        vec![Quad::new()
-            .at(10.0, 10.0)
-            .size(180.0, 180.0)
-            .color(Color::srgb(0.2, 0.4, 0.9))],
+        vec![
+            Quad::new()
+                .at(10.0, 10.0)
+                .size(180.0, 180.0)
+                .color(Color::srgb(0.2, 0.4, 0.9)),
+        ],
     )];
 
     let result = harness
@@ -102,17 +106,19 @@ fn golden_stencil_ellipse() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_stencil_asymmetric_radii() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     let groups = vec![stencil_group(
         Shape::RoundedRect,
         [10.0, 10.0, 280.0, 180.0],
         [40.0, 8.0, 40.0, 8.0], // big TL, small TR, big BR, small BL
-        vec![Quad::new()
-            .at(10.0, 10.0)
-            .size(280.0, 180.0)
-            .color(Color::srgb(0.2, 0.8, 0.4))],
+        vec![
+            Quad::new()
+                .at(10.0, 10.0)
+                .size(280.0, 180.0)
+                .color(Color::srgb(0.2, 0.8, 0.4)),
+        ],
     )];
 
     let result = harness
@@ -139,8 +145,8 @@ fn golden_stencil_asymmetric_radii() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_viewtree_overflow_rounded() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let child = View::new().with_style(|s| {
         s.width_percent(100.0)
@@ -193,8 +199,8 @@ fn golden_viewtree_overflow_rounded() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_viewtree_overflow_rect_only() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let child = View::new().with_style(|s| {
         s.width(300.0)

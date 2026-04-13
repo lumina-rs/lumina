@@ -4,11 +4,11 @@
 //! inside a shape, returning the premultiplied fill color directly. These tests
 //! verify that the elision produces output identical to the full pipeline.
 
-use crate::common::{pixel_at, GradientTestHarness};
+use crate::common::{GradientTestHarness, pixel_at};
+use lumina::Material;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-use lumina::Material;
 
 /// Asserts that pixel [R,G,B] matches expected sRGB values within tolerance.
 fn assert_pixel_srgb(pixel: [u8; 4], srgb: [f32; 3], tolerance: u8, label: &str) {
@@ -93,7 +93,12 @@ fn interior_fill_opaque_card_with_shadow() {
 
     // Center pixel: deep interior, opaque fill → shadow fully covered
     let center = pixel_at(&pixels, 230, 180, width).expect("center pixel");
-    assert_pixel_srgb(center, srgb, 2, "Interior with shadow (opaque fill covers shadow)");
+    assert_pixel_srgb(
+        center,
+        srgb,
+        2,
+        "Interior with shadow (opaque fill covers shadow)",
+    );
 }
 
 /// Verify that semi-transparent fills with shadow are NOT elided.
@@ -243,12 +248,7 @@ fn interior_fill_card_grid() {
             let srgb = srgb_values[(row * cols + col) % srgb_values.len()];
 
             if let Some(pixel) = pixel_at(&pixels, cx, cy, width) {
-                assert_pixel_srgb(
-                    pixel,
-                    srgb,
-                    2,
-                    &format!("Card ({col},{row})"),
-                );
+                assert_pixel_srgb(pixel, srgb, 2, &format!("Card ({col},{row})"));
             }
         }
     }

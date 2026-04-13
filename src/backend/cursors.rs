@@ -43,8 +43,8 @@
 //! let (x, y, pressure) = cursor.read_with_pressure();
 //! ```
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Thread-safe cursor position using atomic operations.
 ///

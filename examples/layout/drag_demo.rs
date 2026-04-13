@@ -18,11 +18,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{
-    AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection,
-    JustifyContent, Renderer, Style, StyleOverride, Transition, View, ViewTree,
-};
 use lumina::api::drag::accepts;
+use lumina::{
+    AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Renderer,
+    Style, StyleOverride, Transition, View, ViewTree,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -93,12 +93,7 @@ fn make_drag_card(card: &ColorCard) -> View {
                 .scale(0.95),
         )
         .transition(Transition::SNAPPY)
-        .child(
-            View::new()
-                .text(card.name)
-                .font_size(15.0)
-                .text_color(TEXT),
-        )
+        .child(View::new().text(card.name).font_size(15.0).text_color(TEXT))
 }
 
 fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
@@ -150,10 +145,7 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
                 .border(1.0, SLOT_BORDER)
                 .center(),
         )
-        .hover_style(
-            StyleOverride::new()
-                .border_color(Color::hex(0x505068)),
-        )
+        .hover_style(StyleOverride::new().border_color(Color::hex(0x505068)))
         .transition(Transition::SNAPPY)
         .child(
             View::new()
@@ -163,17 +155,28 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
         )
 }
 
-fn build_ui(
-    width: f32,
-    height: f32,
-    slots: &[Rc<Cell<Option<Color>>>],
-) -> View {
+fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View {
     let cards = [
-        ColorCard { name: "Red", color: RED },
-        ColorCard { name: "Green", color: GREEN },
-        ColorCard { name: "Blue", color: BLUE },
-        ColorCard { name: "Purple", color: PURPLE },
-        ColorCard { name: "Orange", color: ORANGE },
+        ColorCard {
+            name: "Red",
+            color: RED,
+        },
+        ColorCard {
+            name: "Green",
+            color: GREEN,
+        },
+        ColorCard {
+            name: "Blue",
+            color: BLUE,
+        },
+        ColorCard {
+            name: "Purple",
+            color: PURPLE,
+        },
+        ColorCard {
+            name: "Orange",
+            color: ORANGE,
+        },
     ];
 
     let source_column = View::new()
@@ -208,12 +211,7 @@ fn build_ui(
                 .font_size(14.0)
                 .text_color(TEXT_DIM),
         )
-        .children(
-            slots
-                .iter()
-                .enumerate()
-                .map(|(i, s)| make_drop_slot(i, s)),
-        );
+        .children(slots.iter().enumerate().map(|(i, s)| make_drop_slot(i, s)));
 
     View::new()
         .style(
@@ -273,7 +271,9 @@ impl App {
     }
 
     fn rebuild_ui(&mut self) {
-        let Some(renderer) = &self.renderer else { return };
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
         let (w, h) = renderer.size();
         let root = build_ui(w, h, &self.slots);
 

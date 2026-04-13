@@ -24,9 +24,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::RenderError;
 use lumina::Quad;
 use lumina::Renderer;
+use lumina::backend::RenderError;
 
 // ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
@@ -96,7 +96,11 @@ impl BackdropApp {
     fn rebuild_view_tree(&mut self) {
         if let Some(renderer) = &self.renderer {
             let (w, h) = renderer.size();
-            let blur = if self.blur_enabled { self.blur_radius } else { 0.0 };
+            let blur = if self.blur_enabled {
+                self.blur_radius
+            } else {
+                0.0
+            };
             self.view_tree = Some(create_panel_view_tree(w, h, blur));
         }
     }
@@ -274,21 +278,31 @@ impl ApplicationHandler for BackdropApp {
         let size = window.inner_size();
 
         // Create renderer - it handles all GPU setup internally
-        let mut renderer =
-            pollster::block_on(Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop))
-                .expect("Failed to create renderer");
+        let mut renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
+        .expect("Failed to create renderer");
 
         // Configure global backdrop settings
-        renderer.compositor_mut().set_backdrop_config(lumina::compositor::BackdropConfig {
-            blur_radius: self.blur_radius,
-            downsample_factor: 0.5,
-            tint: Color::srgba(1.0, 1.0, 1.0, 0.9),
-            ..Default::default()
-        });
+        renderer
+            .compositor_mut()
+            .set_backdrop_config(lumina::compositor::BackdropConfig {
+                blur_radius: self.blur_radius,
+                downsample_factor: 0.5,
+                tint: Color::srgba(1.0, 1.0, 1.0, 0.9),
+                ..Default::default()
+            });
 
         // Initialize ViewTree
         let (w, h) = renderer.size();
-        let blur = if self.blur_enabled { self.blur_radius } else { 0.0 };
+        let blur = if self.blur_enabled {
+            self.blur_radius
+        } else {
+            0.0
+        };
         self.view_tree = Some(create_panel_view_tree(w, h, blur));
 
         self.window = Some(window);
@@ -358,7 +372,11 @@ impl ApplicationHandler for BackdropApp {
                             self.rebuild_view_tree();
                             println!(
                                 "Backdrop blur: {}",
-                                if self.blur_enabled { "ENABLED" } else { "DISABLED" }
+                                if self.blur_enabled {
+                                    "ENABLED"
+                                } else {
+                                    "DISABLED"
+                                }
                             );
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
@@ -414,7 +432,10 @@ impl ApplicationHandler for BackdropApp {
                             if data.padding.iter().any(|&p| p > 0.0) {
                                 println!(
                                     "  Padding: [{:.0}, {:.0}, {:.0}, {:.0}]",
-                                    data.padding[0], data.padding[1], data.padding[2], data.padding[3]
+                                    data.padding[0],
+                                    data.padding[1],
+                                    data.padding[2],
+                                    data.padding[3]
                                 );
                             }
                         }
@@ -474,7 +495,8 @@ impl ApplicationHandler for BackdropApp {
                 };
 
                 // Renderer handles everything: surface, encoding, backdrop detection, present
-                if let Err(e) = renderer.frame(clear_color, time)
+                if let Err(e) = renderer
+                    .frame(clear_color, time)
                     .unwrap()
                     .quads(&all_quads)
                     .present()

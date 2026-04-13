@@ -13,19 +13,19 @@
 
 pub mod animation_events;
 mod blur;
-pub mod material;
-pub mod sdf;
 pub mod keyframe;
+pub mod material;
 pub mod projection;
 pub mod quaternion;
+pub mod sdf;
 mod spring;
 pub mod timing;
 
 pub use animation_events::{
-    animation_signal, AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks,
+    AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks, animation_signal,
 };
 pub use blur::{calculate_gaussian_weights, gaussian_radius};
-pub use keyframe::{keyframes, Interpolate, Keyframe, KeyframeAnimation, RepeatMode};
+pub use keyframe::{Interpolate, Keyframe, KeyframeAnimation, RepeatMode, keyframes};
 pub use projection::{distance_scale, world_to_screen};
-pub use spring::{spring_step, Spring, Spring1D};
-pub use timing::{lerp_with_timing, CubicBezier, TimedAnimation, TimingFunction};
+pub use spring::{Spring, Spring1D, spring_step};
+pub use timing::{CubicBezier, TimedAnimation, TimingFunction, lerp_with_timing};

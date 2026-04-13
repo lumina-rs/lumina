@@ -263,7 +263,10 @@ impl CompositorTestHarness {
                 damage: None,
                 texture: None,
                 textures: None,
-                backdrop: Some(InstanceBackdropRequest { regions, foreground }),
+                backdrop: Some(InstanceBackdropRequest {
+                    regions,
+                    foreground,
+                }),
             },
         )?;
 
@@ -284,7 +287,9 @@ impl CompositorTestHarness {
         });
         readback.copy_texture_to_buffer(&mut encoder, &render_target.texture);
         queue.submit(std::iter::once(encoder.finish()));
-        readback.read_pixels_blocking(device).expect("Failed to read pixels from GPU")
+        readback
+            .read_pixels_blocking(device)
+            .expect("Failed to read pixels from GPU")
     }
 
     /// Compares pixels against a golden image.
@@ -298,15 +303,21 @@ impl CompositorTestHarness {
 
     /// Saves pixels as a new golden image.
     pub fn save_golden(&self, name: &str, pixels: &[u8]) -> Result<(), CompositorHarnessError> {
-        Ok(self.golden.update_golden(name, pixels, self.width, self.height)?)
+        Ok(self
+            .golden
+            .update_golden(name, pixels, self.width, self.height)?)
     }
 
     /// Saves pixels to an arbitrary path (useful for debugging).
     pub fn save_png(&self, path: &str, pixels: &[u8]) -> Result<(), CompositorHarnessError> {
-        image::save_buffer(path, pixels, self.width, self.height, image::ColorType::Rgba8)
-            .map_err(|e| {
-                CompositorHarnessError::Golden(GoldenTestError::ImageError(e.to_string()))
-            })
+        image::save_buffer(
+            path,
+            pixels,
+            self.width,
+            self.height,
+            image::ColorType::Rgba8,
+        )
+        .map_err(|e| CompositorHarnessError::Golden(GoldenTestError::ImageError(e.to_string())))
     }
 
     /// Renders, compares to golden, and returns the comparison result.
@@ -393,7 +404,7 @@ impl CompositorTestHarness {
             Some(clear),
             0.0,
             None,
-            0, // test harness: no caching
+            0,   // test harness: no caching
             &[], // test harness: no scroll container caching
         )?;
 
@@ -541,7 +552,10 @@ impl CompositorTestHarness {
     /// Enables feedback effects on the compositor.
     ///
     /// The compositor must be built with feedback support (use `new_with_feedback()`).
-    pub fn enable_feedback(&mut self, config: FeedbackConfig) -> Result<(), CompositorHarnessError> {
+    pub fn enable_feedback(
+        &mut self,
+        config: FeedbackConfig,
+    ) -> Result<(), CompositorHarnessError> {
         self.compositor.enable_feedback(config)?;
         Ok(())
     }
@@ -743,7 +757,10 @@ impl CompositorTestHarness {
     /// Creates a new compositor test harness with feedback support enabled.
     ///
     /// Use this when testing feedback effects like tunnels, trails, etc.
-    pub async fn new_with_feedback(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
+    pub async fn new_with_feedback(
+        width: u32,
+        height: u32,
+    ) -> Result<Self, CompositorHarnessError> {
         let config = HeadlessConfig::new(width, height);
         let format = config.format;
 

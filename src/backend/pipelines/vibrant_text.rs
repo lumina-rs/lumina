@@ -229,7 +229,10 @@ impl VibrantTextPipeline {
         let simple_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Simple Text Pipeline Layout"),
-                bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&atlas_bind_group_layout)],
+                bind_group_layouts: &[
+                    Some(&uniform_bind_group_layout),
+                    Some(&atlas_bind_group_layout),
+                ],
                 immediate_size: 0,
             });
 
@@ -325,7 +328,11 @@ impl VibrantTextPipeline {
     ///
     /// Call this once after creating the pipeline.
     pub fn init_vertex_buffer(&self, queue: &wgpu::Queue) {
-        queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
+        queue.write_buffer(
+            &self.vertex_buffer,
+            0,
+            bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
+        );
     }
 
     /// Updates the uniform buffer.
@@ -388,12 +395,18 @@ impl VibrantTextPipeline {
     }
 
     /// Gets a cached atlas bind group by key.
-    pub fn get_cached_atlas_bind_group(&self, key: usize) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
+    pub fn get_cached_atlas_bind_group(
+        &self,
+        key: usize,
+    ) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
         std::cell::Ref::filter_map(self.cached_atlas_bind_groups.borrow(), |c| c.get(&key)).ok()
     }
 
     /// Gets a cached backdrop bind group by key.
-    pub fn get_cached_backdrop_bind_group(&self, key: usize) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
+    pub fn get_cached_backdrop_bind_group(
+        &self,
+        key: usize,
+    ) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
         std::cell::Ref::filter_map(self.cached_backdrop_bind_groups.borrow(), |c| c.get(&key)).ok()
     }
 
@@ -459,8 +472,7 @@ mod tests {
 
     #[test]
     fn vibrant_text_uniforms_with_colors() {
-        let uniforms =
-            VibrantTextUniforms::with_colors([0.5, 0.5, 0.5, 1.0], [0.2, 0.2, 0.2, 1.0]);
+        let uniforms = VibrantTextUniforms::with_colors([0.5, 0.5, 0.5, 1.0], [0.2, 0.2, 0.2, 1.0]);
         assert_eq!(uniforms.primary_color, [0.5, 0.5, 0.5, 1.0]);
         assert_eq!(uniforms.secondary_color, [0.2, 0.2, 0.2, 1.0]);
     }

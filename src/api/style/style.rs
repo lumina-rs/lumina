@@ -1,15 +1,15 @@
 //! Core Style struct for declarative view styling.
 
+use crate::api::Color;
 use crate::api::cursor::CursorStyle;
 use crate::api::rotation3d::Rotation3D;
 use crate::api::shape::{DeferredShape, Shape, StrokePattern};
-use crate::api::Color;
 use crate::backend::materials::Material;
 
 use super::enums::{
     AlignItems, Dimension, FlexDirection, ImageFit, JustifyContent, Overflow, Position, TextureId,
 };
-use super::style_override::{lerp_array, lerp_f32, StyleOverride};
+use super::style_override::{StyleOverride, lerp_array, lerp_f32};
 
 /// Style properties for a view.
 ///
@@ -25,7 +25,6 @@ use super::style_override::{lerp_array, lerp_f32, StyleOverride};
 #[derive(Debug, Clone, Default)]
 pub struct Style {
     // === Layout Properties ===
-
     /// Width of the view.
     pub width: Dimension,
     /// Height of the view.
@@ -76,7 +75,6 @@ pub struct Style {
     pub margin: [f32; 4],
 
     // === Position Properties ===
-
     /// Position mode for this element.
     ///
     /// - `Relative` (default): Element participates in normal layout flow.
@@ -110,7 +108,6 @@ pub struct Style {
     pub inset_left: Dimension,
 
     // === Visual Properties ===
-
     /// Shape primitive for this element.
     ///
     /// By default, elements are rounded rectangles (`Shape::RoundedRect`).
@@ -189,7 +186,6 @@ pub struct Style {
     pub backdrop_blur: f32,
 
     // === Transform Properties ===
-
     /// Z-index for depth ordering. Higher values render on top.
     /// Used by painter's algorithm to sort quads before rendering.
     /// Default is 0.0. Siblings with equal z_index maintain tree order.
@@ -223,14 +219,12 @@ pub struct Style {
     pub subtree_scale: f32,
 
     // === Text Properties ===
-
     /// Default text color for this view's text content.
     /// When set, overrides TextContent.color during rendering.
     /// Useful for hover/pressed states that change text color.
     pub text_color: Option<Color>,
 
     // === 3D Transform Properties ===
-
     /// 3D rotation using axis-angle, euler, or quaternion representation.
     /// When set, overrides the 2D `rotation` field.
     pub rotation_3d: Rotation3D,
@@ -241,7 +235,6 @@ pub struct Style {
     pub transform_origin_z: f32,
 
     // === Material Reference ===
-
     /// Material ID for shared effects (border, shadow, gradient, texture, backdrop).
     /// 0 = no material (effects come from Style properties instead).
     /// Non-zero values reference materials in a MaterialBuffer.
@@ -256,7 +249,6 @@ pub struct Style {
     pub inline_material: Option<Material>,
 
     // === Gradient Properties ===
-
     /// Gradient start color. When gradient is enabled, this replaces the solid background.
     pub gradient_start: Color,
     /// Gradient end color.
@@ -286,7 +278,6 @@ pub struct Style {
     pub inline_gradient: Option<Box<crate::backend::gradients::GradientDefinition>>,
 
     // === Material Properties ===
-
     /// Texture to blend with the background color.
     pub texture: TextureId,
     /// Blend factor between vector color and texture (0.0 = pure color, 1.0 = pure texture).
@@ -312,13 +303,11 @@ pub struct Style {
     pub image_fit: ImageFit,
 
     // === Distortion Properties ===
-
     /// SDF distortion strength for wobbly/hand-painted edges.
     /// 0.0 = crisp edges, higher values = more organic wobble.
     pub distortion: f32,
 
     // === Interaction Properties ===
-
     /// Cursor style when hovering over this view.
     /// The application event loop should call `window.set_cursor()` based on
     /// the hovered view's cursor style.
@@ -346,7 +335,6 @@ pub struct Style {
     pub inert: bool,
 
     // === Interaction Ripple & Reveal ===
-
     /// Ripple overlay color. When `Some`, enables Material Design-style ripple
     /// effects on pointer interaction. Typically `text_color.with_alpha(0.12)`.
     pub ripple_color: Option<Color>,
@@ -355,7 +343,6 @@ pub struct Style {
     pub reveal_color: Option<Color>,
 
     // === Outline Properties (Focus Rings) ===
-
     /// Outline width in pixels (for focus rings).
     /// Outlines render outside the element bounds, similar to CSS `outline`.
     pub outline_width: f32,
@@ -365,7 +352,6 @@ pub struct Style {
     pub outline_offset: f32,
 
     // === Clip Properties ===
-
     /// Clip shape for children of this view.
     ///
     /// When set, children are clipped to this shape using stencil-based rendering.
@@ -431,7 +417,6 @@ pub struct Style {
     pub alpha_mask_feather: f32,
 
     // === HDR Properties ===
-
     /// Whether this view contains HDR content.
     ///
     /// Semantic marker for views displaying HDR images, emissive effects, or
@@ -650,7 +635,8 @@ impl Style {
             (0.0..=2.0).contains(&fraction),
             "width_fraction expects 0.0-1.0 (where 1.0 = 100%), got {}. \
              Did you mean width_percent({})?",
-            fraction, fraction
+            fraction,
+            fraction
         );
         self.width = Dimension::Percent(fraction * 100.0);
         self
@@ -684,7 +670,8 @@ impl Style {
             (0.0..=2.0).contains(&fraction),
             "height_fraction expects 0.0-1.0 (where 1.0 = 100%), got {}. \
              Did you mean height_percent({})?",
-            fraction, fraction
+            fraction,
+            fraction
         );
         self.height = Dimension::Percent(fraction * 100.0);
         self
@@ -1785,7 +1772,10 @@ impl Style {
     ///     .height(14.0)
     /// ```
     #[inline]
-    pub fn inline_gradient(mut self, gradient: crate::backend::gradients::GradientDefinition) -> Self {
+    pub fn inline_gradient(
+        mut self,
+        gradient: crate::backend::gradients::GradientDefinition,
+    ) -> Self {
         self.inline_gradient = Some(Box::new(gradient));
         self.gradient_enabled = true;
         self
@@ -2247,7 +2237,11 @@ impl Style {
 
         // Backdrop blur
         if let Some(target_blur) = override_style.backdrop_blur {
-            let base_blur = if result.backdrop { result.backdrop_blur } else { 0.0 };
+            let base_blur = if result.backdrop {
+                result.backdrop_blur
+            } else {
+                0.0
+            };
             result.backdrop_blur = lerp_f32(base_blur, target_blur, t);
             result.backdrop = result.backdrop_blur > 0.0;
         }
@@ -2309,10 +2303,7 @@ impl Style {
     /// for rounded elements.
     #[inline]
     pub fn max_corner_radius(&self) -> f32 {
-        self.corner_radii
-            .iter()
-            .copied()
-            .fold(0.0_f32, f32::max)
+        self.corner_radii.iter().copied().fold(0.0_f32, f32::max)
     }
 
     /// Computes a hash of all fields that affect scene output (quads and text).
@@ -2399,8 +2390,13 @@ impl Style {
 
         // Text color
         match &self.text_color {
-            Some(c) => { 1u8.hash(&mut hasher); hash_color(c, &mut hasher); }
-            None => { 0u8.hash(&mut hasher); }
+            Some(c) => {
+                1u8.hash(&mut hasher);
+                hash_color(c, &mut hasher);
+            }
+            None => {
+                0u8.hash(&mut hasher);
+            }
         }
 
         // 3D transforms
@@ -2445,9 +2441,13 @@ impl Style {
 
         // Ripple/reveal (colors affect quad generation via inject_interaction_effects)
         self.ripple_color.is_some().hash(&mut hasher);
-        if let Some(ref c) = self.ripple_color { hash_color(c, &mut hasher); }
+        if let Some(ref c) = self.ripple_color {
+            hash_color(c, &mut hasher);
+        }
         self.reveal_color.is_some().hash(&mut hasher);
-        if let Some(ref c) = self.reveal_color { hash_color(c, &mut hasher); }
+        if let Some(ref c) = self.reveal_color {
+            hash_color(c, &mut hasher);
+        }
 
         // Outline
         self.outline_width.to_bits().hash(&mut hasher);
@@ -2456,9 +2456,13 @@ impl Style {
 
         // Clip properties
         self.clip_shape.is_some().hash(&mut hasher);
-        if let Some(ref s) = self.clip_shape { hash_shape(s, &mut hasher); }
+        if let Some(ref s) = self.clip_shape {
+            hash_shape(s, &mut hasher);
+        }
         self.alpha_mask.is_some().hash(&mut hasher);
-        if let Some(ref s) = self.alpha_mask { hash_shape(s, &mut hasher); }
+        if let Some(ref s) = self.alpha_mask {
+            hash_shape(s, &mut hasher);
+        }
         self.alpha_mask_feather.to_bits().hash(&mut hasher);
 
         // HDR
@@ -2566,7 +2570,12 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
     discriminant(s).hash(hasher);
     match s {
         Shape::RoundedRect | Shape::Ellipse => {}
-        Shape::Line { start, end, cap, thickness } => {
+        Shape::Line {
+            start,
+            end,
+            cap,
+            thickness,
+        } => {
             start.0.to_bits().hash(hasher);
             start.1.to_bits().hash(hasher);
             end.0.to_bits().hash(hasher);
@@ -2574,7 +2583,11 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
             discriminant(cap).hash(hasher);
             thickness.to_bits().hash(hasher);
         }
-        Shape::Polygon { vertices, radii, count } => {
+        Shape::Polygon {
+            vertices,
+            radii,
+            count,
+        } => {
             count.hash(hasher);
             for i in 0..(*count as usize) {
                 vertices[i].0.to_bits().hash(hasher);
@@ -2582,7 +2595,12 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
                 radii[i].to_bits().hash(hasher);
             }
         }
-        Shape::Arc { start_angle, sweep_angle, inner_radius, outer_radius } => {
+        Shape::Arc {
+            start_angle,
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+        } => {
             start_angle.to_bits().hash(hasher);
             sweep_angle.to_bits().hash(hasher);
             inner_radius.to_bits().hash(hasher);
@@ -2598,7 +2616,9 @@ fn hash_rotation3d(r: &Rotation3D, hasher: &mut impl std::hash::Hasher) {
     match r {
         Rotation3D::None => {}
         Rotation3D::AxisAngle { axis, degrees } => {
-            for &a in axis { a.to_bits().hash(hasher); }
+            for &a in axis {
+                a.to_bits().hash(hasher);
+            }
             degrees.to_bits().hash(hasher);
         }
         Rotation3D::Euler { x, y, z } => {
@@ -2607,7 +2627,9 @@ fn hash_rotation3d(r: &Rotation3D, hasher: &mut impl std::hash::Hasher) {
             z.to_bits().hash(hasher);
         }
         Rotation3D::Quaternion(q) => {
-            for &v in q { v.to_bits().hash(hasher); }
+            for &v in q {
+                v.to_bits().hash(hasher);
+            }
         }
     }
 }

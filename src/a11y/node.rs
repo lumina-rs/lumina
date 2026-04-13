@@ -314,7 +314,10 @@ mod tests {
 
         assert_eq!(attrs.label, Some("Submit".to_string()));
         assert_eq!(attrs.role, Role::Button);
-        assert_eq!(attrs.description, Some("Submit the contact form".to_string()));
+        assert_eq!(
+            attrs.description,
+            Some("Submit the contact form".to_string())
+        );
     }
 
     #[test]

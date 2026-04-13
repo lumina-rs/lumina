@@ -73,11 +73,15 @@ fn node_at_recursive(
 
     // Apply scroll offset to children's coordinate space (matches rendering)
     let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-        (x + scroll_x * accumulated_scale, y + scroll_y * accumulated_scale)
-    } else {
-        (x, y)
-    };
+    let (child_x, child_y) =
+        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
+            (
+                x + scroll_x * accumulated_scale,
+                y + scroll_y * accumulated_scale,
+            )
+        } else {
+            (x, y)
+        };
 
     // Whether this view clips its children's hit regions
     let clips_children = view.style.overflow.clips();
@@ -85,7 +89,16 @@ fn node_at_recursive(
     // Check children in reverse order (last child = topmost in paint order, checked first).
     // This matches CSS/browser behavior where later siblings are "on top".
     for child in view.children.iter().rev() {
-        if let Some(child_id) = node_at_recursive(tree, child, child_x, child_y, target_x, target_y, child_scale, clips_children) {
+        if let Some(child_id) = node_at_recursive(
+            tree,
+            child,
+            child_x,
+            child_y,
+            target_x,
+            target_y,
+            child_scale,
+            clips_children,
+        ) {
             return Some(child_id);
         }
     }
@@ -132,11 +145,12 @@ fn get_bounds_recursive(
     }
 
     // Apply scroll offset to children's coordinate space (matches rendering)
-    let (child_x, child_y) = if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-        (x + scroll_x, y + scroll_y)
-    } else {
-        (x, y)
-    };
+    let (child_x, child_y) =
+        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
+            (x + scroll_x, y + scroll_y)
+        } else {
+            (x, y)
+        };
 
     for child in &view.children {
         if let Some(rect) = get_bounds_recursive(tree, child, child_x, child_y, target_id) {
@@ -425,16 +439,17 @@ mod tests {
 
     #[test]
     fn node_at_pointer_events_false_children_still_hit() {
-        let child = View::new()
-            .style(Style::new().width(30.0).height(30.0));
+        let child = View::new().style(Style::new().width(30.0).height(30.0));
         let child_id = child.id();
 
-        let container = View::new().with_style(|mut s| {
-            s.width = 100.0.into();
-            s.height = 100.0.into();
-            s.pointer_events = false;
-            s
-        }).child(child);
+        let container = View::new()
+            .with_style(|mut s| {
+                s.width = 100.0.into();
+                s.height = 100.0.into();
+                s.pointer_events = false;
+                s
+            })
+            .child(child);
 
         let root = View::new()
             .style(Style::new().width(200.0).height(200.0))
@@ -453,8 +468,7 @@ mod tests {
 
     #[test]
     fn inert_skips_entire_subtree() {
-        let child = View::new()
-            .style(Style::new().width(30.0).height(30.0));
+        let child = View::new().style(Style::new().width(30.0).height(30.0));
 
         let container = View::new()
             .style(Style::new().width(100.0).height(100.0).inert())
@@ -478,11 +492,9 @@ mod tests {
 
     #[test]
     fn inert_does_not_affect_siblings() {
-        let inert_child = View::new()
-            .style(Style::new().width(100.0).height(100.0).inert());
+        let inert_child = View::new().style(Style::new().width(100.0).height(100.0).inert());
 
-        let normal_child = View::new()
-            .style(Style::new().width(100.0).height(100.0));
+        let normal_child = View::new().style(Style::new().width(100.0).height(100.0));
         let normal_id = normal_child.id();
 
         let root = View::new()
@@ -550,8 +562,7 @@ mod tests {
 
     #[test]
     fn find_interactive_ancestor_returns_parent() {
-        let label = View::new()
-            .style(Style::new().width(80.0).height(20.0));
+        let label = View::new().style(Style::new().width(80.0).height(20.0));
         let label_id = label.id();
 
         let btn = View::new()
@@ -571,8 +582,7 @@ mod tests {
 
     #[test]
     fn find_interactive_ancestor_none_when_no_interactive() {
-        let plain = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let plain = View::new().style(Style::new().width(100.0).height(50.0));
         let plain_id = plain.id();
 
         let root = View::new()
@@ -584,8 +594,7 @@ mod tests {
 
     #[test]
     fn find_interactive_ancestor_returns_none_for_unknown_id() {
-        let root = View::new()
-            .style(Style::new().width(400.0).height(300.0));
+        let root = View::new().style(Style::new().width(400.0).height(300.0));
 
         assert!(find_interactive_ancestor(&root, ViewId(999999)).is_none());
     }
@@ -614,8 +623,7 @@ mod tests {
 
     #[test]
     fn find_scrollable_ancestor_returns_parent() {
-        let item = View::new()
-            .style(Style::new().width(100.0).height(30.0));
+        let item = View::new().style(Style::new().width(100.0).height(30.0));
         let item_id = item.id();
 
         let scroller = View::new()
@@ -629,16 +637,12 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(scroller);
 
-        assert_eq!(
-            find_scrollable_ancestor(&root, item_id),
-            Some(scroller_id)
-        );
+        assert_eq!(find_scrollable_ancestor(&root, item_id), Some(scroller_id));
     }
 
     #[test]
     fn find_scrollable_ancestor_none_when_no_scrollable() {
-        let child = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let child = View::new().style(Style::new().width(100.0).height(50.0));
         let child_id = child.id();
 
         let root = View::new()
@@ -654,8 +658,7 @@ mod tests {
 
     #[test]
     fn scrollable_view_at_finds_scroller() {
-        let item = View::new()
-            .style(Style::new().width(100.0).height(30.0));
+        let item = View::new().style(Style::new().width(100.0).height(30.0));
 
         let scroller = View::new()
             .key("scroller")
@@ -677,8 +680,7 @@ mod tests {
 
     #[test]
     fn scrollable_view_at_returns_none_without_scroller() {
-        let child = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let child = View::new().style(Style::new().width(100.0).height(50.0));
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -706,8 +708,7 @@ mod tests {
 
     #[test]
     fn find_magnifiable_ancestor_bubbles_to_parent() {
-        let child = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let child = View::new().style(Style::new().width(100.0).height(50.0));
         let child_id = child.id();
 
         let parent = View::new()
@@ -716,13 +717,15 @@ mod tests {
             .child(child);
         let parent_id = parent.id();
 
-        assert_eq!(find_magnifiable_ancestor(&parent, child_id), Some(parent_id));
+        assert_eq!(
+            find_magnifiable_ancestor(&parent, child_id),
+            Some(parent_id)
+        );
     }
 
     #[test]
     fn find_magnifiable_ancestor_none_when_no_handler() {
-        let child = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let child = View::new().style(Style::new().width(100.0).height(50.0));
         let child_id = child.id();
 
         let root = View::new()
@@ -734,8 +737,7 @@ mod tests {
 
     #[test]
     fn magnifiable_view_at_finds_handler() {
-        let item = View::new()
-            .style(Style::new().width(100.0).height(30.0));
+        let item = View::new().style(Style::new().width(100.0).height(30.0));
 
         let zoom_view = View::new()
             .key("zoomable")
@@ -756,8 +758,7 @@ mod tests {
 
     #[test]
     fn magnifiable_view_at_returns_none_without_handler() {
-        let child = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let child = View::new().style(Style::new().width(100.0).height(50.0));
 
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
@@ -793,8 +794,7 @@ mod tests {
 
     #[test]
     fn interactive_view_at_bubbles_to_parent_button() {
-        let label = View::new()
-            .style(Style::new().width(80.0).height(20.0));
+        let label = View::new().style(Style::new().width(80.0).height(20.0));
 
         let btn = View::new()
             .key("btn")
@@ -854,8 +854,7 @@ mod tests {
 
     #[test]
     fn interactive_key_at_returns_none_no_hit() {
-        let root = View::new()
-            .style(Style::new().width(400.0).height(300.0));
+        let root = View::new().style(Style::new().width(400.0).height(300.0));
 
         let mut tree = ViewTree::new(root).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
@@ -925,8 +924,7 @@ mod tests {
 
     #[test]
     fn subtree_scale_hit_test_scaled_bounds() {
-        let child = View::new()
-            .style(Style::new().width(50.0).height(50.0));
+        let child = View::new().style(Style::new().width(50.0).height(50.0));
         let child_id = child.id();
 
         let parent = View::new()
@@ -940,7 +938,10 @@ mod tests {
         // (75, 75) should hit the scaled child
         assert_eq!(node_at(&tree, 75.0, 75.0), Some(child_id));
         // (125, 125) should miss the scaled child (100x100 max)
-        assert!(node_at(&tree, 125.0, 125.0).is_none() || node_at(&tree, 125.0, 125.0) != Some(child_id));
+        assert!(
+            node_at(&tree, 125.0, 125.0).is_none()
+                || node_at(&tree, 125.0, 125.0) != Some(child_id)
+        );
     }
 
     // ======================================================================
@@ -954,8 +955,7 @@ mod tests {
         let mut children = Vec::new();
         let mut target_id = None;
         for i in 0..10u8 {
-            let child = View::new()
-                .style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
+            let child = View::new().style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
             if i == 8 {
                 target_id = Some(child.id());
             }
@@ -994,8 +994,7 @@ mod tests {
         let mut children = Vec::new();
         let mut child1_id = None;
         for i in 0..10u8 {
-            let child = View::new()
-                .style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
+            let child = View::new().style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
             if i == 1 {
                 child1_id = Some(child.id());
             }
@@ -1031,15 +1030,13 @@ mod tests {
     #[test]
     fn scroll_offset_independent_scrollers() {
         // Two side-by-side scroll containers with independent offsets
-        let spacer_a = View::new()
-            .style(Style::new().width(100.0).height(200.0).flex_shrink(0.0));
+        let spacer_a = View::new().style(Style::new().width(100.0).height(200.0).flex_shrink(0.0));
         let child_a = View::new()
             .key("child-a")
             .style(Style::new().width(100.0).height(100.0).flex_shrink(0.0));
         let child_a_id = child_a.id();
 
-        let spacer_b = View::new()
-            .style(Style::new().width(100.0).height(300.0).flex_shrink(0.0));
+        let spacer_b = View::new().style(Style::new().width(100.0).height(300.0).flex_shrink(0.0));
         let child_b = View::new()
             .key("child-b")
             .style(Style::new().width(100.0).height(100.0).flex_shrink(0.0));
@@ -1119,8 +1116,8 @@ mod tests {
             .style(Style::new().width(50.0).height(50.0).flex_shrink(0.0));
         let target_id = target.id();
 
-        let inner_spacer = View::new()
-            .style(Style::new().width(50.0).height(100.0).flex_shrink(0.0));
+        let inner_spacer =
+            View::new().style(Style::new().width(50.0).height(100.0).flex_shrink(0.0));
 
         let inner_scroller = View::new()
             .key("inner")
@@ -1128,8 +1125,8 @@ mod tests {
             .on_scroll(|_| EventResult::Consume)
             .children(vec![inner_spacer, target]);
 
-        let outer_spacer = View::new()
-            .style(Style::new().width(100.0).height(150.0).flex_shrink(0.0));
+        let outer_spacer =
+            View::new().style(Style::new().width(100.0).height(150.0).flex_shrink(0.0));
 
         let outer_scroller = View::new()
             .key("outer")
@@ -1194,8 +1191,7 @@ mod tests {
     #[test]
     fn scroll_offset_interactive_view_at() {
         // interactive_view_at finds a scrolled button
-        let spacer = View::new()
-            .style(Style::new().width(100.0).height(300.0).flex_shrink(0.0));
+        let spacer = View::new().style(Style::new().width(100.0).height(300.0).flex_shrink(0.0));
 
         let btn = View::new()
             .key("btn")
@@ -1237,8 +1233,7 @@ mod tests {
         let mut children = Vec::new();
         let mut target_id = None;
         for i in 0..10u8 {
-            let child = View::new()
-                .style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
+            let child = View::new().style(Style::new().width(200.0).height(100.0).flex_shrink(0.0));
             if i == 8 {
                 target_id = Some(child.id());
             }
@@ -1294,7 +1289,7 @@ mod tests {
         // Scroll offset is on the content wrapper, viewport has Overflow::Scroll.
         let mut items = Vec::new();
         let mut target_id = None;
-        static KEYS: [&str; 8] = ["i0","i1","i2","i3","i4","i5","i6","i7"];
+        static KEYS: [&str; 8] = ["i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7"];
         for (i, key) in KEYS.iter().enumerate() {
             let item = View::new()
                 .key(*key)
@@ -1324,10 +1319,8 @@ mod tests {
             .child(form_controls);
 
         // Header + tab bar (fixed height)
-        let header = View::new()
-            .style(Style::new().width_percent(100.0).height(50.0));
-        let tab_bar = View::new()
-            .style(Style::new().width_percent(100.0).height(40.0));
+        let header = View::new().style(Style::new().width_percent(100.0).height(50.0));
+        let tab_bar = View::new().style(Style::new().width_percent(100.0).height(40.0));
 
         // Inner column (max_width 720, flex_grow)
         let inner = View::new()

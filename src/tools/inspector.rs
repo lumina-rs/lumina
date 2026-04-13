@@ -99,7 +99,6 @@ pub struct InspectorData {
     pub path: Option<String>,
 
     // === Appearance ===
-
     /// Background color (if non-transparent)
     pub background: Option<Color>,
     /// Corner radii `[top-left, top-right, bottom-right, bottom-left]` (if non-zero)
@@ -112,7 +111,6 @@ pub struct InspectorData {
     pub shape_name: String,
 
     // === Layout ===
-
     /// Flex direction
     pub flex_direction: FlexDirection,
     /// Justify content
@@ -127,12 +125,10 @@ pub struct InspectorData {
     pub position: Position,
 
     // === Borders ===
-
     /// Per-edge border `[top, right, bottom, left]` as `(width, Color)`
     pub borders: [Option<(f32, Color)>; 4],
 
     // === Shadow ===
-
     /// Shadow softness (if non-zero)
     pub shadow_softness: Option<f32>,
     /// Shadow color (if visible)
@@ -141,7 +137,6 @@ pub struct InspectorData {
     pub shadow_offset: Option<[f32; 2]>,
 
     // === Transform ===
-
     /// Rotation in radians (if non-zero)
     pub rotation: Option<f32>,
     /// Skew X in radians (if non-zero)
@@ -150,31 +145,26 @@ pub struct InspectorData {
     pub translation: Option<[f32; 2]>,
 
     // === Material & Gradient ===
-
     /// Material ID (if non-zero)
     pub material_id: Option<u32>,
     /// Whether gradient is enabled
     pub gradient_enabled: bool,
 
     // === Texture ===
-
     /// Texture ID (if non-zero)
     pub texture_id: Option<u32>,
     /// Texture mix factor (if has texture)
     pub texture_mix: Option<f32>,
 
     // === Text ===
-
     /// Text properties (if element has text content)
     pub text_info: Option<TextInspectorData>,
 
     // === Accessibility ===
-
     /// Accessibility attributes (if a11y feature is enabled)
     pub a11y: Option<A11yInspectorData>,
 
     // === Parent info (for highlights) ===
-
     /// Parent view ID (if not root)
     pub parent_id: Option<ViewId>,
     /// Parent bounds (for parent container outline)
@@ -289,12 +279,11 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let shadow_offset =
-        if style.shadow_offset[0] != 0.0 || style.shadow_offset[1] != 0.0 {
-            Some(style.shadow_offset)
-        } else {
-            None
-        };
+    let shadow_offset = if style.shadow_offset[0] != 0.0 || style.shadow_offset[1] != 0.0 {
+        Some(style.shadow_offset)
+    } else {
+        None
+    };
 
     let rotation = if style.rotation != 0.0 {
         Some(style.rotation)
@@ -308,12 +297,11 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let translation =
-        if style.translation[0] != 0.0 || style.translation[1] != 0.0 {
-            Some(style.translation)
-        } else {
-            None
-        };
+    let translation = if style.translation[0] != 0.0 || style.translation[1] != 0.0 {
+        Some(style.translation)
+    } else {
+        None
+    };
 
     let material_id = if style.material_id > 0 {
         Some(style.material_id)
@@ -491,7 +479,6 @@ impl Default for InspectorConfig {
         }
     }
 }
-
 
 /// Visual inspector state.
 ///
@@ -729,10 +716,7 @@ impl Inspector {
 
             info!("=== Inspector: {} ===", display_label);
             info!("  ViewId: {:?}", view_id);
-            info!(
-                "  Position: ({:.1}, {:.1})",
-                data.bounds.x, data.bounds.y
-            );
+            info!("  Position: ({:.1}, {:.1})", data.bounds.x, data.bounds.y);
             info!(
                 "  Size: {:.1} × {:.1}",
                 data.bounds.width, data.bounds.height
@@ -757,9 +741,10 @@ impl Inspector {
 
             // Show hierarchy path if available
             if let Some(path) = view_tree.get_view_path(view_id)
-                && !path.is_empty() {
-                    info!("  Path: {}", path);
-                }
+                && !path.is_empty()
+            {
+                info!("  Path: {}", path);
+            }
 
             info!("=============================");
         }
@@ -784,16 +769,17 @@ impl Inspector {
 
         // Render parent container outline (dashed appearance via low opacity)
         if let Some(ref data) = active_data
-            && let Some(parent_bounds) = data.parent_bounds {
-                quads.push(self.outline_quad(
-                    parent_bounds.x,
-                    parent_bounds.y,
-                    parent_bounds.width,
-                    parent_bounds.height,
-                    [0.0, 0.0, 0.0, 0.0], // Transparent fill
-                    [1.0, 1.0, 1.0, 0.25], // White with low opacity
-                ));
-            }
+            && let Some(parent_bounds) = data.parent_bounds
+        {
+            quads.push(self.outline_quad(
+                parent_bounds.x,
+                parent_bounds.y,
+                parent_bounds.width,
+                parent_bounds.height,
+                [0.0, 0.0, 0.0, 0.0],  // Transparent fill
+                [1.0, 1.0, 1.0, 0.25], // White with low opacity
+            ));
+        }
 
         // Render hovered node
         if let Some(data) = self.inspect_hovered(view_tree) {
@@ -996,10 +982,7 @@ impl Inspector {
     }
 
     /// Builds a ViewTree for the badge, with proper text measurement.
-    fn build_badge_tree<M: TextMeasurer>(
-        &self,
-        text_measurer: &mut M,
-    ) -> Option<ViewTree> {
+    fn build_badge_tree<M: TextMeasurer>(&self, text_measurer: &mut M) -> Option<ViewTree> {
         if !self.enabled || !self.config.show_badge {
             return None;
         }
@@ -1028,7 +1011,8 @@ impl Inspector {
             );
 
         let mut tree = ViewTree::new(badge).ok()?;
-        tree.compute_layout_with_text(300.0, 40.0, text_measurer).ok()?;
+        tree.compute_layout_with_text(300.0, 40.0, text_measurer)
+            .ok()?;
         Some(tree)
     }
 
@@ -1172,7 +1156,13 @@ impl Inspector {
         // Properties as "Label:  Value" rows
         let props = self.info_panel_properties(data);
         for (label, value) in props {
-            children.push(info_row(&label, &value, body_size, label_color, value_color));
+            children.push(info_row(
+                &label,
+                &value,
+                body_size,
+                label_color,
+                value_color,
+            ));
         }
 
         let panel = View::new()
@@ -1281,7 +1271,10 @@ impl Inspector {
                 .enumerate()
             {
                 if let Some((w, c)) = data.borders[i] {
-                    props.push((edge_name.to_string(), format!("{:.1}px {}", w, format_color(c))));
+                    props.push((
+                        edge_name.to_string(),
+                        format!("{:.1}px {}", w, format_color(c)),
+                    ));
                 }
             }
         }
@@ -1291,7 +1284,10 @@ impl Inspector {
             props.push(("Shadow".into(), format!("{:.1}px", softness)));
         }
         if let Some(offset) = data.shadow_offset {
-            props.push(("Shadow Offset".into(), format!("{:.1}, {:.1}", offset[0], offset[1])));
+            props.push((
+                "Shadow Offset".into(),
+                format!("{:.1}, {:.1}", offset[0], offset[1]),
+            ));
         }
 
         // Transform
@@ -1354,20 +1350,16 @@ impl Inspector {
         }
 
         if let Some(ref path) = data.path
-            && !path.is_empty() {
-                props.push(("Path".into(), path.clone()));
-            }
+            && !path.is_empty()
+        {
+            props.push(("Path".into(), path.clone()));
+        }
 
         props
     }
 
     /// Renders help panel text lines.
-    fn render_help_panel_text(
-        &self,
-        panel_x: f32,
-        panel_y: f32,
-        text: &mut Vec<PositionedText>,
-    ) {
+    fn render_help_panel_text(&self, panel_x: f32, panel_y: f32, text: &mut Vec<PositionedText>) {
         let padding = 12.0;
         let mut y = panel_y + padding;
 
@@ -1384,7 +1376,14 @@ impl Inspector {
                 Color::linear(0.8, 0.82, 0.85, 1.0)
             };
 
-            text.push(positioned_text(line, panel_x + padding, y, 160.0, size, color));
+            text.push(positioned_text(
+                line,
+                panel_x + padding,
+                y,
+                160.0,
+                size,
+                color,
+            ));
             y += size + 4.0;
         }
     }
@@ -1490,7 +1489,13 @@ fn format_color(c: Color) -> String {
 ///
 /// Uses a single text element "Label: Value" to avoid flex Row measurement
 /// issues with text wrapping. Text wraps naturally within the Column parent.
-fn info_row(label: &str, value: &str, font_size: f32, label_color: Color, _value_color: Color) -> View {
+fn info_row(
+    label: &str,
+    value: &str,
+    font_size: f32,
+    label_color: Color,
+    _value_color: Color,
+) -> View {
     View::new()
         .text(format!("{}: {}", label, value))
         .font_size(font_size)
@@ -1966,7 +1971,11 @@ mod tests {
     #[test]
     fn inspector_render_help_panel_returns_none_when_disabled() {
         let inspector = Inspector::new();
-        assert!(inspector.render_help_panel(10.0, 500.0, 180.0, 180.0).is_none());
+        assert!(
+            inspector
+                .render_help_panel(10.0, 500.0, 180.0, 180.0)
+                .is_none()
+        );
     }
 
     #[test]
@@ -2004,7 +2013,11 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.enable();
         inspector.config_mut().show_help_panel = false;
-        assert!(inspector.render_help_panel(10.0, 500.0, 180.0, 180.0).is_none());
+        assert!(
+            inspector
+                .render_help_panel(10.0, 500.0, 180.0, 180.0)
+                .is_none()
+        );
     }
 
     // === Overlay rendering tests ===
@@ -2197,9 +2210,12 @@ mod tests {
     fn outline_quad_uses_border_parameter() {
         let inspector = Inspector::new();
         let quad = inspector.outline_quad(
-            10.0, 20.0, 100.0, 50.0,
-            [0.0, 0.0, 0.0, 0.0],      // Transparent fill
-            [1.0, 0.0, 0.0, 1.0],       // Red border
+            10.0,
+            20.0,
+            100.0,
+            50.0,
+            [0.0, 0.0, 0.0, 0.0], // Transparent fill
+            [1.0, 0.0, 0.0, 1.0], // Red border
         );
         // Verify border is set (not ignored)
         assert!(
@@ -2212,7 +2228,10 @@ mod tests {
     fn outline_quad_has_corner_radii() {
         let inspector = Inspector::new();
         let quad = inspector.outline_quad(
-            0.0, 0.0, 50.0, 50.0,
+            0.0,
+            0.0,
+            50.0,
+            50.0,
             [0.0, 0.5, 1.0, 0.3],
             [0.0, 0.5, 1.0, 1.0],
         );
@@ -2223,7 +2242,10 @@ mod tests {
     fn outline_quad_is_overlay_layer() {
         let inspector = Inspector::new();
         let quad = inspector.outline_quad(
-            0.0, 0.0, 50.0, 50.0,
+            0.0,
+            0.0,
+            50.0,
+            50.0,
             [0.0, 0.0, 0.0, 0.0],
             [1.0, 1.0, 1.0, 1.0],
         );
@@ -2281,7 +2303,9 @@ mod tests {
         let (quads, _text) = inspector.render_highlights(&tree);
         // The child's parent (root) should have an outline quad (200x200)
         assert!(
-            quads.iter().any(|q| q.size[0] == 200.0 && q.size[1] == 200.0),
+            quads
+                .iter()
+                .any(|q| q.size[0] == 200.0 && q.size[1] == 200.0),
             "Should have parent outline quad matching root dimensions"
         );
     }
@@ -2308,7 +2332,10 @@ mod tests {
         let root_id = tree.root().id();
 
         let data = inspector.inspect(root_id, &tree).unwrap();
-        assert_eq!(data.shape_name, "RoundedRect", "Default shape is RoundedRect");
+        assert_eq!(
+            data.shape_name, "RoundedRect",
+            "Default shape is RoundedRect"
+        );
     }
 
     #[test]
@@ -2335,7 +2362,10 @@ mod tests {
 
         let data = inspector.inspect(child_id, &tree).unwrap();
         assert!(data.parent_id.is_some(), "Child should have a parent ID");
-        assert!(data.parent_bounds.is_some(), "Child should have parent bounds");
+        assert!(
+            data.parent_bounds.is_some(),
+            "Child should have parent bounds"
+        );
         let pb = data.parent_bounds.unwrap();
         assert_eq!(pb.width, 200.0, "Parent bounds should be root's 200x200");
     }
@@ -2490,14 +2520,22 @@ mod tests {
         let color = Color::linear(1.0, 0.0, 0.0, 1.0);
         let formatted = format_color(color);
         assert!(formatted.starts_with('#'), "Should start with #");
-        assert_eq!(formatted.len(), 7, "Opaque color should be #RRGGBB (7 chars)");
+        assert_eq!(
+            formatted.len(),
+            7,
+            "Opaque color should be #RRGGBB (7 chars)"
+        );
     }
 
     #[test]
     fn format_color_transparent() {
         let color = Color::linear(1.0, 0.0, 0.0, 0.5);
         let formatted = format_color(color);
-        assert_eq!(formatted.len(), 9, "Transparent color should be #RRGGBBAA (9 chars)");
+        assert_eq!(
+            formatted.len(),
+            9,
+            "Transparent color should be #RRGGBBAA (9 chars)"
+        );
     }
 
     // === ViewTree::find_parent tests ===

@@ -15,7 +15,7 @@
 use accesskit::{ActionRequest, Node, NodeId, Tree, TreeId, TreeUpdate};
 use std::sync::{Arc, Mutex};
 
-use crate::a11y::tree::{build_node, AccessibilityTreeBuilder};
+use crate::a11y::tree::{AccessibilityTreeBuilder, build_node};
 use crate::api::{View, ViewId};
 use crate::layout::ViewTree;
 
@@ -226,18 +226,8 @@ mod tests {
         View::new()
             .label("Root")
             .role(Role::Main)
-            .child(
-                View::new()
-                    .label("Button 1")
-                    .role(Role::Button)
-                    .key("btn1"),
-            )
-            .child(
-                View::new()
-                    .label("Button 2")
-                    .role(Role::Button)
-                    .key("btn2"),
-            )
+            .child(View::new().label("Button 1").role(Role::Button).key("btn1"))
+            .child(View::new().label("Button 2").role(Role::Button).key("btn2"))
     }
 
     fn make_view_tree(root: View, width: f32, height: f32) -> ViewTree {

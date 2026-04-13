@@ -211,10 +211,7 @@ pub fn line_boundary_at(text: &str, byte_offset: usize) -> (usize, usize) {
     let offset = byte_offset.min(text.len());
 
     // Find line start: byte after the preceding newline, or 0
-    let start = text[..offset]
-        .rfind('\n')
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let start = text[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
 
     // Find line end: byte of the next newline, or text.len()
     let end = text[offset..]

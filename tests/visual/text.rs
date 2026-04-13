@@ -32,8 +32,8 @@ fn create_golden_test() -> GoldenTest {
 #[ignore = "requires GPU backend"]
 fn golden_text_hard_shadow() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue text with hard drop shadow
     ctx.compositor_mut()
@@ -45,18 +45,22 @@ fn golden_text_hard_shadow() {
         .queue();
 
     // Render
-    ctx.render(&[], wgpu::Color {
-        r: 0.2,
-        g: 0.3,
-        b: 0.4,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.2,
+            g: 0.3,
+            b: 0.4,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("hard_shadow", &pixels, width, height)
+    let result = golden
+        .compare("hard_shadow", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -71,8 +75,8 @@ fn golden_text_hard_shadow() {
 #[ignore = "requires GPU backend"]
 fn golden_text_blurred_shadow() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue text with blurred drop shadow
     ctx.compositor_mut()
@@ -83,18 +87,22 @@ fn golden_text_blurred_shadow() {
         .shadow_blur([0.0, 0.0, 0.0, 0.6], [3.0, 3.0], 4.0)
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.2,
-        g: 0.3,
-        b: 0.4,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.2,
+            g: 0.3,
+            b: 0.4,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("blurred_shadow", &pixels, width, height)
+    let result = golden
+        .compare("blurred_shadow", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -109,8 +117,8 @@ fn golden_text_blurred_shadow() {
 #[ignore = "requires GPU backend"]
 fn golden_text_colored_shadow() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue text with colored shadow
     ctx.compositor_mut()
@@ -121,18 +129,22 @@ fn golden_text_colored_shadow() {
         .shadow([0.8, 0.2, 0.1, 0.7], [4.0, 4.0])
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.1,
-        g: 0.1,
-        b: 0.15,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.1,
+            g: 0.1,
+            b: 0.15,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("colored_shadow", &pixels, width, height)
+    let result = golden
+        .compare("colored_shadow", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -151,8 +163,8 @@ fn golden_text_colored_shadow() {
 #[ignore = "requires GPU backend"]
 fn golden_text_thin_outline() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue text with thin outline
     ctx.compositor_mut()
@@ -163,18 +175,22 @@ fn golden_text_thin_outline() {
         .outline([0.0, 0.0, 0.0, 1.0], 1.0)
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.6,
-        g: 0.6,
-        b: 0.7,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.6,
+            g: 0.6,
+            b: 0.7,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("thin_outline", &pixels, width, height)
+    let result = golden
+        .compare("thin_outline", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -189,8 +205,8 @@ fn golden_text_thin_outline() {
 #[ignore = "requires GPU backend"]
 fn golden_text_thick_outline() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue text with thick outline
     ctx.compositor_mut()
@@ -201,18 +217,22 @@ fn golden_text_thick_outline() {
         .outline([0.0, 0.0, 0.0, 1.0], 3.0)
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.2,
-        g: 0.2,
-        b: 0.25,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.2,
+            g: 0.2,
+            b: 0.25,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("thick_outline", &pixels, width, height)
+    let result = golden
+        .compare("thick_outline", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -231,8 +251,8 @@ fn golden_text_thick_outline() {
 #[ignore = "requires GPU backend"]
 fn golden_text_shadow_and_outline() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue text with both shadow and outline
     ctx.compositor_mut()
@@ -244,18 +264,22 @@ fn golden_text_shadow_and_outline() {
         .outline([0.2, 0.2, 0.3, 1.0], 2.0)
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.4,
-        g: 0.5,
-        b: 0.6,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.4,
+            g: 0.5,
+            b: 0.6,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("shadow_and_outline", &pixels, width, height)
+    let result = golden
+        .compare("shadow_and_outline", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -270,8 +294,8 @@ fn golden_text_shadow_and_outline() {
 #[ignore = "requires GPU backend"]
 fn golden_text_italic() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue italic text
     ctx.compositor_mut()
@@ -282,18 +306,22 @@ fn golden_text_italic() {
         .italic(-0.2)
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.15,
-        g: 0.15,
-        b: 0.2,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.15,
+            g: 0.15,
+            b: 0.2,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("italic", &pixels, width, height)
+    let result = golden
+        .compare("italic", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(
@@ -312,8 +340,8 @@ fn golden_text_italic() {
 #[ignore = "requires GPU backend"]
 fn golden_text_mixed_styles() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Queue plain text (no style)
     ctx.compositor_mut()
@@ -340,18 +368,22 @@ fn golden_text_mixed_styles() {
         .color(Color::srgb(0.8, 0.9, 1.0))
         .queue();
 
-    ctx.render(&[], wgpu::Color {
-        r: 0.2,
-        g: 0.25,
-        b: 0.3,
-        a: 1.0,
-    });
+    ctx.render(
+        &[],
+        wgpu::Color {
+            r: 0.2,
+            g: 0.25,
+            b: 0.3,
+            a: 1.0,
+        },
+    );
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
     let golden = create_golden_test();
-    let result = golden.compare("mixed_styles", &pixels, width, height)
+    let result = golden
+        .compare("mixed_styles", &pixels, width, height)
         .expect("Golden comparison failed");
 
     assert!(

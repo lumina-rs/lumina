@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::blue_noise;
-use crate::compositor::{clamp_scissor_rect, AdaptiveVibrancyConfig, VibrancyBlendMode};
+use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode, clamp_scissor_rect};
 
 use super::region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator};
 
@@ -439,7 +439,9 @@ impl MaterialPipeline {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<MaterialUniforms>() as u64
+                        ),
                     },
                     count: None,
                 }],
@@ -968,9 +970,7 @@ impl MaterialPipeline {
             });
         }
 
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&key)
-        }).ok()
+        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
     }
 
     /// Clears the bind group cache.
@@ -1004,7 +1004,11 @@ impl MaterialPipeline {
 
     /// Updates the adaptive uniform buffer.
     pub fn update_adaptive_uniforms(&self, queue: &wgpu::Queue, uniforms: &AdaptiveUniforms) {
-        queue.write_buffer(&self.adaptive_uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+        queue.write_buffer(
+            &self.adaptive_uniform_buffer,
+            0,
+            bytemuck::bytes_of(uniforms),
+        );
     }
 
     /// Gets or creates a cached temporal bind group.
@@ -1046,7 +1050,8 @@ impl MaterialPipeline {
 
         Ref::filter_map(self.cached_temporal_bind_groups.borrow(), |cache| {
             cache.get(&key)
-        }).ok()
+        })
+        .ok()
     }
 
     /// Checks if material effects are needed based on parameters.
@@ -1084,7 +1089,12 @@ impl MaterialPipeline {
 
         // Set clip rect and corner radii for SDF masking
         if let Some(rect) = params.scissor_rect {
-            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.clip_rect = [
+                rect[0] as f32,
+                rect[1] as f32,
+                rect[2] as f32,
+                rect[3] as f32,
+            ];
             uniforms.corner_radii = params.corner_radii;
         }
 
@@ -1119,7 +1129,14 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided (for per-element backdrop rendering)
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -1167,7 +1184,12 @@ impl MaterialPipeline {
 
         // Set clip rect and corner radii for SDF masking
         if let Some(rect) = params.scissor_rect {
-            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.clip_rect = [
+                rect[0] as f32,
+                rect[1] as f32,
+                rect[2] as f32,
+                rect[3] as f32,
+            ];
             uniforms.corner_radii = params.corner_radii;
         }
 
@@ -1201,7 +1223,14 @@ impl MaterialPipeline {
         });
 
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -1258,7 +1287,12 @@ impl MaterialPipeline {
 
         // Set clip rect and corner radii for SDF masking
         if let Some(rect) = base.scissor_rect {
-            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.clip_rect = [
+                rect[0] as f32,
+                rect[1] as f32,
+                rect[2] as f32,
+                rect[3] as f32,
+            ];
             uniforms.corner_radii = base.corner_radii;
         }
 
@@ -1272,7 +1306,9 @@ impl MaterialPipeline {
         let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
             return;
         };
-        let Some(temporal_bind_group) = self.get_or_create_temporal_bind_group(device, params.previous_frame) else {
+        let Some(temporal_bind_group) =
+            self.get_or_create_temporal_bind_group(device, params.previous_frame)
+        else {
             return;
         };
 
@@ -1301,7 +1337,14 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = base.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], base.viewport_width, base.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                base.viewport_width,
+                base.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -1347,7 +1390,12 @@ impl MaterialPipeline {
 
         // Set clip rect and corner radii for SDF masking
         if let Some(rect) = base.scissor_rect {
-            uniforms.clip_rect = [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32];
+            uniforms.clip_rect = [
+                rect[0] as f32,
+                rect[1] as f32,
+                rect[2] as f32,
+                rect[3] as f32,
+            ];
             uniforms.corner_radii = base.corner_radii;
         }
 
@@ -1361,7 +1409,9 @@ impl MaterialPipeline {
         let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
             return;
         };
-        let Some(temporal_bind_group) = self.get_or_create_temporal_bind_group(device, params.previous_frame) else {
+        let Some(temporal_bind_group) =
+            self.get_or_create_temporal_bind_group(device, params.previous_frame)
+        else {
             return;
         };
 
@@ -1390,7 +1440,14 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = base.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], base.viewport_width, base.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                base.viewport_width,
+                base.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -1423,7 +1480,9 @@ impl MaterialPipeline {
     /// Recreates the auxiliary bind group with the new polygon buffer while
     /// preserving the existing blue noise texture and sampler bindings.
     pub fn update_polygon_buffer(&mut self, device: &wgpu::Device, polygon_buffer: &wgpu::Buffer) {
-        let blue_noise_view = self.blue_noise_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let blue_noise_view = self
+            .blue_noise_texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.auxiliary_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Auxiliary Bind Group"),
             layout: &self.auxiliary_bind_group_layout,
@@ -1480,7 +1539,11 @@ impl MaterialPipeline {
         // Write uniforms to GPU buffer
         for (i, uniform) in uniforms.iter().enumerate() {
             let offset = (i as u64) * ALIGNED_UNIFORM_SIZE;
-            queue.write_buffer(&self.dynamic_uniform_buffer, offset, bytemuck::bytes_of(uniform));
+            queue.write_buffer(
+                &self.dynamic_uniform_buffer,
+                offset,
+                bytemuck::bytes_of(uniform),
+            );
         }
 
         Ok(indices)
@@ -1513,7 +1576,10 @@ impl MaterialPipeline {
         source_rect: [f32; 4],
     ) {
         // Validate region index (debug-only check for performance)
-        let index = self.region_allocator.borrow().validate_unchecked(region_index);
+        let index = self
+            .region_allocator
+            .borrow()
+            .validate_unchecked(region_index);
         let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
             return;
         };
@@ -1542,7 +1608,14 @@ impl MaterialPipeline {
         });
 
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -1696,7 +1769,10 @@ impl MaterialPipeline {
         source_rect: [f32; 4],
         stencil: &StencilCompositeParams<'_>,
     ) {
-        let index = self.region_allocator.borrow().validate_unchecked(region_index);
+        let index = self
+            .region_allocator
+            .borrow()
+            .validate_unchecked(region_index);
         let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
             return;
         };
@@ -1734,7 +1810,14 @@ impl MaterialPipeline {
         render_pass.set_stencil_reference(stencil.stencil_reference);
 
         if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], params.viewport_width, params.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_width,
+                params.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 return;
@@ -1784,7 +1867,10 @@ impl MaterialPipeline {
         source_rect: [f32; 4],
     ) {
         // Validate region index (debug-only check for performance)
-        let index = self.region_allocator.borrow().validate_unchecked(region_index);
+        let index = self
+            .region_allocator
+            .borrow()
+            .validate_unchecked(region_index);
         let base = &params.base;
 
         // Update adaptive uniforms (these are shared, not per-region)
@@ -1795,7 +1881,9 @@ impl MaterialPipeline {
         let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
             return;
         };
-        let Some(temporal_bind_group) = self.get_or_create_temporal_bind_group(device, params.previous_frame) else {
+        let Some(temporal_bind_group) =
+            self.get_or_create_temporal_bind_group(device, params.previous_frame)
+        else {
             return;
         };
 
@@ -1824,7 +1912,14 @@ impl MaterialPipeline {
 
         // Set scissor rect if provided
         if let Some(rect) = base.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(rect[0], rect[1], rect[2], rect[3], base.viewport_width, base.viewport_height) {
+            if let Some((x, y, w, h)) = clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                base.viewport_width,
+                base.viewport_height,
+            ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
                 // Scissor rect fully outside viewport, skip rendering
@@ -1898,9 +1993,9 @@ mod tests {
             1.0,
             0.0,
             0.03,
-            true,  // linear_space
-            true,  // stable_noise
-            true,  // blue_noise
+            true, // linear_space
+            true, // stable_noise
+            true, // blue_noise
             0.0,
         );
         // flags = 1 (linear) + 2 (stable) + 4 (blue_noise) = 7

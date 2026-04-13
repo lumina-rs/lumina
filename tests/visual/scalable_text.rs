@@ -61,46 +61,66 @@ fn golden_direct_sdf_text() {
     // Create render target
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("Direct SDF Text Test"),
-        size: wgpu::Extent3d { width: 400, height: 200, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 400,
+            height: 200,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Direct SDF Text Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Direct SDF Text Encoder"),
+        });
 
-    compositor.render(
-        ctx.device(),
-        ctx.queue(),
-        RenderRequest {
-            encoder: &mut encoder,
-            output: &view,
-            quads: &[],
-            clear_color: wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 },
-            time: 0.0,
-            damage: None,
-            texture: None,
-            textures: None,
-            backdrop: None,
-            cursor: None,
-        },
-    ).expect("render failed");
+    compositor
+        .render(
+            ctx.device(),
+            ctx.queue(),
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &[],
+                clear_color: wgpu::Color {
+                    r: 0.4,
+                    g: 0.4,
+                    b: 0.45,
+                    a: 1.0,
+                },
+                time: 0.0,
+                damage: None,
+                texture: None,
+                textures: None,
+                backdrop: None,
+                cursor: None,
+            },
+        )
+        .expect("render failed");
 
     // Copy texture to readback buffer
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
     save_image("direct_sdf_text", &pixels, 400, 200);
 
     println!("Direct SDF text baseline rendered via Compositor");
@@ -150,48 +170,68 @@ fn golden_scalable_text_api() {
     // Create render target
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("Scalable Text Test"),
-        size: wgpu::Extent3d { width: 400, height: 200, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 400,
+            height: 200,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Scalable Text Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Scalable Text Encoder"),
+        });
 
     // Render
-    compositor.render(
-        ctx.device(),
-        ctx.queue(),
-        RenderRequest {
-            encoder: &mut encoder,
-            output: &view,
-            quads: &[],
-            clear_color: wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 },
-            time: 0.0,
-            damage: None,
-            texture: None,
-            textures: None,
-            backdrop: None,
-            cursor: None,
-        },
-    ).expect("render failed");
+    compositor
+        .render(
+            ctx.device(),
+            ctx.queue(),
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &[],
+                clear_color: wgpu::Color {
+                    r: 0.4,
+                    g: 0.4,
+                    b: 0.45,
+                    a: 1.0,
+                },
+                time: 0.0,
+                damage: None,
+                texture: None,
+                textures: None,
+                backdrop: None,
+                cursor: None,
+            },
+        )
+        .expect("render failed");
 
     // Copy texture to readback buffer
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
     // Read back pixels
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
 
     save_image("scalable_text_api", &pixels, 400, 200);
 }
@@ -219,21 +259,24 @@ fn golden_scalable_vs_direct_comparison() {
         .expect("Failed to create compositor");
 
     // Left side: scalable text (SDF pipeline)
-    compositor.text("Scalable")
+    compositor
+        .text("Scalable")
         .at(20.0, 30.0)
         .size(24.0)
         .color(Color::WHITE)
         .scalable()
         .queue();
 
-    compositor.text("Hello World")
+    compositor
+        .text("Hello World")
         .at(20.0, 80.0)
         .size(32.0)
         .color(Color::srgb(0.6, 0.6, 1.0))
         .scalable()
         .queue();
 
-    compositor.text("Size: 48")
+    compositor
+        .text("Size: 48")
         .at(20.0, 130.0)
         .size(48.0)
         .color(Color::srgb(1.0, 0.8, 0.6))
@@ -241,19 +284,22 @@ fn golden_scalable_vs_direct_comparison() {
         .queue();
 
     // Right side: non-scalable text (raster pipeline) for comparison
-    compositor.text("Raster")
+    compositor
+        .text("Raster")
         .at(320.0, 30.0)
         .size(24.0)
         .color(Color::WHITE)
         .queue();
 
-    compositor.text("Hello World")
+    compositor
+        .text("Hello World")
         .at(320.0, 80.0)
         .size(32.0)
         .color(Color::srgb(0.6, 0.6, 1.0))
         .queue();
 
-    compositor.text("Size: 48")
+    compositor
+        .text("Size: 48")
         .at(320.0, 130.0)
         .size(48.0)
         .color(Color::srgb(1.0, 0.8, 0.6))
@@ -262,47 +308,67 @@ fn golden_scalable_vs_direct_comparison() {
     // Create render target
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("Scalable Comparison Test"),
-        size: wgpu::Extent3d { width: 600, height: 200, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 600,
+            height: 200,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Scalable Comparison Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Scalable Comparison Encoder"),
+        });
 
-    compositor.render(
-        ctx.device(),
-        ctx.queue(),
-        RenderRequest {
-            encoder: &mut encoder,
-            output: &view,
-            quads: &[],
-            clear_color: wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 },
-            time: 0.0,
-            damage: None,
-            texture: None,
-            textures: None,
-            backdrop: None,
-            cursor: None,
-        },
-    ).expect("render failed");
+    compositor
+        .render(
+            ctx.device(),
+            ctx.queue(),
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &[],
+                clear_color: wgpu::Color {
+                    r: 0.4,
+                    g: 0.4,
+                    b: 0.45,
+                    a: 1.0,
+                },
+                time: 0.0,
+                damage: None,
+                texture: None,
+                textures: None,
+                backdrop: None,
+                cursor: None,
+            },
+        )
+        .expect("render failed");
 
     // Copy texture to readback buffer
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 600, 200);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
     // Read back pixels
-    let scalable_pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let scalable_pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
 
     save_image("scalable_api_comparison", &scalable_pixels, 600, 200);
 
@@ -315,7 +381,6 @@ fn golden_scalable_vs_direct_comparison() {
 
 #[test]
 fn golden_render_sdf_text_path() {
-
     let config = HeadlessConfig::new(400, 150);
     let ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create headless context");
@@ -330,7 +395,8 @@ fn golden_render_sdf_text_path() {
         .expect("Failed to create compositor");
 
     // Queue one simple scalable text
-    compositor.text("Test")
+    compositor
+        .text("Test")
         .at(50.0, 50.0)
         .size(48.0)
         .color(Color::WHITE)
@@ -342,19 +408,27 @@ fn golden_render_sdf_text_path() {
     // Create render target
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("SDF Text Test"),
-        size: wgpu::Extent3d { width: 400, height: 150, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 400,
+            height: 150,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("SDF Text Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("SDF Text Encoder"),
+        });
 
     let result = compositor.render(
         ctx.device(),
@@ -363,7 +437,12 @@ fn golden_render_sdf_text_path() {
             encoder: &mut encoder,
             output: &view,
             quads: &[],
-            clear_color: wgpu::Color { r: 0.3, g: 0.3, b: 0.35, a: 1.0 },
+            clear_color: wgpu::Color {
+                r: 0.3,
+                g: 0.3,
+                b: 0.35,
+                a: 1.0,
+            },
             time: 0.0,
             damage: None,
             texture: None,
@@ -379,13 +458,18 @@ fn golden_render_sdf_text_path() {
     }
 
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 150);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
 
     save_image("scalable_text", &pixels, 400, 150);
 }
@@ -437,48 +521,68 @@ fn golden_scalable_text_hidpi() {
     // Create render target (physical size)
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("HiDPI Scalable Text Test"),
-        size: wgpu::Extent3d { width: 800, height: 400, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 800,
+            height: 400,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("HiDPI Scalable Text Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("HiDPI Scalable Text Encoder"),
+        });
 
     // Render
-    compositor.render(
-        ctx.device(),
-        ctx.queue(),
-        RenderRequest {
-            encoder: &mut encoder,
-            output: &view,
-            quads: &[],
-            clear_color: wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 },
-            time: 0.0,
-            damage: None,
-            texture: None,
-            textures: None,
-            backdrop: None,
-            cursor: None,
-        },
-    ).expect("render failed");
+    compositor
+        .render(
+            ctx.device(),
+            ctx.queue(),
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &[],
+                clear_color: wgpu::Color {
+                    r: 0.4,
+                    g: 0.4,
+                    b: 0.45,
+                    a: 1.0,
+                },
+                time: 0.0,
+                damage: None,
+                texture: None,
+                textures: None,
+                backdrop: None,
+                cursor: None,
+            },
+        )
+        .expect("render failed");
 
     // Copy texture to readback buffer
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 800, 400);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("HiDPI Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("HiDPI Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
     // Read back pixels
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
 
     save_image("scalable_text_hidpi", &pixels, 800, 400);
     println!("HiDPI scalable text image saved");
@@ -510,12 +614,18 @@ fn golden_scalable_text_animated() {
     // Create persistent render target
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("Animated Scalable Text Test"),
-        size: wgpu::Extent3d { width: 400, height: 200, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 400,
+            height: 200,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -542,42 +652,59 @@ fn golden_scalable_text_animated() {
             .color(Color::WHITE)
             .queue(); // Non-scalable
 
-        let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Frame Encoder"),
-        });
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Frame Encoder"),
+            });
 
-        compositor.render(
-            ctx.device(),
-            ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &[],
-                clear_color: wgpu::Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 },
-                time,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
-        ).expect("render failed");
+        compositor
+            .render(
+                ctx.device(),
+                ctx.queue(),
+                RenderRequest {
+                    encoder: &mut encoder,
+                    output: &view,
+                    quads: &[],
+                    clear_color: wgpu::Color {
+                        r: 0.4,
+                        g: 0.4,
+                        b: 0.45,
+                        a: 1.0,
+                    },
+                    time,
+                    damage: None,
+                    texture: None,
+                    textures: None,
+                    backdrop: None,
+                    cursor: None,
+                },
+            )
+            .expect("render failed");
 
         ctx.queue().submit(std::iter::once(encoder.finish()));
 
-        println!("Frame {}: size={:.2}, queued_text_count after render: {}",
-            frame, pulse_size, compositor.queued_text_count());
+        println!(
+            "Frame {}: size={:.2}, queued_text_count after render: {}",
+            frame,
+            pulse_size,
+            compositor.queued_text_count()
+        );
     }
 
     // Capture the final frame
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Final Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Final Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
     ctx.queue().submit(std::iter::once(copy_encoder.finish()));
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
 
     save_image("scalable_text_animated_final", &pixels, 400, 200);
     println!("Animated scalable text final frame saved");

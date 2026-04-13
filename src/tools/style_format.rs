@@ -37,9 +37,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, TextureId,
-};
+use crate::api::{AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, TextureId};
 
 /// A complete theme definition containing colors and named styles.
 ///
@@ -180,7 +178,11 @@ impl ColorPalette {
                 "surface" => &self.surface,
                 "text" => &self.text,
                 "error" => &self.error,
-                _ => self.custom.get(name).map(|s| s.as_str()).unwrap_or("#ff00ff"),
+                _ => self
+                    .custom
+                    .get(name)
+                    .map(|s| s.as_str())
+                    .unwrap_or("#ff00ff"),
             }
         } else {
             reference
@@ -377,7 +379,8 @@ impl StyleDef {
             style.corner_radii = r;
         }
         if let Some(bw) = self.border_width {
-            let color = self.border_color
+            let color = self
+                .border_color
                 .as_ref()
                 .map(|bc| resolve_color(bc, palette))
                 .unwrap_or(Color::TRANSPARENT);
@@ -390,7 +393,10 @@ impl StyleDef {
                 &mut style.border_right,
                 &mut style.border_bottom,
                 &mut style.border_left,
-            ].into_iter().flatten() {
+            ]
+            .into_iter()
+            .flatten()
+            {
                 *c = color;
             }
         }
@@ -520,9 +526,10 @@ fn parse_dimension(s: &str) -> Dimension {
     }
 
     if let Some(percent) = s.strip_suffix('%')
-        && let Ok(value) = percent.trim().parse::<f32>() {
-            return Dimension::Percent(value);
-        }
+        && let Ok(value) = percent.trim().parse::<f32>()
+    {
+        return Dimension::Percent(value);
+    }
 
     // Try parsing as pixels (with or without "px" suffix)
     let px_str = s.strip_suffix("px").unwrap_or(&s);
@@ -687,7 +694,9 @@ mod tests {
     #[test]
     fn test_color_palette_resolve_custom_reference() {
         let mut palette = ColorPalette::default();
-        palette.custom.insert("accent".to_string(), "#9b59b6".to_string());
+        palette
+            .custom
+            .insert("accent".to_string(), "#9b59b6".to_string());
 
         assert_eq!(palette.resolve("$accent"), "#9b59b6");
     }
@@ -786,30 +795,54 @@ mod tests {
 
     #[test]
     fn test_parse_flex_direction_column() {
-        assert!(matches!(parse_flex_direction("column"), FlexDirection::Column));
+        assert!(matches!(
+            parse_flex_direction("column"),
+            FlexDirection::Column
+        ));
         assert!(matches!(parse_flex_direction("col"), FlexDirection::Column));
     }
 
     #[test]
     fn test_parse_flex_direction_row_reverse() {
-        assert!(matches!(parse_flex_direction("row-reverse"), FlexDirection::RowReverse));
+        assert!(matches!(
+            parse_flex_direction("row-reverse"),
+            FlexDirection::RowReverse
+        ));
     }
 
     #[test]
     fn test_parse_flex_direction_column_reverse() {
-        assert!(matches!(parse_flex_direction("column-reverse"), FlexDirection::ColumnReverse));
+        assert!(matches!(
+            parse_flex_direction("column-reverse"),
+            FlexDirection::ColumnReverse
+        ));
     }
 
     // ==================== JustifyContent Parsing Tests ====================
 
     #[test]
     fn test_parse_justify_content_variants() {
-        assert!(matches!(parse_justify_content("start"), JustifyContent::Start));
+        assert!(matches!(
+            parse_justify_content("start"),
+            JustifyContent::Start
+        ));
         assert!(matches!(parse_justify_content("end"), JustifyContent::End));
-        assert!(matches!(parse_justify_content("center"), JustifyContent::Center));
-        assert!(matches!(parse_justify_content("space-between"), JustifyContent::SpaceBetween));
-        assert!(matches!(parse_justify_content("space-around"), JustifyContent::SpaceAround));
-        assert!(matches!(parse_justify_content("space-evenly"), JustifyContent::SpaceEvenly));
+        assert!(matches!(
+            parse_justify_content("center"),
+            JustifyContent::Center
+        ));
+        assert!(matches!(
+            parse_justify_content("space-between"),
+            JustifyContent::SpaceBetween
+        ));
+        assert!(matches!(
+            parse_justify_content("space-around"),
+            JustifyContent::SpaceAround
+        ));
+        assert!(matches!(
+            parse_justify_content("space-evenly"),
+            JustifyContent::SpaceEvenly
+        ));
     }
 
     // ==================== AlignItems Parsing Tests ====================

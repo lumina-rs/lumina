@@ -370,7 +370,7 @@ impl App {
                 time,
                 damage: None,
                 texture: None,
-                    textures: None,
+                textures: None,
                 backdrop: None,
                 cursor: None,
             },
@@ -420,7 +420,11 @@ impl ApplicationHandler for App {
             .size(size.width, size.height)
             .scale(scale_factor)
             .with_text() // Enable high-level text API
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         self.window = Some(window);
@@ -439,9 +443,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                        event_loop.exit();
-                    }
+                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+                {
+                    event_loop.exit();
+                }
             }
             WindowEvent::Resized(size) => {
                 if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {

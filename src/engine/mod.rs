@@ -118,7 +118,11 @@ impl Engine {
         // Due to timing precision, alpha can occasionally exceed 1.0
         let alpha = (self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32()).clamp(0.0, 1.0);
 
-        tracing::trace!(ticks, alpha, frame_time_ms = frame_time.as_secs_f32() * 1000.0);
+        tracing::trace!(
+            ticks,
+            alpha,
+            frame_time_ms = frame_time.as_secs_f32() * 1000.0
+        );
         (ticks, alpha)
     }
 
@@ -307,7 +311,8 @@ impl Engine {
     /// divide by scale factor first.
     #[inline]
     pub fn update_cursor_with_pressure(&self, logical_x: f32, logical_y: f32, pressure: f32) {
-        self.cursor.update_with_pressure(logical_x, logical_y, pressure);
+        self.cursor
+            .update_with_pressure(logical_x, logical_y, pressure);
     }
 
     /// Creates late uniforms from the current cursor position.

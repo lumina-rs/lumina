@@ -28,8 +28,8 @@
 //!     .build(&device, &queue, format)?;
 //! ```
 
-mod blur;
 mod blit;
+mod blur;
 mod dual_filter;
 mod feedback;
 mod kawase;
@@ -46,18 +46,28 @@ mod tonemap;
 #[cfg(feature = "text-sdf")]
 mod sdf_text;
 
+pub use blit::{
+    BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams,
+    MaskedBlitPipeline,
+};
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
-pub use blit::{BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams, MaskedBlitPipeline};
-pub use dual_filter::{DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
+pub use dual_filter::{
+    DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms,
+};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
     StencilCompositeParams, TemporalCompositeParams,
 };
-pub use region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError};
+pub use region_index::{
+    RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError,
+};
 pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
-pub use sdf::{SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilCompare, StencilMode, Uniforms};
+pub use sdf::{
+    SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilCompare,
+    StencilMode, Uniforms,
+};
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 

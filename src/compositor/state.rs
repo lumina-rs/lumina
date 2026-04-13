@@ -269,9 +269,7 @@ impl RenderBatch {
             #[cfg(feature = "text")]
             RenderBatch::Text(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
             #[cfg(feature = "text")]
-            RenderBatch::VibrantText(texts) => {
-                texts.first().map(|t| t.z_index).unwrap_or(f32::MAX)
-            }
+            RenderBatch::VibrantText(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
             RenderBatch::TextureQuad { z_index, .. } => *z_index,
             RenderBatch::ForeignTextureQuad { z_index, .. } => *z_index,
         }
@@ -363,15 +361,14 @@ impl SortedRenderData {
         // Build batches
         let mut batches: Vec<RenderBatch> = Vec::new();
         for (i, q) in sorted_quads.iter().enumerate() {
-            let can_extend =
-                if let Some(RenderBatch::Quads { start, count }) = batches.last() {
-                    sorted_quads
-                        .get((*start + *count - 1) as usize)
-                        .map(|prev| prev.material_id == q.material_id)
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
+            let can_extend = if let Some(RenderBatch::Quads { start, count }) = batches.last() {
+                sorted_quads
+                    .get((*start + *count - 1) as usize)
+                    .map(|prev| prev.material_id == q.material_id)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
 
             if can_extend {
                 if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
@@ -523,15 +520,17 @@ impl SortedRenderData {
 
                     // Try to extend existing quad batch only if same material
                     // Different materials need separate batches for correct z-threshold selection
-                    let can_extend = if let Some(RenderBatch::Quads { start, count }) = batches.last() {
-                        // Check if the previous quad has the same material
-                        let prev_quad_idx = (*start + *count - 1) as usize;
-                        sorted_quads.get(prev_quad_idx)
-                            .map(|prev| prev.material_id == q.material_id)
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    };
+                    let can_extend =
+                        if let Some(RenderBatch::Quads { start, count }) = batches.last() {
+                            // Check if the previous quad has the same material
+                            let prev_quad_idx = (*start + *count - 1) as usize;
+                            sorted_quads
+                                .get(prev_quad_idx)
+                                .map(|prev| prev.material_id == q.material_id)
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
 
                     if can_extend {
                         if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
@@ -577,11 +576,11 @@ impl SortedRenderData {
     /// For `Quads` batches, looks up the first quad's z in `sorted_quads`.
     fn batch_min_z(&self, batch_idx: usize) -> f32 {
         match &self.batches[batch_idx] {
-            RenderBatch::Quads { start, .. } => {
-                self.sorted_quads.get(*start as usize)
-                    .map(|q| q.position[2])
-                    .unwrap_or(f32::MAX)
-            }
+            RenderBatch::Quads { start, .. } => self
+                .sorted_quads
+                .get(*start as usize)
+                .map(|q| q.position[2])
+                .unwrap_or(f32::MAX),
             other => other.min_z(),
         }
     }
@@ -618,7 +617,9 @@ impl SortedRenderData {
         };
 
         // Find insertion position to maintain z-order
-        let pos = self.batches.iter()
+        let pos = self
+            .batches
+            .iter()
             .enumerate()
             .position(|(i, _)| self.batch_min_z(i) > z_index)
             .unwrap_or(self.batches.len());
@@ -649,7 +650,9 @@ impl SortedRenderData {
             z_index,
         };
 
-        let pos = self.batches.iter()
+        let pos = self
+            .batches
+            .iter()
             .enumerate()
             .position(|(i, _)| self.batch_min_z(i) > z_index)
             .unwrap_or(self.batches.len());
@@ -749,7 +752,9 @@ impl SortedRenderData {
                             batch_type: "VibrantText",
                         })?
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
+                    RenderBatch::Quads { .. }
+                    | RenderBatch::TextureQuad { .. }
+                    | RenderBatch::ForeignTextureQuad { .. } => {
                         // Quad batches don't need text ranges - use default
                         text_ranges.get(&idx).cloned().unwrap_or_default()
                     }
@@ -785,7 +790,9 @@ impl SortedRenderData {
     /// ensuring a clean separation between layers.
     pub fn layer_z_threshold(&self) -> f32 {
         // Find max z in Background layer
-        let bg_max = self.sorted_quads.iter()
+        let bg_max = self
+            .sorted_quads
+            .iter()
             .filter(|q| q.render_layer() == RenderLayer::Background)
             .map(|q| q.position[2])
             .fold(f32::NEG_INFINITY, f32::max);
@@ -838,7 +845,7 @@ pub struct VibrantTextConfig {
 impl Default for VibrantTextConfig {
     fn default() -> Self {
         Self {
-            primary_color: [1.0, 1.0, 1.0, 1.0],   // White for dark backgrounds
+            primary_color: [1.0, 1.0, 1.0, 1.0], // White for dark backgrounds
             secondary_color: [0.1, 0.1, 0.1, 1.0], // Dark for light backgrounds
             lum_min: 0.3,
             lum_max: 0.7,
@@ -876,7 +883,7 @@ use crate::compositor::config::BackdropConfig;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
-use crate::compositor::resources::{InstanceBuffer, DEFAULT_SOLID_REGION_CAPACITY};
+use crate::compositor::resources::{DEFAULT_SOLID_REGION_CAPACITY, InstanceBuffer};
 
 /// Text queued for rendering via the high-level `text()` API.
 ///
@@ -1064,9 +1071,14 @@ mod text_hit_cache_tests {
         // "Hello" — 5 grapheme boundaries at x=0,10,20,30,40 + end at 50
         TextHitCache {
             text_origin: [100.0, 200.0],
-            lines: vec![
-                vec![(0.0, 0), (10.0, 1), (20.0, 2), (30.0, 3), (40.0, 4), (50.0, 5)],
-            ],
+            lines: vec![vec![
+                (0.0, 0),
+                (10.0, 1),
+                (20.0, 2),
+                (30.0, 3),
+                (40.0, 4),
+                (50.0, 5),
+            ]],
             line_height: 20.0,
         }
     }
@@ -1077,7 +1089,14 @@ mod text_hit_cache_tests {
             text_origin: [50.0, 100.0],
             lines: vec![
                 vec![(0.0, 0), (10.0, 1), (20.0, 2)],
-                vec![(0.0, 3), (12.0, 4), (24.0, 5), (36.0, 6), (48.0, 7), (60.0, 8)],
+                vec![
+                    (0.0, 3),
+                    (12.0, 4),
+                    (24.0, 5),
+                    (36.0, 6),
+                    (48.0, 7),
+                    (60.0, 8),
+                ],
             ],
             line_height: 18.0,
         }
@@ -1156,7 +1175,7 @@ mod text_hit_cache_tests {
             text_origin: [0.0, 0.0],
             lines: vec![
                 vec![(0.0, 0), (10.0, 5)],
-                vec![],  // empty line (e.g., blank line in text)
+                vec![], // empty line (e.g., blank line in text)
                 vec![(0.0, 7), (10.0, 12)],
             ],
             line_height: 20.0,
@@ -1623,10 +1642,16 @@ impl CompositorState {
 
         // Use provided z range or compute from quads alone
         let min_z = global_min_z.unwrap_or_else(|| {
-            quads.iter().map(|q| q.position[2]).fold(f32::INFINITY, |acc, z| acc.min(z))
+            quads
+                .iter()
+                .map(|q| q.position[2])
+                .fold(f32::INFINITY, |acc, z| acc.min(z))
         });
         let max_z = global_max_z.unwrap_or_else(|| {
-            quads.iter().map(|q| q.position[2]).fold(f32::NEG_INFINITY, |acc, z| acc.max(z))
+            quads
+                .iter()
+                .map(|q| q.position[2])
+                .fold(f32::NEG_INFINITY, |acc, z| acc.max(z))
         });
         let min_z = if min_z.is_infinite() { 0.0 } else { min_z };
         let max_z = if max_z.is_infinite() { 0.0 } else { max_z };
@@ -1651,11 +1676,12 @@ impl CompositorState {
 
         // Phase 15: Extract styles and build compact instances
         self.compact_instance_buffer.clear();
-        self.compact_instance_buffer.extend(self.scaled_quad_buffer.iter().map(|q| {
-            let style = InstanceStyle::from_quad(q);
-            let style_id = styles.add_or_get(style);
-            CompactInstance::from_quad(q, style_id)
-        }));
+        self.compact_instance_buffer
+            .extend(self.scaled_quad_buffer.iter().map(|q| {
+                let style = InstanceStyle::from_quad(q);
+                let style_id = styles.add_or_get(style);
+                CompactInstance::from_quad(q, style_id)
+            }));
 
         // Delta upload: skip unchanged, partial-write dirty ranges, full-write on structural change
         let (count, stats) = buffer.upload_delta(queue, &self.compact_instance_buffer)?;
@@ -1913,9 +1939,14 @@ mod tests {
         let sorted = SortedRenderData::from_items(&quads, vec![]);
         let text_ranges = HashMap::new();
 
-        let selected = sorted.select_batches(&ContentSelector::All, &text_ranges).unwrap();
+        let selected = sorted
+            .select_batches(&ContentSelector::All, &text_ranges)
+            .unwrap();
         assert_eq!(selected.len(), 1); // One quad batch
-        assert!(matches!(selected[0].batch, RenderBatch::Quads { count: 2, .. }));
+        assert!(matches!(
+            selected[0].batch,
+            RenderBatch::Quads { count: 2, .. }
+        ));
     }
 
     #[cfg(feature = "text")]
@@ -1933,39 +1964,42 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let text = vec![
-            QueuedText {
-                content: "hello".to_string(),
-                position: [0.0, 0.0],
-                z_index: 30.0,
-                font_size: 16.0,
-                line_height: 20.0,
-                color: Color::WHITE,
-                max_width: None,
-                scalable: false,
-                style: None,
-                clip_bounds: None,
-                vibrant: None,
-                render_layer: RenderLayer::Background,
-                font_family: None,
-                letter_spacing: 0.0,
-                font_weight: None,
-                font_style: None,
-                font_features: None,
-                text_scale: 1.0,
-                overflow: crate::api::TextOverflow::Clip,
-                scroll_container_key: None,
-                view_key: None,
-                edit_info: None,
-            },
-        ];
+        let text = vec![QueuedText {
+            content: "hello".to_string(),
+            position: [0.0, 0.0],
+            z_index: 30.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+            style: None,
+            clip_bounds: None,
+            vibrant: None,
+            render_layer: RenderLayer::Background,
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
+            scroll_container_key: None,
+            view_key: None,
+            edit_info: None,
+        }];
         let sorted = SortedRenderData::from_items(&quads, text);
         let text_ranges = HashMap::new();
 
         // z < 25 should include first quad batch only (no text batch, so no ranges needed)
-        let selected = sorted.select_batches(&ContentSelector::ZBelow(25.0), &text_ranges).unwrap();
+        let selected = sorted
+            .select_batches(&ContentSelector::ZBelow(25.0), &text_ranges)
+            .unwrap();
         assert_eq!(selected.len(), 1);
-        assert!(matches!(selected[0].batch, RenderBatch::Quads { start: 0, count: 1 }));
+        assert!(matches!(
+            selected[0].batch,
+            RenderBatch::Quads { start: 0, count: 1 }
+        ));
     }
 
     #[cfg(feature = "text")]
@@ -1984,44 +2018,47 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let text = vec![
-            QueuedText {
-                content: "hello".to_string(),
-                position: [0.0, 0.0],
-                z_index: 30.0,
-                font_size: 16.0,
-                line_height: 20.0,
-                color: Color::WHITE,
-                max_width: None,
-                scalable: false,
-                style: None,
-                clip_bounds: None,
-                vibrant: None,
-                render_layer: RenderLayer::Background,
-                font_family: None,
-                letter_spacing: 0.0,
-                font_weight: None,
-                font_style: None,
-                font_features: None,
-                text_scale: 1.0,
-                overflow: crate::api::TextOverflow::Clip,
-                scroll_container_key: None,
-                view_key: None,
-                edit_info: None,
-            },
-        ];
+        let text = vec![QueuedText {
+            content: "hello".to_string(),
+            position: [0.0, 0.0],
+            z_index: 30.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+            style: None,
+            clip_bounds: None,
+            vibrant: None,
+            render_layer: RenderLayer::Background,
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
+            scroll_container_key: None,
+            view_key: None,
+            edit_info: None,
+        }];
         let sorted = SortedRenderData::from_items(&quads, text);
 
         // Provide text_ranges for the text batch (index 1: z=10 quad, z=30 text, z=50 quad)
         let mut text_ranges = HashMap::new();
-        text_ranges.insert(1, TextBatchRange {
-            plain: Some((0, 5)),  // 5 glyphs for "hello"
-            styled: None,
-            vibrant: None,
-        });
+        text_ranges.insert(
+            1,
+            TextBatchRange {
+                plain: Some((0, 5)), // 5 glyphs for "hello"
+                styled: None,
+                vibrant: None,
+            },
+        );
 
         // z >= 25 should include text batch and second quad
-        let selected = sorted.select_batches(&ContentSelector::ZAboveOrEqual(25.0), &text_ranges).unwrap();
+        let selected = sorted
+            .select_batches(&ContentSelector::ZAboveOrEqual(25.0), &text_ranges)
+            .unwrap();
         assert_eq!(selected.len(), 2); // Text batch (z=30) and second quad batch (z=50)
     }
 
@@ -2030,38 +2067,34 @@ mod tests {
     fn sorted_render_data_select_batches_missing_text_ranges_error() {
         use crate::backend::buffers::QuadInstance;
 
-        let quads = vec![
-            QuadInstance {
-                position: [0.0, 0.0, 10.0],
-                ..Default::default()
-            },
-        ];
-        let text = vec![
-            QueuedText {
-                content: "hello".to_string(),
-                position: [0.0, 0.0],
-                z_index: 30.0,
-                font_size: 16.0,
-                line_height: 20.0,
-                color: Color::WHITE,
-                max_width: None,
-                scalable: false,
-                style: None,
-                clip_bounds: None,
-                vibrant: None,
-                render_layer: RenderLayer::Background,
-                font_family: None,
-                letter_spacing: 0.0,
-                font_weight: None,
-                font_style: None,
-                font_features: None,
-                text_scale: 1.0,
-                overflow: crate::api::TextOverflow::Clip,
-                scroll_container_key: None,
-                view_key: None,
-                edit_info: None,
-            },
-        ];
+        let quads = vec![QuadInstance {
+            position: [0.0, 0.0, 10.0],
+            ..Default::default()
+        }];
+        let text = vec![QueuedText {
+            content: "hello".to_string(),
+            position: [0.0, 0.0],
+            z_index: 30.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+            style: None,
+            clip_bounds: None,
+            vibrant: None,
+            render_layer: RenderLayer::Background,
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
+            scroll_container_key: None,
+            view_key: None,
+            edit_info: None,
+        }];
         let sorted = SortedRenderData::from_items(&quads, text);
         let text_ranges = HashMap::new(); // No ranges provided
 
@@ -2086,10 +2119,16 @@ mod tests {
 
         // Verify ContentSelector methods return correct layer variants
         let backdrop_sel = ContentSelector::backdrop_source();
-        assert!(matches!(backdrop_sel, ContentSelector::BelowLayer(RenderLayer::Foreground)));
+        assert!(matches!(
+            backdrop_sel,
+            ContentSelector::BelowLayer(RenderLayer::Foreground)
+        ));
 
         let fg_sel = ContentSelector::foreground();
-        assert!(matches!(fg_sel, ContentSelector::AtOrAboveLayer(RenderLayer::Foreground)));
+        assert!(matches!(
+            fg_sel,
+            ContentSelector::AtOrAboveLayer(RenderLayer::Foreground)
+        ));
 
         // Verify z_threshold() method returns correct values
         assert_eq!(
@@ -2109,8 +2148,8 @@ mod tests {
     #[cfg(feature = "text")]
     #[test]
     fn sorted_render_data_select_batches_content_boundary() {
-        use crate::backend::buffers::QuadInstance;
         use crate::RenderLayer;
+        use crate::backend::buffers::QuadInstance;
 
         // Create quads with explicit RenderLayer assignments using .layer() builder
         // Background layer: z = 0..49 (base_offset = 0)
@@ -2161,8 +2200,8 @@ mod tests {
     #[cfg(feature = "text")]
     #[test]
     fn sorted_render_data_content_boundary_computes_correctly() {
-        use crate::backend::buffers::QuadInstance;
         use crate::RenderLayer;
+        use crate::backend::buffers::QuadInstance;
 
         // Create quads with different layers
         // Note: All quads end up in a single batch (quads don't split on material_id)
@@ -2191,8 +2230,14 @@ mod tests {
         // - Foreground quad gets offset to ensure it's above background
         // The threshold is computed from the sorted_quads, which have adjusted z values
         // For background quads with layer=Background, max z is 10.0
-        assert!(threshold > 10.0, "Threshold should be above background max z");
-        assert!(threshold < 50.0, "Threshold should be below foreground layer offset");
+        assert!(
+            threshold > 10.0,
+            "Threshold should be above background max z"
+        );
+        assert!(
+            threshold < 50.0,
+            "Threshold should be below foreground layer offset"
+        );
     }
 
     #[cfg(feature = "text")]
@@ -2332,13 +2377,22 @@ mod tests {
         // - Background: z unchanged (50, 100)
         // - Foreground: z = original + offset (10 + 91 = 101, because bg_max=100, fg_min=10)
         // - Overlay: z = original + fg_offset + overlay_offset
-        assert_eq!(sorted.sorted_quads[0].render_layer(), RenderLayer::Background);
+        assert_eq!(
+            sorted.sorted_quads[0].render_layer(),
+            RenderLayer::Background
+        );
         assert_eq!(sorted.sorted_quads[0].position[2], 50.0);
 
-        assert_eq!(sorted.sorted_quads[1].render_layer(), RenderLayer::Background);
+        assert_eq!(
+            sorted.sorted_quads[1].render_layer(),
+            RenderLayer::Background
+        );
         assert_eq!(sorted.sorted_quads[1].position[2], 100.0);
 
-        assert_eq!(sorted.sorted_quads[2].render_layer(), RenderLayer::Foreground);
+        assert_eq!(
+            sorted.sorted_quads[2].render_layer(),
+            RenderLayer::Foreground
+        );
         // Foreground offset: bg_max(100) - fg_min(10) + 1 = 91
         // Adjusted z: 10 + 91 = 101
         assert_eq!(sorted.sorted_quads[2].position[2], 101.0);
@@ -2438,7 +2492,10 @@ mod tests {
     fn text_buffer_capacity_defaults_to_buffer_capacity() {
         let state = CompositorState::with_capacity(800, 600, 1.0, 2048);
         assert_eq!(state.text_buffer_capacity, 2048);
-        assert_eq!(state.max_text_buffer_capacity, DEFAULT_MAX_TEXT_BUFFER_CAPACITY);
+        assert_eq!(
+            state.max_text_buffer_capacity,
+            DEFAULT_MAX_TEXT_BUFFER_CAPACITY
+        );
         assert!(!state.text_buffer_needs_growth);
     }
 
@@ -2516,9 +2573,21 @@ mod tests {
     #[test]
     fn from_quads_different_materials_split_batches() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(1.0).material(0),
-            QuadInstance::new().at(10.0, 0.0).size(10.0, 10.0).z(2.0).material(1),
-            QuadInstance::new().at(20.0, 0.0).size(10.0, 10.0).z(3.0).material(0),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(1.0)
+                .material(0),
+            QuadInstance::new()
+                .at(10.0, 0.0)
+                .size(10.0, 10.0)
+                .z(2.0)
+                .material(1),
+            QuadInstance::new()
+                .at(20.0, 0.0)
+                .size(10.0, 10.0)
+                .z(3.0)
+                .material(0),
         ];
         let result = SortedRenderData::from_quads(&quads);
         assert_eq!(result.sorted_quads.len(), 3);
@@ -2542,22 +2611,35 @@ mod tests {
     #[test]
     fn from_quads_layer_offsets_separate_bg_fg() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0)
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(5.0)
                 .layer(RenderLayer::Background),
-            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(3.0)
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(3.0)
                 .layer(RenderLayer::Foreground),
         ];
         let result = SortedRenderData::from_quads(&quads);
         // Foreground z=3 should be offset above Background z=5
-        let bg_z = result.sorted_quads.iter()
+        let bg_z = result
+            .sorted_quads
+            .iter()
             .find(|q| q.render_layer() == RenderLayer::Background)
             .unwrap()
             .position[2];
-        let fg_z = result.sorted_quads.iter()
+        let fg_z = result
+            .sorted_quads
+            .iter()
             .find(|q| q.render_layer() == RenderLayer::Foreground)
             .unwrap()
             .position[2];
-        assert!(fg_z > bg_z, "Foreground z ({fg_z}) should be above Background z ({bg_z})");
+        assert!(
+            fg_z > bg_z,
+            "Foreground z ({fg_z}) should be above Background z ({bg_z})"
+        );
     }
 
     /// Proves from_quads produces identical output to from_items with empty text.
@@ -2565,13 +2647,25 @@ mod tests {
     #[test]
     fn from_quads_matches_from_items_with_empty_text() {
         let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0)
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(5.0)
                 .layer(RenderLayer::Background),
-            QuadInstance::new().at(10.0, 0.0).size(20.0, 20.0).z(3.0)
+            QuadInstance::new()
+                .at(10.0, 0.0)
+                .size(20.0, 20.0)
+                .z(3.0)
                 .layer(RenderLayer::Foreground),
-            QuadInstance::new().at(30.0, 0.0).size(15.0, 15.0).z(100.0)
+            QuadInstance::new()
+                .at(30.0, 0.0)
+                .size(15.0, 15.0)
+                .z(100.0)
                 .layer(RenderLayer::Overlay),
-            QuadInstance::new().at(40.0, 0.0).size(5.0, 5.0).z(1.0)
+            QuadInstance::new()
+                .at(40.0, 0.0)
+                .size(5.0, 5.0)
+                .z(1.0)
                 .layer(RenderLayer::Background),
         ];
 

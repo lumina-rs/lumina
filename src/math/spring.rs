@@ -557,7 +557,10 @@ mod tests {
         }
 
         let distance = (spring.current - spring.target).length();
-        assert!(distance < 1.0, "Spring should be near target after 1 second");
+        assert!(
+            distance < 1.0,
+            "Spring should be near target after 1 second"
+        );
     }
 
     #[test]
@@ -597,7 +600,10 @@ mod tests {
         }
 
         let distance = (spring.current - spring.target).length();
-        assert!(distance < 1.0, "Spring should reach new target after interruption");
+        assert!(
+            distance < 1.0,
+            "Spring should reach new target after interruption"
+        );
     }
 
     // 1D spring tests

@@ -124,10 +124,7 @@ impl DisplayConfig {
     /// Rarely needed in user code since the compositor handles this internally.
     #[inline]
     pub fn to_physical(&self, logical_x: f32, logical_y: f32) -> (f32, f32) {
-        (
-            logical_x * self.scale_factor,
-            logical_y * self.scale_factor,
-        )
+        (logical_x * self.scale_factor, logical_y * self.scale_factor)
     }
 
     /// Updates the physical size (e.g., after window resize).

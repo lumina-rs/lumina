@@ -236,7 +236,7 @@ pub struct KeyframeAnimation<T: Interpolate> {
     is_reversed: bool, // For ping-pong
     iteration: u32,    // Current iteration (for callbacks)
     finished: bool,
-    started: bool,     // Track if start event was emitted
+    started: bool, // Track if start event was emitted
     callbacks: AnimationCallbacks,
 }
 

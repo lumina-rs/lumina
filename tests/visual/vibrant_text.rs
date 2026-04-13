@@ -116,7 +116,9 @@ fn golden_vibrant_text_adapts_to_background() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -148,7 +150,8 @@ fn golden_vibrant_text_adapts_to_background() {
         .expect("render failed");
 
     // Copy texture to readback buffer
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -230,7 +233,9 @@ fn golden_vibrant_vs_normal_comparison() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -260,7 +265,8 @@ fn golden_vibrant_vs_normal_comparison() {
         )
         .expect("render failed");
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -288,10 +294,13 @@ fn golden_vibrant_vs_normal_comparison() {
     // Count text pixels (non-background) in the vibrant row (y=75..95)
     // across one light stripe and one dark stripe.
     let vibrant_y = 75..95;
-    let light_stripe_x = 10..40;  // stripe 0 (light, lum ~0.9)
-    let dark_stripe_x = 60..90;   // stripe 1 (dark, lum ~0.15)
+    let light_stripe_x = 10..40; // stripe 0 (light, lum ~0.9)
+    let dark_stripe_x = 60..90; // stripe 1 (dark, lum ~0.15)
 
-    let count_text_pixels = |y_range: std::ops::Range<u32>, x_range: std::ops::Range<u32>, bg_is_light: bool| -> usize {
+    let count_text_pixels = |y_range: std::ops::Range<u32>,
+                             x_range: std::ops::Range<u32>,
+                             bg_is_light: bool|
+     -> usize {
         let mut count = 0;
         for y in y_range {
             for x in x_range.clone() {
@@ -330,7 +339,6 @@ fn golden_vibrant_vs_normal_comparison() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_vibrant_alignment() {
-
     // Use simple dimensions to make math easier
     let width: u32 = 400;
     let height: u32 = 100;
@@ -369,45 +377,60 @@ fn golden_vibrant_alignment() {
 
     let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("Alignment Test"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Alignment Encoder"),
-    });
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Alignment Encoder"),
+        });
 
-    compositor.render(
-        ctx.device(),
-        ctx.queue(),
-        RenderRequest {
-            encoder: &mut encoder,
-            output: &view,
-            quads: &background,
-            clear_color: wgpu::Color::BLACK,
-            time: 0.0,
-            damage: None,
-            texture: None,
-            textures: None,
-            backdrop: None,
-            cursor: None,
-        },
-    ).expect("render failed");
+    compositor
+        .render(
+            ctx.device(),
+            ctx.queue(),
+            RenderRequest {
+                encoder: &mut encoder,
+                output: &view,
+                quads: &background,
+                clear_color: wgpu::Color::BLACK,
+                time: 0.0,
+                damage: None,
+                texture: None,
+                textures: None,
+                backdrop: None,
+                cursor: None,
+            },
+        )
+        .expect("render failed");
 
     let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), width, height);
-    let mut copy_encoder = ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let mut copy_encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Encoder"),
+        });
     readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue().submit([encoder.finish(), copy_encoder.finish()]);
+    ctx.queue()
+        .submit([encoder.finish(), copy_encoder.finish()]);
 
-    let pixels = readback.read_pixels_blocking(ctx.device()).expect("readback failed");
+    let pixels = readback
+        .read_pixels_blocking(ctx.device())
+        .expect("readback failed");
     save_image("alignment", &pixels, width, height);
 
     // =========================================================================
@@ -425,7 +448,7 @@ fn golden_vibrant_alignment() {
     // Collect text-pixel luminances on each side of the boundary.
     // "Text pixel" = any pixel that differs from its background stripe.
     let text_y_range = 45..55;
-    let left_x_range = 40..160;   // well inside the light half
+    let left_x_range = 40..160; // well inside the light half
     let right_x_range = 240..360; // well inside the dark half
 
     let mut left_text_lums = Vec::new();
@@ -489,5 +512,7 @@ fn golden_vibrant_alignment() {
          (left={left_avg:.3}, right={right_avg:.3})"
     );
 
-    println!("Alignment verified: left={left_avg:.3}, right={right_avg:.3}, contrast={contrast:.3}");
+    println!(
+        "Alignment verified: left={left_avg:.3}, right={right_avg:.3}, contrast={contrast:.3}"
+    );
 }

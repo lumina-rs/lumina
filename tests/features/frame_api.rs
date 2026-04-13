@@ -3,11 +3,11 @@
 //! Tests `positioned_text()` and `add_render_data()` methods that allow
 //! low-level users to submit quads and text together without ViewTree.
 
+use lumina::TextOverflow;
 use lumina::api::{Color, View};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::PositionedText;
-use lumina::TextOverflow;
 use lumina::testing::GoldenTest;
 use lumina::{TextOutline, TextShadow};
 
@@ -123,8 +123,8 @@ fn positioned_text_with_offset() {
 #[ignore = "requires GPU backend"]
 fn golden_positioned_text_only() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Create positioned text (simulates what a user would pass to Frame.positioned_text)
     let text = vec![PositionedText {
@@ -193,8 +193,8 @@ fn golden_positioned_text_only() {
 #[ignore = "requires GPU backend"]
 fn golden_quads_with_positioned_text() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Create quads (e.g., window decoration) using QuadInstance directly
     let quads = vec![
@@ -276,8 +276,8 @@ fn golden_quads_with_positioned_text() {
 #[ignore = "requires GPU backend"]
 fn golden_positioned_text_z_ordering() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Create multiple text items at different z-indices
     let text = vec![
@@ -374,8 +374,8 @@ fn golden_positioned_text_z_ordering() {
 #[ignore = "requires GPU backend"]
 fn golden_positioned_text_styled() {
     let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
         // Text with drop shadow

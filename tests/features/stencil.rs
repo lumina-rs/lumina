@@ -12,14 +12,35 @@ use lumina::backend::pipelines::StencilCompare;
 /// Test that StencilCompare converts to correct wgpu functions
 #[test]
 fn stencil_compare_to_wgpu() {
-    assert_eq!(StencilCompare::Always.to_wgpu(), wgpu::CompareFunction::Always);
-    assert_eq!(StencilCompare::Never.to_wgpu(), wgpu::CompareFunction::Never);
-    assert_eq!(StencilCompare::Equal.to_wgpu(), wgpu::CompareFunction::Equal);
-    assert_eq!(StencilCompare::NotEqual.to_wgpu(), wgpu::CompareFunction::NotEqual);
+    assert_eq!(
+        StencilCompare::Always.to_wgpu(),
+        wgpu::CompareFunction::Always
+    );
+    assert_eq!(
+        StencilCompare::Never.to_wgpu(),
+        wgpu::CompareFunction::Never
+    );
+    assert_eq!(
+        StencilCompare::Equal.to_wgpu(),
+        wgpu::CompareFunction::Equal
+    );
+    assert_eq!(
+        StencilCompare::NotEqual.to_wgpu(),
+        wgpu::CompareFunction::NotEqual
+    );
     assert_eq!(StencilCompare::Less.to_wgpu(), wgpu::CompareFunction::Less);
-    assert_eq!(StencilCompare::LessEqual.to_wgpu(), wgpu::CompareFunction::LessEqual);
-    assert_eq!(StencilCompare::Greater.to_wgpu(), wgpu::CompareFunction::Greater);
-    assert_eq!(StencilCompare::GreaterEqual.to_wgpu(), wgpu::CompareFunction::GreaterEqual);
+    assert_eq!(
+        StencilCompare::LessEqual.to_wgpu(),
+        wgpu::CompareFunction::LessEqual
+    );
+    assert_eq!(
+        StencilCompare::Greater.to_wgpu(),
+        wgpu::CompareFunction::Greater
+    );
+    assert_eq!(
+        StencilCompare::GreaterEqual.to_wgpu(),
+        wgpu::CompareFunction::GreaterEqual
+    );
 }
 
 /// Test StencilCompare default
@@ -41,8 +62,8 @@ fn kawase_stencil_pipeline_creation() {
     use lumina::backend::pipelines::KawasePipeline;
 
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let kawase = KawasePipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
     let stencil = kawase.create_stencil_variant(
@@ -62,8 +83,8 @@ fn blur_stencil_pipeline_creation() {
     use lumina::backend::pipelines::BlurPipeline;
 
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let blur = BlurPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
     let stencil = blur.create_stencil_variant(
@@ -83,8 +104,8 @@ fn dual_filter_stencil_pipeline_creation() {
     use lumina::backend::pipelines::DualFilterPipeline;
 
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let dual_filter = DualFilterPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
     let stencil = dual_filter.create_stencil_variant(
@@ -108,8 +129,8 @@ fn depth_stencil_buffer_creation() {
     use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Stencil-only buffer
     let stencil_only = DepthStencilBuffer::new(
@@ -135,7 +156,10 @@ fn depth_stencil_buffer_creation() {
     );
     assert!(depth_stencil.is_ok());
     let depth_stencil = depth_stencil.unwrap();
-    assert_eq!(depth_stencil.format, wgpu::TextureFormat::Depth24PlusStencil8);
+    assert_eq!(
+        depth_stencil.format,
+        wgpu::TextureFormat::Depth24PlusStencil8
+    );
     assert!(depth_stencil.mode.has_stencil());
     assert!(depth_stencil.mode.has_depth());
 }
@@ -148,8 +172,8 @@ fn depth_stencil_buffer_none_mode_fails() {
     use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 
     let config = HeadlessConfig::new(100, 100).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let result = DepthStencilBuffer::new(
         ctx.device(),

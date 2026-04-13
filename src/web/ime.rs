@@ -44,8 +44,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
 
 use crate::api::ime::ImeEvent;
 use crate::layout::Rect;
@@ -64,9 +64,7 @@ impl std::error::Error for WebImeError {}
 
 impl From<JsValue> for WebImeError {
     fn from(value: JsValue) -> Self {
-        let msg = value
-            .as_string()
-            .unwrap_or_else(|| format!("{:?}", value));
+        let msg = value.as_string().unwrap_or_else(|| format!("{:?}", value));
         WebImeError(msg)
     }
 }
@@ -122,8 +120,7 @@ impl WebIme {
     /// - Event listeners cannot be attached
     #[wasm_bindgen(constructor)]
     pub fn new(canvas_id: &str) -> Result<WebIme, JsValue> {
-        let window = web_sys::window()
-            .ok_or_else(|| JsValue::from_str("No window available"))?;
+        let window = web_sys::window().ok_or_else(|| JsValue::from_str("No window available"))?;
         let document = window
             .document()
             .ok_or_else(|| JsValue::from_str("No document available"))?;
@@ -160,7 +157,8 @@ impl WebIme {
         if let Some(parent) = canvas.parent_element() {
             parent.append_child(&input)?;
         } else {
-            document.body()
+            document
+                .body()
                 .ok_or_else(|| JsValue::from_str("No body element"))?
                 .append_child(&input)?;
         }

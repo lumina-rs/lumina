@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 #[cfg(feature = "platform-drm")]
-use evdev::{Device, EventType, InputEventKind, Key, AbsoluteAxisType, RelativeAxisType};
+use evdev::{AbsoluteAxisType, Device, EventType, InputEventKind, Key, RelativeAxisType};
 
 /// Input events from devices.
 #[derive(Debug, Clone)]
@@ -129,7 +129,9 @@ pub enum InputError {
     },
 
     /// Permission denied accessing input devices.
-    #[error("permission denied accessing input devices - add user to 'input' group: sudo usermod -a -G input $USER")]
+    #[error(
+        "permission denied accessing input devices - add user to 'input' group: sudo usermod -a -G input $USER"
+    )]
     PermissionDenied,
 
     /// No input devices found.
@@ -195,8 +197,8 @@ impl InputProcessor {
         let mut permission_denied = false;
 
         // Enumerate all event devices
-        for entry in std::fs::read_dir("/dev/input")
-            .map_err(|e| InputError::Enumeration(e.to_string()))?
+        for entry in
+            std::fs::read_dir("/dev/input").map_err(|e| InputError::Enumeration(e.to_string()))?
         {
             let entry = match entry {
                 Ok(e) => e,
@@ -204,9 +206,7 @@ impl InputProcessor {
             };
 
             let path = entry.path();
-            let name = path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
             // Only open event devices
             if !name.starts_with("event") {
@@ -279,7 +279,9 @@ impl InputProcessor {
 
     /// Get the current touch state.
     fn touch_state(&self) -> TouchState {
-        let touches: Vec<_> = self.touch_slots.values()
+        let touches: Vec<_> = self
+            .touch_slots
+            .values()
             .filter(|s| s.tracking_id.is_some())
             .map(|s| (s.x, s.y))
             .collect();
@@ -298,7 +300,8 @@ impl InputProcessor {
                 match axis {
                     RelativeAxisType::REL_X => {
                         self.pointer_pos.0 += value;
-                        self.pointer_pos.0 = self.pointer_pos.0.max(0.0).min(self.screen_size.0 as f64);
+                        self.pointer_pos.0 =
+                            self.pointer_pos.0.max(0.0).min(self.screen_size.0 as f64);
                         Some(InputEvent::PointerMotion {
                             x: self.pointer_pos.0,
                             y: self.pointer_pos.1,
@@ -308,7 +311,8 @@ impl InputProcessor {
                     }
                     RelativeAxisType::REL_Y => {
                         self.pointer_pos.1 += value;
-                        self.pointer_pos.1 = self.pointer_pos.1.max(0.0).min(self.screen_size.1 as f64);
+                        self.pointer_pos.1 =
+                            self.pointer_pos.1.max(0.0).min(self.screen_size.1 as f64);
                         Some(InputEvent::PointerMotion {
                             x: self.pointer_pos.0,
                             y: self.pointer_pos.1,
@@ -316,25 +320,13 @@ impl InputProcessor {
                             dy: value,
                         })
                     }
-                    RelativeAxisType::REL_WHEEL => {
-                        Some(InputEvent::Scroll {
-                            dx: 0.0,
-                            dy: value,
-                        })
-                    }
-                    RelativeAxisType::REL_HWHEEL => {
-                        Some(InputEvent::Scroll {
-                            dx: value,
-                            dy: 0.0,
-                        })
-                    }
+                    RelativeAxisType::REL_WHEEL => Some(InputEvent::Scroll { dx: 0.0, dy: value }),
+                    RelativeAxisType::REL_HWHEEL => Some(InputEvent::Scroll { dx: value, dy: 0.0 }),
                     _ => None,
                 }
             }
 
-            InputEventKind::AbsAxis(axis) => {
-                self.process_abs_axis(axis, ev.value())
-            }
+            InputEventKind::AbsAxis(axis) => self.process_abs_axis(axis, ev.value()),
 
             InputEventKind::Key(key) => {
                 let key_code = key.code();
@@ -342,16 +334,28 @@ impl InputProcessor {
                 // Check if it's a mouse button
                 if key_code >= 0x110 && key_code <= 0x117 {
                     if ev.value() != 0 {
-                        Some(InputEvent::ButtonPress { button: key_code as u32 })
+                        Some(InputEvent::ButtonPress {
+                            button: key_code as u32,
+                        })
                     } else {
-                        Some(InputEvent::ButtonRelease { button: key_code as u32 })
+                        Some(InputEvent::ButtonRelease {
+                            button: key_code as u32,
+                        })
                     }
                 } else {
                     // Keyboard key
                     match ev.value() {
-                        0 => Some(InputEvent::KeyRelease { key: key_code as u32 }),
-                        1 => Some(InputEvent::KeyPress { key: key_code as u32, repeat: false }),
-                        2 => Some(InputEvent::KeyPress { key: key_code as u32, repeat: true }),
+                        0 => Some(InputEvent::KeyRelease {
+                            key: key_code as u32,
+                        }),
+                        1 => Some(InputEvent::KeyPress {
+                            key: key_code as u32,
+                            repeat: false,
+                        }),
+                        2 => Some(InputEvent::KeyPress {
+                            key: key_code as u32,
+                            repeat: true,
+                        }),
                         _ => None,
                     }
                 }
@@ -532,7 +536,10 @@ mod tests {
 
     #[test]
     fn input_event_debug() {
-        let event = InputEvent::KeyPress { key: 30, repeat: false };
+        let event = InputEvent::KeyPress {
+            key: 30,
+            repeat: false,
+        };
         let debug = format!("{:?}", event);
         assert!(debug.contains("KeyPress"));
         assert!(debug.contains("30"));

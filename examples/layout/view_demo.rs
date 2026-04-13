@@ -45,7 +45,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{ActivityState, AlignItems, Color, Computed, CursorStyle, JustifyContent, Renderer, Signal, View, ViewTree};
+use lumina::{
+    ActivityState, AlignItems, Color, Computed, CursorStyle, JustifyContent, Renderer, Signal,
+    View, ViewTree,
+};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -269,12 +272,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
 }
 
 /// Builds a task card view with title and status.
-fn build_task_card(
-    theme: &Theme,
-    w: f32,
-    task: &Task,
-    is_hovered: bool,
-) -> View {
+fn build_task_card(theme: &Theme, w: f32, task: &Task, is_hovered: bool) -> View {
     let bg = if is_hovered {
         theme.card_hover
     } else {
@@ -321,7 +319,12 @@ fn build_task_card(
         // Text content (title + status in a column)
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0).margin_edges(0.0, 0.0, 0.0, 12.0).flex_grow(1.0))
+                .with_style(|s| {
+                    s.column()
+                        .gap(4.0)
+                        .margin_edges(0.0, 0.0, 0.0, 12.0)
+                        .flex_grow(1.0)
+                })
                 .child(
                     View::new()
                         .text(&task.title)
@@ -356,13 +359,11 @@ fn build_checkbox(theme: &Theme, checked: bool) -> View {
 
     // Checkmark (inner square)
     if checked {
-        checkbox = checkbox.child(
-            View::new().with_style(|s| {
-                s.size(10.0, 10.0)
-                    .background(Color::WHITE)
-                    .corner_radius(2.0)
-            }),
-        );
+        checkbox = checkbox.child(View::new().with_style(|s| {
+            s.size(10.0, 10.0)
+                .background(Color::WHITE)
+                .corner_radius(2.0)
+        }));
     }
 
     checkbox
@@ -422,7 +423,6 @@ fn build_ui(
         .child(build_footer(theme, w))
 }
 
-
 // ============================================================================
 // Application
 // ============================================================================
@@ -454,7 +454,11 @@ impl App {
 
     fn update_hover(&mut self) {
         let (mx, my) = self.mouse_pos;
-        self.hovered_task = self.buttons.iter().find(|b| b.contains(mx, my)).map(|b| b.id);
+        self.hovered_task = self
+            .buttons
+            .iter()
+            .find(|b| b.contains(mx, my))
+            .map(|b| b.id);
     }
 
     fn handle_click(&mut self) {
@@ -489,7 +493,15 @@ impl App {
         // =====================================================================
         // KEY API: Build UI with text integrated into the View tree
         // =====================================================================
-        let ui = build_ui(&theme, w, h, &tasks, self.hovered_task, &progress, button_label);
+        let ui = build_ui(
+            &theme,
+            w,
+            h,
+            &tasks,
+            self.hovered_task,
+            &progress,
+            button_label,
+        );
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
 
         // =====================================================================
@@ -528,7 +540,9 @@ impl App {
         // =====================================================================
         // KEY API: Queue positioned text - rendered automatically in present()
         // =====================================================================
-        renderer.compositor_mut().queue_positioned_text(&positioned_text);
+        renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
 
         // =====================================================================
         // KEY API: Single frame() call handles everything - quads AND text

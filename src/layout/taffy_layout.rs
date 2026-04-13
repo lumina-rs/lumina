@@ -143,9 +143,20 @@ impl Layout {
             root,
             available_space,
             |known_dimensions, available_space, _node_id, node_context, _style| {
-                let Some(NodeContext::Text { text, font_size, line_height, wrap, font_weight, font_family }) = node_context else {
+                let Some(NodeContext::Text {
+                    text,
+                    font_size,
+                    line_height,
+                    wrap,
+                    font_weight,
+                    font_family,
+                }) = node_context
+                else {
                     // No context or non-text node - return zero size
-                    return Size { width: 0.0, height: 0.0 };
+                    return Size {
+                        width: 0.0,
+                        height: 0.0,
+                    };
                 };
 
                 // Determine max width for text measurement
@@ -226,7 +237,11 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the context could not be set.
-    pub fn set_node_context(&mut self, node: NodeId, context: Option<NodeContext>) -> Result<(), LayoutError> {
+    pub fn set_node_context(
+        &mut self,
+        node: NodeId,
+        context: Option<NodeContext>,
+    ) -> Result<(), LayoutError> {
         self.taffy.set_node_context(node, context)?;
         Ok(())
     }
@@ -290,14 +305,15 @@ mod tests {
     #[test]
     fn layout_compute_succeeds() {
         let mut layout = Layout::new();
-        let node = layout.create_node(Style {
-            size: Size {
-                width: Dimension::length(100.0),
-                height: Dimension::length(100.0),
-            },
-            ..Default::default()
-        })
-        .unwrap();
+        let node = layout
+            .create_node(Style {
+                size: Size {
+                    width: Dimension::length(100.0),
+                    height: Dimension::length(100.0),
+                },
+                ..Default::default()
+            })
+            .unwrap();
         let result = layout.compute(
             node,
             Size {
@@ -311,22 +327,24 @@ mod tests {
     #[test]
     fn layout_get_layout_succeeds() {
         let mut layout = Layout::new();
-        let node = layout.create_node(Style {
-            size: Size {
-                width: Dimension::length(100.0),
-                height: Dimension::length(50.0),
-            },
-            ..Default::default()
-        })
-        .unwrap();
-        layout.compute(
-            node,
-            Size {
-                width: AvailableSpace::Definite(800.0),
-                height: AvailableSpace::Definite(600.0),
-            },
-        )
-        .unwrap();
+        let node = layout
+            .create_node(Style {
+                size: Size {
+                    width: Dimension::length(100.0),
+                    height: Dimension::length(50.0),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        layout
+            .compute(
+                node,
+                Size {
+                    width: AvailableSpace::Definite(800.0),
+                    height: AvailableSpace::Definite(600.0),
+                },
+            )
+            .unwrap();
 
         let result = layout.get_layout(node);
         assert!(result.is_ok());

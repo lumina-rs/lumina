@@ -27,21 +27,31 @@ pub(super) fn render_quad_batch_to_feedback_target(
     texture: Option<&wgpu::BindGroup>,
     textures: Option<&crate::backend::textures::TextureManager>,
     instances: &[crate::backend::buffers::QuadInstance],
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
 ) -> Result<(), CompositorError> {
     use crate::compositor::texture_batching;
 
     // Target is the opposite of current (we write to B when reading from A)
     let target = if feedback.current_buffer == 0 {
-        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
+        resources
+            .feedback_view_b
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
     } else {
-        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
+        resources
+            .feedback_view_a
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
     };
 
     #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_quad_batch", encoder));
     #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+    let timestamp_writes = query
+        .as_ref()
+        .and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Feedback Quad Batch"),
@@ -57,9 +67,13 @@ pub(super) fn render_quad_batch_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: {
             #[cfg(feature = "gpu-profiler")]
-            { timestamp_writes }
+            {
+                timestamp_writes
+            }
             #[cfg(not(feature = "gpu-profiler"))]
-            { None }
+            {
+                None
+            }
         },
         occlusion_query_set: None,
         multiview_mask: None,
@@ -67,7 +81,11 @@ pub(super) fn render_quad_batch_to_feedback_target(
 
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-    render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+    render_pass.set_bind_group(
+        2,
+        resources.sdf_pipeline.frame_uniforms_bind_group(),
+        &[frame_uniforms_offset],
+    );
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
@@ -103,25 +121,46 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     range: InstanceRange,
     text_buffer_capacity: u32,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
 ) -> Result<(), CompositorError> {
     // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
     // when text_buffer_needs_growth is set and growth hasn't happened yet)
-    let count = if range.start >= text_buffer_capacity { 0 } else { range.count.min(text_buffer_capacity - range.start) };
+    let count = if range.start >= text_buffer_capacity {
+        0
+    } else {
+        range.count.min(text_buffer_capacity - range.start)
+    };
 
     if count == 0 {
         return Ok(());
     }
 
-    let text_pipeline = resources.text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+    let text_pipeline = resources
+        .text_pipeline
+        .as_ref()
+        .ok_or(CompositorError::TextPipelineNotInitialized)?;
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let text_instance_buffer = resources
+        .text_instance_buffer
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
 
     // Target is the opposite of current
     let target = if feedback.current_buffer == 0 {
-        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
+        resources
+            .feedback_view_b
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
     } else {
-        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
+        resources
+            .feedback_view_a
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
     };
 
     let text_uniforms = TextUniforms {
@@ -130,15 +169,19 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     };
     text_pipeline.update_uniforms(queue, &text_uniforms);
 
-    let atlas_bind_group_key = text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+    let atlas_bind_group_key =
+        text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+    else {
         return Ok(());
     };
 
     #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_text", encoder));
     #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+    let timestamp_writes = query
+        .as_ref()
+        .and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Feedback Text Batch"),
@@ -154,9 +197,13 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: {
             #[cfg(feature = "gpu-profiler")]
-            { timestamp_writes }
+            {
+                timestamp_writes
+            }
             #[cfg(not(feature = "gpu-profiler"))]
-            { None }
+            {
+                None
+            }
         },
         occlusion_query_set: None,
         multiview_mask: None,
@@ -190,25 +237,46 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     range: InstanceRange,
     text_buffer_capacity: u32,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
 ) -> Result<(), CompositorError> {
     // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
     // when text_buffer_needs_growth is set and growth hasn't happened yet)
-    let count = if range.start >= text_buffer_capacity { 0 } else { range.count.min(text_buffer_capacity - range.start) };
+    let count = if range.start >= text_buffer_capacity {
+        0
+    } else {
+        range.count.min(text_buffer_capacity - range.start)
+    };
 
     if count == 0 {
         return Ok(());
     }
 
-    let styled_pipeline = resources.styled_text_pipeline.as_ref().ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-    let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
+    let styled_pipeline = resources
+        .styled_text_pipeline
+        .as_ref()
+        .ok_or(CompositorError::TextPipelineNotInitialized)?;
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let styled_buffer = resources
+        .styled_text_instance_buffer
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
 
     // Target is the opposite of current
     let target = if feedback.current_buffer == 0 {
-        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
+        resources
+            .feedback_view_b
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
     } else {
-        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
+        resources
+            .feedback_view_a
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
     };
 
     let text_uniforms = TextUniforms {
@@ -217,15 +285,19 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     };
     styled_pipeline.update_uniforms(queue, &text_uniforms);
 
-    let atlas_bind_group_key = styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key) else {
+    let atlas_bind_group_key =
+        styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+    else {
         return Ok(());
     };
 
     #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_styled_text", encoder));
     #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+    let timestamp_writes = query
+        .as_ref()
+        .and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Feedback Styled Text Batch"),
@@ -241,9 +313,13 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: {
             #[cfg(feature = "gpu-profiler")]
-            { timestamp_writes }
+            {
+                timestamp_writes
+            }
             #[cfg(not(feature = "gpu-profiler"))]
-            { None }
+            {
+                None
+            }
         },
         occlusion_query_set: None,
         multiview_mask: None,
@@ -280,28 +356,47 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     config: &VibrantTextConfig,
     text_buffer_capacity: u32,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
 ) -> Result<(), CompositorError> {
     // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
     // when text_buffer_needs_growth is set and growth hasn't happened yet)
-    let count = if range.start >= text_buffer_capacity { 0 } else { range.count.min(text_buffer_capacity - range.start) };
+    let count = if range.start >= text_buffer_capacity {
+        0
+    } else {
+        range.count.min(text_buffer_capacity - range.start)
+    };
 
     if count == 0 {
         return Ok(());
     }
 
-    let vibrant_pipeline = resources.vibrant_text_pipeline.as_ref()
+    let vibrant_pipeline = resources
+        .vibrant_text_pipeline
+        .as_ref()
         .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
-    let glyph_atlas = resources.glyph_atlas.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-    let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref()
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let vibrant_instance_buffer = resources
+        .vibrant_text_instance_buffer
+        .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
     let scene_view = &resources.render_targets.scene.view;
 
     // Target is the opposite of current (same as other feedback methods)
     let target = if feedback.current_buffer == 0 {
-        resources.feedback_view_b.as_ref().ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
+        resources
+            .feedback_view_b
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
     } else {
-        resources.feedback_view_a.as_ref().ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
+        resources
+            .feedback_view_a
+            .as_ref()
+            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
     };
 
     // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
@@ -315,28 +410,27 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         backdrop_scale,
         primary_color: config.primary_color,
         secondary_color: config.secondary_color,
-        vibrancy_params: [
-            config.lum_min,
-            config.lum_max,
-            config.contrast_boost,
-            0.0,
-        ],
+        vibrancy_params: [config.lum_min, config.lum_max, config.contrast_boost, 0.0],
     };
     vibrant_pipeline.update_uniforms(queue, &uniforms);
 
     // Create bind groups
     let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
-    let atlas_bind_group = vibrant_pipeline.get_cached_atlas_bind_group(atlas_key)
+    let atlas_bind_group = vibrant_pipeline
+        .get_cached_atlas_bind_group(atlas_key)
         .ok_or(CompositorError::NotInitialized)?;
 
     let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
-    let backdrop_bind_group = vibrant_pipeline.get_cached_backdrop_bind_group(backdrop_key)
+    let backdrop_bind_group = vibrant_pipeline
+        .get_cached_backdrop_bind_group(backdrop_key)
         .ok_or(CompositorError::NotInitialized)?;
 
     #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_vibrant_text", encoder));
     #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+    let timestamp_writes = query
+        .as_ref()
+        .and_then(|q| q.render_pass_timestamp_writes());
 
     // Create render pass to feedback target
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -353,9 +447,13 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         depth_stencil_attachment: None,
         timestamp_writes: {
             #[cfg(feature = "gpu-profiler")]
-            { timestamp_writes }
+            {
+                timestamp_writes
+            }
             #[cfg(not(feature = "gpu-profiler"))]
-            { None }
+            {
+                None
+            }
         },
         occlusion_query_set: None,
         multiview_mask: None,

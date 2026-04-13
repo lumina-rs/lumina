@@ -21,8 +21,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::api::Color;
 use lumina::Quad;
+use lumina::api::Color;
 use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
@@ -67,7 +67,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -193,8 +196,8 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::srgb(0.20, 0.18, 0.25),  // Muted purple-gray
-                Color::srgb(0.12, 0.20, 0.25),  // Muted teal-gray
+                Color::srgb(0.20, 0.18, 0.25), // Muted purple-gray
+                Color::srgb(0.12, 0.20, 0.25), // Muted teal-gray
             )
             .gradient_angle_degrees(120.0),
     );
@@ -206,9 +209,9 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
         let y = ((phase * 0.7).cos() * 0.48 + 0.5) * height - 25.0;
 
         // Saturation varies - vibrancy should boost low-saturation more
-        let saturation = 0.15 + (i as f32 / 60.0) * 0.5;  // Reduced max saturation
+        let saturation = 0.15 + (i as f32 / 60.0) * 0.5; // Reduced max saturation
         let hue = ((i as f32 / 60.0) * 3.0 + time * 0.1) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.45);  // Slightly darker
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.45); // Slightly darker
 
         instances.push(
             Quad::new()
@@ -249,10 +252,10 @@ fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
 
     // Panel configurations: [name, tint, vibrancy hint]
     let panels = [
-        ("Frosted Glass", [1.0f32, 1.0, 1.0, 0.72], 24.0),  // Top-left
-        ("Vibrant Dark", [0.15, 0.15, 0.15, 0.85], 24.0),   // Top-right
-        ("Ultra Thin", [1.0, 1.0, 1.0, 0.4], 20.0),         // Bottom-left
-        ("Thick", [0.9, 0.9, 0.92, 0.9], 20.0),             // Bottom-right
+        ("Frosted Glass", [1.0f32, 1.0, 1.0, 0.72], 24.0), // Top-left
+        ("Vibrant Dark", [0.15, 0.15, 0.15, 0.85], 24.0),  // Top-right
+        ("Ultra Thin", [1.0, 1.0, 1.0, 0.4], 20.0),        // Bottom-left
+        ("Thick", [0.9, 0.9, 0.92, 0.9], 20.0),            // Bottom-right
     ];
 
     let positions = [
@@ -287,7 +290,12 @@ fn create_material_panels(width: f32, height: f32) -> Vec<Quad> {
                 Quad::new()
                     .at(pos.0 + 25.0, bar_y)
                     .size(panel_w - 50.0, 45.0)
-                    .color(Color::srgba(inner_color[0], inner_color[1], inner_color[2], inner_color[3]))
+                    .color(Color::srgba(
+                        inner_color[0],
+                        inner_color[1],
+                        inner_color[2],
+                        inner_color[3],
+                    ))
                     .corner_radii([10.0, 10.0, 10.0, 10.0]),
             );
         }
@@ -363,7 +371,11 @@ impl ApplicationHandler for MaterialsApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .prewarm(PipelineSet::all())
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
         self.compositor = Some(compositor);
         self.update_config();
@@ -386,8 +398,12 @@ impl ApplicationHandler for MaterialsApp {
         println!("  Up/Down - Blur radius");
         println!("  Space   - Pause animation");
         println!("  Q/Esc   - Quit\n");
-        println!("Current: {} quality, {} algorithm, radius {:.0}",
-            self.quality_name(), self.algorithm_name(), self.blur_radius);
+        println!(
+            "Current: {} quality, {} algorithm, radius {:.0}",
+            self.quality_name(),
+            self.algorithm_name(),
+            self.blur_radius
+        );
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -407,7 +423,10 @@ impl ApplicationHandler for MaterialsApp {
                                 self.start_time = Instant::now()
                                     - std::time::Duration::from_secs_f32(self.pause_time);
                             }
-                            println!("Animation: {}", if self.paused { "PAUSED" } else { "RUNNING" });
+                            println!(
+                                "Animation: {}",
+                                if self.paused { "PAUSED" } else { "RUNNING" }
+                            );
                         }
 
                         // Quality presets
@@ -476,7 +495,9 @@ impl ApplicationHandler for MaterialsApp {
                 let frame_start = Instant::now();
 
                 let Some(gpu) = &mut self.gpu else { return };
-                let Some(compositor) = &mut self.compositor else { return };
+                let Some(compositor) = &mut self.compositor else {
+                    return;
+                };
 
                 let time = if self.paused {
                     self.pause_time
@@ -517,12 +538,21 @@ impl ApplicationHandler for MaterialsApp {
                     }
                 };
 
-                let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
+                let view = output
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Render Encoder"),
+                        });
 
-                let clear_color = wgpu::Color { r: 0.06, g: 0.06, b: 0.1, a: 1.0 };
+                let clear_color = wgpu::Color {
+                    r: 0.06,
+                    g: 0.06,
+                    b: 0.1,
+                    a: 1.0,
+                };
 
                 // Create full-viewport backdrop region using the current config
                 let backdrop_config = *compositor.backdrop_config();
@@ -540,7 +570,7 @@ impl ApplicationHandler for MaterialsApp {
                             time,
                             damage: Some(&damage),
                             texture: None,
-                    textures: None,
+                            textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &[region],
                                 foreground: &foreground,

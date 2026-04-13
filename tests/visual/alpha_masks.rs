@@ -34,18 +34,20 @@ fn masked_group(
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_ellipse() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![masked_group(
         Shape::Ellipse,
         [0.0, 0.0, 200.0, 200.0],
         [0.0; 4],
         1.0,
-        vec![Quad::new()
-            .at(0.0, 0.0)
-            .size(200.0, 200.0)
-            .color(Color::srgb(0.2, 0.5, 0.8))],
+        vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(200.0, 200.0)
+                .color(Color::srgb(0.2, 0.5, 0.8)),
+        ],
     )];
 
     let result = harness
@@ -63,18 +65,20 @@ fn golden_alpha_mask_ellipse() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_soft_rounded_rect() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![masked_group(
         Shape::RoundedRect,
         [10.0, 10.0, 180.0, 180.0],
         [24.0; 4],
         12.0,
-        vec![Quad::new()
-            .at(10.0, 10.0)
-            .size(180.0, 180.0)
-            .color(Color::srgb(0.8, 0.3, 0.3))],
+        vec![
+            Quad::new()
+                .at(10.0, 10.0)
+                .size(180.0, 180.0)
+                .color(Color::srgb(0.8, 0.3, 0.3)),
+        ],
     )];
 
     let result = harness
@@ -96,8 +100,8 @@ fn golden_alpha_mask_soft_rounded_rect() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_multiple_children() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     let groups = vec![masked_group(
         Shape::Ellipse,
@@ -137,26 +141,24 @@ fn golden_alpha_mask_multiple_children() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_high_feather() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![masked_group(
         Shape::RoundedRect,
         [0.0, 0.0, 200.0, 200.0],
         [0.0; 4],
         40.0, // Very large feather — gradient-like fade
-        vec![Quad::new()
-            .at(0.0, 0.0)
-            .size(200.0, 200.0)
-            .color(Color::srgb(0.3, 0.8, 0.4))],
+        vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(200.0, 200.0)
+                .color(Color::srgb(0.3, 0.8, 0.4)),
+        ],
     )];
 
     let result = harness
-        .render_clipped_groups_and_compare(
-            "alpha_masks/high_feather",
-            &groups,
-            wgpu::Color::WHITE,
-        )
+        .render_clipped_groups_and_compare("alpha_masks/high_feather", &groups, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(
@@ -170,8 +172,8 @@ fn golden_alpha_mask_high_feather() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_mixed_groups() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 200)).expect("Failed to create harness");
 
     let groups = vec![
         // Unmasked background quad
@@ -179,11 +181,13 @@ fn golden_alpha_mask_mixed_groups() {
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
-            quads: vec![Quad::new()
-                .at(10.0, 10.0)
-                .size(180.0, 180.0)
-                .color(Color::srgb(0.9, 0.9, 0.9))
-                .corner_radius(8.0)],
+            quads: vec![
+                Quad::new()
+                    .at(10.0, 10.0)
+                    .size(180.0, 180.0)
+                    .color(Color::srgb(0.9, 0.9, 0.9))
+                    .corner_radius(8.0),
+            ],
             overlay_index: None,
             scroll_container_key: None,
         },
@@ -193,19 +197,17 @@ fn golden_alpha_mask_mixed_groups() {
             [200.0, 0.0, 200.0, 200.0],
             [0.0; 4],
             1.0,
-            vec![Quad::new()
-                .at(200.0, 0.0)
-                .size(200.0, 200.0)
-                .color(Color::srgb(0.2, 0.5, 0.8))],
+            vec![
+                Quad::new()
+                    .at(200.0, 0.0)
+                    .size(200.0, 200.0)
+                    .color(Color::srgb(0.2, 0.5, 0.8)),
+            ],
         ),
     ];
 
     let result = harness
-        .render_clipped_groups_and_compare(
-            "alpha_masks/mixed_groups",
-            &groups,
-            wgpu::Color::WHITE,
-        )
+        .render_clipped_groups_and_compare("alpha_masks/mixed_groups", &groups, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(
@@ -221,26 +223,24 @@ fn golden_alpha_mask_mixed_groups() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_star() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![masked_group(
         Shape::star(5, lumina::CLASSIC_STAR_RATIO),
         [0.0, 0.0, 200.0, 200.0],
         [0.0; 4],
         2.0,
-        vec![Quad::new()
-            .at(0.0, 0.0)
-            .size(200.0, 200.0)
-            .color(Color::srgb(0.6, 0.2, 0.8))],
+        vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(200.0, 200.0)
+                .color(Color::srgb(0.6, 0.2, 0.8)),
+        ],
     )];
 
     let result = harness
-        .render_clipped_groups_and_compare(
-            "alpha_masks/star",
-            &groups,
-            wgpu::Color::WHITE,
-        )
+        .render_clipped_groups_and_compare("alpha_masks/star", &groups, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(
@@ -257,8 +257,8 @@ fn golden_alpha_mask_star() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_concurrent_shapes() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 200)).expect("Failed to create harness");
 
     let groups = vec![
         // Left: hexagonal mask
@@ -267,10 +267,12 @@ fn golden_alpha_mask_concurrent_shapes() {
             [0.0, 0.0, 200.0, 200.0],
             [0.0; 4],
             2.0,
-            vec![Quad::new()
-                .at(0.0, 0.0)
-                .size(200.0, 200.0)
-                .color(Color::srgb(0.2, 0.8, 0.4))],
+            vec![
+                Quad::new()
+                    .at(0.0, 0.0)
+                    .size(200.0, 200.0)
+                    .color(Color::srgb(0.2, 0.8, 0.4)),
+            ],
         ),
         // Right: star mask
         masked_group(
@@ -278,10 +280,12 @@ fn golden_alpha_mask_concurrent_shapes() {
             [200.0, 0.0, 200.0, 200.0],
             [0.0; 4],
             2.0,
-            vec![Quad::new()
-                .at(200.0, 0.0)
-                .size(200.0, 200.0)
-                .color(Color::srgb(0.8, 0.4, 0.2))],
+            vec![
+                Quad::new()
+                    .at(200.0, 0.0)
+                    .size(200.0, 200.0)
+                    .color(Color::srgb(0.8, 0.4, 0.2)),
+            ],
         ),
     ];
 
@@ -304,26 +308,24 @@ fn golden_alpha_mask_concurrent_shapes() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_hexagon() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
 
     let groups = vec![masked_group(
         Shape::hexagon(),
         [0.0, 0.0, 200.0, 200.0],
         [0.0; 4],
         2.0,
-        vec![Quad::new()
-            .at(0.0, 0.0)
-            .size(200.0, 200.0)
-            .color(Color::srgb(0.8, 0.6, 0.2))],
+        vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(200.0, 200.0)
+                .color(Color::srgb(0.8, 0.6, 0.2)),
+        ],
     )];
 
     let result = harness
-        .render_clipped_groups_and_compare(
-            "alpha_masks/hexagon",
-            &groups,
-            wgpu::Color::WHITE,
-        )
+        .render_clipped_groups_and_compare("alpha_masks/hexagon", &groups, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(

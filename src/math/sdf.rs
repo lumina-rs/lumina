@@ -229,7 +229,13 @@ pub fn sd_box_2d(p: [f32; 2], b: [f32; 2]) -> f32 {
 /// - `end`: line end point
 /// - `half_width`: half the line thickness
 /// - `cap_style`: 0 = round, 1 = square, 2 = flat (butt)
-pub fn sd_line(p: [f32; 2], start: [f32; 2], end: [f32; 2], half_width: f32, cap_style: i32) -> f32 {
+pub fn sd_line(
+    p: [f32; 2],
+    start: [f32; 2],
+    end: [f32; 2],
+    half_width: f32,
+    cap_style: i32,
+) -> f32 {
     let pa = [p[0] - start[0], p[1] - start[1]];
     let ba = [end[0] - start[0], end[1] - start[1]];
     let ba_len_sq = ba[0] * ba[0] + ba[1] * ba[1];
@@ -255,10 +261,7 @@ pub fn sd_line(p: [f32; 2], start: [f32; 2], end: [f32; 2], half_width: f32, cap
             let perp_dist = ((p[0] - closest[0]).powi(2) + (p[1] - closest[1]).powi(2)).sqrt();
             let along = (h - 0.5) * line_len;
             let half_total_len = line_len * 0.5 + half_width;
-            sd_box_2d(
-                [along, perp_dist - half_width],
-                [half_total_len, 0.0],
-            )
+            sd_box_2d([along, perp_dist - half_width], [half_total_len, 0.0])
         }
         2 => {
             // Flat caps
@@ -505,7 +508,13 @@ mod tests {
     fn arc_inside_wide_arc() {
         // A 270° arc: test point at 100° from start (well within sweep)
         let angle = 100.0_f32.to_radians();
-        let d = sd_arc(point_on_arc(angle, 40.0), 0.0, 270.0_f32.to_radians(), 30.0, 50.0);
+        let d = sd_arc(
+            point_on_arc(angle, 40.0),
+            0.0,
+            270.0_f32.to_radians(),
+            30.0,
+            50.0,
+        );
         assert_inside(d, "inside 270° arc at 100°");
     }
 
@@ -516,7 +525,13 @@ mod tests {
     #[test]
     fn arc_outside_past_sweep() {
         // Point past the end of a 90° arc (at 135°)
-        let d = sd_arc(point_on_arc(135.0_f32.to_radians(), 25.0), 0.0, FRAC_PI_2, 0.0, 50.0);
+        let d = sd_arc(
+            point_on_arc(135.0_f32.to_radians(), 25.0),
+            0.0,
+            FRAC_PI_2,
+            0.0,
+            50.0,
+        );
         assert_outside(d, "past sweep end");
     }
 
@@ -568,7 +583,13 @@ mod tests {
 
         // Point 2° inside the end boundary
         let inside_angle = start + sweep - 2.0_f32.to_radians();
-        let d_in = sd_arc(point_on_arc(inside_angle, mid_r), start, sweep, inner_r, outer_r);
+        let d_in = sd_arc(
+            point_on_arc(inside_angle, mid_r),
+            start,
+            sweep,
+            inner_r,
+            outer_r,
+        );
         assert!(
             d_in < 0.0,
             "sweep={sweep_deg}°: 2° inside end boundary should be negative, got {d_in:.4}"
@@ -576,7 +597,13 @@ mod tests {
 
         // Point 5° outside the end boundary
         let outside_angle = start + sweep + 5.0_f32.to_radians();
-        let d_out = sd_arc(point_on_arc(outside_angle, mid_r), start, sweep, inner_r, outer_r);
+        let d_out = sd_arc(
+            point_on_arc(outside_angle, mid_r),
+            start,
+            sweep,
+            inner_r,
+            outer_r,
+        );
         assert!(
             d_out > 0.0,
             "sweep={sweep_deg}°: 5° past end boundary should be positive, got {d_out:.4}"
@@ -584,7 +611,13 @@ mod tests {
 
         // Point 2° inside the start boundary
         let inside_start = start + 2.0_f32.to_radians();
-        let d_in_s = sd_arc(point_on_arc(inside_start, mid_r), start, sweep, inner_r, outer_r);
+        let d_in_s = sd_arc(
+            point_on_arc(inside_start, mid_r),
+            start,
+            sweep,
+            inner_r,
+            outer_r,
+        );
         assert!(
             d_in_s < 0.0,
             "sweep={sweep_deg}°: 2° inside start boundary should be negative, got {d_in_s:.4}"
@@ -592,7 +625,13 @@ mod tests {
 
         // Point 5° before the start boundary
         let before_start = start - 5.0_f32.to_radians();
-        let d_out_s = sd_arc(point_on_arc(before_start, mid_r), start, sweep, inner_r, outer_r);
+        let d_out_s = sd_arc(
+            point_on_arc(before_start, mid_r),
+            start,
+            sweep,
+            inner_r,
+            outer_r,
+        );
         assert!(
             d_out_s > 0.0,
             "sweep={sweep_deg}°: 5° before start boundary should be positive, got {d_out_s:.4}"
@@ -714,11 +753,23 @@ mod tests {
         // 90° arc starting at 90° (right), sweeping to 180° (bottom)
         let mid_r = 25.0;
         // Point at 135° (mid-sweep) at mid_r — should be inside
-        let d_in = sd_arc(point_on_arc(135.0_f32.to_radians(), mid_r), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
+        let d_in = sd_arc(
+            point_on_arc(135.0_f32.to_radians(), mid_r),
+            FRAC_PI_2,
+            FRAC_PI_2,
+            0.0,
+            50.0,
+        );
         assert_inside(d_in, "inside offset arc");
 
         // Point at 45° (before start) — should be outside
-        let d_out = sd_arc(point_on_arc(45.0_f32.to_radians(), mid_r), FRAC_PI_2, FRAC_PI_2, 0.0, 50.0);
+        let d_out = sd_arc(
+            point_on_arc(45.0_f32.to_radians(), mid_r),
+            FRAC_PI_2,
+            FRAC_PI_2,
+            0.0,
+            50.0,
+        );
         assert_outside(d_out, "before offset arc start");
     }
 
@@ -987,7 +1038,12 @@ mod tests {
         // rectangular boundary. Points on the line center are at distance
         // half_width from the boundary (the surface is at perp_dist = half_width).
         let d = sd_line([50.0, 0.0], [0.0, 0.0], [100.0, 0.0], 5.0, 1);
-        assert_approx(d, 5.0, 0.1, "square cap: center at half_width from boundary");
+        assert_approx(
+            d,
+            5.0,
+            0.1,
+            "square cap: center at half_width from boundary",
+        );
     }
 
     #[test]
@@ -1208,7 +1264,9 @@ mod tests {
         let general = sd_polygon_general(edge_mid, &v, 4);
         let rounded = sd_polygon_rounded(edge_mid, &v, &r, 4);
         assert_approx(
-            rounded, general, 0.1,
+            rounded,
+            general,
+            0.1,
             "edge midpoint unaffected by rounding",
         );
     }
@@ -1224,7 +1282,6 @@ mod tests {
     // ====================================================================
     // sd_polygon_rounded property tests
     // ====================================================================
-
 }
 
 /// Build a 7-vertex callout polygon (Edge::Bottom) in element-local coords

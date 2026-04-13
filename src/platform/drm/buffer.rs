@@ -11,7 +11,7 @@ use super::modesetting::FramebufferHandle;
 #[cfg(feature = "platform-drm")]
 use drm::buffer::DrmFourcc;
 #[cfg(feature = "platform-drm")]
-use drm::control::{framebuffer, Device as ControlDevice};
+use drm::control::{Device as ControlDevice, framebuffer};
 
 /// A dumb buffer for CPU-side rendering.
 ///
@@ -67,7 +67,9 @@ impl DumbBuffer {
     /// Returns `DrmError::UnsupportedCapability` if dumb buffers aren't supported.
     pub fn new(device: &DrmDevice, width: u32, height: u32) -> Result<Self, DrmError> {
         if width == 0 || height == 0 {
-            return Err(DrmError::Buffer("buffer dimensions must be non-zero".to_string()));
+            return Err(DrmError::Buffer(
+                "buffer dimensions must be non-zero".to_string(),
+            ));
         }
 
         if !device.supports_dumb_buffers() {
@@ -75,18 +77,22 @@ impl DumbBuffer {
         }
 
         // Create the dumb buffer
-        let handle = device.create_dumb_buffer(
-            (width, height),
-            DrmFourcc::Argb8888,
-            32, // bits per pixel
-        ).map_err(|e| DrmError::Buffer(format!("failed to create buffer: {}", e)))?;
+        let handle = device
+            .create_dumb_buffer(
+                (width, height),
+                DrmFourcc::Argb8888,
+                32, // bits per pixel
+            )
+            .map_err(|e| DrmError::Buffer(format!("failed to create buffer: {}", e)))?;
 
         // Create a framebuffer from it
-        let fb = device.add_framebuffer(&handle, 24, 32)
+        let fb = device
+            .add_framebuffer(&handle, 24, 32)
             .map_err(|e| DrmError::Buffer(format!("failed to create framebuffer: {}", e)))?;
 
         // Map it to userspace
-        let map = device.map_dumb_buffer(&mut handle.clone())
+        let map = device
+            .map_dumb_buffer(&mut handle.clone())
             .map_err(|e| DrmError::Buffer(format!("failed to map buffer: {}", e)))?;
 
         let stride = handle.pitch();
@@ -265,7 +271,9 @@ impl GbmBuffer {
         use gbm::{BufferObjectFlags, Format};
 
         if width == 0 || height == 0 {
-            return Err(DrmError::Buffer("buffer dimensions must be non-zero".to_string()));
+            return Err(DrmError::Buffer(
+                "buffer dimensions must be non-zero".to_string(),
+            ));
         }
 
         // Create GBM device from a duplicated DRM file descriptor.
@@ -288,12 +296,14 @@ impl GbmBuffer {
         };
 
         // Create a buffer object
-        let bo = gbm_device.create_buffer_object::<()>(
-            width,
-            height,
-            Format::Argb8888,
-            BufferObjectFlags::SCANOUT | BufferObjectFlags::RENDERING,
-        ).map_err(|e| DrmError::Buffer(format!("failed to create GBM buffer: {:?}", e)))?;
+        let bo = gbm_device
+            .create_buffer_object::<()>(
+                width,
+                height,
+                Format::Argb8888,
+                BufferObjectFlags::SCANOUT | BufferObjectFlags::RENDERING,
+            )
+            .map_err(|e| DrmError::Buffer(format!("failed to create GBM buffer: {:?}", e)))?;
 
         Ok(Self {
             device: gbm_device,
@@ -311,18 +321,24 @@ impl GbmBuffer {
         }
 
         // Create DRM framebuffer from GBM buffer object
-        let stride = self.bo.stride().map_err(|e|
-            DrmError::Buffer(format!("failed to get stride: {:?}", e)))?;
-        let handle = self.bo.handle().map_err(|e|
-            DrmError::Buffer(format!("failed to get handle: {:?}", e)))?;
+        let stride = self
+            .bo
+            .stride()
+            .map_err(|e| DrmError::Buffer(format!("failed to get stride: {:?}", e)))?;
+        let handle = self
+            .bo
+            .handle()
+            .map_err(|e| DrmError::Buffer(format!("failed to get handle: {:?}", e)))?;
 
-        let fb = drm_device.add_planar_framebuffer(
-            &[Some(handle.into()), None, None, None],
-            &[stride, 0, 0, 0],
-            &[0, 0, 0, 0],
-            DrmFourcc::Argb8888,
-            drm::control::FbCmd2Flags::empty(),
-        ).map_err(|e| DrmError::Buffer(format!("failed to create framebuffer: {}", e)))?;
+        let fb = drm_device
+            .add_planar_framebuffer(
+                &[Some(handle.into()), None, None, None],
+                &[stride, 0, 0, 0],
+                &[0, 0, 0, 0],
+                DrmFourcc::Argb8888,
+                drm::control::FbCmd2Flags::empty(),
+            )
+            .map_err(|e| DrmError::Buffer(format!("failed to create framebuffer: {}", e)))?;
 
         let fb_handle = FramebufferHandle::from(fb);
         self.fb = Some(fb_handle);
@@ -398,7 +414,8 @@ mod tests {
             let device = DrmDevice::open_default().expect("Failed to open device");
 
             if device.supports_dumb_buffers() {
-                let mut buffer = DumbBuffer::new(&device, 100, 100).expect("Failed to create buffer");
+                let mut buffer =
+                    DumbBuffer::new(&device, 100, 100).expect("Failed to create buffer");
 
                 // Clear to black
                 buffer.clear(0xFF000000);
@@ -409,8 +426,12 @@ mod tests {
                 // Set a single green pixel
                 buffer.set_pixel(50, 50, 0xFF00FF00);
 
-                println!("Pixel operations completed on {}x{} buffer (stride: {})",
-                    buffer.width(), buffer.height(), buffer.stride());
+                println!(
+                    "Pixel operations completed on {}x{} buffer (stride: {})",
+                    buffer.width(),
+                    buffer.height(),
+                    buffer.stride()
+                );
             }
         }
     }
@@ -422,7 +443,11 @@ mod tests {
         let device = DrmDevice::open_default().expect("Failed to open device");
         let buffer = GbmBuffer::new(&device, 100, 100);
 
-        assert!(buffer.is_ok(), "Failed to create GBM buffer: {:?}", buffer.err());
+        assert!(
+            buffer.is_ok(),
+            "Failed to create GBM buffer: {:?}",
+            buffer.err()
+        );
 
         let buf = buffer.unwrap();
         assert_eq!(buf.width(), 100);

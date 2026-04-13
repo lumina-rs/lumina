@@ -53,7 +53,11 @@ pub struct TextPipeline {
 
 impl TextPipeline {
     /// Creates a new text pipeline.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, surface_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Text Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/text.wgsl").into()),
@@ -101,7 +105,10 @@ impl TextPipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Text Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&atlas_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&atlas_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -148,7 +155,11 @@ impl TextPipeline {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
+        queue.write_buffer(
+            &vertex_buffer,
+            0,
+            bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
+        );
 
         // Create uniform buffer
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -282,10 +293,14 @@ impl TextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Option<Ref<'_, wgpu::BindGroup>> {
+    pub fn get_cached_atlas_bind_group(
+        &self,
+        cache_key: usize,
+    ) -> Option<Ref<'_, wgpu::BindGroup>> {
         Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
             cache.get(&cache_key)
-        }).ok()
+        })
+        .ok()
     }
 
     /// Clears the bind group cache.
@@ -352,7 +367,11 @@ pub struct StyledTextPipeline {
 
 impl StyledTextPipeline {
     /// Creates a new styled text pipeline.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, surface_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Styled Text Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/styled_text.wgsl").into()),
@@ -400,7 +419,10 @@ impl StyledTextPipeline {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Styled Text Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_bind_group_layout), Some(&atlas_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&atlas_bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -447,7 +469,11 @@ impl StyledTextPipeline {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&QuadVertex::UNIT_QUAD));
+        queue.write_buffer(
+            &vertex_buffer,
+            0,
+            bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
+        );
 
         // Create uniform buffer
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -551,10 +577,14 @@ impl StyledTextPipeline {
     ///
     /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
     /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(&self, cache_key: usize) -> Option<Ref<'_, wgpu::BindGroup>> {
+    pub fn get_cached_atlas_bind_group(
+        &self,
+        cache_key: usize,
+    ) -> Option<Ref<'_, wgpu::BindGroup>> {
         Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
             cache.get(&cache_key)
-        }).ok()
+        })
+        .ok()
     }
 
     /// Clears the bind group cache.

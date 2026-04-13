@@ -8,9 +8,9 @@ use std::path::Path;
 use thiserror::Error;
 
 #[cfg(feature = "platform-drm")]
-use drm::control::{Device as ControlDevice, ResourceHandles};
-#[cfg(feature = "platform-drm")]
 use drm::Device;
+#[cfg(feature = "platform-drm")]
+use drm::control::{Device as ControlDevice, ResourceHandles};
 
 /// A handle to a DRM connector (display output).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,7 +112,9 @@ pub enum DrmError {
     },
 
     /// Permission denied when accessing DRM device.
-    #[error("permission denied accessing '{path}' - add user to 'video' group: sudo usermod -a -G video $USER")]
+    #[error(
+        "permission denied accessing '{path}' - add user to 'video' group: sudo usermod -a -G video $USER"
+    )]
     PermissionDenied {
         /// The path that was denied.
         path: String,
@@ -206,9 +208,14 @@ impl DrmDevice {
             .open(path.as_ref())
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    DrmError::PermissionDenied { path: path_str.clone() }
+                    DrmError::PermissionDenied {
+                        path: path_str.clone(),
+                    }
                 } else {
-                    DrmError::Open { path: path_str.clone(), source: e }
+                    DrmError::Open {
+                        path: path_str.clone(),
+                        source: e,
+                    }
                 }
             })?;
 
@@ -255,9 +262,7 @@ impl DrmDevice {
         }
 
         match last_error {
-            Some(DrmError::PermissionDenied { path }) => {
-                Err(DrmError::PermissionDenied { path })
-            }
+            Some(DrmError::PermissionDenied { path }) => Err(DrmError::PermissionDenied { path }),
             _ => Err(DrmError::NoDeviceFound),
         }
     }
@@ -274,7 +279,8 @@ impl DrmDevice {
         let mut connectors = Vec::new();
 
         for handle in resources.connectors() {
-            let info = self.get_connector(*handle, false)
+            let info = self
+                .get_connector(*handle, false)
                 .map_err(|e| DrmError::ResourceQuery(e.to_string()))?;
 
             connectors.push(ConnectorInfo::from_drm(*handle, &info));
@@ -293,8 +299,7 @@ impl DrmDevice {
 
     /// Get the raw resource handles for advanced usage.
     pub(crate) fn resource_handles(&self) -> Result<ResourceHandles, DrmError> {
-        ControlDevice::resource_handles(self)
-            .map_err(|e| DrmError::ResourceQuery(e.to_string()))
+        ControlDevice::resource_handles(self).map_err(|e| DrmError::ResourceQuery(e.to_string()))
     }
 
     /// Check if dumb buffer creation is supported.
@@ -359,22 +364,31 @@ impl<'a> TempDrmDevice<'a> {
 
 #[cfg(feature = "platform-drm")]
 impl ConnectorInfo {
-    fn from_drm(handle: drm::control::connector::Handle, info: &drm::control::connector::Info) -> Self {
+    fn from_drm(
+        handle: drm::control::connector::Handle,
+        info: &drm::control::connector::Info,
+    ) -> Self {
         use drm::control::connector::State;
 
         let connected = matches!(info.state(), State::Connected);
 
-        let modes: Vec<ModeInfo> = info.modes().iter().map(|m| {
-            let (w, h) = m.size();
-            ModeInfo {
-                width: w as u32,
-                height: h as u32,
-                refresh_hz: m.vrefresh(),
-                preferred: m.mode_type().contains(drm::control::ModeTypeFlags::PREFERRED),
-                name: m.name().to_string_lossy().to_string(),
-                raw: m.clone(),
-            }
-        }).collect();
+        let modes: Vec<ModeInfo> = info
+            .modes()
+            .iter()
+            .map(|m| {
+                let (w, h) = m.size();
+                ModeInfo {
+                    width: w as u32,
+                    height: h as u32,
+                    refresh_hz: m.vrefresh(),
+                    preferred: m
+                        .mode_type()
+                        .contains(drm::control::ModeTypeFlags::PREFERRED),
+                    name: m.name().to_string_lossy().to_string(),
+                    raw: m.clone(),
+                }
+            })
+            .collect();
 
         let (phys_w, phys_h) = info.size();
 
@@ -493,12 +507,18 @@ mod tests {
                 if let Ok(connectors) = dev.connectors() {
                     println!("Found {} connectors:", connectors.len());
                     for conn in &connectors {
-                        println!("  {}: {:?}, connected={}",
-                            conn.name, conn.connector_type, conn.connected);
+                        println!(
+                            "  {}: {:?}, connected={}",
+                            conn.name, conn.connector_type, conn.connected
+                        );
                         for mode in &conn.modes {
-                            println!("    {}x{}@{}Hz{}",
-                                mode.width, mode.height, mode.refresh_hz,
-                                if mode.preferred { " (preferred)" } else { "" });
+                            println!(
+                                "    {}x{}@{}Hz{}",
+                                mode.width,
+                                mode.height,
+                                mode.refresh_hz,
+                                if mode.preferred { " (preferred)" } else { "" }
+                            );
                         }
                     }
                 }

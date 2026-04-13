@@ -30,7 +30,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -118,9 +118,10 @@ impl HotReloader {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|ext| ext == "toml")
-                && let Err(e) = self.load_theme(&path) {
-                    tracing::warn!(path = ?path, error = %e, "Failed to load theme");
-                }
+                && let Err(e) = self.load_theme(&path)
+            {
+                tracing::warn!(path = ?path, error = %e, "Failed to load theme");
+            }
         }
 
         Ok(())
@@ -135,11 +136,9 @@ impl HotReloader {
             .to_string();
 
         let content = std::fs::read_to_string(path)?;
-        let theme = ThemeFile::from_toml(&content).map_err(|e| {
-            HotReloadError::ParseError {
-                path: path.to_path_buf(),
-                message: e.to_string(),
-            }
+        let theme = ThemeFile::from_toml(&content).map_err(|e| HotReloadError::ParseError {
+            path: path.to_path_buf(),
+            message: e.to_string(),
         })?;
 
         tracing::debug!(name = %name, path = ?path, "Loaded theme");
@@ -193,10 +192,7 @@ impl HotReloader {
     /// Handles a file system event.
     fn handle_event(&mut self, event: Event) {
         // We care about modifications and creations
-        let dominated = matches!(
-            event.kind,
-            EventKind::Modify(_) | EventKind::Create(_)
-        );
+        let dominated = matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_));
 
         if !dominated {
             return;

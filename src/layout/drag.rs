@@ -6,8 +6,8 @@
 //! the ViewTree event dispatch in response to pointer events on views
 //! marked with [`View::draggable()`](crate::api::View::draggable).
 
-use crate::api::drag::{DragData, DragState};
 use crate::api::ViewId;
+use crate::api::drag::{DragData, DragState};
 
 // ==========================================================================
 // DragInteraction — the state machine
@@ -63,9 +63,7 @@ pub(crate) enum DragAction {
     /// Drag just activated (threshold exceeded). ViewTree should:
     /// - Fire the source's `on_drag_start` callback (if any)
     /// - Set the cursor to `Grabbing`
-    Activated {
-        source_id: ViewId,
-    },
+    Activated { source_id: ViewId },
     /// Cursor moved during an active drag. ViewTree should update cursor.
     Moved {
         /// Current drop target (None if not over a valid target).
@@ -75,16 +73,12 @@ pub(crate) enum DragAction {
     /// - Fire the target's `on_drag_enter` callback
     /// - Set `drag_over` in InteractionContext
     /// - Update cursor to `Grabbing` or `Copy`
-    EnteredTarget {
-        target_id: ViewId,
-    },
+    EnteredTarget { target_id: ViewId },
     /// Cursor left a drop target. ViewTree should:
     /// - Fire the old target's `on_drag_leave` callback
     /// - Clear `drag_over` in InteractionContext
     /// - Set cursor to `NoDrop` (if not over another valid target)
-    LeftTarget {
-        target_id: ViewId,
-    },
+    LeftTarget { target_id: ViewId },
     /// Drag successfully dropped on a valid target. ViewTree should:
     /// - Fire the target's `on_drop` callback with the DragData
     /// - Release pointer capture
@@ -310,13 +304,7 @@ mod tests {
     use crate::api::drag::DragData;
 
     fn make_interaction() -> DragInteraction {
-        DragInteraction::new(
-            ViewId(1),
-            DragData::new(42u32),
-            100.0,
-            100.0,
-            5.0,
-        )
+        DragInteraction::new(ViewId(1), DragData::new(42u32), 100.0, 100.0, 5.0)
     }
 
     #[test]
@@ -367,7 +355,9 @@ mod tests {
         // Move over a target
         let actions = di.handle_move(110.0, 100.0, Some(ViewId(2)));
 
-        let has_entered = actions.iter().any(|a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(2)));
+        let has_entered = actions.iter().any(
+            |a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(2)),
+        );
         assert!(has_entered);
         assert_eq!(di.current_target(), Some(ViewId(2)));
     }
@@ -382,7 +372,9 @@ mod tests {
 
         // Move off target
         let actions = di.handle_move(120.0, 100.0, None);
-        let has_left = actions.iter().any(|a| matches!(a, DragAction::LeftTarget { target_id } if *target_id == ViewId(2)));
+        let has_left = actions
+            .iter()
+            .any(|a| matches!(a, DragAction::LeftTarget { target_id } if *target_id == ViewId(2)));
         assert!(has_left);
         assert_eq!(di.current_target(), None);
     }
@@ -400,8 +392,12 @@ mod tests {
         // Switch to target B
         let actions = di.handle_move(120.0, 100.0, Some(ViewId(3)));
 
-        let has_left_a = actions.iter().any(|a| matches!(a, DragAction::LeftTarget { target_id } if *target_id == ViewId(2)));
-        let has_entered_b = actions.iter().any(|a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(3)));
+        let has_left_a = actions
+            .iter()
+            .any(|a| matches!(a, DragAction::LeftTarget { target_id } if *target_id == ViewId(2)));
+        let has_entered_b = actions.iter().any(
+            |a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(3)),
+        );
         assert!(has_left_a);
         assert!(has_entered_b);
         assert_eq!(di.current_target(), Some(ViewId(3)));
@@ -417,7 +413,10 @@ mod tests {
         // Move within same target
         let actions = di.handle_move(112.0, 100.0, Some(ViewId(2)));
         let has_enter_or_leave = actions.iter().any(|a| {
-            matches!(a, DragAction::EnteredTarget { .. } | DragAction::LeftTarget { .. })
+            matches!(
+                a,
+                DragAction::EnteredTarget { .. } | DragAction::LeftTarget { .. }
+            )
         });
         assert!(!has_enter_or_leave);
         assert_eq!(di.current_target(), Some(ViewId(2)));
@@ -438,9 +437,14 @@ mod tests {
         di.handle_move(110.0, 100.0, Some(ViewId(2)));
 
         let actions = di.handle_up(110.0, 100.0);
-        let dropped = actions.iter().find(|a| matches!(a, DragAction::Dropped { .. }));
+        let dropped = actions
+            .iter()
+            .find(|a| matches!(a, DragAction::Dropped { .. }));
         assert!(dropped.is_some());
-        if let Some(DragAction::Dropped { target_id, x, y, .. }) = dropped {
+        if let Some(DragAction::Dropped {
+            target_id, x, y, ..
+        }) = dropped
+        {
             assert_eq!(*target_id, ViewId(2));
             assert_eq!(*x, 110.0);
             assert_eq!(*y, 100.0);
@@ -478,7 +482,9 @@ mod tests {
         di.handle_move(110.0, 100.0, Some(ViewId(2)));
 
         let actions = di.handle_escape();
-        let has_left = actions.iter().any(|a| matches!(a, DragAction::LeftTarget { target_id } if *target_id == ViewId(2)));
+        let has_left = actions
+            .iter()
+            .any(|a| matches!(a, DragAction::LeftTarget { target_id } if *target_id == ViewId(2)));
         assert!(has_left);
         assert!(actions.iter().any(|a| matches!(a, DragAction::Cancelled)));
     }
@@ -527,8 +533,12 @@ mod tests {
         let actions = di.handle_move(106.0, 100.0, Some(ViewId(5)));
         assert_eq!(di.phase(), DragState::Active);
 
-        let has_activated = actions.iter().any(|a| matches!(a, DragAction::Activated { .. }));
-        let has_entered = actions.iter().any(|a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(5)));
+        let has_activated = actions
+            .iter()
+            .any(|a| matches!(a, DragAction::Activated { .. }));
+        let has_entered = actions.iter().any(
+            |a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(5)),
+        );
         assert!(has_activated);
         assert!(has_entered);
     }
@@ -546,7 +556,10 @@ mod tests {
         di.handle_move(10.0, 0.0, Some(ViewId(2)));
 
         let actions = di.handle_up(10.0, 0.0);
-        if let Some(DragAction::Dropped { data, .. }) = actions.into_iter().find(|a| matches!(a, DragAction::Dropped { .. })) {
+        if let Some(DragAction::Dropped { data, .. }) = actions
+            .into_iter()
+            .find(|a| matches!(a, DragAction::Dropped { .. }))
+        {
             assert_eq!(data.get::<String>(), Some(&String::from("payload")));
         } else {
             panic!("Expected Dropped action");

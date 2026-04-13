@@ -10,10 +10,10 @@
 //! - [`plan_feedback`](Compositor::plan_feedback) - Transform + render + blit for feedback effects
 //! - [`plan_backdrop`](Compositor::plan_backdrop) - Multi-pass blur with per-region material effects
 
+use crate::compositor::Compositor;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::state::SortedRenderData;
-use crate::compositor::Compositor;
 
 use super::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
 
@@ -210,7 +210,10 @@ impl Compositor {
             // Blit scene region to blur target
             steps.push(RenderStep {
                 label: "Backdrop: Blit region to blur",
-                target: RenderTarget::RegionBlur { region: i, buffer: 0 },
+                target: RenderTarget::RegionBlur {
+                    region: i,
+                    buffer: 0,
+                },
                 content: None,
                 effect: Some(Effect::Blit {
                     source: RenderTarget::Scene,
@@ -222,10 +225,16 @@ impl Compositor {
             // Apply blur (ping-pongs internally)
             steps.push(RenderStep {
                 label: "Backdrop: Blur region",
-                target: RenderTarget::RegionBlur { region: i, buffer: 0 },
+                target: RenderTarget::RegionBlur {
+                    region: i,
+                    buffer: 0,
+                },
                 content: None,
                 effect: Some(Effect::Blur {
-                    source: RenderTarget::RegionBlur { region: i, buffer: 0 },
+                    source: RenderTarget::RegionBlur {
+                        region: i,
+                        buffer: 0,
+                    },
                     algorithm: config.algorithm,
                     radius: config.blur_radius,
                     linear_space: config.linear_space,
@@ -245,9 +254,10 @@ impl Compositor {
 
             // Calculate scissor rect - expanded when displacement is enabled
             let scissor_rect = if config.displacement_strength > 0.001 {
-                let effective_strength = config.displacement_strength.max(config.displacement_edge_strength);
-                let max_uv_displacement = effective_strength
-                    * config.displacement_ior.max(1.0);
+                let effective_strength = config
+                    .displacement_strength
+                    .max(config.displacement_edge_strength);
+                let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
                 let region_size = rw.max(rh);
                 let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
                 let padding = displacement_padding * scale;
@@ -256,7 +266,12 @@ impl Compositor {
                 let sy = (physical_rect_f[1] - padding).max(0.0);
                 let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
                 let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
-                [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
+                [
+                    sx as u32,
+                    sy as u32,
+                    (sr - sx).ceil() as u32,
+                    (sb - sy).ceil() as u32,
+                ]
             } else {
                 physical_rect
             };
@@ -379,7 +394,6 @@ impl Compositor {
             max_z: sorted_data.max_z,
         }
     }
-
 }
 
 #[cfg(test)]
@@ -428,7 +442,10 @@ mod tests {
         // Step 0: Transform
         assert_eq!(plan.steps[0].target, RenderTarget::Feedback(1)); // target is opposite of current (0)
         assert!(plan.steps[0].content.is_none());
-        assert!(matches!(plan.steps[0].effect, Some(Effect::FeedbackTransform { .. })));
+        assert!(matches!(
+            plan.steps[0].effect,
+            Some(Effect::FeedbackTransform { .. })
+        ));
 
         // Step 1: Render content
         assert_eq!(plan.steps[1].target, RenderTarget::Feedback(1));
@@ -524,7 +541,10 @@ mod tests {
         // Step 0: Background to output
         assert_eq!(plan.steps[0].label, "Backdrop: Background to output");
         assert_eq!(plan.steps[0].target, RenderTarget::Output);
-        assert_eq!(plan.steps[0].content, Some(ContentSelector::BelowContentBoundary));
+        assert_eq!(
+            plan.steps[0].content,
+            Some(ContentSelector::BelowContentBoundary)
+        );
 
         // Step 1: Background to scene
         assert_eq!(plan.steps[1].label, "Backdrop: Background to scene");
@@ -534,7 +554,10 @@ mod tests {
         assert_eq!(plan.steps[2].label, "Backdrop: Blit region to blur");
         assert_eq!(
             plan.steps[2].target,
-            RenderTarget::RegionBlur { region: 0, buffer: 0 }
+            RenderTarget::RegionBlur {
+                region: 0,
+                buffer: 0
+            }
         );
         assert!(matches!(plan.steps[2].effect, Some(Effect::Blit { .. })));
 
@@ -551,7 +574,10 @@ mod tests {
 
         // Step 5: Foreground to output
         assert_eq!(plan.steps[5].label, "Backdrop: Foreground to output");
-        assert_eq!(plan.steps[5].content, Some(ContentSelector::AtOrAboveContentBoundary));
+        assert_eq!(
+            plan.steps[5].content,
+            Some(ContentSelector::AtOrAboveContentBoundary)
+        );
     }
 
     #[test]
@@ -593,11 +619,17 @@ mod tests {
         // Check region indices
         assert_eq!(
             plan.steps[2].target,
-            RenderTarget::RegionBlur { region: 0, buffer: 0 }
+            RenderTarget::RegionBlur {
+                region: 0,
+                buffer: 0
+            }
         );
         assert_eq!(
             plan.steps[5].target,
-            RenderTarget::RegionBlur { region: 1, buffer: 0 }
+            RenderTarget::RegionBlur {
+                region: 1,
+                buffer: 0
+            }
         );
     }
 
@@ -614,20 +646,28 @@ mod tests {
         // Step 0: Background to output
         assert_eq!(plan.steps[0].label, "SolidBackdrop: Background to output");
         assert_eq!(plan.steps[0].target, RenderTarget::Output);
-        assert_eq!(plan.steps[0].content, Some(ContentSelector::BelowContentBoundary));
+        assert_eq!(
+            plan.steps[0].content,
+            Some(ContentSelector::BelowContentBoundary)
+        );
         assert!(matches!(plan.steps[0].load_op, LoadOp::Clear(_)));
 
         // Step 1: Solid regions
         assert_eq!(plan.steps[1].label, "SolidBackdrop: Solid regions");
         assert_eq!(plan.steps[1].target, RenderTarget::Output);
-        assert_eq!(plan.steps[1].content, Some(ContentSelector::SolidRegions { count: 2 }));
+        assert_eq!(
+            plan.steps[1].content,
+            Some(ContentSelector::SolidRegions { count: 2 })
+        );
         assert!(matches!(plan.steps[1].load_op, LoadOp::Load));
 
         // Step 2: Foreground to output
         assert_eq!(plan.steps[2].label, "SolidBackdrop: Foreground to output");
         assert_eq!(plan.steps[2].target, RenderTarget::Output);
-        assert_eq!(plan.steps[2].content, Some(ContentSelector::AtOrAboveContentBoundary));
+        assert_eq!(
+            plan.steps[2].content,
+            Some(ContentSelector::AtOrAboveContentBoundary)
+        );
         assert!(matches!(plan.steps[2].load_op, LoadOp::Load));
     }
-
 }

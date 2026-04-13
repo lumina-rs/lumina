@@ -66,10 +66,10 @@
 //! ```
 
 use crate::api::ime::{ImeEvent, ImeState, PreeditStyle};
+use crate::text::TextSelection;
 use crate::text::clipboard::EditableText;
 use crate::text::commands::{DeleteText, InsertText, ReplaceSelection};
 use crate::text::undo::UndoManager;
-use crate::text::TextSelection;
 
 use crate::text::TextClipboard;
 #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
@@ -1477,11 +1477,7 @@ mod tests {
     #[test]
     fn test_accessibility_attrs_with_placeholder() {
         let field = TextField::empty();
-        let attrs = field.accessibility_attrs_with_placeholder(
-            "Email",
-            "name@example.com",
-            false,
-        );
+        let attrs = field.accessibility_attrs_with_placeholder("Email", "name@example.com", false);
 
         assert_eq!(attrs.placeholder, Some("name@example.com".to_string()));
         assert_eq!(attrs.label, Some("Email".to_string()));

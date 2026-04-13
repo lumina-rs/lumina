@@ -42,7 +42,7 @@
 //! - **macOS**: Icon appears in the menu bar
 //! - **Linux**: Uses libappindicator or similar (depending on desktop environment)
 
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 

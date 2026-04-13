@@ -34,7 +34,11 @@ pub struct QuadUploadSummary {
 
 impl QuadUploadSummary {
     /// Computes an upload summary from a slice of quad instances.
-    pub fn from_instances(instances: &[QuadInstance], batch_count: u32, buffer_name: &'static str) -> Self {
+    pub fn from_instances(
+        instances: &[QuadInstance],
+        batch_count: u32,
+        buffer_name: &'static str,
+    ) -> Self {
         let instance_count = instances.len() as u32;
 
         let mut z_min = f32::MAX;

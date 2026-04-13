@@ -413,15 +413,16 @@ pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) ->
 
     // Ripple state (affects inline material via inject_interaction_effects)
     if state.has_ripples(key)
-        && let Some(ripples) = state.get_ripples(key) {
-            ripples.ripples.len().hash(&mut hasher);
-            for ripple in &ripples.ripples {
-                ripple.progress.to_bits().hash(&mut hasher);
-                ripple.fade.to_bits().hash(&mut hasher);
-                ripple.origin[0].to_bits().hash(&mut hasher);
-                ripple.origin[1].to_bits().hash(&mut hasher);
-            }
+        && let Some(ripples) = state.get_ripples(key)
+    {
+        ripples.ripples.len().hash(&mut hasher);
+        for ripple in &ripples.ripples {
+            ripple.progress.to_bits().hash(&mut hasher);
+            ripple.fade.to_bits().hash(&mut hasher);
+            ripple.origin[0].to_bits().hash(&mut hasher);
+            ripple.origin[1].to_bits().hash(&mut hasher);
         }
+    }
 
     // Reveal state (affects inline material)
     if let Some(reveal) = state.get_reveal(key) {
@@ -570,7 +571,10 @@ mod tests {
 
         cache.force_dirty_animated();
         assert!(cache.is_dirty("spinner"));
-        assert!(cache.is_dirty("card"), "ancestor of animated key must also be dirty");
+        assert!(
+            cache.is_dirty("card"),
+            "ancestor of animated key must also be dirty"
+        );
     }
 
     #[test]

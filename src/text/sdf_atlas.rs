@@ -106,7 +106,10 @@ pub enum SdfAtlasError {
 impl std::fmt::Display for SdfAtlasError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Full { cached_glyphs, atlas_size } => {
+            Self::Full {
+                cached_glyphs,
+                atlas_size,
+            } => {
                 write!(
                     f,
                     "SDF glyph atlas full: {} glyphs cached in {}x{} atlas",
@@ -344,7 +347,10 @@ impl SdfAtlas {
     /// Looks up a cached glyph and returns both UV and metrics.
     ///
     /// Updates the shelf's LRU timestamp on hit.
-    pub fn get_uv_and_metrics(&mut self, key: &SdfCacheKey) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
+    pub fn get_uv_and_metrics(
+        &mut self,
+        key: &SdfCacheKey,
+    ) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
         if let Some(location) = self.cache.get(key).copied() {
             if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
                 shelf.last_used = self.current_frame;
@@ -467,7 +473,9 @@ impl SdfAtlas {
         queue.submit(std::iter::once(encoder.finish()));
 
         self.texture = new_texture;
-        self.texture_view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.texture_view = self
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
         self.growth_events += 1;
         self.generation += 1;
@@ -637,9 +645,7 @@ impl SdfAtlas {
                     atlas_size: self.size,
                 });
             }
-            None => {
-                self.try_evict_and_allocate(width, height)?
-            }
+            None => self.try_evict_and_allocate(width, height)?,
         };
 
         // Upload pixel data if non-empty
@@ -665,7 +671,12 @@ impl SdfAtlas {
             );
         }
 
-        let location = SdfGlyphLocation { x, y, metrics, shelf_index };
+        let location = SdfGlyphLocation {
+            x,
+            y,
+            metrics,
+            shelf_index,
+        };
         let uv = location.to_uv(self.size);
         self.cache.insert(key, location);
 

@@ -45,9 +45,8 @@ pub fn world_to_screen(
     projection_matrix: Mat4,
     viewport_size: Vec2,
 ) -> Option<Vec2> {
-    let clip_pos = projection_matrix * view_matrix * Vec4::new(
-        world_pos.x, world_pos.y, world_pos.z, 1.0
-    );
+    let clip_pos =
+        projection_matrix * view_matrix * Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
 
     // Behind camera
     if clip_pos.w <= 0.0 {
@@ -126,8 +125,16 @@ mod tests {
         assert!(result.is_some());
         let pos = result.unwrap();
         // Center of screen should be roughly at the middle
-        assert!((pos.x - 960.0).abs() < 1.0, "x was {}, expected ~960", pos.x);
-        assert!((pos.y - 540.0).abs() < 1.0, "y was {}, expected ~540", pos.y);
+        assert!(
+            (pos.x - 960.0).abs() < 1.0,
+            "x was {}, expected ~960",
+            pos.x
+        );
+        assert!(
+            (pos.y - 540.0).abs() < 1.0,
+            "y was {}, expected ~540",
+            pos.y
+        );
     }
 
     #[test]
@@ -136,7 +143,12 @@ mod tests {
         let proj = Mat4::perspective_rh(FRAC_PI_4, 16.0 / 9.0, 0.1, 100.0);
 
         // Point behind the camera (z > 10 in world space means behind camera at z=10 looking at origin)
-        let result = world_to_screen(Vec3::new(0.0, 0.0, 20.0), view, proj, Vec2::new(1920.0, 1080.0));
+        let result = world_to_screen(
+            Vec3::new(0.0, 0.0, 20.0),
+            view,
+            proj,
+            Vec2::new(1920.0, 1080.0),
+        );
         assert!(result.is_none());
     }
 
@@ -146,7 +158,12 @@ mod tests {
         let proj = Mat4::perspective_rh(FRAC_PI_4, 16.0 / 9.0, 0.1, 100.0);
 
         // Point way off to the side
-        let result = world_to_screen(Vec3::new(100.0, 0.0, 0.0), view, proj, Vec2::new(1920.0, 1080.0));
+        let result = world_to_screen(
+            Vec3::new(100.0, 0.0, 0.0),
+            view,
+            proj,
+            Vec2::new(1920.0, 1080.0),
+        );
         assert!(result.is_none());
     }
 
@@ -156,7 +173,12 @@ mod tests {
         let proj = Mat4::perspective_rh(FRAC_PI_4, 16.0 / 9.0, 0.1, 100.0);
 
         // Point slightly to the right of center (should be in right half of screen)
-        let result = world_to_screen(Vec3::new(1.0, 0.0, 0.0), view, proj, Vec2::new(1920.0, 1080.0));
+        let result = world_to_screen(
+            Vec3::new(1.0, 0.0, 0.0),
+            view,
+            proj,
+            Vec2::new(1920.0, 1080.0),
+        );
         assert!(result.is_some());
         let pos = result.unwrap();
         assert!(pos.x > 960.0, "x was {}, expected > 960", pos.x);
@@ -167,7 +189,12 @@ mod tests {
         let camera = Vec3::ZERO;
         let near = distance_scale(Vec3::new(0.0, 0.0, 5.0), camera, 1.0, 0.1, 10.0);
         let far = distance_scale(Vec3::new(0.0, 0.0, 20.0), camera, 1.0, 0.1, 10.0);
-        assert!(near > far, "near scale {} should be > far scale {}", near, far);
+        assert!(
+            near > far,
+            "near scale {} should be > far scale {}",
+            near,
+            far
+        );
     }
 
     #[test]

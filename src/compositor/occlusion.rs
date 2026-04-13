@@ -94,7 +94,13 @@ impl OpaqueRegion {
                 return None;
             }
 
-            Some(Self::new(x + inset, y + inset, inner_width, inner_height, z_index))
+            Some(Self::new(
+                x + inset,
+                y + inset,
+                inner_width,
+                inner_height,
+                z_index,
+            ))
         } else {
             Some(Self::new(x, y, width, height, z_index))
         }
@@ -291,10 +297,7 @@ impl OcclusionTracker {
     /// # Returns
     ///
     /// Vector of `OcclusionResult` in the same order as input queries.
-    pub fn query_visibility_batch(
-        &mut self,
-        queries: &[(Rect, i32)],
-    ) -> Vec<OcclusionResult> {
+    pub fn query_visibility_batch(&mut self, queries: &[(Rect, i32)]) -> Vec<OcclusionResult> {
         self.ensure_sorted();
         queries
             .iter()
@@ -597,7 +600,7 @@ mod tests {
         tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 500.0, 1080.0, 10));
 
         let rects = vec![
-            Rect::new(0.0, 0.0, 100.0, 100.0),   // Fully occluded
+            Rect::new(0.0, 0.0, 100.0, 100.0),     // Fully occluded
             Rect::new(200.0, 200.0, 100.0, 100.0), // Fully occluded
             Rect::new(600.0, 400.0, 100.0, 100.0), // Visible
         ];
@@ -661,10 +664,10 @@ mod tests {
         tracker.add_opaque(OpaqueRegion::new(0.0, 0.0, 500.0, 1080.0, 10));
 
         let queries = vec![
-            (Rect::new(0.0, 0.0, 100.0, 100.0), 5),     // Fully occluded (under left occluder)
-            (Rect::new(600.0, 0.0, 100.0, 100.0), 5),   // Visible (right side)
-            (Rect::new(400.0, 0.0, 200.0, 100.0), 5),   // Partially occluded (crosses boundary)
-            (Rect::new(0.0, 0.0, 100.0, 100.0), 15),    // Visible (in front of occluder)
+            (Rect::new(0.0, 0.0, 100.0, 100.0), 5), // Fully occluded (under left occluder)
+            (Rect::new(600.0, 0.0, 100.0, 100.0), 5), // Visible (right side)
+            (Rect::new(400.0, 0.0, 200.0, 100.0), 5), // Partially occluded (crosses boundary)
+            (Rect::new(0.0, 0.0, 100.0, 100.0), 15), // Visible (in front of occluder)
         ];
 
         let results = tracker.query_visibility_batch(&queries);
@@ -734,7 +737,12 @@ mod tests {
         QuadInstance {
             position: [x, y, z],
             size: [w, h],
-            color: crate::api::Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+            color: crate::api::Color {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
             material_id: 0,
             flags: 0, // shape_type 0 = RoundedRect
             ..QuadInstance::new()
@@ -745,7 +753,12 @@ mod tests {
         QuadInstance {
             position: [x, y, z],
             size: [w, h],
-            color: crate::api::Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 },
+            color: crate::api::Color {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.5,
+            },
             material_id: 0,
             flags: 0,
             ..QuadInstance::new()

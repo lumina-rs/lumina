@@ -110,11 +110,10 @@ impl GpuTimestamps {
         // The render commands were submitted last frame — the GPU has
         // completed them by now (sequential submission guarantee).
         if self.needs_resolve {
-            let mut resolve_encoder = device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
+            let mut resolve_encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("GPU Timestamp Resolve"),
-                },
-            );
+                });
             self.profiler.resolve_queries(&mut resolve_encoder);
             queue.submit(std::iter::once(resolve_encoder.finish()));
 
@@ -129,7 +128,10 @@ impl GpuTimestamps {
 
         // Poll for readback completions and process results.
         let _ = device.poll(wgpu::PollType::Poll);
-        if let Some(results) = self.profiler.process_finished_frame(self.timestamp_period_ns) {
+        if let Some(results) = self
+            .profiler
+            .process_finished_frame(self.timestamp_period_ns)
+        {
             let flat = Self::flatten_results(&results);
             if !flat.is_empty() {
                 tracing::trace!(
@@ -293,9 +295,18 @@ mod tests {
     fn gpu_frame_timing_total() {
         let timing = GpuFrameTiming {
             passes: vec![
-                GpuPassTiming { label: "sdf".into(), gpu_us: 100.0 },
-                GpuPassTiming { label: "blur".into(), gpu_us: 50.0 },
-                GpuPassTiming { label: "text".into(), gpu_us: 25.0 },
+                GpuPassTiming {
+                    label: "sdf".into(),
+                    gpu_us: 100.0,
+                },
+                GpuPassTiming {
+                    label: "blur".into(),
+                    gpu_us: 50.0,
+                },
+                GpuPassTiming {
+                    label: "text".into(),
+                    gpu_us: 25.0,
+                },
             ],
             gpu_total_us: 175.0,
         };
@@ -307,9 +318,10 @@ mod tests {
     #[test]
     fn gpu_frame_timing_clone() {
         let timing = GpuFrameTiming {
-            passes: vec![
-                GpuPassTiming { label: "sdf".into(), gpu_us: 200.0 },
-            ],
+            passes: vec![GpuPassTiming {
+                label: "sdf".into(),
+                gpu_us: 200.0,
+            }],
             gpu_total_us: 200.0,
         };
         let cloned = timing.clone();
@@ -340,9 +352,14 @@ mod tests {
         // Empty results should return None from previous_frame_timing
         let results = Some(vec![]);
         let timing = results.as_ref().and_then(|r| {
-            if r.is_empty() { return None; }
+            if r.is_empty() {
+                return None;
+            }
             let total: f64 = r.iter().map(|p: &GpuPassTiming| p.gpu_us).sum();
-            Some(GpuFrameTiming { passes: r.clone(), gpu_total_us: total })
+            Some(GpuFrameTiming {
+                passes: r.clone(),
+                gpu_total_us: total,
+            })
         });
         assert!(timing.is_none());
     }
@@ -376,23 +393,19 @@ mod tests {
 
     #[test]
     fn flatten_results_nested() {
-        let results = vec![
-            wgpu_profiler::GpuTimerQueryResult {
-                label: "frame".into(),
-                time: Some(0.0..0.005), // 5ms
+        let results = vec![wgpu_profiler::GpuTimerQueryResult {
+            label: "frame".into(),
+            time: Some(0.0..0.005), // 5ms
+            pid: 0,
+            tid: std::thread::current().id(),
+            nested_queries: vec![wgpu_profiler::GpuTimerQueryResult {
+                label: "sdf".into(),
+                time: Some(0.001..0.003), // 2ms
                 pid: 0,
                 tid: std::thread::current().id(),
-                nested_queries: vec![
-                    wgpu_profiler::GpuTimerQueryResult {
-                        label: "sdf".into(),
-                        time: Some(0.001..0.003), // 2ms
-                        pid: 0,
-                        tid: std::thread::current().id(),
-                        nested_queries: vec![],
-                    },
-                ],
-            },
-        ];
+                nested_queries: vec![],
+            }],
+        }];
 
         let flat = GpuTimestamps::flatten_results(&results);
         assert_eq!(flat.len(), 2);
@@ -404,15 +417,13 @@ mod tests {
 
     #[test]
     fn flatten_results_skips_none_time() {
-        let results = vec![
-            wgpu_profiler::GpuTimerQueryResult {
-                label: "disabled".into(),
-                time: None,
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
-            },
-        ];
+        let results = vec![wgpu_profiler::GpuTimerQueryResult {
+            label: "disabled".into(),
+            time: None,
+            pid: 0,
+            tid: std::thread::current().id(),
+            nested_queries: vec![],
+        }];
 
         let flat = GpuTimestamps::flatten_results(&results);
         assert!(flat.is_empty());

@@ -417,9 +417,12 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(attrs).unwrap());
         let size = window.inner_size();
-        let renderer = pollster::block_on(
-            Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop),
-        )
+        let renderer = pollster::block_on(Renderer::from_arc_window(
+            window.clone(),
+            size.width,
+            size.height,
+            event_loop,
+        ))
         .expect("Failed to create renderer");
 
         self.window = Some(window);

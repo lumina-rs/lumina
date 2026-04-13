@@ -356,7 +356,10 @@ mod tests {
         let mut profiler = Profiler::new();
         for i in 0..10 {
             profiler.begin_frame(i);
-            profiler.spans.borrow_mut().record("layout", 1000.0 + i as f64 * 100.0);
+            profiler
+                .spans
+                .borrow_mut()
+                .record("layout", 1000.0 + i as f64 * 100.0);
             profiler.end_frame(make_snapshot());
         }
 

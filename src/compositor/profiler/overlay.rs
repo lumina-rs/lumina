@@ -323,11 +323,7 @@ pub fn text_lines(profiler: &Profiler) -> Option<(String, String)> {
     // Quantize values to discrete steps so the formatted strings stay stable
     // across frames, reducing text measurement cache misses.
     let frame_ms = quantize_ms(summary.frame_time.avg / 1000.0);
-    let fps_line = format!(
-        "{:.0} fps / {:.1}ms",
-        summary.fps.round(),
-        frame_ms,
-    );
+    let fps_line = format!("{:.0} fps / {:.1}ms", summary.fps.round(), frame_ms,);
 
     let cpu_us: f64 = summary.cpu_phases.iter().map(|(_, stat)| stat.avg).sum();
     let cpu_ms = quantize_ms(cpu_us / 1000.0);
@@ -345,9 +341,9 @@ pub fn text_lines(profiler: &Profiler) -> Option<(String, String)> {
 /// Quantize a millisecond value to a discrete step to reduce text cache churn.
 fn quantize_ms(ms: f64) -> f64 {
     if ms >= 10.0 {
-        (ms * 10.0).round() / 10.0  // nearest 0.1ms
+        (ms * 10.0).round() / 10.0 // nearest 0.1ms
     } else {
-        (ms * 20.0).round() / 20.0  // nearest 0.05ms
+        (ms * 20.0).round() / 20.0 // nearest 0.05ms
     }
 }
 
@@ -606,8 +602,18 @@ mod tests {
         let bar_z = quads[1].position[2];
         let budget_z = quads[2].position[2];
 
-        assert!(bg_z < bar_z, "background z ({}) should be below bar z ({})", bg_z, bar_z);
-        assert!(bar_z < budget_z, "bar z ({}) should be below budget z ({})", bar_z, budget_z);
+        assert!(
+            bg_z < bar_z,
+            "background z ({}) should be below bar z ({})",
+            bg_z,
+            bar_z
+        );
+        assert!(
+            bar_z < budget_z,
+            "bar z ({}) should be below budget z ({})",
+            bar_z,
+            budget_z
+        );
     }
 
     #[test]

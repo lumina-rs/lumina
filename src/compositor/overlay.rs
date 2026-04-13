@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use crate::api::Color;
 use crate::backend::buffers::QuadInstance;
+use crate::compositor::Compositor;
 use crate::compositor::config::OverlayConfig;
 use crate::compositor::error::CompositorError;
-use crate::compositor::Compositor;
 
 /// Overlay compositor for game engine integration.
 ///
@@ -64,13 +64,7 @@ impl OverlayCompositor {
         height: u32,
         config: OverlayConfig,
     ) -> Result<Self, CompositorError> {
-        let inner = Compositor::from_device(
-            device.clone(),
-            queue,
-            width,
-            height,
-            config.format,
-        )?;
+        let inner = Compositor::from_device(device.clone(), queue, width, height, config.format)?;
 
         let (ui_texture, ui_view) = Self::create_texture(&device, width, height, &config);
 
@@ -101,8 +95,7 @@ impl OverlayCompositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: config.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -337,14 +330,9 @@ mod tests {
         });
         let device = ctx.device_arc();
         let queue = ctx.queue_arc();
-        let mut overlay = OverlayCompositor::new(
-            device.clone(),
-            queue,
-            800,
-            600,
-            OverlayConfig::default(),
-        )
-        .expect("overlay");
+        let mut overlay =
+            OverlayCompositor::new(device.clone(), queue, 800, 600, OverlayConfig::default())
+                .expect("overlay");
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("test_encoder"),

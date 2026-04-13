@@ -120,9 +120,10 @@ pub(crate) fn resolve_texture_bind_group<'a>(
 ) -> &'a wgpu::BindGroup {
     if texture_id > 0
         && let Some(tm) = textures
-            && let Some(bg) = tm.bind_group(TextureId(texture_id)) {
-                return bg;
-            }
+        && let Some(bg) = tm.bind_group(TextureId(texture_id))
+    {
+        return bg;
+    }
     fallback_texture.unwrap_or(dummy)
 }
 
@@ -168,7 +169,10 @@ pub(crate) fn draw_textured_instances<'a>(
 ) {
     if textures.is_some() && any_instance_has_texture(instances, offset, count, materials) {
         let batches = build_texture_batches(instances, offset, count, materials);
-        tracing::trace!(batch_count = batches.len(), "texture batching: split draw call");
+        tracing::trace!(
+            batch_count = batches.len(),
+            "texture batching: split draw call"
+        );
         for batch in &batches {
             let bind_group =
                 resolve_texture_bind_group(batch.texture_id, textures, fallback_texture, dummy);
@@ -255,9 +259,21 @@ mod tests {
         assert_eq!(
             batches,
             vec![
-                TextureBatch { texture_id: 1, start: 0, end: 1 },
-                TextureBatch { texture_id: 2, start: 1, end: 2 },
-                TextureBatch { texture_id: 3, start: 2, end: 3 },
+                TextureBatch {
+                    texture_id: 1,
+                    start: 0,
+                    end: 1
+                },
+                TextureBatch {
+                    texture_id: 2,
+                    start: 1,
+                    end: 2
+                },
+                TextureBatch {
+                    texture_id: 3,
+                    start: 2,
+                    end: 3
+                },
             ]
         );
     }
@@ -270,10 +286,26 @@ mod tests {
         assert_eq!(
             batches,
             vec![
-                TextureBatch { texture_id: 0, start: 0, end: 2 },
-                TextureBatch { texture_id: 5, start: 2, end: 4 },
-                TextureBatch { texture_id: 0, start: 4, end: 5 },
-                TextureBatch { texture_id: 7, start: 5, end: 6 },
+                TextureBatch {
+                    texture_id: 0,
+                    start: 0,
+                    end: 2
+                },
+                TextureBatch {
+                    texture_id: 5,
+                    start: 2,
+                    end: 4
+                },
+                TextureBatch {
+                    texture_id: 0,
+                    start: 4,
+                    end: 5
+                },
+                TextureBatch {
+                    texture_id: 7,
+                    start: 5,
+                    end: 6
+                },
             ]
         );
     }
@@ -297,8 +329,16 @@ mod tests {
         assert_eq!(
             batches,
             vec![
-                TextureBatch { texture_id: 5, start: 2, end: 4 },
-                TextureBatch { texture_id: 3, start: 4, end: 5 },
+                TextureBatch {
+                    texture_id: 5,
+                    start: 2,
+                    end: 4
+                },
+                TextureBatch {
+                    texture_id: 3,
+                    start: 4,
+                    end: 5
+                },
             ]
         );
     }
@@ -310,8 +350,16 @@ mod tests {
         assert_eq!(
             batches,
             vec![
-                TextureBatch { texture_id: 1, start: 0, end: 1 },
-                TextureBatch { texture_id: 2, start: 1, end: 2 },
+                TextureBatch {
+                    texture_id: 1,
+                    start: 0,
+                    end: 1
+                },
+                TextureBatch {
+                    texture_id: 2,
+                    start: 1,
+                    end: 2
+                },
             ]
         );
     }
@@ -366,7 +414,10 @@ mod tests {
         // Typical widget scene: mostly untextured quads with a few icon quads
         // [bg, panel, label, label, icon, label, icon, panel]
         let instances = vec![
-            inst(0), inst(0), inst(0), inst(0), // bg, panel, label, label
+            inst(0),
+            inst(0),
+            inst(0),
+            inst(0),  // bg, panel, label, label
             inst(42), // icon texture 42
             inst(0),  // label
             inst(42), // another icon (same texture)
@@ -376,11 +427,31 @@ mod tests {
         assert_eq!(
             batches,
             vec![
-                TextureBatch { texture_id: 0, start: 0, end: 4 },
-                TextureBatch { texture_id: 42, start: 4, end: 5 },
-                TextureBatch { texture_id: 0, start: 5, end: 6 },
-                TextureBatch { texture_id: 42, start: 6, end: 7 },
-                TextureBatch { texture_id: 0, start: 7, end: 8 },
+                TextureBatch {
+                    texture_id: 0,
+                    start: 0,
+                    end: 4
+                },
+                TextureBatch {
+                    texture_id: 42,
+                    start: 4,
+                    end: 5
+                },
+                TextureBatch {
+                    texture_id: 0,
+                    start: 5,
+                    end: 6
+                },
+                TextureBatch {
+                    texture_id: 42,
+                    start: 6,
+                    end: 7
+                },
+                TextureBatch {
+                    texture_id: 0,
+                    start: 7,
+                    end: 8
+                },
             ]
         );
     }

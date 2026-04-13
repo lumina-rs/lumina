@@ -58,7 +58,6 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
             .size(col_w, 60.0)
             .color(Color::srgba(0.93, 0.95, 1.0, 1.0))
             .border_left(3.0, accent),
-
         // === Row 2 (y=110): Multi-edge combinations ===
 
         // 4. Top + bottom borders (section divider)

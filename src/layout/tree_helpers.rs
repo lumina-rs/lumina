@@ -12,10 +12,10 @@ use taffy::NodeId;
 use crate::api::text_content::TextOverflow;
 use crate::api::{Dimension, Overflow, View, ViewId};
 
+use super::LayoutError;
 use super::lis::longest_increasing_subsequence;
 use super::style_convert::convert_style_to_taffy;
 use super::taffy_layout::{Layout, NodeContext};
-use super::LayoutError;
 
 // =============================================================================
 // Persistent Node State (for incremental layout)
@@ -77,7 +77,12 @@ pub fn build_node_recursive(
     let child_overflow = view.style.overflow;
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
-        child_nodes.push(build_node_recursive(child, layout, view_to_node, child_overflow)?);
+        child_nodes.push(build_node_recursive(
+            child,
+            layout,
+            view_to_node,
+            child_overflow,
+        )?);
     }
 
     let node = if child_nodes.is_empty() {
@@ -109,9 +114,10 @@ pub fn build_node_with_text_recursive(
     let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
 
     // Check if this is wrapping text that needs lazy measurement
-    let needs_lazy_measure = view.text_content.as_ref().is_some_and(|tc| {
-        !tc.text.is_empty() && matches!(tc.overflow, TextOverflow::Wrap { .. })
-    });
+    let needs_lazy_measure = view
+        .text_content
+        .as_ref()
+        .is_some_and(|tc| !tc.text.is_empty() && matches!(tc.overflow, TextOverflow::Wrap { .. }));
 
     // For non-wrapping text, use pre-measured sizes
     if !needs_lazy_measure
@@ -135,7 +141,13 @@ pub fn build_node_with_text_recursive(
     let child_overflow = view.style.overflow;
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
-        child_nodes.push(build_node_with_text_recursive(child, layout, view_to_node, text_measurements, child_overflow)?);
+        child_nodes.push(build_node_with_text_recursive(
+            child,
+            layout,
+            view_to_node,
+            text_measurements,
+            child_overflow,
+        )?);
     }
 
     let node = if child_nodes.is_empty() {
@@ -163,7 +175,16 @@ pub fn build_node_with_text_recursive(
 
 /// Text measurement info tuple: (ViewId, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family).
 #[allow(dead_code)]
-pub type TextMeasureInfo = (ViewId, String, f32, f32, Option<f32>, f32, Option<u16>, Option<String>);
+pub type TextMeasureInfo = (
+    ViewId,
+    String,
+    f32,
+    f32,
+    Option<f32>,
+    f32,
+    Option<u16>,
+    Option<String>,
+);
 
 /// Collects text measurement info from the view tree (without keys).
 ///
@@ -179,12 +200,21 @@ pub fn collect_text_info_recursive(view: &View) -> Vec<TextMeasureInfo> {
         // Determine max_width based on overflow mode
         let max_width = match tc.overflow {
             TextOverflow::Wrap { .. } => None, // Will be determined during layout
-            _ => None, // Single line for Clip/Ellipsis
+            _ => None,                         // Single line for Clip/Ellipsis
         };
 
         let font_weight = tc.weight.map(|w| w.to_value());
         let font_family = tc.font_family.clone();
-        result.push((view.id(), tc.text.clone(), tc.font_size, tc.line_height, max_width, tc.letter_spacing, font_weight, font_family));
+        result.push((
+            view.id(),
+            tc.text.clone(),
+            tc.font_size,
+            tc.line_height,
+            max_width,
+            tc.letter_spacing,
+            font_weight,
+            font_family,
+        ));
     }
 
     // Recurse into children
@@ -302,12 +332,28 @@ pub fn build_node_recursive_with_reuse(
     // Recurse children first — need child NodeIds before creating/updating parent
     let child_overflow = view.style.overflow;
     let child_nodes = if view.collection_tag {
-        build_collection_children(view, layout, view_to_node, old_key_to_node, old_persistent, new_persistent, stats, child_overflow)?
+        build_collection_children(
+            view,
+            layout,
+            view_to_node,
+            old_key_to_node,
+            old_persistent,
+            new_persistent,
+            stats,
+            child_overflow,
+        )?
     } else {
         let mut child_nodes = Vec::with_capacity(view.children.len());
         for child in &view.children {
             child_nodes.push(build_node_recursive_with_reuse(
-                child, layout, view_to_node, old_key_to_node, old_persistent, new_persistent, stats, child_overflow,
+                child,
+                layout,
+                view_to_node,
+                old_key_to_node,
+                old_persistent,
+                new_persistent,
+                stats,
+                child_overflow,
             )?);
         }
         child_nodes
@@ -317,53 +363,57 @@ pub fn build_node_recursive_with_reuse(
 
     // Check for reusable node
     if let Some(ref key) = view.key
-        && let Some(old_node) = old_key_to_node.remove(key) {
-                let mut style_changed = false;
-                let mut children_changed = false;
+        && let Some(old_node) = old_key_to_node.remove(key)
+    {
+        let mut style_changed = false;
+        let mut children_changed = false;
 
-                // Check style via hash (avoids taffy::Style conversion when unchanged)
-                if let Some(old_pn) = old_persistent.get(key) {
-                    if style_hash != old_pn.style_hash {
-                        let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-                        layout.set_style(old_node, taffy_style)?;
-                        style_changed = true;
-                    }
-                    if child_nodes != old_pn.child_node_ids {
-                        layout.set_children(old_node, &child_nodes)?;
-                        children_changed = true;
-                    }
-                } else {
-                    // No persistent state — fall back to always updating
-                    let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-                    let old_style = layout.style(old_node)?;
-                    if taffy_style != *old_style {
-                        layout.set_style(old_node, taffy_style)?;
-                        style_changed = true;
-                    }
-                    layout.set_children(old_node, &child_nodes)?;
-                    children_changed = true;
-                }
-
-                if style_changed {
-                    stats.styles_changed += 1;
-                }
-                if children_changed {
-                    stats.children_changed += 1;
-                }
-                if !style_changed && !children_changed {
-                    stats.fully_reused += 1;
-                }
-
-                // Record persistent state for next frame
-                new_persistent.insert(key.clone(), PersistentNode {
-                    taffy_node: old_node,
-                    style_hash,
-                    child_node_ids: child_nodes,
-                });
-
-                view_to_node.insert(view.id(), old_node);
-                return Ok(old_node);
+        // Check style via hash (avoids taffy::Style conversion when unchanged)
+        if let Some(old_pn) = old_persistent.get(key) {
+            if style_hash != old_pn.style_hash {
+                let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+                layout.set_style(old_node, taffy_style)?;
+                style_changed = true;
             }
+            if child_nodes != old_pn.child_node_ids {
+                layout.set_children(old_node, &child_nodes)?;
+                children_changed = true;
+            }
+        } else {
+            // No persistent state — fall back to always updating
+            let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+            let old_style = layout.style(old_node)?;
+            if taffy_style != *old_style {
+                layout.set_style(old_node, taffy_style)?;
+                style_changed = true;
+            }
+            layout.set_children(old_node, &child_nodes)?;
+            children_changed = true;
+        }
+
+        if style_changed {
+            stats.styles_changed += 1;
+        }
+        if children_changed {
+            stats.children_changed += 1;
+        }
+        if !style_changed && !children_changed {
+            stats.fully_reused += 1;
+        }
+
+        // Record persistent state for next frame
+        new_persistent.insert(
+            key.clone(),
+            PersistentNode {
+                taffy_node: old_node,
+                style_hash,
+                child_node_ids: child_nodes,
+            },
+        );
+
+        view_to_node.insert(view.id(), old_node);
+        return Ok(old_node);
+    }
 
     // Create path: no reusable node found
     let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
@@ -377,11 +427,14 @@ pub fn build_node_recursive_with_reuse(
 
     // Record persistent state for keyed views
     if let Some(ref key) = view.key {
-        new_persistent.insert(key.clone(), PersistentNode {
-            taffy_node: node,
-            style_hash,
-            child_node_ids: child_nodes,
-        });
+        new_persistent.insert(
+            key.clone(),
+            PersistentNode {
+                taffy_node: node,
+                style_hash,
+                child_node_ids: child_nodes,
+            },
+        );
     }
 
     view_to_node.insert(view.id(), node);
@@ -405,19 +458,38 @@ pub fn build_node_with_text_recursive_with_reuse(
     parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
     // Check if this is wrapping text that needs lazy measurement
-    let needs_lazy_measure = view.text_content.as_ref().is_some_and(|tc| {
-        !tc.text.is_empty() && matches!(tc.overflow, TextOverflow::Wrap { .. })
-    });
+    let needs_lazy_measure = view
+        .text_content
+        .as_ref()
+        .is_some_and(|tc| !tc.text.is_empty() && matches!(tc.overflow, TextOverflow::Wrap { .. }));
 
     // Recurse children first
     let child_overflow = view.style.overflow;
     let child_nodes = if view.collection_tag {
-        build_collection_children_with_text(view, layout, view_to_node, text_measurements, old_key_to_node, old_persistent, new_persistent, stats, child_overflow)?
+        build_collection_children_with_text(
+            view,
+            layout,
+            view_to_node,
+            text_measurements,
+            old_key_to_node,
+            old_persistent,
+            new_persistent,
+            stats,
+            child_overflow,
+        )?
     } else {
         let mut child_nodes = Vec::with_capacity(view.children.len());
         for child in &view.children {
             child_nodes.push(build_node_with_text_recursive_with_reuse(
-                child, layout, view_to_node, text_measurements, old_key_to_node, old_persistent, new_persistent, stats, child_overflow,
+                child,
+                layout,
+                view_to_node,
+                text_measurements,
+                old_key_to_node,
+                old_persistent,
+                new_persistent,
+                stats,
+                child_overflow,
             )?);
         }
         child_nodes
@@ -431,11 +503,10 @@ pub fn build_node_with_text_recursive_with_reuse(
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         view.style.layout_hash().hash(&mut hasher);
         // Include text measurement in hash (affects min_size)
-        if !needs_lazy_measure
-            && let Some(&(tw, th)) = text_measurements.get(&view.id()) {
-                tw.to_bits().hash(&mut hasher);
-                th.to_bits().hash(&mut hasher);
-            }
+        if !needs_lazy_measure && let Some(&(tw, th)) = text_measurements.get(&view.id()) {
+            tw.to_bits().hash(&mut hasher);
+            th.to_bits().hash(&mut hasher);
+        }
         // Include lazy measure flag (affects node context)
         needs_lazy_measure.hash(&mut hasher);
         hasher.finish()
@@ -443,70 +514,92 @@ pub fn build_node_with_text_recursive_with_reuse(
 
     // Check for reusable node
     if let Some(ref key) = view.key
-        && let Some(old_node) = old_key_to_node.remove(key) {
-                let mut style_changed = false;
-                let mut children_changed = false;
+        && let Some(old_node) = old_key_to_node.remove(key)
+    {
+        let mut style_changed = false;
+        let mut children_changed = false;
 
-                if let Some(old_pn) = old_persistent.get(key) {
-                    if style_hash != old_pn.style_hash {
-                        let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-                        apply_text_min_size(&view.style, &mut taffy_style, view.id(), text_measurements, needs_lazy_measure);
-                        layout.set_style(old_node, taffy_style)?;
-                        style_changed = true;
-                    }
-                    if child_nodes != old_pn.child_node_ids {
-                        layout.set_children(old_node, &child_nodes)?;
-                        children_changed = true;
-                    }
-                } else {
-                    // No persistent state — fall back to always updating
-                    let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-                    apply_text_min_size(&view.style, &mut taffy_style, view.id(), text_measurements, needs_lazy_measure);
-                    let old_style = layout.style(old_node)?;
-                    if taffy_style != *old_style {
-                        layout.set_style(old_node, taffy_style)?;
-                        style_changed = true;
-                    }
-                    layout.set_children(old_node, &child_nodes)?;
-                    children_changed = true;
-                }
-
-                // Always update node context for wrapping text (content may have changed)
-                if let (true, Some(tc)) = (needs_lazy_measure, view.text_content.as_ref()) {
-                    let context = NodeContext::Text {
-                        text: tc.text.clone(),
-                        font_size: tc.font_size,
-                        line_height: tc.line_height,
-                        wrap: true,
-                        font_weight: tc.weight.map(|w| w.to_value()),
-                        font_family: tc.font_family.clone(),
-                    };
-                    layout.set_node_context(old_node, Some(context))?;
-                }
-
-                if style_changed {
-                    stats.styles_changed += 1;
-                }
-                if children_changed {
-                    stats.children_changed += 1;
-                }
-                if !style_changed && !children_changed {
-                    stats.fully_reused += 1;
-                }
-
-                new_persistent.insert(key.clone(), PersistentNode {
-                    taffy_node: old_node,
-                    style_hash,
-                    child_node_ids: child_nodes,
-                });
-
-                view_to_node.insert(view.id(), old_node);
-                return Ok(old_node);
+        if let Some(old_pn) = old_persistent.get(key) {
+            if style_hash != old_pn.style_hash {
+                let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+                apply_text_min_size(
+                    &view.style,
+                    &mut taffy_style,
+                    view.id(),
+                    text_measurements,
+                    needs_lazy_measure,
+                );
+                layout.set_style(old_node, taffy_style)?;
+                style_changed = true;
             }
+            if child_nodes != old_pn.child_node_ids {
+                layout.set_children(old_node, &child_nodes)?;
+                children_changed = true;
+            }
+        } else {
+            // No persistent state — fall back to always updating
+            let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+            apply_text_min_size(
+                &view.style,
+                &mut taffy_style,
+                view.id(),
+                text_measurements,
+                needs_lazy_measure,
+            );
+            let old_style = layout.style(old_node)?;
+            if taffy_style != *old_style {
+                layout.set_style(old_node, taffy_style)?;
+                style_changed = true;
+            }
+            layout.set_children(old_node, &child_nodes)?;
+            children_changed = true;
+        }
+
+        // Always update node context for wrapping text (content may have changed)
+        if let (true, Some(tc)) = (needs_lazy_measure, view.text_content.as_ref()) {
+            let context = NodeContext::Text {
+                text: tc.text.clone(),
+                font_size: tc.font_size,
+                line_height: tc.line_height,
+                wrap: true,
+                font_weight: tc.weight.map(|w| w.to_value()),
+                font_family: tc.font_family.clone(),
+            };
+            layout.set_node_context(old_node, Some(context))?;
+        }
+
+        if style_changed {
+            stats.styles_changed += 1;
+        }
+        if children_changed {
+            stats.children_changed += 1;
+        }
+        if !style_changed && !children_changed {
+            stats.fully_reused += 1;
+        }
+
+        new_persistent.insert(
+            key.clone(),
+            PersistentNode {
+                taffy_node: old_node,
+                style_hash,
+                child_node_ids: child_nodes,
+            },
+        );
+
+        view_to_node.insert(view.id(), old_node);
+        return Ok(old_node);
+    }
 
     // Create path
     let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-    apply_text_min_size(&view.style, &mut taffy_style, view.id(), text_measurements, needs_lazy_measure);
+    apply_text_min_size(
+        &view.style,
+        &mut taffy_style,
+        view.id(),
+        text_measurements,
+        needs_lazy_measure,
+    );
 
     let node = if child_nodes.is_empty() {
         if let (true, Some(tc)) = (needs_lazy_measure, view.text_content.as_ref()) {
@@ -529,11 +622,14 @@ pub fn build_node_with_text_recursive_with_reuse(
     stats.nodes_created += 1;
 
     if let Some(ref key) = view.key {
-        new_persistent.insert(key.clone(), PersistentNode {
-            taffy_node: node,
-            style_hash,
-            child_node_ids: child_nodes,
-        });
+        new_persistent.insert(
+            key.clone(),
+            PersistentNode {
+                taffy_node: node,
+                style_hash,
+                child_node_ids: child_nodes,
+            },
+        );
     }
 
     view_to_node.insert(view.id(), node);
@@ -548,19 +644,19 @@ fn apply_text_min_size(
     text_measurements: &HashMap<ViewId, (f32, f32)>,
     needs_lazy_measure: bool,
 ) {
-    if !needs_lazy_measure
-        && let Some(&(text_width, text_height)) = text_measurements.get(&view_id) {
-            let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(style);
-            let padding_h = style.padding[1] + style.padding[3] + cpr + cpl;
-            let padding_v = style.padding[0] + style.padding[2] + cpt + cpb;
+    if !needs_lazy_measure && let Some(&(text_width, text_height)) = text_measurements.get(&view_id)
+    {
+        let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(style);
+        let padding_h = style.padding[1] + style.padding[3] + cpr + cpl;
+        let padding_v = style.padding[0] + style.padding[2] + cpt + cpb;
 
-            if matches!(style.min_width, Dimension::Auto) {
-                taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
-            }
-            if matches!(style.min_height, Dimension::Auto) {
-                taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
-            }
+        if matches!(style.min_width, Dimension::Auto) {
+            taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
         }
+        if matches!(style.min_height, Dimension::Auto) {
+            taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
+        }
+    }
 }
 
 // =============================================================================
@@ -590,11 +686,8 @@ fn build_collection_children(
         .collect();
 
     // Map old keys to their indices for LIS computation
-    let old_key_to_index: HashMap<&Cow<'static, str>, usize> = old_keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k, i))
-        .collect();
+    let old_key_to_index: HashMap<&Cow<'static, str>, usize> =
+        old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
 
     // For each new child, find its old index (if it existed before)
     let old_indices: Vec<Option<usize>> = view
@@ -616,7 +709,14 @@ fn build_collection_children(
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
         child_nodes.push(build_node_recursive_with_reuse(
-            child, layout, view_to_node, old_key_to_node, old_persistent, new_persistent, stats, parent_overflow,
+            child,
+            layout,
+            view_to_node,
+            old_key_to_node,
+            old_persistent,
+            new_persistent,
+            stats,
+            parent_overflow,
         )?);
     }
 
@@ -643,11 +743,8 @@ fn build_collection_children_with_text(
         .filter(|k| old_key_to_node.contains_key(k))
         .collect();
 
-    let old_key_to_index: HashMap<&Cow<'static, str>, usize> = old_keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k, i))
-        .collect();
+    let old_key_to_index: HashMap<&Cow<'static, str>, usize> =
+        old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
 
     let old_indices: Vec<Option<usize>> = view
         .children
@@ -666,7 +763,15 @@ fn build_collection_children_with_text(
     let mut child_nodes = Vec::with_capacity(view.children.len());
     for child in &view.children {
         child_nodes.push(build_node_with_text_recursive_with_reuse(
-            child, layout, view_to_node, text_measurements, old_key_to_node, old_persistent, new_persistent, stats, parent_overflow,
+            child,
+            layout,
+            view_to_node,
+            text_measurements,
+            old_key_to_node,
+            old_persistent,
+            new_persistent,
+            stats,
+            parent_overflow,
         )?);
     }
 
@@ -827,6 +932,12 @@ pub fn record_visual_hashes_into(
 
     let child_parent = current_key.or(parent_key);
     for child in &view.children {
-        record_visual_hashes_into(child, dirty_keys, visual_hashes, parent_key_map, child_parent);
+        record_visual_hashes_into(
+            child,
+            dirty_keys,
+            visual_hashes,
+            parent_key_map,
+            child_parent,
+        );
     }
 }

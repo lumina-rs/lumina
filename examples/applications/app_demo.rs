@@ -444,7 +444,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -519,7 +522,11 @@ impl App {
 
     fn update_hover(&mut self) {
         let (mx, my) = self.mouse_pos;
-        self.hovered_task = self.buttons.iter().find(|b| b.contains(mx, my)).map(|b| b.id);
+        self.hovered_task = self
+            .buttons
+            .iter()
+            .find(|b| b.contains(mx, my))
+            .map(|b| b.id);
     }
 
     fn handle_click(&mut self) {
@@ -557,7 +564,15 @@ impl App {
         // =====================================================================
         // Build UI with text integrated into the View tree
         // =====================================================================
-        let ui = build_ui(&theme, w, h, &tasks, self.hovered_task, &progress, button_label);
+        let ui = build_ui(
+            &theme,
+            w,
+            h,
+            &tasks,
+            self.hovered_task,
+            &progress,
+            button_label,
+        );
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
 
         // =====================================================================
@@ -648,7 +663,7 @@ impl App {
                     texture: None,
                     textures: None,
                     backdrop: None,
-                cursor: None,
+                    cursor: None,
                 },
             )
             .expect("render failed");
@@ -684,7 +699,11 @@ impl ApplicationHandler for App {
             .size(size.width, size.height)
             .scale(scale_factor)
             .with_text() // Enable high-level text API
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         self.compositor = Some(compositor);

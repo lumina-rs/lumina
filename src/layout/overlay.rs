@@ -625,7 +625,9 @@ impl OverlayLayer {
     /// Returns the current transition to use based on closing state.
     pub fn current_transition(&self) -> &OverlayTransition {
         if self.is_closing {
-            self.exit_transition.as_ref().unwrap_or(&self.entry_transition)
+            self.exit_transition
+                .as_ref()
+                .unwrap_or(&self.entry_transition)
         } else {
             &self.entry_transition
         }

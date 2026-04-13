@@ -82,10 +82,7 @@ fn build_button(label: &str) -> View {
 }
 
 /// Builds the main application UI tree.
-fn build_main_ui(
-    w: f32,
-    h: f32,
-) -> (View, ViewId, ViewId, ViewId) {
+fn build_main_ui(w: f32, h: f32) -> (View, ViewId, ViewId, ViewId) {
     let btn1 = build_button("Action 1");
     let btn2 = build_button("Action 2");
     let btn_modal = build_button("Open Modal (M)");
@@ -205,10 +202,7 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
     // Root container centers the dialog
     let root = View::new()
         .style(
-            Style::new()
-                .width(w)
-                .height(h)
-                .center(), // Centers child both horizontally and vertically
+            Style::new().width(w).height(h).center(), // Centers child both horizontally and vertically
         )
         .child(dialog);
 
@@ -358,7 +352,7 @@ impl App {
                 renderer.frame(clear, time).map(|frame| {
                     frame
                         .add_animated_view_tree(main_tree) // Layer 0: main UI
-                        .quads(&[scrim])                   // Layer 500: scrim
+                        .quads(&[scrim]) // Layer 500: scrim
                         .add_animated_view_tree(modal_tree) // Layer 1000+: modal
                         .present()
                 })

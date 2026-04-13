@@ -4,8 +4,7 @@
 ///
 /// These shader-based distortions are applied to the feedback texture
 /// before compositing, creating classic visual effects.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum WarpMode {
     /// No distortion - feedback is applied without spatial transformation.
     #[default]
@@ -46,7 +45,6 @@ pub enum WarpMode {
         phase: f32,
     },
 }
-
 
 /// Configuration for render-to-texture feedback effects.
 ///
@@ -246,9 +244,9 @@ impl FeedbackConfig {
     /// Rotation doesn't expand the damage region since it's a rotation around center.
     pub fn max_warp_distance(&self) -> f32 {
         // Start with translation distance
-        let translation_dist =
-            (self.translation[0] * self.translation[0] + self.translation[1] * self.translation[1])
-                .sqrt();
+        let translation_dist = (self.translation[0] * self.translation[0]
+            + self.translation[1] * self.translation[1])
+            .sqrt();
 
         // Zoom expands from center - at edges, distance is (zoom - 1) * 0.5
         let zoom_dist = if self.zoom > 1.0 {
@@ -598,8 +596,8 @@ mod tests {
     fn max_warp_distance_returns_maximum() {
         // Multiple contributors - should return the largest
         let config = FeedbackConfig {
-            zoom: 1.02,               // 0.01
-            translation: [0.02, 0.0], // 0.02
+            zoom: 1.02,                               // 0.01
+            translation: [0.02, 0.0],                 // 0.02
             warp: WarpMode::Radial { strength: 0.1 }, // 0.05
             ..Default::default()
         };

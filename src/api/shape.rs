@@ -1068,12 +1068,12 @@ impl Shape {
 
         let vertices = match direction {
             TriangleDirection::Right => [
-                (0.0, 0.0),       // top-left outer
-                (1.0 - t, 0.5),   // right point
-                (0.0, 1.0),       // bottom-left outer
-                (t, 1.0),         // bottom-left inner
-                (1.0, 0.5),       // right point (outer)
-                (t, 0.0),         // top-left inner
+                (0.0, 0.0),     // top-left outer
+                (1.0 - t, 0.5), // right point
+                (0.0, 1.0),     // bottom-left outer
+                (t, 1.0),       // bottom-left inner
+                (1.0, 0.5),     // right point (outer)
+                (t, 0.0),       // top-left inner
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1094,12 +1094,12 @@ impl Shape {
                 (0.0, 0.0),
             ],
             TriangleDirection::Left => [
-                (1.0, 0.0),       // top-right outer
-                (1.0 - t, 0.0),   // top-right inner
-                (0.0, 0.5),       // left point (outer)
-                (1.0 - t, 1.0),   // bottom-right inner
-                (1.0, 1.0),       // bottom-right outer
-                (t, 0.5),         // left point
+                (1.0, 0.0),     // top-right outer
+                (1.0 - t, 0.0), // top-right inner
+                (0.0, 0.5),     // left point (outer)
+                (1.0 - t, 1.0), // bottom-right inner
+                (1.0, 1.0),     // bottom-right outer
+                (t, 0.5),       // left point
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1120,12 +1120,12 @@ impl Shape {
                 (0.0, 0.0),
             ],
             TriangleDirection::Down => [
-                (0.0, 0.0),       // top-left outer
-                (0.0, t),         // top-left inner
-                (0.5, 1.0),       // bottom point (outer)
-                (1.0, t),         // top-right inner
-                (1.0, 0.0),       // top-right outer
-                (0.5, 1.0 - t),   // bottom point
+                (0.0, 0.0),     // top-left outer
+                (0.0, t),       // top-left inner
+                (0.5, 1.0),     // bottom point (outer)
+                (1.0, t),       // top-right inner
+                (1.0, 0.0),     // top-right outer
+                (0.5, 1.0 - t), // bottom point
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1146,12 +1146,12 @@ impl Shape {
                 (0.0, 0.0),
             ],
             TriangleDirection::Up => [
-                (0.0, 1.0),       // bottom-left outer
-                (0.5, 1.0 - t),   // top point
-                (1.0, 1.0),       // bottom-right outer
-                (1.0, 1.0 - t),   // bottom-right inner
-                (0.5, 0.0),       // top point (outer)
-                (0.0, 1.0 - t),   // bottom-left inner
+                (0.0, 1.0),     // bottom-left outer
+                (0.5, 1.0 - t), // top point
+                (1.0, 1.0),     // bottom-right outer
+                (1.0, 1.0 - t), // bottom-right inner
+                (0.5, 0.0),     // top point (outer)
+                (0.0, 1.0 - t), // bottom-left inner
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1224,13 +1224,13 @@ impl Shape {
                 (0.0, 0.0),
             ],
             TriangleDirection::Left => [
-                (0.0, 0.5),                     // tip
-                (head_size, 1.0),               // head bottom
-                (head_size, 0.5 + half_tw),     // neck bottom
-                (1.0, 0.5 + half_tw),           // tail bottom
-                (1.0, 0.5 - half_tw),           // tail top
-                (head_size, 0.5 - half_tw),     // neck top
-                (head_size, 0.0),               // head top
+                (0.0, 0.5),                 // tip
+                (head_size, 1.0),           // head bottom
+                (head_size, 0.5 + half_tw), // neck bottom
+                (1.0, 0.5 + half_tw),       // tail bottom
+                (1.0, 0.5 - half_tw),       // tail top
+                (head_size, 0.5 - half_tw), // neck top
+                (head_size, 0.0),           // head top
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1276,13 +1276,13 @@ impl Shape {
                 (0.0, 0.0),
             ],
             TriangleDirection::Up => [
-                (0.5, 0.0),                   // tip
-                (1.0, head_size),             // head right
-                (0.5 + half_tw, head_size),   // neck right
-                (0.5 + half_tw, 1.0),         // tail right
-                (0.5 - half_tw, 1.0),         // tail left
-                (0.5 - half_tw, head_size),   // neck left
-                (0.0, head_size),             // head left
+                (0.5, 0.0),                 // tip
+                (1.0, head_size),           // head right
+                (0.5 + half_tw, head_size), // neck right
+                (0.5 + half_tw, 1.0),       // tail right
+                (0.5 - half_tw, 1.0),       // tail left
+                (0.5 - half_tw, head_size), // neck left
+                (0.0, head_size),           // head left
                 (0.0, 0.0),
                 (0.0, 0.0),
                 (0.0, 0.0),
@@ -1431,7 +1431,9 @@ impl Shape {
         width: f32,
         height: f32,
     ) -> Self {
-        let pos = config.position.clamp(CALLOUT_POSITION_MIN, CALLOUT_POSITION_MAX);
+        let pos = config
+            .position
+            .clamp(CALLOUT_POSITION_MIN, CALLOUT_POSITION_MAX);
         let pw_px = config.pointer_width.max(CALLOUT_POINTER_WIDTH_MIN);
         let ph_px = config.pointer_height.max(CALLOUT_POINTER_HEIGHT_MIN);
 
@@ -1845,10 +1847,7 @@ impl Shape {
             let next = if i < n - 1 { Some(points[i + 1]) } else { None };
 
             let (perp_x, perp_y) = compute_perpendicular(prev, curr, next);
-            vertices[i] = (
-                curr.0 + perp_x * half_width,
-                curr.1 + perp_y * half_width,
-            );
+            vertices[i] = (curr.0 + perp_x * half_width, curr.1 + perp_y * half_width);
         }
 
         // Second pass: compute vertices on the other side (in reverse)
@@ -1856,13 +1855,14 @@ impl Shape {
             let ri = n - 1 - i; // Reverse index
             let prev = if ri > 0 { Some(points[ri - 1]) } else { None };
             let curr = points[ri];
-            let next = if ri < n - 1 { Some(points[ri + 1]) } else { None };
+            let next = if ri < n - 1 {
+                Some(points[ri + 1])
+            } else {
+                None
+            };
 
             let (perp_x, perp_y) = compute_perpendicular(prev, curr, next);
-            vertices[n + i] = (
-                curr.0 - perp_x * half_width,
-                curr.1 - perp_y * half_width,
-            );
+            vertices[n + i] = (curr.0 - perp_x * half_width, curr.1 - perp_y * half_width);
         }
 
         let count = (n * 2) as u8;
@@ -1889,7 +1889,10 @@ impl Shape {
     /// Returns true if this shape requires polygon data in the GPU buffer.
     #[inline]
     pub const fn needs_polygon_buffer(&self) -> bool {
-        matches!(self, Self::Polygon { .. } | Self::Line { .. } | Self::Arc { .. })
+        matches!(
+            self,
+            Self::Polygon { .. } | Self::Line { .. } | Self::Arc { .. }
+        )
     }
 
     /// Returns the shape type ID for shader dispatch.
@@ -1959,12 +1962,7 @@ impl Shape {
     }
 
     /// Check if two line segments intersect (excluding endpoints).
-    fn segments_intersect(
-        a1: (f32, f32),
-        a2: (f32, f32),
-        b1: (f32, f32),
-        b2: (f32, f32),
-    ) -> bool {
+    fn segments_intersect(a1: (f32, f32), a2: (f32, f32), b1: (f32, f32), b2: (f32, f32)) -> bool {
         fn cross(o: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
             (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
         }
@@ -2102,14 +2100,18 @@ mod tests {
     #[test]
     fn test_callout_position_clamping() {
         // Position too low should clamp to 0.1
-        let low = CalloutConfig::new(Edge::Top).position(0.0).build(100.0, 100.0);
+        let low = CalloutConfig::new(Edge::Top)
+            .position(0.0)
+            .build(100.0, 100.0);
         if let Shape::Polygon { vertices, .. } = low {
             // The apex vertex should be at clamped position
             assert!((vertices[2].0 - 0.1).abs() < 0.001);
         }
 
         // Position too high should clamp to 0.9
-        let high = CalloutConfig::new(Edge::Top).position(1.0).build(100.0, 100.0);
+        let high = CalloutConfig::new(Edge::Top)
+            .position(1.0)
+            .build(100.0, 100.0);
         if let Shape::Polygon { vertices, .. } = high {
             assert!((vertices[2].0 - 0.9).abs() < 0.001);
         }
@@ -2200,7 +2202,10 @@ mod tests {
     fn test_polygon_validation() {
         // Too few vertices
         let result = Shape::polygon(&[(0.0, 0.0), (1.0, 0.0)]);
-        assert!(matches!(result, Err(ShapeError::TooFewVertices { count: 2 })));
+        assert!(matches!(
+            result,
+            Err(ShapeError::TooFewVertices { count: 2 })
+        ));
 
         // Too many vertices
         let too_many: Vec<_> = (0..30).map(|i| (i as f32 * 0.1, 0.0)).collect();
@@ -2274,7 +2279,10 @@ mod tests {
 
         // Too few points
         let result = Shape::polyline(&[(0.0, 0.0)], 0.05, JoinStyle::Miter);
-        assert!(matches!(result, Err(ShapeError::TooFewVertices { count: 1 })));
+        assert!(matches!(
+            result,
+            Err(ShapeError::TooFewVertices { count: 1 })
+        ));
 
         // Too many points (max is 13)
         let points: Vec<_> = (0..20).map(|i| (i as f32 * 0.05, 0.5)).collect();
@@ -2291,10 +2299,7 @@ mod tests {
         );
 
         let err = ShapeError::TooManyVertices { count: 30, max: 24 };
-        assert_eq!(
-            err.to_string(),
-            "polygon has 30 vertices, maximum is 24"
-        );
+        assert_eq!(err.to_string(), "polygon has 30 vertices, maximum is 24");
 
         let err = ShapeError::MismatchedRadii {
             vertices: 4,
@@ -2309,7 +2314,10 @@ mod tests {
         );
 
         let err = ShapeError::SelfIntersecting;
-        assert_eq!(err.to_string(), "polygon edges intersect (self-intersecting)");
+        assert_eq!(
+            err.to_string(),
+            "polygon edges intersect (self-intersecting)"
+        );
     }
 
     #[test]
@@ -2325,10 +2333,7 @@ mod tests {
     fn test_shape_type_ids() {
         assert_eq!(Shape::RoundedRect.shape_type_id(), 0);
         assert_eq!(Shape::Ellipse.shape_type_id(), 1);
-        assert_eq!(
-            Shape::triangle(TriangleDirection::Up).shape_type_id(),
-            2
-        );
+        assert_eq!(Shape::triangle(TriangleDirection::Up).shape_type_id(), 2);
         assert_eq!(Shape::line_horizontal().shape_type_id(), 3);
         assert_eq!(Shape::arc(0.0, 1.0, 0.5, 1.0).shape_type_id(), 4);
     }
@@ -2532,8 +2537,14 @@ mod tests {
         let config_b = CalloutConfig::new(Edge::Top).corner_radius(4.0);
         let config_c = CalloutConfig::new(Edge::Bottom).corner_radius(4.0);
 
-        assert_eq!(DeferredShape::Callout(config_a), DeferredShape::Callout(config_b));
-        assert_ne!(DeferredShape::Callout(config_a), DeferredShape::Callout(config_c));
+        assert_eq!(
+            DeferredShape::Callout(config_a),
+            DeferredShape::Callout(config_b)
+        );
+        assert_ne!(
+            DeferredShape::Callout(config_a),
+            DeferredShape::Callout(config_c)
+        );
     }
 
     #[test]

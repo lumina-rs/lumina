@@ -129,8 +129,12 @@ pub(crate) fn accumulate_text_instances(
         );
 
         let params = TextTransformParams {
-            delta: None, z_index: z, text_scale: ts, has_text_scale: has_ts,
-            origin, compositor_scale: scale,
+            delta: None,
+            z_index: z,
+            text_scale: ts,
+            has_text_scale: has_ts,
+            origin,
+            compositor_scale: scale,
         };
         append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
     } else {
@@ -152,8 +156,12 @@ pub(crate) fn accumulate_text_instances(
         );
 
         let params = TextTransformParams {
-            delta: None, z_index: z, text_scale: ts, has_text_scale: has_ts,
-            origin, compositor_scale: scale,
+            delta: None,
+            z_index: z,
+            text_scale: ts,
+            has_text_scale: has_ts,
+            origin,
+            compositor_scale: scale,
         };
         append_plain_instances(&mut state.scaled_text_buffer, &instances, &params);
     }
@@ -221,8 +229,11 @@ pub(crate) fn accumulate_vibrant_text_instances(
         if let CachedInstances::Plain(instances) = cached_instances {
             let params = TextTransformParams {
                 delta: if has_delta { Some(delta) } else { None },
-                z_index: z, text_scale: ts, has_text_scale: has_ts,
-                origin, compositor_scale: scale,
+                z_index: z,
+                text_scale: ts,
+                has_text_scale: has_ts,
+                origin,
+                compositor_scale: scale,
             };
             append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
         }
@@ -256,8 +267,12 @@ pub(crate) fn accumulate_vibrant_text_instances(
     );
 
     let params = TextTransformParams {
-        delta: None, z_index: z, text_scale: ts, has_text_scale: has_ts,
-        origin, compositor_scale: scale,
+        delta: None,
+        z_index: z,
+        text_scale: ts,
+        has_text_scale: has_ts,
+        origin,
+        compositor_scale: scale,
     };
     append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
 
@@ -442,7 +457,9 @@ pub(crate) fn generate_edit_decoration_quads(
 
         // Use the view's own key if set (widgets assign a stable key for hit-test
         // lookups), otherwise fall back to scroll container key or position-based.
-        let cache_key = text.view_key.clone()
+        let cache_key = text
+            .view_key
+            .clone()
             .or_else(|| text.scroll_container_key.clone())
             .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
 
@@ -463,14 +480,9 @@ pub(crate) fn generate_edit_decoration_quads(
                 let rects = text_renderer.get_selection_rects(&buffer, start, end);
                 for (sx, sy, sw, sh) in rects {
                     quads.push(
-                        QuadInstance::at_size(
-                            text.position[0] + sx,
-                            text.position[1] + sy,
-                            sw,
-                            sh,
-                        )
-                        .z(text.z_index + 0.0005)
-                        .color(sel.color),
+                        QuadInstance::at_size(text.position[0] + sx, text.position[1] + sy, sw, sh)
+                            .z(text.z_index + 0.0005)
+                            .color(sel.color),
                     );
                 }
             }
@@ -479,19 +491,20 @@ pub(crate) fn generate_edit_decoration_quads(
         // Caret quad (in front of text)
         if let Some(ref caret) = edit_info.caret
             && caret.color.a > 0.0
-                && let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset) {
-                    quads.push(
-                        QuadInstance::at_size(
-                            text.position[0] + cx - caret.width / 2.0,
-                            text.position[1] + cy - caret.height_padding,
-                            caret.width,
-                            ch + 2.0 * caret.height_padding,
-                        )
-                        .z(text.z_index + 0.001)
-                        .color(caret.color)
-                        .corner_radius(caret.corner_radius),
-                    );
-                }
+            && let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset)
+        {
+            quads.push(
+                QuadInstance::at_size(
+                    text.position[0] + cx - caret.width / 2.0,
+                    text.position[1] + cy - caret.height_padding,
+                    caret.width,
+                    ch + 2.0 * caret.height_padding,
+                )
+                .z(text.z_index + 0.001)
+                .color(caret.color)
+                .corner_radius(caret.corner_radius),
+            );
+        }
     }
 
     quads

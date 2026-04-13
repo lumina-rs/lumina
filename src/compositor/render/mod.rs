@@ -14,29 +14,29 @@ mod plan;
 #[cfg(feature = "text")]
 pub(crate) mod text;
 
-mod simple;
-mod feedback;
-mod plans;
 mod executor;
+mod feedback;
 mod params;
+mod plans;
+mod simple;
 
 pub(crate) use executor::ExecutionContext;
 pub(crate) use params::{CompositeGeometry, FeedbackTarget, InstanceRange, Viewport};
 
-pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
 #[cfg(feature = "text")]
 pub(crate) use plan::{BatchRef, TextBatchRange};
+pub(crate) use plan::{ContentSelector, Effect, LoadOp, RenderPlan, RenderStep, RenderTarget};
 
 use crate::api::Quad;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::backend::pipelines::SdfFrameUniforms;
+use crate::compositor::Compositor;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
 use crate::compositor::state::CachedPlanType;
 #[cfg(not(feature = "text"))]
 use crate::compositor::state::SortedRenderData;
-use crate::compositor::Compositor;
 
 impl Compositor {
     /// Converts a slice of Quads to QuadInstances, auto-registering materials.
@@ -65,18 +65,27 @@ impl Compositor {
         damage: Option<&crate::engine::DamageRegion>,
         texture: Option<&wgpu::BindGroup>,
         textures: Option<&crate::backend::textures::TextureManager>,
-        backdrop: Option<(&[crate::compositor::backdrop::BackdropRegion], &[QuadInstance])>,
+        backdrop: Option<(
+            &[crate::compositor::backdrop::BackdropRegion],
+            &[QuadInstance],
+        )>,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::request::{BackdropRequest, RenderRequest};
 
         // Sync materials and gradients to GPU
         if let Some(resources) = self.resources.as_mut() {
-            let mat_sync = resources.materials.sync(device, queue)
+            let mat_sync = resources
+                .materials
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let grad_sync = resources.gradients.sync(device, queue)
+            let grad_sync = resources
+                .gradients
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let poly_sync = resources.polygons.sync(device, queue)
+            let poly_sync = resources
+                .polygons
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild SDF bind group if any buffer was reallocated
@@ -85,13 +94,15 @@ impl Compositor {
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
             {
-                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                    device,
-                    resources.materials.gpu_buffer(),
-                    resources.gradients.gpu_buffer(),
-                    resources.polygons.gpu_buffer(),
-                    resources.styles.gpu_buffer(),
-                );
+                resources.materials_gradients_bind_group = resources
+                    .sdf_pipeline
+                    .create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
             }
 
             // Update material pipeline's polygon buffer when polygon data changes.
@@ -99,16 +110,19 @@ impl Compositor {
             // pipeline starts with a default empty buffer that must be replaced
             // with the real polygon buffer on the first sync.
             if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
-                && let Some(ref mut material_pipeline) = resources.material_pipeline {
-                    material_pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
-                }
+                && let Some(ref mut material_pipeline) = resources.material_pipeline
+            {
+                material_pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
+            }
         }
 
         // Create a dummy slice for the request (we'll use the pre-converted instances)
         let empty_quads: &[Quad] = &[];
         let empty_foreground: &[Quad] = &[];
 
-        if let Some((regions, foreground_instances)) = backdrop && !regions.is_empty() {
+        if let Some((regions, foreground_instances)) = backdrop
+            && !regions.is_empty()
+        {
             let request = RenderRequest {
                 encoder,
                 output,
@@ -124,7 +138,13 @@ impl Compositor {
                 }),
                 cursor,
             };
-            return self.render_with_backdrop_internal(device, queue, request, instances, foreground_instances);
+            return self.render_with_backdrop_internal(
+                device,
+                queue,
+                request,
+                instances,
+                foreground_instances,
+            );
         }
 
         // Simple path
@@ -201,11 +221,17 @@ impl Compositor {
 
         // Sync materials and gradients to GPU if any were added/modified
         if let Some(resources) = self.resources.as_mut() {
-            let mat_sync = resources.materials.sync(device, queue)
+            let mat_sync = resources
+                .materials
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let grad_sync = resources.gradients.sync(device, queue)
+            let grad_sync = resources
+                .gradients
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let poly_sync = resources.polygons.sync(device, queue)
+            let poly_sync = resources
+                .polygons
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Only rebuild bind group if any buffer was reallocated
@@ -214,13 +240,15 @@ impl Compositor {
                 || grad_sync.needs_bind_group_rebuild()
                 || poly_sync.needs_bind_group_rebuild()
             {
-                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                    device,
-                    resources.materials.gpu_buffer(),
-                    resources.gradients.gpu_buffer(),
-                    resources.polygons.gpu_buffer(),
-                    resources.styles.gpu_buffer(),
-                );
+                resources.materials_gradients_bind_group = resources
+                    .sdf_pipeline
+                    .create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
             }
         }
 
@@ -230,7 +258,13 @@ impl Compositor {
         }
 
         // Backdrop path: multi-pass rendering with blur
-        self.render_with_backdrop_internal(device, queue, request, &instances, &foreground_instances)
+        self.render_with_backdrop_internal(
+            device,
+            queue,
+            request,
+            &instances,
+            &foreground_instances,
+        )
     }
 
     /// Renders pre-converted QuadInstances directly without Quad-to-instance conversion.
@@ -355,9 +389,9 @@ impl Compositor {
         use crate::compositor::backdrop::BackdropRegion;
 
         // Start frame capture tracker
-        self.frame_tracker = Some(
-            crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1)
-        );
+        self.frame_tracker = Some(crate::compositor::frame_capture::FrameCaptureTracker::new(
+            self.frame_number + 1,
+        ));
 
         // Advance LRU clock and perform deferred atlas/buffer growth before any text work
         #[cfg(feature = "text")]
@@ -383,13 +417,17 @@ impl Compositor {
         // Store RTT composites for injection into SortedRenderData in render_simple
         self.state.pending_rtt_composites.clear();
         if let Some(composites) = request.rtt_composites {
-            self.state.pending_rtt_composites.extend_from_slice(composites);
+            self.state
+                .pending_rtt_composites
+                .extend_from_slice(composites);
         }
 
         // Store foreign composites for injection into SortedRenderData
         self.state.pending_foreign_composites.clear();
         if let Some(composites) = request.foreign_composites {
-            self.state.pending_foreign_composites.extend_from_slice(composites);
+            self.state
+                .pending_foreign_composites
+                .extend_from_slice(composites);
         }
 
         // Convert Quads to QuadInstances, auto-registering materials
@@ -399,10 +437,14 @@ impl Compositor {
         let instances = self.convert_quads(request.quads);
 
         #[cfg(feature = "profiler")]
-        self.profiler.record_phase("convert_quads", convert_start.elapsed());
+        self.profiler
+            .record_phase("convert_quads", convert_start.elapsed());
 
         // Get materials to scan for backdrop-enabled quads
-        let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
 
         // Partition quads into background and foreground based on backdrop material.
         //
@@ -458,8 +500,9 @@ impl Compositor {
                     quad.radii,
                     config,
                     quad.shape_type(),
-                ).with_polygon(quad.polygon_id, quad.vertex_count())
-                 .with_rotation(rotation);
+                )
+                .with_polygon(quad.polygon_id, quad.vertex_count())
+                .with_rotation(rotation);
                 backdrop_regions.push(region);
                 foreground_quads.push(quad.layer(RenderLayer::Foreground));
             } else if quad.position[2] > min_backdrop_z {
@@ -551,14 +594,17 @@ impl Compositor {
         let scale = self.state.scale_factor;
 
         // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms = SdfFrameUniforms::new(
-            [width as f32, height as f32],
-            request.time,
-            request.cursor,
-        ).with_debug_mode(self.state.debug_mode);
+        let frame_uniforms =
+            SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
+                .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources
+                .sdf_pipeline
+                .write_frame_uniforms(queue, &frame_uniforms)
         };
 
         // =========================================================================
@@ -572,8 +618,12 @@ impl Compositor {
             let all_text = std::mem::take(&mut self.state.queued_text);
 
             // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let edit_quads =
+                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
             let all_quads: Vec<_> = if edit_quads.is_empty() {
                 instances.to_vec()
             } else {
@@ -616,30 +666,42 @@ impl Compositor {
 
             // Upload ALL sorted quads to GPU buffer ONCE
             if !render_data.sorted_quads.is_empty() {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                self.state
+                    .scale_and_upload_to_buffer_with_z_range(
+                        queue,
+                        &mut resources.background_buffer,
+                        &mut resources.styles,
+                        &render_data.sorted_quads,
+                        Some(render_data.min_z),
+                        Some(render_data.max_z),
+                    )
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // Sync styles to GPU after quad upload populated them
             {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources.styles.sync(device, queue)
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources
+                    .styles
+                    .sync(device, queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                    );
+                    resources.materials_gradients_bind_group = resources
+                        .sdf_pipeline
+                        .create_materials_gradients_bind_group(
+                            device,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                        );
                 }
             }
 
@@ -653,36 +715,68 @@ impl Compositor {
             self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(
+                usize,
+                u32,
+                u32,
+                crate::compositor::state::VibrantTextConfig,
+            )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Text(texts) => {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        let styled_count =
+                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
                         if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                            text_batch_ranges.push((
+                                batch_idx,
+                                plain_start,
+                                plain_count,
+                                styled_start,
+                                styled_count,
+                            ));
                         }
                     }
                     RenderBatch::VibrantText(texts) => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. }
+                    | RenderBatch::TextureQuad { .. }
+                    | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -703,12 +797,21 @@ impl Compositor {
             if text_upload_needed {
                 if !self.state.scaled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
 
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let text_instance_buffer = resources
+                        .text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
 
                     queue.write_buffer(
                         text_instance_buffer,
@@ -719,33 +822,56 @@ impl Compositor {
 
                 if !self.state.scaled_styled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
 
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let styled_text_instance_buffer = resources
+                        .styled_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
 
                     queue.write_buffer(
                         styled_text_instance_buffer,
                         0,
-                        bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
+                        bytemuck::cast_slice(
+                            &self.state.scaled_styled_text_buffer[..total_instances],
+                        ),
                     );
                 }
 
                 if !self.state.scaled_vibrant_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
 
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let vibrant_instance_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let vibrant_instance_buffer = resources
+                        .vibrant_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(
+                        self.state.scaled_vibrant_text_buffer.len(),
+                        "vibrant",
+                    );
 
                     queue.write_buffer(
                         vibrant_instance_buffer,
                         0,
-                        bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]),
+                        bytemuck::cast_slice(
+                            &self.state.scaled_vibrant_text_buffer[..total_instances],
+                        ),
                     );
                 }
             }
@@ -768,7 +894,8 @@ impl Compositor {
                 );
             }
 
-            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+            let text_ranges =
+                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
             // Build occlusion tracker from sorted quads
             let occlusion = if self.occlusion_culling_enabled() {
@@ -802,7 +929,8 @@ impl Compositor {
                 cached.clone()
             } else {
                 let new_plan = self.plan_simple(request.clear_color, &render_data);
-                self.state.cache_plan(new_plan.clone(), CachedPlanType::Simple);
+                self.state
+                    .cache_plan(new_plan.clone(), CachedPlanType::Simple);
                 new_plan
             };
             self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
@@ -811,45 +939,70 @@ impl Compositor {
         // Non-text feature: just render quads
         #[cfg(not(feature = "text"))]
         {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.background_buffer, &mut resources.styles, instances)
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state
+                .scale_and_upload_to_buffer(
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    instances,
+                )
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
             let count = resources.background_buffer.len();
 
             #[cfg(feature = "gpu-profiler")]
-            let query = self.gpu_timestamps.as_ref().map(|ts| ts.begin_pass_query("simple_render", request.encoder));
+            let query = self
+                .gpu_timestamps
+                .as_ref()
+                .map(|ts| ts.begin_pass_query("simple_render", request.encoder));
             #[cfg(feature = "gpu-profiler")]
-            let timestamp_writes = query.as_ref().and_then(|q| q.render_pass_timestamp_writes());
+            let timestamp_writes = query
+                .as_ref()
+                .and_then(|q| q.render_pass_timestamp_writes());
 
-            let mut render_pass = request.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Simple Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: request.output,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(request.clear_color),
-                        store: wgpu::StoreOp::Store,
+            let mut render_pass = request
+                .encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Simple Render Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: request.output,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(request.clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: {
+                        #[cfg(feature = "gpu-profiler")]
+                        {
+                            timestamp_writes
+                        }
+                        #[cfg(not(feature = "gpu-profiler"))]
+                        {
+                            None
+                        }
                     },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: {
-                    #[cfg(feature = "gpu-profiler")]
-                    { timestamp_writes }
-                    #[cfg(not(feature = "gpu-profiler"))]
-                    { None }
-                },
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
 
             if let Some(damage) = request.damage {
                 let physical_damage = damage.to_physical(scale);
                 if !physical_damage.is_full_viewport(width, height) {
                     let (x, y, w, h) = physical_damage.as_scissor_rect();
-                    if let Some((cx, cy, cw, ch)) = super::clamp_scissor_rect(x, y, w, h, width, height) {
+                    if let Some((cx, cy, cw, ch)) =
+                        super::clamp_scissor_rect(x, y, w, h, width, height)
+                    {
                         render_pass.set_scissor_rect(cx, cy, cw, ch);
                     }
                 }
@@ -860,7 +1013,11 @@ impl Compositor {
 
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(2, resources.sdf_pipeline.frame_uniforms_bind_group(), &[frame_uniforms_offset]);
+                render_pass.set_bind_group(
+                    2,
+                    resources.sdf_pipeline.frame_uniforms_bind_group(),
+                    &[frame_uniforms_offset],
+                );
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
@@ -916,18 +1073,25 @@ impl Compositor {
         );
 
         // Validate feedback is enabled
-        let _ = self.state.feedback_config
-            .ok_or(CompositorError::RenderFailed("Feedback not enabled".to_string()))?;
+        let _ = self
+            .state
+            .feedback_config
+            .ok_or(CompositorError::RenderFailed(
+                "Feedback not enabled".to_string(),
+            ))?;
 
         // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms = SdfFrameUniforms::new(
-            [width as f32, height as f32],
-            request.time,
-            request.cursor,
-        ).with_debug_mode(self.state.debug_mode);
+        let frame_uniforms =
+            SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
+                .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources
+                .sdf_pipeline
+                .write_frame_uniforms(queue, &frame_uniforms)
         };
 
         // =========================================================================
@@ -941,8 +1105,12 @@ impl Compositor {
             let all_text = std::mem::take(&mut self.state.queued_text);
 
             // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let edit_quads =
+                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
             let all_quads: Vec<_> = if edit_quads.is_empty() {
                 instances.to_vec()
             } else {
@@ -984,30 +1152,42 @@ impl Compositor {
 
             // Upload ALL sorted quads to GPU buffer ONCE
             if !render_data.sorted_quads.is_empty() {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                self.state
+                    .scale_and_upload_to_buffer_with_z_range(
+                        queue,
+                        &mut resources.background_buffer,
+                        &mut resources.styles,
+                        &render_data.sorted_quads,
+                        Some(render_data.min_z),
+                        Some(render_data.max_z),
+                    )
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // Sync styles to GPU after quad upload populated them
             {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources.styles.sync(device, queue)
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources
+                    .styles
+                    .sync(device, queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                    );
+                    resources.materials_gradients_bind_group = resources
+                        .sdf_pipeline
+                        .create_materials_gradients_bind_group(
+                            device,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                        );
                 }
             }
 
@@ -1019,36 +1199,68 @@ impl Compositor {
             self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(
+                usize,
+                u32,
+                u32,
+                crate::compositor::state::VibrantTextConfig,
+            )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Text(texts) => {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        let styled_count =
+                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
                         if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                            text_batch_ranges.push((
+                                batch_idx,
+                                plain_start,
+                                plain_count,
+                                styled_start,
+                                styled_count,
+                            ));
                         }
                     }
                     RenderBatch::VibrantText(texts) => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. }
+                    | RenderBatch::TextureQuad { .. }
+                    | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -1067,32 +1279,72 @@ impl Compositor {
             if text_upload_needed {
                 if !self.state.scaled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                    queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let text_instance_buffer = resources
+                        .text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    queue.write_buffer(
+                        text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]),
+                    );
                 }
 
                 if !self.state.scaled_styled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let styled_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                    queue.write_buffer(styled_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let styled_buffer = resources
+                        .styled_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    queue.write_buffer(
+                        styled_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]),
+                    );
                 }
 
                 if !self.state.scaled_vibrant_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                    queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let vibrant_buffer = resources
+                        .vibrant_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(
+                        self.state.scaled_vibrant_text_buffer.len(),
+                        "vibrant",
+                    );
+                    queue.write_buffer(
+                        vibrant_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]),
+                    );
                 }
             }
 
@@ -1109,7 +1361,8 @@ impl Compositor {
                 );
             }
 
-            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+            let text_ranges =
+                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
             (render_data, text_ranges)
         };
 
@@ -1117,15 +1370,20 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         let render_data = {
             let render_data = SortedRenderData::from_quads(instances);
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                &render_data.sorted_quads,
-                Some(render_data.min_z),
-                Some(render_data.max_z),
-            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state
+                .scale_and_upload_to_buffer_with_z_range(
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                )
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             render_data
         };
 
@@ -1133,7 +1391,8 @@ impl Compositor {
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Feedback) {
             cached.clone()
         } else if let Some(new_plan) = self.plan_feedback(request.clear_color, &render_data) {
-            self.state.cache_plan(new_plan.clone(), CachedPlanType::Feedback);
+            self.state
+                .cache_plan(new_plan.clone(), CachedPlanType::Feedback);
             new_plan
         } else {
             return Ok(());
@@ -1165,7 +1424,6 @@ impl Compositor {
         Ok(())
     }
 
-
     /// Multi-pass rendering with backdrop blur effects.
     ///
     /// This implementation uses per-region blur targets from the RegionBlurPool
@@ -1190,7 +1448,10 @@ impl Compositor {
             return self.render_with_feedback(device, queue, request, &all_instances);
         }
 
-        let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let backdrop = request
+            .backdrop
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
 
         // Invalidate cached plan — backdrop regions carry per-material blur config
         // that changes when materials change (e.g., toggling glass_regular vs glass_clear).
@@ -1206,12 +1467,21 @@ impl Compositor {
             .any(|r| r.config.reduced_transparency);
 
         if any_reduced_transparency {
-            return self.render_with_solid_backdrop(device, queue, request, instances, foreground_instances);
+            return self.render_with_solid_backdrop(
+                device,
+                queue,
+                request,
+                instances,
+                foreground_instances,
+            );
         }
 
         // Validate blur pipeline availability
         {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
             if !resources.has_any_blur_pipeline() {
                 return Err(CompositorError::MissingPipeline {
                     pipeline: crate::backend::pipelines::Pipeline::Kawase,
@@ -1231,8 +1501,14 @@ impl Compositor {
 
         // Validate capacity
         {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            let pool = resources.region_blur_pool.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let pool = resources
+                .region_blur_pool
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
             if !pool.has_capacity_for(backdrop.regions.len()) {
                 return Err(CompositorError::TooManyBackdropRegions {
                     requested: backdrop.regions.len(),
@@ -1249,14 +1525,17 @@ impl Compositor {
         // z-threshold using ContentSelector during plan execution.
 
         // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms = SdfFrameUniforms::new(
-            [width as f32, height as f32],
-            time,
-            request.cursor,
-        ).with_debug_mode(self.state.debug_mode);
+        let frame_uniforms =
+            SdfFrameUniforms::new([width as f32, height as f32], time, request.cursor)
+                .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources
+                .sdf_pipeline
+                .write_frame_uniforms(queue, &frame_uniforms)
         };
 
         // =========================================================================
@@ -1278,8 +1557,12 @@ impl Compositor {
             let all_text = std::mem::take(&mut self.state.queued_text);
 
             // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let edit_quads =
+                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
             all_quads.extend(edit_quads);
 
             // Create unified sorted render data
@@ -1293,11 +1576,19 @@ impl Compositor {
             self.state.text_upload_needed = false;
 
             let scale = self.state.scale_factor;
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
 
             // Track text ranges per batch for executor
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(
+                usize,
+                u32,
+                u32,
+                crate::compositor::state::VibrantTextConfig,
+            )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
@@ -1305,24 +1596,45 @@ impl Compositor {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                        let styled_count =
+                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        text_batch_ranges.push((
+                            batch_idx,
+                            plain_start,
+                            plain_count,
+                            styled_start,
+                            styled_count,
+                        ));
                     }
                     RenderBatch::VibrantText(texts) => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. }
+                    | RenderBatch::TextureQuad { .. }
+                    | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -1341,32 +1653,76 @@ impl Compositor {
             if text_upload_needed {
                 if !self.state.scaled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let text_instance_buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total_instances = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                    queue.write_buffer(text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let text_instance_buffer = resources
+                        .text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    queue.write_buffer(
+                        text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
+                    );
                 }
 
                 if !self.state.scaled_styled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let styled_text_instance_buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total_instances = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                    queue.write_buffer(styled_text_instance_buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let styled_text_instance_buffer = resources
+                        .styled_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    queue.write_buffer(
+                        styled_text_instance_buffer,
+                        0,
+                        bytemuck::cast_slice(
+                            &self.state.scaled_styled_text_buffer[..total_instances],
+                        ),
+                    );
                 }
 
                 if !self.state.scaled_vibrant_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let vibrant_buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total_instances = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                    queue.write_buffer(vibrant_buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let vibrant_buffer = resources
+                        .vibrant_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total_instances = self.state.clamp_text_instances(
+                        self.state.scaled_vibrant_text_buffer.len(),
+                        "vibrant",
+                    );
+                    queue.write_buffer(
+                        vibrant_buffer,
+                        0,
+                        bytemuck::cast_slice(
+                            &self.state.scaled_vibrant_text_buffer[..total_instances],
+                        ),
+                    );
                 }
             }
 
@@ -1384,7 +1740,8 @@ impl Compositor {
                 );
             }
 
-            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+            let text_ranges =
+                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
             (render_data, text_ranges)
         };
@@ -1398,123 +1755,191 @@ impl Compositor {
 
         // Upload unified quads to background_buffer (used by executor's render_content)
         {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                &render_data.sorted_quads,
-                Some(render_data.min_z),
-                Some(render_data.max_z),
-            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state
+                .scale_and_upload_to_buffer_with_z_range(
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                )
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
         }
 
         // Sync styles to GPU after quad upload populated them
         {
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let style_sync = resources.styles.sync(device, queue)
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let style_sync = resources
+                .styles
+                .sync(device, queue)
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             if style_sync.needs_bind_group_rebuild() {
-                resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                    device,
-                    resources.materials.gpu_buffer(),
-                    resources.gradients.gpu_buffer(),
-                    resources.polygons.gpu_buffer(),
-                    resources.styles.gpu_buffer(),
-                );
+                resources.materials_gradients_bind_group = resources
+                    .sdf_pipeline
+                    .create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
             }
         }
 
         // =========================================================================
         // Prepare material uniforms for all regions (must complete before execution)
         // =========================================================================
-        let expanded_rects: Vec<_> = backdrop.regions.iter().map(|region| {
-            // Use the AABB of the rotated rect so the blit covers the full rotated shape
-            let aabb = region.aabb();
-            let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
-            ExpandedRect::new(aabb_rect, region.config.blur_radius, (logical_width, logical_height))
-        }).collect();
+        let expanded_rects: Vec<_> = backdrop
+            .regions
+            .iter()
+            .map(|region| {
+                // Use the AABB of the rotated rect so the blit covers the full rotated shape
+                let aabb = region.aabb();
+                let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
+                ExpandedRect::new(
+                    aabb_rect,
+                    region.config.blur_radius,
+                    (logical_width, logical_height),
+                )
+            })
+            .collect();
 
         // Calculate position-dependent data for each region.
         // These are used both for uniforms AND for the ExecutionContext (to handle cached plans).
-        let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_physical_rects: Vec<[u32; 4]> =
+            Vec::with_capacity(backdrop.regions.len());
         let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
         let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
         let mut composite_corner_radii: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
 
         {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
             if let Some(ref material_pipeline) = resources.material_pipeline {
                 use crate::backend::pipelines::MaterialUniforms;
 
-                let uniforms: Vec<_> = backdrop.regions.iter().enumerate().map(|(i, region)| {
-                    let config = &region.config;
-                    let expanded = &expanded_rects[i];
-                    // Use AABB for scissor/physical rect (must contain entire rotated shape)
-                    let (rx, ry, rw, rh) = region.aabb();
+                let uniforms: Vec<_> = backdrop
+                    .regions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, region)| {
+                        let config = &region.config;
+                        let expanded = &expanded_rects[i];
+                        // Use AABB for scissor/physical rect (must contain entire rotated shape)
+                        let (rx, ry, rw, rh) = region.aabb();
 
-                    let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
-                    let physical_rect = [
-                        physical_rect_f[0] as u32,
-                        physical_rect_f[1] as u32,
-                        physical_rect_f[2].ceil() as u32,
-                        physical_rect_f[3].ceil() as u32,
-                    ];
+                        let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
+                        let physical_rect = [
+                            physical_rect_f[0] as u32,
+                            physical_rect_f[1] as u32,
+                            physical_rect_f[2].ceil() as u32,
+                            physical_rect_f[3].ceil() as u32,
+                        ];
 
-                    let scissor_rect = if config.displacement_strength > 0.001 {
-                        let effective_strength = config.displacement_strength.max(config.displacement_edge_strength);
-                        let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
-                        let region_size = rw.max(rh);
-                        let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
-                        let padding = displacement_padding * scale;
-                        let sx = (physical_rect_f[0] - padding).max(0.0);
-                        let sy = (physical_rect_f[1] - padding).max(0.0);
-                        let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
-                        let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
-                        [sx as u32, sy as u32, (sr - sx).ceil() as u32, (sb - sy).ceil() as u32]
-                    } else {
-                        physical_rect
-                    };
+                        let scissor_rect = if config.displacement_strength > 0.001 {
+                            let effective_strength = config
+                                .displacement_strength
+                                .max(config.displacement_edge_strength);
+                            let max_uv_displacement =
+                                effective_strength * config.displacement_ior.max(1.0);
+                            let region_size = rw.max(rh);
+                            let displacement_padding =
+                                (region_size * max_uv_displacement).ceil() + 8.0;
+                            let padding = displacement_padding * scale;
+                            let sx = (physical_rect_f[0] - padding).max(0.0);
+                            let sy = (physical_rect_f[1] - padding).max(0.0);
+                            let sr = (physical_rect_f[0] + physical_rect_f[2] + padding)
+                                .min(width as f32);
+                            let sb = (physical_rect_f[1] + physical_rect_f[3] + padding)
+                                .min(height as f32);
+                            [
+                                sx as u32,
+                                sy as u32,
+                                (sr - sx).ceil() as u32,
+                                (sb - sy).ceil() as u32,
+                            ]
+                        } else {
+                            physical_rect
+                        };
 
-                    let scissor_rect_f = [scissor_rect[0] as f32, scissor_rect[1] as f32, scissor_rect[2] as f32, scissor_rect[3] as f32];
-                    let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(scissor_rect_f, (width as f32, height as f32));
-                    let physical_corner_radii = [
-                        region.corner_radii[0] * scale,
-                        region.corner_radii[1] * scale,
-                        region.corner_radii[2] * scale,
-                        region.corner_radii[3] * scale,
-                    ];
-                    let composite_uv = expanded.composite_uv_rect();
+                        let scissor_rect_f = [
+                            scissor_rect[0] as f32,
+                            scissor_rect[1] as f32,
+                            scissor_rect[2] as f32,
+                            scissor_rect[3] as f32,
+                        ];
+                        let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(
+                            scissor_rect_f,
+                            (width as f32, height as f32),
+                        );
+                        let physical_corner_radii = [
+                            region.corner_radii[0] * scale,
+                            region.corner_radii[1] * scale,
+                            region.corner_radii[2] * scale,
+                            region.corner_radii[3] * scale,
+                        ];
+                        let composite_uv = expanded.composite_uv_rect();
 
-                    // Store position data for ExecutionContext
-                    composite_physical_rects.push(physical_rect);
-                    composite_scissor_rects.push(scissor_rect);
-                    composite_source_rects.push(adjusted_source_rect);
-                    composite_corner_radii.push(physical_corner_radii);
+                        // Store position data for ExecutionContext
+                        composite_physical_rects.push(physical_rect);
+                        composite_scissor_rects.push(scissor_rect);
+                        composite_source_rects.push(adjusted_source_rect);
+                        composite_corner_radii.push(physical_corner_radii);
 
-                    let mut uniform = MaterialUniforms::from_config(
-                        config.tint.into(), config.vibrancy, config.brightness,
-                        config.noise_intensity, config.linear_space, config.noise_stable,
-                        config.blue_noise, time,
-                    );
-                    uniform.source_rect = adjusted_source_rect;
-                    // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
-                    // centered at the region center (same for rotated and un-rotated).
-                    let (urx, ury, urw, urh) = region.bounds();
-                    let clip_rect_f = [urx * scale, ury * scale, urw * scale, urh * scale];
-                    uniform.clip_rect = clip_rect_f;
-                    uniform.corner_radii = physical_corner_radii;
-                    uniform.corner_smoothing = [config.corner_smoothing, config.displacement_edge_strength, 0.0, 0.0];
-                    uniform.displacement = [config.displacement_shape as f32, config.displacement_strength, config.displacement_ior, time];
-                    uniform.composite_uv_scale = [composite_uv[0], composite_uv[1], composite_uv[2], composite_uv[3]];
-                    uniform.shape_type = region.shape_type as f32;
-                    uniform.polygon_id = region.polygon_id as f32;
-                    uniform.rotation = region.rotation;
-                    uniform.vertex_count = region.vertex_count as f32;
-                    uniform.glass_fill_color = config.glass_fill_color.into();
-                    uniform.glass_tint_color = config.glass_tint_color.into();
-                    uniform
-                }).collect();
+                        let mut uniform = MaterialUniforms::from_config(
+                            config.tint.into(),
+                            config.vibrancy,
+                            config.brightness,
+                            config.noise_intensity,
+                            config.linear_space,
+                            config.noise_stable,
+                            config.blue_noise,
+                            time,
+                        );
+                        uniform.source_rect = adjusted_source_rect;
+                        // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
+                        // centered at the region center (same for rotated and un-rotated).
+                        let (urx, ury, urw, urh) = region.bounds();
+                        let clip_rect_f = [urx * scale, ury * scale, urw * scale, urh * scale];
+                        uniform.clip_rect = clip_rect_f;
+                        uniform.corner_radii = physical_corner_radii;
+                        uniform.corner_smoothing = [
+                            config.corner_smoothing,
+                            config.displacement_edge_strength,
+                            0.0,
+                            0.0,
+                        ];
+                        uniform.displacement = [
+                            config.displacement_shape as f32,
+                            config.displacement_strength,
+                            config.displacement_ior,
+                            time,
+                        ];
+                        uniform.composite_uv_scale = [
+                            composite_uv[0],
+                            composite_uv[1],
+                            composite_uv[2],
+                            composite_uv[3],
+                        ];
+                        uniform.shape_type = region.shape_type as f32;
+                        uniform.polygon_id = region.polygon_id as f32;
+                        uniform.rotation = region.rotation;
+                        uniform.vertex_count = region.vertex_count as f32;
+                        uniform.glass_fill_color = config.glass_fill_color.into();
+                        uniform.glass_tint_color = config.glass_tint_color.into();
+                        uniform
+                    })
+                    .collect();
 
                 // Store the validated region indices for use by the executor
                 match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
@@ -1522,7 +1947,10 @@ impl Compositor {
                         self.state.region_indices = indices;
                     }
                     Err(e) => {
-                        return Err(CompositorError::TooManyBackdropRegions { requested: e.requested, capacity: e.capacity });
+                        return Err(CompositorError::TooManyBackdropRegions {
+                            requested: e.requested,
+                            capacity: e.capacity,
+                        });
                     }
                 }
             }
@@ -1537,8 +1965,10 @@ impl Compositor {
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
             cached.clone()
         } else {
-            let new_plan = self.plan_backdrop(request.clear_color, &render_data, backdrop.regions, time);
-            self.state.cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
+            let new_plan =
+                self.plan_backdrop(request.clear_color, &render_data, backdrop.regions, time);
+            self.state
+                .cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
             new_plan
         };
 
@@ -1600,20 +2030,26 @@ impl Compositor {
         instances: &[QuadInstance],
         foreground_instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
-        let backdrop = request.backdrop.as_ref().ok_or(CompositorError::NotInitialized)?;
+        let backdrop = request
+            .backdrop
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
 
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
         // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms = SdfFrameUniforms::new(
-            [width as f32, height as f32],
-            request.time,
-            request.cursor,
-        ).with_debug_mode(self.state.debug_mode);
+        let frame_uniforms =
+            SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
+                .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-            resources.sdf_pipeline.write_frame_uniforms(queue, &frame_uniforms)
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources
+                .sdf_pipeline
+                .write_frame_uniforms(queue, &frame_uniforms)
         };
 
         // =========================================================================
@@ -1635,8 +2071,12 @@ impl Compositor {
             let all_text = std::mem::take(&mut self.state.queued_text);
 
             // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            let edit_quads = text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let edit_quads =
+                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
             all_quads.extend(edit_quads);
 
             // Create unified sorted render data
@@ -1648,15 +2088,20 @@ impl Compositor {
 
             // Upload ALL sorted quads to background buffer
             if !render_data.sorted_quads.is_empty() {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                self.state
+                    .scale_and_upload_to_buffer_with_z_range(
+                        queue,
+                        &mut resources.background_buffer,
+                        &mut resources.styles,
+                        &render_data.sorted_quads,
+                        Some(render_data.min_z),
+                        Some(render_data.max_z),
+                    )
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // Generate and upload solid region quads
@@ -1675,24 +2120,40 @@ impl Compositor {
                 .collect();
 
             {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &mut resources.styles, &solid_quads)
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                self.state
+                    .scale_and_upload_to_buffer(
+                        queue,
+                        &mut resources.solid_region_buffer,
+                        &mut resources.styles,
+                        &solid_quads,
+                    )
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
             }
 
             // Sync styles to GPU after quad upload populated them
             {
-                let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources.styles.sync(device, queue)
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources
+                    .styles
+                    .sync(device, queue)
                     .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
                 if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources.sdf_pipeline.create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                    );
+                    resources.materials_gradients_bind_group = resources
+                        .sdf_pipeline
+                        .create_materials_gradients_bind_group(
+                            device,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                        );
                 }
             }
 
@@ -1704,36 +2165,68 @@ impl Compositor {
             self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(usize, u32, u32, crate::compositor::state::VibrantTextConfig)> = Vec::new();
+            let mut vibrant_batch_ranges: Vec<(
+                usize,
+                u32,
+                u32,
+                crate::compositor::state::VibrantTextConfig,
+            )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
                 match batch {
                     RenderBatch::Text(texts) => {
                         let plain_start = self.state.scaled_text_buffer.len() as u32;
                         let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count = self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
+                        let styled_count =
+                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
                         if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((batch_idx, plain_start, plain_count, styled_start, styled_count));
+                            text_batch_ranges.push((
+                                batch_idx,
+                                plain_start,
+                                plain_count,
+                                styled_start,
+                                styled_count,
+                            ));
                         }
                     }
                     RenderBatch::VibrantText(texts) => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
                         let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
-                        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
                         for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(&mut self.state, resources, queue, text, scale)?;
+                            text_helpers::accumulate_vibrant_text_instances(
+                                &mut self.state,
+                                resources,
+                                queue,
+                                text,
+                                scale,
+                            )?;
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. }
+                    | RenderBatch::TextureQuad { .. }
+                    | RenderBatch::ForeignTextureQuad { .. } => {}
                 }
             }
 
@@ -1752,32 +2245,72 @@ impl Compositor {
             if text_upload_needed {
                 if !self.state.scaled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let buffer = resources.text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total = self.state.clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let buffer = resources
+                        .text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
+                    queue.write_buffer(
+                        buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_text_buffer[..total]),
+                    );
                 }
 
                 if !self.state.scaled_styled_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let buffer = resources.styled_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total = self.state.clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let buffer = resources
+                        .styled_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self
+                        .state
+                        .clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
+                    queue.write_buffer(
+                        buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total]),
+                    );
                 }
 
                 if !self.state.scaled_vibrant_text_buffer.is_empty() {
                     for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] = crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
+                        inst.z_index[0] =
+                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
                     }
-                    let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
-                    let buffer = resources.vibrant_text_instance_buffer.as_ref().ok_or(CompositorError::TextNotEnabled)?;
-                    let total = self.state.clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]));
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let buffer = resources
+                        .vibrant_text_instance_buffer
+                        .as_ref()
+                        .ok_or(CompositorError::TextNotEnabled)?;
+                    let total = self.state.clamp_text_instances(
+                        self.state.scaled_vibrant_text_buffer.len(),
+                        "vibrant",
+                    );
+                    queue.write_buffer(
+                        buffer,
+                        0,
+                        bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total]),
+                    );
                 }
             }
 
@@ -1794,7 +2327,8 @@ impl Compositor {
                 );
             }
 
-            let text_ranges = text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
+            let text_ranges =
+                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
             (render_data, text_ranges)
         };
 
@@ -1806,24 +2340,42 @@ impl Compositor {
             all_quads.extend_from_slice(foreground_instances);
 
             let render_data = SortedRenderData::from_quads(&all_quads);
-            let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                &render_data.sorted_quads,
-                Some(render_data.min_z),
-                Some(render_data.max_z),
-            ).map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state
+                .scale_and_upload_to_buffer_with_z_range(
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                )
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             // Generate and upload solid region quads
-            let solid_quads: Vec<QuadInstance> = backdrop.regions.iter()
+            let solid_quads: Vec<QuadInstance> = backdrop
+                .regions
+                .iter()
                 .filter(|r| r.config.reduced_transparency)
                 .map(|region| {
                     let (x, y, w, h) = region.bounds();
-                    QuadInstance::new().at(x, y).size(w, h).color(region.config.solid_fallback_color).corner_radii(region.corner_radii)
-                }).collect();
-            self.state.scale_and_upload_to_buffer(queue, &mut resources.solid_region_buffer, &mut resources.styles, &solid_quads)
+                    QuadInstance::new()
+                        .at(x, y)
+                        .size(w, h)
+                        .color(region.config.solid_fallback_color)
+                        .corner_radii(region.corner_radii)
+                })
+                .collect();
+            self.state
+                .scale_and_upload_to_buffer(
+                    queue,
+                    &mut resources.solid_region_buffer,
+                    &mut resources.styles,
+                    &solid_quads,
+                )
                 .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
 
             render_data
@@ -1831,7 +2383,10 @@ impl Compositor {
 
         // Count solid regions for the plan
         let solid_region_count = {
-            let resources = self.resources.as_ref().ok_or(CompositorError::NotInitialized)?;
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
             resources.solid_region_buffer.len() as u32
         };
 
@@ -1841,8 +2396,10 @@ impl Compositor {
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::SolidBackdrop) {
             cached.clone()
         } else {
-            let new_plan = self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
-            self.state.cache_plan(new_plan.clone(), CachedPlanType::SolidBackdrop);
+            let new_plan =
+                self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
+            self.state
+                .cache_plan(new_plan.clone(), CachedPlanType::SolidBackdrop);
             new_plan
         };
 
@@ -1890,8 +2447,10 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
     ) -> Result<(), CompositorError> {
-        let resources = self.resources.as_mut().ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?;
         text::render_queued_text(&mut self.state, resources, device, queue, encoder, output)
     }
-
 }

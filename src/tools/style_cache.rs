@@ -250,7 +250,10 @@ mod tests {
             corner_radius = 16.0
         "##;
 
-        themes.insert("light".to_string(), ThemeFile::from_toml(light_toml).unwrap());
+        themes.insert(
+            "light".to_string(),
+            ThemeFile::from_toml(light_toml).unwrap(),
+        );
 
         themes
     }

@@ -304,12 +304,7 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut q = Vec::with_capacity(4 + game.bricks.len() + 10);
 
     // Background
-    q.push(
-        Quad::new()
-            .at(0.0, 0.0)
-            .size(width, height)
-            .color(BG_COLOR),
-    );
+    q.push(Quad::new().at(0.0, 0.0).size(width, height).color(BG_COLOR));
 
     // Subtle top/side walls
     q.push(Quad::new().at(0.0, 0.0).size(width, 2.0).color(WALL_COLOR));
@@ -345,11 +340,7 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f32) -> Vec<Quad> {
             .size(PADDLE_W, PADDLE_H)
             .color(PADDLE_COLOR)
             .corner_radius(PADDLE_RADIUS)
-            .shadow(
-                10.0,
-                Color::srgba(0.5, 0.6, 1.0, paddle_glow),
-                [0.0, 0.0],
-            ),
+            .shadow(10.0, Color::srgba(0.5, 0.6, 1.0, paddle_glow), [0.0, 0.0]),
     );
 
     // Ball
@@ -450,13 +441,11 @@ impl ApplicationHandler for App {
                         self.game.using_mouse = false;
                         self.game.paddle_dir = if pressed { 1.0 } else { 0.0 };
                     }
-                    PhysicalKey::Code(KeyCode::Space) if pressed => {
-                        match self.game.phase {
-                            Phase::Ready => self.game.launch(),
-                            Phase::Won | Phase::GameOver => self.game.reset(),
-                            _ => {}
-                        }
-                    }
+                    PhysicalKey::Code(KeyCode::Space) if pressed => match self.game.phase {
+                        Phase::Ready => self.game.launch(),
+                        Phase::Won | Phase::GameOver => self.game.reset(),
+                        _ => {}
+                    },
                     _ => {}
                 }
             }

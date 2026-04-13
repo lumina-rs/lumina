@@ -16,12 +16,12 @@ use lumina::testing::CompositorTestHarness;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_single_blur_region() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
-    let regions = [BackdropRegion::frosted_glass(100.0, 75.0, 200.0, 150.0)
-        .with_corner_radius(12.0)];
+    let regions =
+        [BackdropRegion::frosted_glass(100.0, 75.0, 200.0, 150.0).with_corner_radius(12.0)];
 
     let foreground = [
         // Semi-transparent overlay on the blur region
@@ -53,8 +53,8 @@ fn golden_single_blur_region() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_multiple_blur_regions() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
     let regions = [
@@ -86,8 +86,8 @@ fn golden_multiple_blur_regions() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_kawase() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -122,8 +122,8 @@ fn golden_blur_kawase() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_gaussian() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -158,8 +158,8 @@ fn golden_blur_gaussian() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_dual_filter() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
@@ -194,8 +194,8 @@ fn golden_blur_dual_filter() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_radii_comparison() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(600, 200))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(600, 200)).expect("Failed to create harness");
 
     // Striped background to show blur effect clearly
     let background = vec![
@@ -247,25 +247,49 @@ fn golden_blur_radii_comparison() {
 
     let regions = [
         // Small blur
-        BackdropRegion::new(20.0, 50.0, 120.0, 100.0, BackdropConfig {
-            blur_radius: 5.0,
-            ..BackdropConfig::default()
-        }),
+        BackdropRegion::new(
+            20.0,
+            50.0,
+            120.0,
+            100.0,
+            BackdropConfig {
+                blur_radius: 5.0,
+                ..BackdropConfig::default()
+            },
+        ),
         // Medium blur
-        BackdropRegion::new(160.0, 50.0, 120.0, 100.0, BackdropConfig {
-            blur_radius: 15.0,
-            ..BackdropConfig::default()
-        }),
+        BackdropRegion::new(
+            160.0,
+            50.0,
+            120.0,
+            100.0,
+            BackdropConfig {
+                blur_radius: 15.0,
+                ..BackdropConfig::default()
+            },
+        ),
         // Large blur
-        BackdropRegion::new(300.0, 50.0, 120.0, 100.0, BackdropConfig {
-            blur_radius: 30.0,
-            ..BackdropConfig::default()
-        }),
+        BackdropRegion::new(
+            300.0,
+            50.0,
+            120.0,
+            100.0,
+            BackdropConfig {
+                blur_radius: 30.0,
+                ..BackdropConfig::default()
+            },
+        ),
         // Very large blur
-        BackdropRegion::new(440.0, 50.0, 120.0, 100.0, BackdropConfig {
-            blur_radius: 50.0,
-            ..BackdropConfig::default()
-        }),
+        BackdropRegion::new(
+            440.0,
+            50.0,
+            120.0,
+            100.0,
+            BackdropConfig {
+                blur_radius: 50.0,
+                ..BackdropConfig::default()
+            },
+        ),
     ];
 
     let foreground: Vec<QuadInstance> = vec![];
@@ -291,8 +315,8 @@ fn golden_blur_radii_comparison() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_vibrant_dark() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Light colorful background
     let background = vec![
@@ -314,7 +338,8 @@ fn golden_vibrant_dark() {
             .color(Color::srgb(0.3, 0.3, 0.8)),
     ];
 
-    let regions = [BackdropRegion::vibrant_dark(80.0, 100.0, 240.0, 120.0).with_corner_radius(16.0)];
+    let regions =
+        [BackdropRegion::vibrant_dark(80.0, 100.0, 240.0, 120.0).with_corner_radius(16.0)];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -339,12 +364,13 @@ fn golden_vibrant_dark() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_with_foreground() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
 
-    let regions = [BackdropRegion::frosted_glass(75.0, 50.0, 250.0, 200.0).with_corner_radius(20.0)];
+    let regions =
+        [BackdropRegion::frosted_glass(75.0, 50.0, 250.0, 200.0).with_corner_radius(20.0)];
 
     // Foreground content on top of the blur
     let foreground = vec![
@@ -389,8 +415,8 @@ fn golden_blur_with_foreground() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_empty_regions() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
     let regions: &[BackdropRegion] = &[];
@@ -420,8 +446,8 @@ fn golden_empty_regions() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_convex_lens_displacement() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create a striped pattern background to make displacement visible
     let mut background = vec![
@@ -466,16 +492,16 @@ fn golden_convex_lens_displacement() {
 
     // Create backdrop config with convex lens displacement
     let config = BackdropConfig {
-        blur_radius: 6.0, // Slight blur for softness
-        displacement_shape: 1, // ConvexLens
+        blur_radius: 6.0,            // Slight blur for softness
+        displacement_shape: 1,       // ConvexLens
         displacement_strength: 0.35, // Moderate magnification - clearly visible
-        displacement_ior: 1.5, // Glass-like IOR
+        displacement_ior: 1.5,       // Glass-like IOR
         ..BackdropConfig::default()
     };
 
-    let regions = [
-        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        120.0, 80.0, 160.0, 140.0, [20.0; 4], config,
+    )];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -503,8 +529,8 @@ fn golden_convex_lens_displacement() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_concave_lens_displacement() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create a striped pattern background to make displacement visible
     let mut background = vec![
@@ -555,9 +581,9 @@ fn golden_concave_lens_displacement() {
         ..BackdropConfig::default()
     };
 
-    let regions = [
-        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        120.0, 80.0, 160.0, 140.0, [20.0; 4], config,
+    )];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -585,8 +611,8 @@ fn golden_concave_lens_displacement() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_ripple_displacement() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create a striped pattern background
     let mut background = vec![
@@ -629,15 +655,15 @@ fn golden_ripple_displacement() {
     // Create backdrop config with ripple displacement
     let config = BackdropConfig {
         blur_radius: 4.0,
-        displacement_shape: 3, // Ripple
+        displacement_shape: 3,       // Ripple
         displacement_strength: 0.12, // Wave amplitude
-        displacement_ior: 1.5, // Wave frequency multiplier
+        displacement_ior: 1.5,       // Wave frequency multiplier
         ..BackdropConfig::default()
     };
 
-    let regions = [
-        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        120.0, 80.0, 160.0, 140.0, [20.0; 4], config,
+    )];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -665,8 +691,8 @@ fn golden_ripple_displacement() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_heat_haze_displacement() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create a striped pattern background
     let mut background = vec![
@@ -709,15 +735,15 @@ fn golden_heat_haze_displacement() {
     // Create backdrop config with heat haze displacement
     let config = BackdropConfig {
         blur_radius: 4.0,
-        displacement_shape: 4, // HeatHaze
+        displacement_shape: 4,       // HeatHaze
         displacement_strength: 0.06, // Distortion amount
-        displacement_ior: 1.2, // Noise scale
+        displacement_ior: 1.2,       // Noise scale
         ..BackdropConfig::default()
     };
 
-    let regions = [
-        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        120.0, 80.0, 160.0, 140.0, [20.0; 4], config,
+    )];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -745,8 +771,8 @@ fn golden_heat_haze_displacement() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_swirl_displacement() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create a striped pattern background
     let mut background = vec![
@@ -789,15 +815,15 @@ fn golden_swirl_displacement() {
     // Create backdrop config with swirl displacement
     let config = BackdropConfig {
         blur_radius: 4.0,
-        displacement_shape: 5, // Swirl
+        displacement_shape: 5,      // Swirl
         displacement_strength: 0.8, // Rotation in radians
-        displacement_ior: 2.0, // Falloff exponent
+        displacement_ior: 2.0,      // Falloff exponent
         ..BackdropConfig::default()
     };
 
-    let regions = [
-        BackdropRegion::new_rounded(120.0, 80.0, 160.0, 140.0, [20.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        120.0, 80.0, 160.0, 140.0, [20.0; 4], config,
+    )];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -828,8 +854,8 @@ fn golden_swirl_displacement() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_preset_liquid_glass() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create a colorful striped pattern to show displacement clearly
     let mut background = vec![
@@ -882,18 +908,16 @@ fn golden_preset_liquid_glass() {
     config.displacement_ior = 1.5;
     config.corner_smoothing = 0.6; // Match Material::liquid_glass() — squircle corners
 
-    let regions = [
-        BackdropRegion::new_rounded(75.0, 50.0, 250.0, 200.0, [24.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        75.0, 50.0, 250.0, 200.0, [24.0; 4], config,
+    )];
 
     // Foreground panel with the liquid glass appearance
-    let foreground = [
-        QuadInstance::new()
-            .at(75.0, 50.0)
-            .size(250.0, 200.0)
-            .color(Color::srgba(0.1, 0.1, 0.12, 0.7))
-            .corner_radii([24.0; 4]),
-    ];
+    let foreground = [QuadInstance::new()
+        .at(75.0, 50.0)
+        .size(250.0, 200.0)
+        .color(Color::srgba(0.1, 0.1, 0.12, 0.7))
+        .corner_radii([24.0; 4])];
 
     let result = harness
         .render_backdrop_and_compare(
@@ -925,8 +949,8 @@ fn golden_preset_liquid_glass() {
 fn golden_displacement_edge_clipping() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(500, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(500, 400)).expect("Failed to create harness");
 
     // Register liquid_glass material (has corner_smoothing=0.6 and backdrop blur)
     let liquid_glass = Material::liquid_glass().build();
@@ -1002,7 +1026,10 @@ fn golden_displacement_edge_clipping() {
     // Top-right corner - blue
     quads.push(
         Quad::new()
-            .at(glass_right - corner_radius * 1.7, glass_y - corner_radius * 0.3)
+            .at(
+                glass_right - corner_radius * 1.7,
+                glass_y - corner_radius * 0.3,
+            )
             .size(corner_radius * 2.0, corner_radius * 2.0)
             .color(Color::srgba(0.3, 0.4, 0.9, 0.9))
             .corner_radius(corner_radius),
@@ -1011,7 +1038,10 @@ fn golden_displacement_edge_clipping() {
     // Bottom-left corner - orange
     quads.push(
         Quad::new()
-            .at(glass_x - corner_radius * 0.3, glass_bottom - corner_radius * 1.7)
+            .at(
+                glass_x - corner_radius * 0.3,
+                glass_bottom - corner_radius * 1.7,
+            )
             .size(corner_radius * 2.0, corner_radius * 2.0)
             .color(Color::srgba(0.95, 0.6, 0.2, 0.9))
             .corner_radius(corner_radius),
@@ -1020,7 +1050,10 @@ fn golden_displacement_edge_clipping() {
     // Bottom-right corner - pink
     quads.push(
         Quad::new()
-            .at(glass_right - corner_radius * 1.7, glass_bottom - corner_radius * 1.7)
+            .at(
+                glass_right - corner_radius * 1.7,
+                glass_bottom - corner_radius * 1.7,
+            )
             .size(corner_radius * 2.0, corner_radius * 2.0)
             .color(Color::srgba(0.95, 0.4, 0.7, 0.9))
             .corner_radius(corner_radius),
@@ -1062,8 +1095,8 @@ fn golden_displacement_edge_clipping() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_stripes() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Create colored shapes that will have visibly soft edges when blurred
     let background = vec![
@@ -1086,12 +1119,12 @@ fn golden_blur_stripes() {
 
     // Blur with full opacity to clearly show blur effect
     let config = BackdropConfig::default()
-        .blur_radius(20.0)  // Default blur radius
+        .blur_radius(20.0) // Default blur radius
         .tint(Color::WHITE); // Full opacity
 
-    let regions = [
-        BackdropRegion::new_rounded(100.0, 75.0, 200.0, 150.0, [0.0; 4], config)
-    ];
+    let regions = [BackdropRegion::new_rounded(
+        100.0, 75.0, 200.0, 150.0, [0.0; 4], config,
+    )];
 
     let foreground: Vec<QuadInstance> = vec![];
 
@@ -1118,12 +1151,15 @@ fn golden_blur_stripes() {
 fn golden_liquid_glass_preset() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Use exact liquid_glass preset
     let material = Material::liquid_glass().build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     // Create colored shapes as background (z=0)
     let quads = vec![
@@ -1177,19 +1213,20 @@ fn golden_liquid_glass_preset() {
 fn golden_liquid_glass_no_displacement() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // MINIMAL material: just blur, no vibrancy/brightness to skip material path
     let mut config = BackdropConfig::default()
         .blur_radius(40.0)
-        .vibrancy(1.0)      // neutral
-        .brightness(0.0);   // neutral - this should trigger simple blit path
+        .vibrancy(1.0) // neutral
+        .brightness(0.0); // neutral - this should trigger simple blit path
     config.tint = Color::WHITE;
-    let material = Material::new()
-        .backdrop_blur(config)
-        .build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let material = Material::new().backdrop_blur(config).build();
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     let quads = vec![
         Quad::new()
@@ -1237,17 +1274,36 @@ fn golden_liquid_glass_no_displacement() {
 fn golden_glass_regular() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::glass_regular().build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     let quads = vec![
-        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(50.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(160.0, 100.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.6, 0.0)),
+        Quad::new()
+            .at(270.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1261,7 +1317,11 @@ fn golden_glass_regular() {
         .render_auto_backdrop_and_compare("backdrop/glass_regular", &quads, wgpu::Color::WHITE, 0.0)
         .expect("Render failed");
 
-    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
 }
 
 /// Test glass_clear() preset over white background with colored content.
@@ -1270,17 +1330,36 @@ fn golden_glass_regular() {
 fn golden_glass_clear() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::glass_clear().build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     let quads = vec![
-        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(50.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(160.0, 100.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.6, 0.0)),
+        Quad::new()
+            .at(270.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1294,7 +1373,11 @@ fn golden_glass_clear() {
         .render_auto_backdrop_and_compare("backdrop/glass_clear", &quads, wgpu::Color::WHITE, 0.0)
         .expect("Render failed");
 
-    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
 }
 
 /// Test glass_regular() with green tint applied.
@@ -1303,19 +1386,38 @@ fn golden_glass_clear() {
 fn golden_glass_regular_tinted() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::glass_regular()
         .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25))
         .build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     let quads = vec![
-        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(50.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(160.0, 100.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.6, 0.0)),
+        Quad::new()
+            .at(270.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1326,10 +1428,19 @@ fn golden_glass_regular_tinted() {
     ];
 
     let result = harness
-        .render_auto_backdrop_and_compare("backdrop/glass_regular_tinted", &quads, wgpu::Color::WHITE, 0.0)
+        .render_auto_backdrop_and_compare(
+            "backdrop/glass_regular_tinted",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
         .expect("Render failed");
 
-    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
 }
 
 /// Test glass_clear() with green tint applied.
@@ -1338,19 +1449,38 @@ fn golden_glass_regular_tinted() {
 fn golden_glass_clear_tinted() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::glass_clear()
         .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25))
         .build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     let quads = vec![
-        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(50.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(1.0, 0.0, 0.0)),
-        Quad::new().at(160.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.6, 0.0)),
-        Quad::new().at(270.0, 80.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(50.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(160.0, 100.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.6, 0.0)),
+        Quad::new()
+            .at(270.0, 80.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(75.0, 50.0)
             .size(250.0, 200.0)
@@ -1361,10 +1491,19 @@ fn golden_glass_clear_tinted() {
     ];
 
     let result = harness
-        .render_auto_backdrop_and_compare("backdrop/glass_clear_tinted", &quads, wgpu::Color::WHITE, 0.0)
+        .render_auto_backdrop_and_compare(
+            "backdrop/glass_clear_tinted",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
         .expect("Render failed");
 
-    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
 }
 
 /// Test glass_regular() with circle (ellipse) shape for dome specular effect.
@@ -1373,13 +1512,25 @@ fn golden_glass_clear_tinted() {
 fn golden_glass_regular_circle() {
     use lumina::{Material, Quad, Shape, Style};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = vec![
-        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::srgb(1.0, 0.0, 0.0)),
-        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(80.0, 60.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(200.0, 100.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(100.0, 50.0)
             .size(200.0, 200.0)
@@ -1393,10 +1544,19 @@ fn golden_glass_regular_circle() {
     ];
 
     let result = harness
-        .render_auto_backdrop_and_compare("backdrop/glass_regular_circle", &quads, wgpu::Color::WHITE, 0.0)
+        .render_auto_backdrop_and_compare(
+            "backdrop/glass_regular_circle",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
         .expect("Render failed");
 
-    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
 }
 
 /// Test glass_clear() with circle (ellipse) shape for dome specular effect.
@@ -1405,13 +1565,25 @@ fn golden_glass_regular_circle() {
 fn golden_glass_clear_circle() {
     use lumina::{Material, Quad, Shape, Style};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let quads = vec![
-        Quad::new().at(0.0, 0.0).size(400.0, 300.0).z(0.0).color(Color::WHITE),
-        Quad::new().at(80.0, 60.0).size(80.0, 80.0).z(0.0).color(Color::srgb(1.0, 0.0, 0.0)),
-        Quad::new().at(200.0, 100.0).size(80.0, 80.0).z(0.0).color(Color::srgb(0.0, 0.0, 1.0)),
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::WHITE),
+        Quad::new()
+            .at(80.0, 60.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
+        Quad::new()
+            .at(200.0, 100.0)
+            .size(80.0, 80.0)
+            .z(0.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
         Quad::new()
             .at(100.0, 50.0)
             .size(200.0, 200.0)
@@ -1425,10 +1597,19 @@ fn golden_glass_clear_circle() {
     ];
 
     let result = harness
-        .render_auto_backdrop_and_compare("backdrop/glass_clear_circle", &quads, wgpu::Color::WHITE, 0.0)
+        .render_auto_backdrop_and_compare(
+            "backdrop/glass_clear_circle",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
         .expect("Render failed");
 
-    assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
 }
 
 /// Test that backdrop blur region rotates with the quad when rotation is applied.
@@ -1442,11 +1623,14 @@ fn golden_glass_clear_circle() {
 fn golden_glass_clear_rotated() {
     use lumina::{Material, Quad};
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let material = Material::glass_clear().build();
-    let mat_id = harness.materials_mut().expect("materials").get_or_insert(material);
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(material);
 
     // Build checkerboard background (20px squares, dark/light gray)
     let mut quads = Vec::new();

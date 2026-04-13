@@ -67,16 +67,28 @@ fn golden_raw_instance_with_z() {
         pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
 
     // Same as above but with z values matching what ViewTree generates
-    let mut q0 = QuadInstance::new().at(0.0, 0.0).size(300.0, 200.0).color(BG);
+    let mut q0 = QuadInstance::new()
+        .at(0.0, 0.0)
+        .size(300.0, 200.0)
+        .color(BG);
     q0.position[2] = 0.0;
 
-    let mut q1 = QuadInstance::new().at(50.0, 50.0).size(200.0, 100.0).color(Color::RED);
+    let mut q1 = QuadInstance::new()
+        .at(50.0, 50.0)
+        .size(200.0, 100.0)
+        .color(Color::RED);
     q1.position[2] = 0.0;
 
-    let mut q2 = QuadInstance::new().at(75.0, 60.0).size(150.0, 80.0).color(Color::BLUE);
+    let mut q2 = QuadInstance::new()
+        .at(75.0, 60.0)
+        .size(150.0, 80.0)
+        .color(Color::BLUE);
     q2.position[2] = 0.5; // Small z (within [0,1] clip range)
 
-    let mut q3 = QuadInstance::new().at(100.0, 80.0).size(100.0, 40.0).color(Color::WHITE);
+    let mut q3 = QuadInstance::new()
+        .at(100.0, 80.0)
+        .size(100.0, 40.0)
+        .color(Color::WHITE);
     q3.position[2] = 0.5; // Small z (within [0,1] clip range)
 
     let quads = [q0, q1, q2, q3];
@@ -155,7 +167,13 @@ fn test_z_index_accumulation_values() {
     for (i, q) in quads.iter().enumerate() {
         println!(
             "Quad {}: pos=({:.1}, {:.1}, z={:.1}), size=({:.1}, {:.1}), color={:?}",
-            i, q.position[0], q.position[1], q.position[2], q.size[0], q.size[1], q.style.background
+            i,
+            q.position[0],
+            q.position[1],
+            q.position[2],
+            q.size[0],
+            q.size[1],
+            q.style.background
         );
     }
 
@@ -169,15 +187,30 @@ fn test_z_index_accumulation_values() {
     // - White at z=100 (inherited from Blue parent)
 
     // Find quads by color to verify z-values
-    let bg_quad = quads.iter().find(|q| q.style.background == BG).expect("BG not found");
-    let red_quad = quads.iter().find(|q| q.style.background == Color::RED).expect("Red not found");
-    let blue_quad = quads.iter().find(|q| q.style.background == Color::BLUE).expect("Blue not found");
-    let white_quad = quads.iter().find(|q| q.style.background == Color::WHITE).expect("White not found");
+    let bg_quad = quads
+        .iter()
+        .find(|q| q.style.background == BG)
+        .expect("BG not found");
+    let red_quad = quads
+        .iter()
+        .find(|q| q.style.background == Color::RED)
+        .expect("Red not found");
+    let blue_quad = quads
+        .iter()
+        .find(|q| q.style.background == Color::BLUE)
+        .expect("Blue not found");
+    let white_quad = quads
+        .iter()
+        .find(|q| q.style.background == Color::WHITE)
+        .expect("White not found");
 
     assert_eq!(bg_quad.position[2], 0.0, "BG should be at z=0");
     assert_eq!(red_quad.position[2], 0.0, "Red should be at z=0");
     assert_eq!(blue_quad.position[2], 100.0, "Blue should be at z=100");
-    assert_eq!(white_quad.position[2], 100.0, "White child should inherit z=100 from Blue parent");
+    assert_eq!(
+        white_quad.position[2], 100.0,
+        "White child should inherit z=100 from Blue parent"
+    );
 }
 
 const BG: Color = Color::rgb(20, 20, 31);
@@ -190,13 +223,7 @@ const SCRIM: Color = Color::rgba(0, 0, 0, 153);
 /// Build a simple main UI with a button
 fn build_main_ui(w: f32, h: f32) -> View {
     View::new()
-        .style(
-            Style::new()
-                .width(w)
-                .height(h)
-                .background(BG)
-                .center(),
-        )
+        .style(Style::new().width(w).height(h).background(BG).center())
         .child(
             View::new()
                 .style(
@@ -208,8 +235,7 @@ fn build_main_ui(w: f32, h: f32) -> View {
                         .center(),
                 )
                 .child(
-                    View::new()
-                        .style(Style::new().width(80.0).height(20.0).background(TEXT_COLOR)),
+                    View::new().style(Style::new().width(80.0).height(20.0).background(TEXT_COLOR)),
                 ),
         )
 }
@@ -378,7 +404,6 @@ fn golden_z_index_inheritance() {
     tree.compute_layout(300.0, 200.0).expect("Layout failed");
 
     let quads = tree.generate_quads();
-
 
     let result = harness
         .render_quads_and_compare(

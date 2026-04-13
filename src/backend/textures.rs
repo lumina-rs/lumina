@@ -238,7 +238,14 @@ impl TextureManager {
         bytes: &[u8],
         label: Option<&str>,
     ) -> Result<TextureId, TextureError> {
-        self.load_png_with_options(device, queue, bind_group_layout, bytes, label, TextureOptions::default())
+        self.load_png_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            bytes,
+            label,
+            TextureOptions::default(),
+        )
     }
 
     /// Loads a texture from PNG bytes with options.
@@ -264,8 +271,8 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let img = image::load_from_memory(bytes)
-            .map_err(|e| TextureError::Decode(e.to_string()))?;
+        let img =
+            image::load_from_memory(bytes).map_err(|e| TextureError::Decode(e.to_string()))?;
         let rgba = img.to_rgba8();
         let (width, height) = rgba.dimensions();
 
@@ -299,7 +306,14 @@ impl TextureManager {
         bytes: &[u8],
         label: Option<&str>,
     ) -> Result<TextureId, TextureError> {
-        self.load_image_with_options(device, queue, bind_group_layout, bytes, label, TextureOptions::default())
+        self.load_image_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            bytes,
+            label,
+            TextureOptions::default(),
+        )
     }
 
     /// Loads a texture from encoded image bytes with options.
@@ -319,8 +333,8 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let img = image::load_from_memory(bytes)
-            .map_err(|e| TextureError::Decode(e.to_string()))?;
+        let img =
+            image::load_from_memory(bytes).map_err(|e| TextureError::Decode(e.to_string()))?;
         let rgba = img.to_rgba8();
         let (width, height) = rgba.dimensions();
 
@@ -369,7 +383,16 @@ impl TextureManager {
         pixels: &[u8],
         label: Option<&str>,
     ) -> TextureId {
-        self.load_rgba_with_options(device, queue, bind_group_layout, width, height, pixels, label, TextureOptions::default())
+        self.load_rgba_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            pixels,
+            label,
+            TextureOptions::default(),
+        )
     }
 
     /// Loads a texture from raw RGBA pixel data with options.
@@ -546,7 +569,15 @@ impl TextureManager {
             }
         }
 
-        self.load_rgba(device, queue, bind_group_layout, width, height, &pixels, label)
+        self.load_rgba(
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            &pixels,
+            label,
+        )
     }
 
     /// Loads an SVG and rasterizes it to a texture at the specified size.
@@ -637,7 +668,16 @@ impl TextureManager {
             return Err(TextureError::InvalidId(old_id));
         }
         self.remove(old_id)?;
-        self.load_svg(device, queue, bind_group_layout, svg_data, width, height, scale_factor, label)
+        self.load_svg(
+            device,
+            queue,
+            bind_group_layout,
+            svg_data,
+            width,
+            height,
+            scale_factor,
+            label,
+        )
     }
 
     /// Gets the bind group for a texture.
@@ -715,7 +755,9 @@ impl TextureManager {
         id: TextureId,
         pixels: &[u8],
     ) -> Result<(), TextureError> {
-        let tex = self.textures.get(&id.0)
+        let tex = self
+            .textures
+            .get(&id.0)
             .ok_or(TextureError::InvalidId(id))?;
 
         let bpp = format_bytes_per_pixel(tex.format);
@@ -750,7 +792,14 @@ impl TextureManager {
         // Regenerate mipmaps if the texture has them (Rgba8 SDR only;
         // HDR mipmaps require f32→f16 conversion not available from raw bytes)
         if tex.mip_levels > 1 && tex.format == wgpu::TextureFormat::Rgba8UnormSrgb {
-            generate_mipmaps(queue, &tex.texture, tex.width, tex.height, pixels, tex.mip_levels);
+            generate_mipmaps(
+                queue,
+                &tex.texture,
+                tex.width,
+                tex.height,
+                pixels,
+                tex.mip_levels,
+            );
         }
 
         Ok(())
@@ -789,13 +838,18 @@ impl TextureManager {
         height: u32,
         pixels: &[u8],
     ) -> Result<(), TextureError> {
-        let tex = self.textures.get(&id.0)
+        let tex = self
+            .textures
+            .get(&id.0)
             .ok_or(TextureError::InvalidId(id))?;
 
         // Bounds check
         if x + width > tex.width || y + height > tex.height {
             return Err(TextureError::RegionOutOfBounds {
-                x, y, width, height,
+                x,
+                y,
+                width,
+                height,
                 tex_width: tex.width,
                 tex_height: tex.height,
             });
@@ -858,7 +912,9 @@ impl TextureManager {
         id: TextureId,
         generator: impl Fn(u32, u32) -> [u8; 4],
     ) -> Result<(), TextureError> {
-        let tex = self.textures.get(&id.0)
+        let tex = self
+            .textures
+            .get(&id.0)
             .ok_or(TextureError::InvalidId(id))?;
 
         let mut pixels = Vec::with_capacity((tex.width * tex.height * 4) as usize);
@@ -893,7 +949,9 @@ impl TextureManager {
         new_width: u32,
         new_height: u32,
     ) -> Result<(), TextureError> {
-        let old_tex = self.textures.get(&id.0)
+        let old_tex = self
+            .textures
+            .get(&id.0)
             .ok_or(TextureError::InvalidId(id))?;
 
         let mip_levels = old_tex.mip_levels;
@@ -947,14 +1005,17 @@ impl TextureManager {
         });
 
         // Replace old texture
-        self.textures.insert(id.0, ManagedTexture {
-            texture,
-            view,
-            width: new_width,
-            height: new_height,
-            mip_levels: new_mip_levels,
-            format,
-        });
+        self.textures.insert(
+            id.0,
+            ManagedTexture {
+                texture,
+                view,
+                width: new_width,
+                height: new_height,
+                mip_levels: new_mip_levels,
+                format,
+            },
+        );
         self.bind_groups.insert(id.0, bind_group);
 
         Ok(())
@@ -1019,12 +1080,7 @@ fn generate_mipmaps(
         let new_width = (current.width() / 2).max(1);
         let new_height = (current.height() / 2).max(1);
 
-        current = image::imageops::resize(
-            &current,
-            new_width,
-            new_height,
-            FilterType::Lanczos3,
-        );
+        current = image::imageops::resize(&current, new_width, new_height, FilterType::Lanczos3);
 
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1468,7 +1524,11 @@ impl TextureArray {
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             pixels,
@@ -1519,7 +1579,11 @@ impl TextureArray {
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             pixels,
@@ -1859,7 +1923,11 @@ impl TextureStagingBuffer {
             mapped_at_creation: false,
         });
 
-        Self { buffer, width, height }
+        Self {
+            buffer,
+            width,
+            height,
+        }
     }
 
     /// Writes pixel data to the staging buffer.
@@ -1955,9 +2023,9 @@ fn generate_mipmaps_f16(
     let _span = tracing::debug_span!("generate_mipmaps_f16", width, height, mip_levels).entered();
     use image::{ImageBuffer, Rgba, imageops::FilterType};
 
-    let Some(mut current) = ImageBuffer::<Rgba<f32>, Vec<f32>>::from_raw(
-        width, height, base_f32.to_vec(),
-    ) else {
+    let Some(mut current) =
+        ImageBuffer::<Rgba<f32>, Vec<f32>>::from_raw(width, height, base_f32.to_vec())
+    else {
         return; // Invalid pixel data, skip mipmap generation
     };
 
@@ -2019,7 +2087,12 @@ impl TextureManager {
         label: Option<&str>,
     ) -> Result<TextureId, TextureError> {
         self.load_hdr_with_options(
-            device, queue, bind_group_layout, bytes, label, TextureOptions::default(),
+            device,
+            queue,
+            bind_group_layout,
+            bytes,
+            label,
+            TextureOptions::default(),
         )
     }
 
@@ -2041,13 +2114,26 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let _span = tracing::debug_span!("TextureManager::load_hdr", bytes = bytes.len(), label, mipmaps = options.mipmaps).entered();
+        let _span = tracing::debug_span!(
+            "TextureManager::load_hdr",
+            bytes = bytes.len(),
+            label,
+            mipmaps = options.mipmaps
+        )
+        .entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
             .map_err(|e| TextureError::Decode(format!("HDR decode error: {e}")))?;
         let rgba32f = img.to_rgba32f();
         let (width, height) = rgba32f.dimensions();
         Ok(self.load_float_image(
-            device, queue, bind_group_layout, width, height, rgba32f.as_raw(), label, options,
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            rgba32f.as_raw(),
+            label,
+            options,
         ))
     }
 
@@ -2077,7 +2163,12 @@ impl TextureManager {
         label: Option<&str>,
     ) -> Result<TextureId, TextureError> {
         self.load_exr_with_options(
-            device, queue, bind_group_layout, bytes, label, TextureOptions::default(),
+            device,
+            queue,
+            bind_group_layout,
+            bytes,
+            label,
+            TextureOptions::default(),
         )
     }
 
@@ -2095,13 +2186,26 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let _span = tracing::debug_span!("TextureManager::load_exr", bytes = bytes.len(), label, mipmaps = options.mipmaps).entered();
+        let _span = tracing::debug_span!(
+            "TextureManager::load_exr",
+            bytes = bytes.len(),
+            label,
+            mipmaps = options.mipmaps
+        )
+        .entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr)
             .map_err(|e| TextureError::Decode(format!("OpenEXR decode error: {e}")))?;
         let rgba32f = img.to_rgba32f();
         let (width, height) = rgba32f.dimensions();
         Ok(self.load_float_image(
-            device, queue, bind_group_layout, width, height, rgba32f.as_raw(), label, options,
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            rgba32f.as_raw(),
+            label,
+            options,
         ))
     }
 
@@ -2121,7 +2225,8 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> TextureId {
-        let _span = tracing::debug_span!("TextureManager::load_float_image", width, height, label).entered();
+        let _span = tracing::debug_span!("TextureManager::load_float_image", width, height, label)
+            .entered();
 
         let mip_levels = if options.mipmaps {
             calculate_mip_levels(width, height)
@@ -2249,7 +2354,10 @@ mod tests {
 
     #[test]
     fn error_size_mismatch_display() {
-        let err = TextureError::SizeMismatch { expected: 1024, actual: 512 };
+        let err = TextureError::SizeMismatch {
+            expected: 1024,
+            actual: 512,
+        };
         let msg = err.to_string();
         assert!(msg.contains("1024"));
         assert!(msg.contains("512"));
@@ -2258,8 +2366,12 @@ mod tests {
     #[test]
     fn error_region_out_of_bounds_display() {
         let err = TextureError::RegionOutOfBounds {
-            x: 100, y: 100, width: 200, height: 200,
-            tex_width: 256, tex_height: 256,
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+            tex_width: 256,
+            tex_height: 256,
         };
         let msg = err.to_string();
         assert!(msg.contains("100"));
@@ -2282,9 +2394,18 @@ mod tests {
 
     #[test]
     fn texture_info_equality() {
-        let a = TextureInfo { width: 64, height: 64 };
-        let b = TextureInfo { width: 64, height: 64 };
-        let c = TextureInfo { width: 128, height: 64 };
+        let a = TextureInfo {
+            width: 64,
+            height: 64,
+        };
+        let b = TextureInfo {
+            width: 64,
+            height: 64,
+        };
+        let c = TextureInfo {
+            width: 128,
+            height: 64,
+        };
         assert_eq!(a, b);
         assert_ne!(a, c);
     }
@@ -2301,7 +2422,7 @@ mod tests {
 
     #[test]
     fn mip_levels_power_of_two() {
-        assert_eq!(calculate_mip_levels(256, 256), 9);  // 256 → 1
+        assert_eq!(calculate_mip_levels(256, 256), 9); // 256 → 1
         assert_eq!(calculate_mip_levels(1024, 1024), 11);
         assert_eq!(calculate_mip_levels(1, 1), 1);
     }
@@ -2333,7 +2454,10 @@ mod tests {
 
     #[test]
     fn error_invalid_layer_display() {
-        let err = TextureError::InvalidLayer { layer: 10, count: 5 };
+        let err = TextureError::InvalidLayer {
+            layer: 10,
+            count: 5,
+        };
         let msg = err.to_string();
         assert!(msg.contains("10"));
         assert!(msg.contains("5"));
@@ -2501,7 +2625,10 @@ mod tests {
             let center = (5 * 10 + 5) * 4;
             let r = pixels[center];
             let a = pixels[center + 3];
-            assert!(a > 0 && a < 255, "Should have semi-transparent alpha, got {a}");
+            assert!(
+                a > 0 && a < 255,
+                "Should have semi-transparent alpha, got {a}"
+            );
             // After un-premultiply, red should be closer to 255 than the premultiplied value
             assert!(r > 200, "Un-premultiplied red should be near 255, got {r}");
         }
@@ -2511,7 +2638,10 @@ mod tests {
 
     #[test]
     fn format_bpp_rgba8() {
-        assert_eq!(format_bytes_per_pixel(wgpu::TextureFormat::Rgba8UnormSrgb), 4);
+        assert_eq!(
+            format_bytes_per_pixel(wgpu::TextureFormat::Rgba8UnormSrgb),
+            4
+        );
         assert_eq!(format_bytes_per_pixel(wgpu::TextureFormat::Rgba8Unorm), 4);
     }
 
@@ -2608,10 +2738,8 @@ mod tests {
         #[test]
         fn load_hdr_invalid_data() {
             // Attempting to load non-HDR data should return a Decode error
-            let result = image::load_from_memory_with_format(
-                b"not valid hdr data",
-                image::ImageFormat::Hdr,
-            );
+            let result =
+                image::load_from_memory_with_format(b"not valid hdr data", image::ImageFormat::Hdr);
             assert!(result.is_err());
         }
 

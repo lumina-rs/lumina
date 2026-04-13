@@ -21,8 +21,8 @@ use lumina::backend::gradients::Gradient;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_horizontal() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::linear(0.0)
         .stop(Color::srgb(1.0, 0.2, 0.2), 0.0)
@@ -54,8 +54,8 @@ fn golden_linear_gradient_horizontal() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_vertical() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::linear(90.0)
         .stop(Color::srgb(0.2, 0.8, 0.2), 0.0)
@@ -87,8 +87,8 @@ fn golden_linear_gradient_vertical() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_diagonal() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::linear(45.0)
         .stop(Color::srgb(1.0, 0.6, 0.2), 0.0)
@@ -120,8 +120,8 @@ fn golden_linear_gradient_diagonal() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_multi_stop() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::linear(90.0)
         .stop(Color::srgb(1.0, 0.4, 0.4), 0.0)
@@ -160,8 +160,8 @@ fn golden_linear_gradient_multi_stop() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_radial_gradient_centered() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::radial()
         .center(0.5, 0.5)
@@ -196,8 +196,8 @@ fn golden_radial_gradient_centered() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_radial_gradient_spotlight() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::radial()
         .center(0.3, 0.3)
@@ -235,8 +235,8 @@ fn golden_radial_gradient_spotlight() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_conic_gradient_color_wheel() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 400)).expect("Failed to create harness");
 
     let gradient = Gradient::conic()
         .center(0.5, 0.5)
@@ -279,8 +279,8 @@ fn golden_conic_gradient_color_wheel() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_repeating() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::linear(0.0)
         .stop(Color::srgb(0.1, 0.1, 0.3), 0.0)
@@ -313,8 +313,8 @@ fn golden_linear_gradient_repeating() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_linear_gradient_mirrored() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let gradient = Gradient::linear(0.0)
         .stop(Color::srgb(0.9, 0.2, 0.2), 0.0)
@@ -351,8 +351,8 @@ fn golden_linear_gradient_mirrored() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_oklab_vs_srgb_comparison() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Top: sRGB (will look muddy/brown in the middle)
     let srgb_gradient = Gradient::linear(0.0)
@@ -410,8 +410,8 @@ fn golden_oklab_vs_srgb_comparison() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_gradient_gallery() {
-    let mut harness = pollster::block_on(GradientTestHarness::new(500, 400))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(500, 400)).expect("Failed to create harness");
 
     let linear = Gradient::linear(45.0)
         .stop(Color::srgb(0.9, 0.2, 0.4), 0.0)

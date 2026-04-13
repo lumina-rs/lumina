@@ -214,8 +214,14 @@ mod tests {
             timestamp: web_time::Instant::now(),
             wall_time_us,
             cpu_phases: vec![
-                CpuSpan { label: "layout", duration_us: wall_time_us * 0.3 },
-                CpuSpan { label: "encode", duration_us: wall_time_us * 0.2 },
+                CpuSpan {
+                    label: "layout",
+                    duration_us: wall_time_us * 0.3,
+                },
+                CpuSpan {
+                    label: "encode",
+                    duration_us: wall_time_us * 0.2,
+                },
             ],
             #[cfg(feature = "gpu-profiler")]
             gpu_timing: None,
@@ -288,7 +294,11 @@ mod tests {
         let summary = history.summary().unwrap();
         assert_eq!(summary.cpu_phases.len(), 2);
 
-        let layout = summary.cpu_phases.iter().find(|(l, _)| *l == "layout").unwrap();
+        let layout = summary
+            .cpu_phases
+            .iter()
+            .find(|(l, _)| *l == "layout")
+            .unwrap();
         // layout = 10000 * 0.3 = 3000 for all frames
         assert!((layout.1.avg - 3000.0).abs() < f64::EPSILON);
     }

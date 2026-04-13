@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::PresentationMode;
+use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
 use lumina::{DisplacementShape, Material, Quad};
 
@@ -211,7 +211,9 @@ impl App {
         let time = self.get_time();
 
         let Some(gpu) = self.gpu.as_ref() else { return };
-        let Some(compositor) = self.compositor.as_mut() else { return };
+        let Some(compositor) = self.compositor.as_mut() else {
+            return;
+        };
 
         let output = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -227,9 +229,11 @@ impl App {
 
         let view = output.texture.create_view(&Default::default());
 
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Render Encoder"),
-        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
 
         // Build quads
         let mut quads = Vec::new();
@@ -255,12 +259,7 @@ impl App {
             } else {
                 Color::srgba(0.8, 0.5, 0.3, 1.0)
             };
-            quads.push(
-                Quad::new()
-                    .at(x, 0.0)
-                    .size(10.0, h)
-                    .color(color),
-            );
+            quads.push(Quad::new().at(x, 0.0).size(10.0, h).color(color));
         }
 
         // Horizontal stripes (semi-transparent)
@@ -271,12 +270,7 @@ impl App {
             } else {
                 Color::srgba(0.7, 0.2, 0.6, 0.4)
             };
-            quads.push(
-                Quad::new()
-                    .at(0.0, y)
-                    .size(w, 10.0)
-                    .color(color),
-            );
+            quads.push(Quad::new().at(0.0, y).size(w, 10.0).color(color));
         }
 
         // === Title ===
@@ -293,9 +287,7 @@ impl App {
             let x = start_x + i as f32 * (panel_width + gap);
 
             // Create backdrop config with displacement
-            let mut backdrop_config = BackdropConfig::default()
-                .blur_radius(8.0)
-                .vibrancy(1.1);
+            let mut backdrop_config = BackdropConfig::default().blur_radius(8.0).vibrancy(1.1);
             backdrop_config.displacement_shape = config.shape as u32;
             backdrop_config.displacement_strength = config.strength;
             backdrop_config.displacement_ior = config.ior;
@@ -382,7 +374,11 @@ impl ApplicationHandler for App {
             .scale(self.scale_factor)
             .prewarm(PipelineSet::rich())
             .max_backdrop_regions(8)
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("create compositor");
 
         self.window = Some(window);
@@ -398,8 +394,10 @@ impl ApplicationHandler for App {
         println!();
         println!("Effects shown (left to right):");
         for config in &self.configs {
-            println!("  - {}: shape={:?}, strength={:.2}, ior={:.1}",
-                     config.title, config.shape, config.strength, config.ior);
+            println!(
+                "  - {}: shape={:?}, strength={:.2}, ior={:.1}",
+                config.title, config.shape, config.strength, config.ior
+            );
         }
     }
 

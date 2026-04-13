@@ -432,8 +432,7 @@ pub fn compute_ssim(pixels_a: &[u8], pixels_b: &[u8], width: u32, height: u32) -
             cov_ab /= denom;
 
             let numerator = (2.0 * mean_a * mean_b + C1) * (2.0 * cov_ab + C2);
-            let denominator =
-                (mean_a * mean_a + mean_b * mean_b + C1) * (var_a + var_b + C2);
+            let denominator = (mean_a * mean_a + mean_b * mean_b + C1) * (var_a + var_b + C2);
 
             ssim_sum += numerator / denominator;
         }

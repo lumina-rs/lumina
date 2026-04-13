@@ -14,8 +14,8 @@ fn blur_pipeline_bind_group_caching() {
     use lumina::backend::pipelines::BlurPipeline;
 
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let pipeline = BlurPipeline::new(ctx.device(), wgpu::TextureFormat::Rgba8Unorm);
 
@@ -54,8 +54,8 @@ fn blit_pipeline_bind_group_caching() {
     use lumina::backend::pipelines::BlitPipeline;
 
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let pipeline = BlitPipeline::new(ctx.device(), wgpu::TextureFormat::Rgba8Unorm);
 
@@ -74,8 +74,8 @@ fn text_pipeline_bind_group_caching() {
     use lumina::TextPipeline;
 
     let config = HeadlessConfig::new(200, 200).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let pipeline = TextPipeline::new(ctx.device(), ctx.queue(), wgpu::TextureFormat::Rgba8Unorm);
 
@@ -121,8 +121,8 @@ fn compositor_clears_pipeline_caches() {
     use lumina::compositor::Compositor;
 
     let config = HeadlessConfig::new(400, 300).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut compositor = Compositor::builder()
         .size(400, 300)
@@ -142,8 +142,8 @@ fn per_region_blur_pool_allocation() {
     use lumina::compositor::Compositor;
 
     let config = HeadlessConfig::new(400, 300).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let compositor = Compositor::builder()
         .size(400, 300)
@@ -165,8 +165,8 @@ fn no_memory_leaks_on_repeated_renders() {
     use lumina::compositor::{Compositor, RenderRequest};
 
     let config = HeadlessConfig::new(400, 300).force_software(true);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let mut compositor = Compositor::builder()
         .size(400, 300)
@@ -240,8 +240,8 @@ fn bench_large_card_fill() {
     use web_time::Instant;
 
     let config = HeadlessConfig::new(1280, 960);
-    let mut ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create HeadlessContext");
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // Build a 10×5 grid of 200×150 cards with 12px corner radii
     let mut quads = Vec::with_capacity(50);

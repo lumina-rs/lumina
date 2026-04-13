@@ -67,67 +67,52 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Ellipse
     quads.push(
-        Quad::new()
-            .at(180.0, row_1_y)
-            .size(100.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::Ellipse)
-                    .background(Color::srgba(0.5, 0.3, 0.8, 1.0))
-                    .shadow(8.0, Color::srgba(0.2, 0.0, 0.3, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(180.0, row_1_y).size(100.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::Ellipse)
+                .background(Color::srgba(0.5, 0.3, 0.8, 1.0))
+                .shadow(8.0, Color::srgba(0.2, 0.0, 0.3, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // Triangle (down - dropdown indicator)
     quads.push(
-        Quad::new()
-            .at(310.0, row_1_y)
-            .size(80.0, 70.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::triangle(TriangleDirection::Down))
-                    .background(Color::srgba(0.9, 0.4, 0.3, 1.0))
-                    .shadow(8.0, Color::srgba(0.3, 0.0, 0.0, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(310.0, row_1_y).size(80.0, 70.0).with_style(
+            Style::new()
+                .shape(Shape::triangle(TriangleDirection::Down))
+                .background(Color::srgba(0.9, 0.4, 0.3, 1.0))
+                .shadow(8.0, Color::srgba(0.3, 0.0, 0.0, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // Hexagon
     quads.push(
-        Quad::new()
-            .at(420.0, row_1_y)
-            .size(90.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::hexagon())
-                    .background(Color::srgba(0.3, 0.8, 0.5, 1.0))
-                    .shadow(8.0, Color::srgba(0.0, 0.3, 0.1, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(420.0, row_1_y).size(90.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::hexagon())
+                .background(Color::srgba(0.3, 0.8, 0.5, 1.0))
+                .shadow(8.0, Color::srgba(0.0, 0.3, 0.1, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // Star (5-pointed)
     quads.push(
-        Quad::new()
-            .at(540.0, row_1_y)
-            .size(90.0, 90.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::star(5, lumina::CLASSIC_STAR_RATIO))
-                    .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
-                    .shadow(10.0, Color::srgba(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(540.0, row_1_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::star(5, lumina::CLASSIC_STAR_RATIO))
+                .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
+                .shadow(10.0, Color::srgba(0.4, 0.3, 0.0, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // Octagon
     quads.push(
-        Quad::new()
-            .at(660.0, row_1_y)
-            .size(80.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::octagon())
-                    .background(Color::srgba(0.8, 0.3, 0.5, 1.0))
-                    .shadow(8.0, Color::srgba(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(660.0, row_1_y).size(80.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::octagon())
+                .background(Color::srgba(0.8, 0.3, 0.5, 1.0))
+                .shadow(8.0, Color::srgba(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // =========================================================================
@@ -163,16 +148,13 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // Rotating hexagon
     let rotation_deg = time * 45.0;
     quads.push(
-        Quad::new()
-            .at(420.0, row_2_y)
-            .size(80.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::hexagon())
-                    .background(Color::srgba(0.4, 0.7, 0.9, 1.0))
-                    .rotate_degrees(rotation_deg)
-                    .transform_origin(0.5, 0.5),
-            ),
+        Quad::new().at(420.0, row_2_y).size(80.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::hexagon())
+                .background(Color::srgba(0.4, 0.7, 0.9, 1.0))
+                .rotate_degrees(rotation_deg)
+                .transform_origin(0.5, 0.5),
+        ),
     );
 
     // Pulsing star
@@ -191,15 +173,12 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Diamond
     quads.push(
-        Quad::new()
-            .at(650.0, row_2_y)
-            .size(70.0, 90.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::diamond())
-                    .background(Color::srgba(0.6, 0.3, 0.8, 1.0))
-                    .border(2.0, Color::srgba(0.8, 0.6, 1.0, 0.8)),
-            ),
+        Quad::new().at(650.0, row_2_y).size(70.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::diamond())
+                .background(Color::srgba(0.6, 0.3, 0.8, 1.0))
+                .border(2.0, Color::srgba(0.8, 0.6, 1.0, 0.8)),
+        ),
     );
 
     // =========================================================================
@@ -239,14 +218,11 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Solid horizontal line
     quads.push(
-        Quad::new()
-            .at(50.0, row_4_y)
-            .size(150.0, 3.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::line_horizontal())
-                    .background(Color::srgba(0.6, 0.6, 0.7, 1.0)),
-            ),
+        Quad::new().at(50.0, row_4_y).size(150.0, 3.0).with_style(
+            Style::new()
+                .shape(Shape::line_horizontal())
+                .background(Color::srgba(0.6, 0.6, 0.7, 1.0)),
+        ),
     );
 
     // Dashed line
@@ -277,63 +253,48 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Vertical line
     quads.push(
-        Quad::new()
-            .at(240.0, row_4_y)
-            .size(3.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::line_vertical())
-                    .background(Color::srgba(0.5, 0.8, 0.4, 1.0)),
-            ),
+        Quad::new().at(240.0, row_4_y).size(3.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::line_vertical())
+                .background(Color::srgba(0.5, 0.8, 0.4, 1.0)),
+        ),
     );
 
     // Diagonal lines
     quads.push(
-        Quad::new()
-            .at(280.0, row_4_y)
-            .size(100.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::line_diagonal_down())
-                    .background(Color::srgba(0.8, 0.4, 0.6, 1.0)),
-            ),
+        Quad::new().at(280.0, row_4_y).size(100.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::line_diagonal_down())
+                .background(Color::srgba(0.8, 0.4, 0.6, 1.0)),
+        ),
     );
 
     quads.push(
-        Quad::new()
-            .at(400.0, row_4_y)
-            .size(100.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::line_diagonal_up())
-                    .background(Color::srgba(0.6, 0.4, 0.8, 1.0)),
-            ),
+        Quad::new().at(400.0, row_4_y).size(100.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::line_diagonal_up())
+                .background(Color::srgba(0.6, 0.4, 0.8, 1.0)),
+        ),
     );
 
     // Chevron (arrow shape)
     quads.push(
-        Quad::new()
-            .at(530.0, row_4_y)
-            .size(60.0, 80.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::chevron(TriangleDirection::Right, 0.4))
-                    .background(Color::srgba(0.3, 0.7, 0.9, 1.0))
-                    .shadow(6.0, Color::srgba(0.0, 0.2, 0.3, 0.4), [2.0, 3.0]),
-            ),
+        Quad::new().at(530.0, row_4_y).size(60.0, 80.0).with_style(
+            Style::new()
+                .shape(Shape::chevron(TriangleDirection::Right, 0.4))
+                .background(Color::srgba(0.3, 0.7, 0.9, 1.0))
+                .shadow(6.0, Color::srgba(0.0, 0.2, 0.3, 0.4), [2.0, 3.0]),
+        ),
     );
 
     // Arrow
     quads.push(
-        Quad::new()
-            .at(620.0, row_4_y)
-            .size(100.0, 60.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::arrow(TriangleDirection::Right, 0.5))
-                    .background(Color::srgba(0.9, 0.6, 0.2, 1.0))
-                    .shadow(8.0, Color::srgba(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(620.0, row_4_y).size(100.0, 60.0).with_style(
+            Style::new()
+                .shape(Shape::arrow(TriangleDirection::Right, 0.5))
+                .background(Color::srgba(0.9, 0.6, 0.2, 1.0))
+                .shadow(8.0, Color::srgba(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // =========================================================================
@@ -341,60 +302,50 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // =========================================================================
 
     // Step connector (typical flowchart pattern)
-    if let Ok(step_path) =
-        Shape::polyline(&[(0.0, 0.5), (0.4, 0.5), (0.4, 0.0), (1.0, 0.0)], 0.06, JoinStyle::Miter)
-    {
+    if let Ok(step_path) = Shape::polyline(
+        &[(0.0, 0.5), (0.4, 0.5), (0.4, 0.0), (1.0, 0.0)],
+        0.06,
+        JoinStyle::Miter,
+    ) {
         quads.push(
-            Quad::new()
-                .at(50.0, row_5_y)
-                .size(140.0, 80.0)
-                .with_style(
-                    Style::new()
-                        .shape(step_path)
-                        .background(Color::srgba(0.4, 0.7, 0.9, 1.0))
-                        .shadow(4.0, Color::srgba(0.0, 0.2, 0.3, 0.3), [1.0, 2.0]),
-                ),
+            Quad::new().at(50.0, row_5_y).size(140.0, 80.0).with_style(
+                Style::new()
+                    .shape(step_path)
+                    .background(Color::srgba(0.4, 0.7, 0.9, 1.0))
+                    .shadow(4.0, Color::srgba(0.0, 0.2, 0.3, 0.3), [1.0, 2.0]),
+            ),
         );
     }
 
     // Zigzag connector
     if let Ok(zigzag) = Shape::polyline(
-        &[
-            (0.0, 0.8),
-            (0.33, 0.2),
-            (0.66, 0.8),
-            (1.0, 0.2),
-        ],
+        &[(0.0, 0.8), (0.33, 0.2), (0.66, 0.8), (1.0, 0.2)],
         0.05,
         JoinStyle::Miter,
     ) {
         quads.push(
-            Quad::new()
-                .at(220.0, row_5_y)
-                .size(150.0, 80.0)
-                .with_style(
-                    Style::new()
-                        .shape(zigzag)
-                        .background(Color::srgba(0.9, 0.5, 0.3, 1.0))
-                        .shadow(4.0, Color::srgba(0.3, 0.1, 0.0, 0.3), [1.0, 2.0]),
-                ),
+            Quad::new().at(220.0, row_5_y).size(150.0, 80.0).with_style(
+                Style::new()
+                    .shape(zigzag)
+                    .background(Color::srgba(0.9, 0.5, 0.3, 1.0))
+                    .shadow(4.0, Color::srgba(0.3, 0.1, 0.0, 0.3), [1.0, 2.0]),
+            ),
         );
     }
 
     // L-shaped connector
-    if let Ok(l_shape) =
-        Shape::polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 0.08, JoinStyle::Miter)
-    {
+    if let Ok(l_shape) = Shape::polyline(
+        &[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        0.08,
+        JoinStyle::Miter,
+    ) {
         quads.push(
-            Quad::new()
-                .at(400.0, row_5_y)
-                .size(90.0, 80.0)
-                .with_style(
-                    Style::new()
-                        .shape(l_shape)
-                        .background(Color::srgba(0.5, 0.8, 0.4, 1.0))
-                        .shadow(4.0, Color::srgba(0.1, 0.3, 0.0, 0.3), [1.0, 2.0]),
-                ),
+            Quad::new().at(400.0, row_5_y).size(90.0, 80.0).with_style(
+                Style::new()
+                    .shape(l_shape)
+                    .background(Color::srgba(0.5, 0.8, 0.4, 1.0))
+                    .shadow(4.0, Color::srgba(0.1, 0.3, 0.0, 0.3), [1.0, 2.0]),
+            ),
         );
     }
 
@@ -405,15 +356,12 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         JoinStyle::Miter,
     ) {
         quads.push(
-            Quad::new()
-                .at(520.0, row_5_y)
-                .size(100.0, 80.0)
-                .with_style(
-                    Style::new()
-                        .shape(u_shape)
-                        .background(Color::srgba(0.7, 0.4, 0.8, 1.0))
-                        .shadow(4.0, Color::srgba(0.2, 0.0, 0.3, 0.3), [1.0, 2.0]),
-                ),
+            Quad::new().at(520.0, row_5_y).size(100.0, 80.0).with_style(
+                Style::new()
+                    .shape(u_shape)
+                    .background(Color::srgba(0.7, 0.4, 0.8, 1.0))
+                    .shadow(4.0, Color::srgba(0.2, 0.0, 0.3, 0.3), [1.0, 2.0]),
+            ),
         );
     }
 
@@ -431,15 +379,12 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         JoinStyle::Miter,
     ) {
         quads.push(
-            Quad::new()
-                .at(650.0, row_5_y)
-                .size(120.0, 80.0)
-                .with_style(
-                    Style::new()
-                        .shape(s_curve)
-                        .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
-                        .shadow(4.0, Color::srgba(0.3, 0.2, 0.0, 0.3), [1.0, 2.0]),
-                ),
+            Quad::new().at(650.0, row_5_y).size(120.0, 80.0).with_style(
+                Style::new()
+                    .shape(s_curve)
+                    .background(Color::srgba(0.95, 0.8, 0.2, 1.0))
+                    .shadow(4.0, Color::srgba(0.3, 0.2, 0.0, 0.3), [1.0, 2.0]),
+            ),
         );
     }
 
@@ -453,15 +398,12 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         // Animated progress ring (fills over time)
         let progress = (time * 0.3).fract();
         quads.push(
-            Quad::new()
-                .at(30.0, row_6_y)
-                .size(100.0, 100.0)
-                .with_style(
-                    Style::new()
-                        .shape(Shape::progress_ring(progress))
-                        .background(Color::srgba(0.3, 0.7, 0.95, 1.0))
-                        .shadow(6.0, Color::srgba(0.0, 0.3, 0.6, 0.3), [2.0, 3.0]),
-                ),
+            Quad::new().at(30.0, row_6_y).size(100.0, 100.0).with_style(
+                Style::new()
+                    .shape(Shape::progress_ring(progress))
+                    .background(Color::srgba(0.3, 0.7, 0.95, 1.0))
+                    .shadow(6.0, Color::srgba(0.0, 0.3, 0.6, 0.3), [2.0, 3.0]),
+            ),
         );
 
         // Animated spinner (rotating arc with gap)
@@ -523,12 +465,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
                 .size(100.0, 100.0)
                 .with_style(
                     Style::new()
-                        .shape(Shape::arc(
-                            -TAU * 3.0 / 8.0,
-                            TAU * 3.0 / 4.0,
-                            0.75,
-                            1.0,
-                        ))
+                        .shape(Shape::arc(-TAU * 3.0 / 8.0, TAU * 3.0 / 4.0, 0.75, 1.0))
                         .background(Color::srgba(0.3, 0.3, 0.35, 1.0)),
                 ),
         );
@@ -570,29 +507,23 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // 24-gon (visually indistinguishable from a circle at UI sizes)
     quads.push(
-        Quad::new()
-            .at(50.0, row_7_y)
-            .size(90.0, 90.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::regular_polygon(24))
-                    .background(Color::srgba(0.3, 0.7, 0.9, 1.0))
-                    .shadow(8.0, Color::srgba(0.0, 0.2, 0.4, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(50.0, row_7_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::regular_polygon(24))
+                .background(Color::srgba(0.3, 0.7, 0.9, 1.0))
+                .shadow(8.0, Color::srgba(0.0, 0.2, 0.4, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // Dodecagon (12-sided)
     quads.push(
-        Quad::new()
-            .at(170.0, row_7_y)
-            .size(90.0, 90.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::regular_polygon(12))
-                    .background(Color::srgba(0.5, 0.8, 0.4, 1.0))
-                    .border(2.0, Color::WHITE.with_alpha(0.3))
-                    .shadow(8.0, Color::srgba(0.1, 0.3, 0.0, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(170.0, row_7_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::regular_polygon(12))
+                .background(Color::srgba(0.5, 0.8, 0.4, 1.0))
+                .border(2.0, Color::WHITE.with_alpha(0.3))
+                .shadow(8.0, Color::srgba(0.1, 0.3, 0.0, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // 12-pointed star (needs 24 vertices: inner + outer for each point)
@@ -610,16 +541,13 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // 8-pointed star (16 vertices) — previously at the limit, now comfortable
     quads.push(
-        Quad::new()
-            .at(420.0, row_7_y)
-            .size(90.0, 90.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::star(8, 0.5))
-                    .background(Color::srgba(0.9, 0.4, 0.6, 1.0))
-                    .border(2.0, Color::WHITE.with_alpha(0.4))
-                    .shadow(8.0, Color::srgba(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(420.0, row_7_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::star(8, 0.5))
+                .background(Color::srgba(0.9, 0.4, 0.6, 1.0))
+                .border(2.0, Color::WHITE.with_alpha(0.4))
+                .shadow(8.0, Color::srgba(0.3, 0.0, 0.1, 0.4), [2.0, 4.0]),
+        ),
     );
 
     // Rotating 12-pointed star
@@ -640,16 +568,13 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // 18-sided polygon (only possible with 24-vertex limit)
     quads.push(
-        Quad::new()
-            .at(670.0, row_7_y)
-            .size(90.0, 90.0)
-            .with_style(
-                Style::new()
-                    .shape(Shape::regular_polygon(18))
-                    .background(Color::srgba(0.8, 0.6, 0.3, 1.0))
-                    .border(2.0, Color::srgba(1.0, 0.9, 0.7, 0.6))
-                    .shadow(8.0, Color::srgba(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
-            ),
+        Quad::new().at(670.0, row_7_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::regular_polygon(18))
+                .background(Color::srgba(0.8, 0.6, 0.3, 1.0))
+                .border(2.0, Color::srgba(1.0, 0.9, 0.7, 0.6))
+                .shadow(8.0, Color::srgba(0.3, 0.2, 0.0, 0.4), [2.0, 4.0]),
+        ),
     );
 
     quads

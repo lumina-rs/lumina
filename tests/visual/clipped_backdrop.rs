@@ -12,7 +12,13 @@ use lumina::testing::CompositorTestHarness;
 
 /// Checkerboard background — displacement bends the grid lines unambiguously.
 fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Quad> {
-    let mut quads = vec![Quad::new().at(0.0, 0.0).z(0.0).size(w, h).color(Color::WHITE)];
+    let mut quads = vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .z(0.0)
+            .size(w, h)
+            .color(Color::WHITE),
+    ];
     for r in 0..rows {
         for c in 0..cols {
             if (r + c) % 2 == 0 {
@@ -38,8 +44,8 @@ fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Qu
 #[test]
 #[ignore = "requires GPU backend"]
 fn clipped_backdrop_single_panel() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
-        .expect("Failed to create harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let mut quads = checkerboard_quads(20, 15, 20.0, 400.0, 300.0);
     quads.push(

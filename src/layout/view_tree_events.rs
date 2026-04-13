@@ -52,7 +52,12 @@ impl ViewTree {
             parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
         };
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event, PointerEventKind::Click) {
+        if let Some(result) = self.call_handler(
+            view_id,
+            |h| h.on_click.as_ref(),
+            &event,
+            PointerEventKind::Click,
+        ) {
             return matches!(
                 result,
                 EventResult::Consume | EventResult::ConsumeAndCapture
@@ -141,8 +146,7 @@ impl ViewTree {
     where
         F: Fn(
             &'a crate::api::EventHandlers,
-        )
-            -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult + 'static>>,
+        ) -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult + 'static>>,
     {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
@@ -169,9 +173,10 @@ impl ViewTree {
 
         // Check event filter before handler
         if let Some(ref filter) = handlers.event_filter
-            && filter(&Event::Pointer(&event, kind)) == FilterResult::Consume {
-                return Some(EventResult::Consume);
-            }
+            && filter(&Event::Pointer(&event, kind)) == FilterResult::Consume
+        {
+            return Some(EventResult::Consume);
+        }
 
         let handler = get_handler(handlers)?;
         Some(handler(&event))
@@ -186,56 +191,60 @@ impl ViewTree {
     where
         F: Fn(
             &'a crate::api::EventHandlers,
-        )
-            -> Option<&'a Box<dyn Fn(&KeyEvent) -> EventResult + 'static>>,
+        ) -> Option<&'a Box<dyn Fn(&KeyEvent) -> EventResult + 'static>>,
     {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         if let Some(ref filter) = handlers.event_filter
-            && filter(&Event::Key(event)) == FilterResult::Consume {
-                return Some(EventResult::Consume);
-            }
+            && filter(&Event::Key(event)) == FilterResult::Consume
+        {
+            return Some(EventResult::Consume);
+        }
 
         let handler = get_handler(handlers)?;
         Some(handler(event))
     }
 
-    pub(super) fn call_scroll_handler(&self, view_id: ViewId, event: &ScrollEvent) -> Option<EventResult> {
+    pub(super) fn call_scroll_handler(
+        &self,
+        view_id: ViewId,
+        event: &ScrollEvent,
+    ) -> Option<EventResult> {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         if let Some(ref filter) = handlers.event_filter
-            && filter(&Event::Scroll(event)) == FilterResult::Consume {
-                return Some(EventResult::Consume);
-            }
+            && filter(&Event::Scroll(event)) == FilterResult::Consume
+        {
+            return Some(EventResult::Consume);
+        }
 
         let handler = handlers.on_scroll.as_ref()?;
         Some(handler(event))
     }
 
-    pub(super) fn call_magnify_handler(&self, view_id: ViewId, event: &MagnifyEvent) -> Option<EventResult> {
+    pub(super) fn call_magnify_handler(
+        &self,
+        view_id: ViewId,
+        event: &MagnifyEvent,
+    ) -> Option<EventResult> {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
         if let Some(ref filter) = handlers.event_filter
-            && filter(&Event::Magnify(event)) == FilterResult::Consume {
-                return Some(EventResult::Consume);
-            }
+            && filter(&Event::Magnify(event)) == FilterResult::Consume
+        {
+            return Some(EventResult::Consume);
+        }
 
         let handler = handlers.on_magnify.as_ref()?;
         Some(handler(event))
     }
 
-    fn call_focus_handler<'a, F>(
-        &'a self,
-        view_id: ViewId,
-        get_handler: F,
-    ) -> Option<EventResult>
+    fn call_focus_handler<'a, F>(&'a self, view_id: ViewId, get_handler: F) -> Option<EventResult>
     where
-        F: Fn(
-            &'a crate::api::EventHandlers,
-        ) -> Option<&'a Box<dyn Fn() -> EventResult + 'static>>,
+        F: Fn(&'a crate::api::EventHandlers) -> Option<&'a Box<dyn Fn() -> EventResult + 'static>>,
     {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
@@ -392,9 +401,7 @@ impl ViewTree {
         };
 
         match kind {
-            PointerEventKind::Down => {
-                self.handle_pointer_down(state, view_id, event)
-            }
+            PointerEventKind::Down => self.handle_pointer_down(state, view_id, event),
             PointerEventKind::Up => self.handle_pointer_up(state, view_id, event),
             PointerEventKind::Move => self.handle_pointer_move(state, view_id, event),
             // These variants are only used for event filter identification,
@@ -420,13 +427,14 @@ impl ViewTree {
 
             // Create ripple if the view has ripple enabled
             if let Some(ripple_color) = view.style.ripple_color
-                && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
-                    let origin = [
-                        ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
-                        ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
-                    ];
-                    state.add_ripple(key.to_owned(), origin, ripple_color);
-                }
+                && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id)
+            {
+                let origin = [
+                    ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                    ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                ];
+                state.add_ripple(key.to_owned(), origin, ripple_color);
+            }
 
             // Propagate pressed to delegate keys (for compound widgets like sliders)
             if let Some(interactive) = &view.interactive {
@@ -452,17 +460,22 @@ impl ViewTree {
                 .view_at(view_id)
                 .and_then(|v| v.drag_config())
                 .and_then(|dc| dc.source.as_ref())
-            {
-                let data = source.data.clone();
-                let threshold = source.threshold;
+        {
+            let data = source.data.clone();
+            let threshold = source.threshold;
 
-                self.drag_interaction = Some(super::drag::DragInteraction::new(
-                    view_id, data, event.x, event.y, threshold,
-                ));
-                self.captured_view = Some(view_id);
-            }
+            self.drag_interaction = Some(super::drag::DragInteraction::new(
+                view_id, data, event.x, event.y, threshold,
+            ));
+            self.captured_view = Some(view_id);
+        }
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_down.as_ref(), &event, PointerEventKind::Down) {
+        if let Some(result) = self.call_handler(
+            view_id,
+            |h| h.on_pointer_down.as_ref(),
+            &event,
+            PointerEventKind::Down,
+        ) {
             return self.handle_result(result, view_id);
         }
         // If a drag was started but on_pointer_down didn't consume, still report consumed
@@ -510,32 +523,57 @@ impl ViewTree {
                 || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
 
             if is_context_menu
-                && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_context_menu.as_ref(), &event, PointerEventKind::ContextMenu)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
+                && let Some(result) = self.call_handler(
+                    view_id,
+                    |h| h.on_context_menu.as_ref(),
+                    &event,
+                    PointerEventKind::ContextMenu,
+                )
+                && matches!(
+                    result,
+                    EventResult::Consume | EventResult::ConsumeAndCapture
+                )
             {
                 self.pointer_down_view = None;
                 return true;
             }
 
             if event.click_count >= 2
-                && let Some(result) =
-                    self.call_handler(view_id, |h| h.on_double_click.as_ref(), &event, PointerEventKind::DoubleClick)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
+                && let Some(result) = self.call_handler(
+                    view_id,
+                    |h| h.on_double_click.as_ref(),
+                    &event,
+                    PointerEventKind::DoubleClick,
+                )
+                && matches!(
+                    result,
+                    EventResult::Consume | EventResult::ConsumeAndCapture
+                )
             {
                 self.pointer_down_view = None;
                 return true;
             }
 
-            if let Some(result) = self.call_handler(view_id, |h| h.on_click.as_ref(), &event, PointerEventKind::Click)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
-            {
+            if let Some(result) = self.call_handler(
+                view_id,
+                |h| h.on_click.as_ref(),
+                &event,
+                PointerEventKind::Click,
+            ) && matches!(
+                result,
+                EventResult::Consume | EventResult::ConsumeAndCapture
+            ) {
                 self.pointer_down_view = None;
                 return true;
             }
         }
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_up.as_ref(), &event, PointerEventKind::Up) {
+        if let Some(result) = self.call_handler(
+            view_id,
+            |h| h.on_pointer_up.as_ref(),
+            &event,
+            PointerEventKind::Up,
+        ) {
             if matches!(result, EventResult::Release) || was_captured {
                 self.captured_view = None;
             }
@@ -564,16 +602,22 @@ impl ViewTree {
         if let Some(view) = self.view_at(view_id)
             && let Some(reveal_color) = view.style.reveal_color
             && let Some(key) = view.get_key()
-            && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id) {
-                let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
-                reveal.position = [
-                    ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
-                    ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
-                ];
-                reveal.active = true;
-            }
+            && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id)
+        {
+            let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
+            reveal.position = [
+                ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+            ];
+            reveal.active = true;
+        }
 
-        if let Some(result) = self.call_handler(view_id, |h| h.on_pointer_move.as_ref(), &event, PointerEventKind::Move) {
+        if let Some(result) = self.call_handler(
+            view_id,
+            |h| h.on_pointer_move.as_ref(),
+            &event,
+            PointerEventKind::Move,
+        ) {
             return self.handle_result(result, view_id);
         }
         false
@@ -595,7 +639,12 @@ impl ViewTree {
             if let Some(ref old_key_str) = old_key
                 && let Some(old_id) = self.find_view_by_key(old_key_str)
             {
-                let _ = self.call_handler(old_id, |h| h.on_mouse_leave.as_ref(), event, PointerEventKind::Leave);
+                let _ = self.call_handler(
+                    old_id,
+                    |h| h.on_mouse_leave.as_ref(),
+                    event,
+                    PointerEventKind::Leave,
+                );
 
                 // Deactivate reveal highlight on hover leave
                 if let Some(reveal) = state.get_reveal_mut(old_key_str) {
@@ -606,7 +655,12 @@ impl ViewTree {
             // Call on_mouse_enter for new view
             if let Some(new_key_str) = new_key {
                 if let Some(new_id) = self.find_view_by_key(new_key_str) {
-                    let _ = self.call_handler(new_id, |h| h.on_mouse_enter.as_ref(), event, PointerEventKind::Enter);
+                    let _ = self.call_handler(
+                        new_id,
+                        |h| h.on_mouse_enter.as_ref(),
+                        event,
+                        PointerEventKind::Enter,
+                    );
                 }
                 state.set_hovered(Some(new_key_str.to_owned()));
             } else {
@@ -648,9 +702,7 @@ impl ViewTree {
             if hit {
                 // Pass screen coordinates directly — the overlay tree's
                 // internal hit testing already applies inverse_transform.
-                self.overlays[i]
-                    .tree
-                    .handle_scroll_event(state, event);
+                self.overlays[i].tree.handle_scroll_event(state, event);
                 return true;
             }
 
@@ -694,9 +746,7 @@ impl ViewTree {
             };
 
             if hit {
-                self.overlays[i]
-                    .tree
-                    .handle_magnify_event(state, event);
+                self.overlays[i].tree.handle_magnify_event(state, event);
                 return true;
             }
 
@@ -723,9 +773,7 @@ impl ViewTree {
         for i in (0..self.overlays.len()).rev() {
             if self.overlays[i].traps_focus {
                 // Overlays share the external InteractionContext
-                return self.overlays[i]
-                    .tree
-                    .handle_key_event(state, event);
+                return self.overlays[i].tree.handle_key_event(state, event);
             }
         }
 
@@ -738,10 +786,13 @@ impl ViewTree {
         event: KeyEvent,
     ) -> bool {
         // Escape during drag cancels the drag
-        if let KeyEvent::Down { key: Key::Escape, .. } = &event
-            && self.drag_interaction.is_some() {
-                return self.handle_drag_escape(state);
-            }
+        if let KeyEvent::Down {
+            key: Key::Escape, ..
+        } = &event
+            && self.drag_interaction.is_some()
+        {
+            return self.handle_drag_escape(state);
+        }
 
         // Tab navigation
         if let KeyEvent::Down {
@@ -819,10 +870,15 @@ impl ViewTree {
                 parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
                 parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
             };
-            if let Some(result) =
-                self.call_handler(focused_id, |h| h.on_click.as_ref(), &pointer_event, PointerEventKind::Click)
-                && matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture)
-            {
+            if let Some(result) = self.call_handler(
+                focused_id,
+                |h| h.on_click.as_ref(),
+                &pointer_event,
+                PointerEventKind::Click,
+            ) && matches!(
+                result,
+                EventResult::Consume | EventResult::ConsumeAndCapture
+            ) {
                 return true;
             }
         }
@@ -832,14 +888,20 @@ impl ViewTree {
                 if let Some(result) =
                     self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
                 {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                    return matches!(
+                        result,
+                        EventResult::Consume | EventResult::ConsumeAndCapture
+                    );
                 }
             }
             KeyEvent::Up { .. } => {
                 if let Some(result) =
                     self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event)
                 {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                    return matches!(
+                        result,
+                        EventResult::Consume | EventResult::ConsumeAndCapture
+                    );
                 }
             }
             KeyEvent::Char { .. } => {
@@ -847,7 +909,10 @@ impl ViewTree {
                 if let Some(result) =
                     self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
                 {
-                    return matches!(result, EventResult::Consume | EventResult::ConsumeAndCapture);
+                    return matches!(
+                        result,
+                        EventResult::Consume | EventResult::ConsumeAndCapture
+                    );
                 }
             }
         }
@@ -862,11 +927,7 @@ impl ViewTree {
     ///
     /// Views are ordered by (tab_index, tree_order). Views with
     /// `tab_index(-1)` are skipped.
-    pub fn focus_next(
-        &self,
-        state: &super::InteractionContext,
-        reverse: bool,
-    ) -> Option<ViewId> {
+    pub fn focus_next(&self, state: &super::InteractionContext, reverse: bool) -> Option<ViewId> {
         let mut focusable = self.collect_focusable_views();
         focusable.retain(|(_, tab_index, _, _, _)| *tab_index != Some(-1));
 
@@ -883,7 +944,9 @@ impl ViewTree {
         // Find current position using external state
         let current_pos = state.focused().and_then(|key| {
             let view_id = self.find_view_by_key(key)?;
-            focusable.iter().position(|(vid, _, _, _, _)| *vid == view_id)
+            focusable
+                .iter()
+                .position(|(vid, _, _, _, _)| *vid == view_id)
         });
 
         let next_pos = match (current_pos, reverse) {
@@ -899,14 +962,8 @@ impl ViewTree {
     /// Spatial navigation that doesn't mutate internal focus state.
     ///
     /// Returns the ViewId of the nearest focusable view in the given direction.
-    fn navigate_in_group_from(
-        &self,
-        from_id: ViewId,
-        direction: FocusDirection,
-    ) -> Option<ViewId> {
-        let group = self
-            .view_at(from_id)
-            .and_then(|v| v.focus_group.clone())?;
+    fn navigate_in_group_from(&self, from_id: ViewId, direction: FocusDirection) -> Option<ViewId> {
+        let group = self.view_at(from_id).and_then(|v| v.focus_group.clone())?;
 
         let focusable = self.collect_focusable_views();
         let group_members: Vec<_> = focusable
@@ -1227,12 +1284,7 @@ impl ViewTree {
     }
 
     /// Handle pointer move during a drag operation.
-    fn handle_drag_move(
-        &mut self,
-        state: &mut super::InteractionContext,
-        x: f32,
-        y: f32,
-    ) -> bool {
+    fn handle_drag_move(&mut self, state: &mut super::InteractionContext, x: f32, y: f32) -> bool {
         // Find valid drop target under cursor
         let target = self.find_drop_target_at(x, y);
 
@@ -1249,12 +1301,7 @@ impl ViewTree {
     }
 
     /// Handle pointer up during a drag operation.
-    fn handle_drag_up(
-        &mut self,
-        state: &mut super::InteractionContext,
-        x: f32,
-        y: f32,
-    ) -> bool {
+    fn handle_drag_up(&mut self, state: &mut super::InteractionContext, x: f32, y: f32) -> bool {
         let Some(drag) = self.drag_interaction.take() else {
             return false;
         };
@@ -1295,10 +1342,7 @@ impl ViewTree {
     }
 
     /// Handle Escape key during a drag operation.
-    fn handle_drag_escape(
-        &mut self,
-        state: &mut super::InteractionContext,
-    ) -> bool {
+    fn handle_drag_escape(&mut self, state: &mut super::InteractionContext) -> bool {
         let Some(drag) = self.drag_interaction.take() else {
             return false;
         };
@@ -1368,7 +1412,12 @@ impl ViewTree {
                     }
                 }
 
-                DragAction::Dropped { target_id, data, x, y } => {
+                DragAction::Dropped {
+                    target_id,
+                    data,
+                    x,
+                    y,
+                } => {
                     state.set_drag_over(None::<&str>);
                     if let Some(view) = self.view_at(target_id)
                         && let Some(dc) = view.drag_config()
@@ -1390,12 +1439,15 @@ impl ViewTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::events::{EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase};
+    use crate::api::events::{
+        EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind,
+        PointerType, ScrollEvent, ScrollPhase,
+    };
     use crate::api::shortcuts::Key;
     use crate::api::{Style, View};
     use crate::layout::InteractionContext;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::Duration;
 
     /// Helper to create a PointerEvent at (x, y) with button 0.
@@ -1622,7 +1674,11 @@ mod tests {
         let (mut tree, _) = tree_with_button("btn");
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(state.is_pressed("btn"));
     }
 
@@ -1631,7 +1687,11 @@ mod tests {
         let (mut tree, _) = tree_with_button("btn");
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(state.is_pressed("btn"));
 
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
@@ -1644,7 +1704,11 @@ mod tests {
         let mut state = InteractionContext::new();
 
         assert!(state.focused().is_none());
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert_eq!(state.focused(), Some("btn"));
     }
 
@@ -1654,7 +1718,11 @@ mod tests {
         let mut state = InteractionContext::new();
         state.set_focus_visible(true);
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(!state.is_focus_visible());
     }
 
@@ -1682,7 +1750,11 @@ mod tests {
         // Capture to btn, then move outside its bounds
         tree.capture_pointer(btn_id);
         let mut state = InteractionContext::new();
-        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(350.0, 250.0),
+            PointerEventKind::Move,
+        );
 
         assert!(captured_flag.load(Ordering::SeqCst));
     }
@@ -1723,7 +1795,11 @@ mod tests {
         let mut state = InteractionContext::new();
 
         assert!(state.hovered().is_none());
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Move,
+        );
         assert_eq!(state.hovered(), Some("btn"));
     }
 
@@ -1733,11 +1809,19 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Move over the button
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Move,
+        );
         assert_eq!(state.hovered(), Some("btn"));
 
         // Move away from the button (but still within root)
-        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(350.0, 250.0),
+            PointerEventKind::Move,
+        );
         assert!(state.hovered().is_none());
     }
 
@@ -1763,7 +1847,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Move,
+        );
         assert!(entered.load(Ordering::SeqCst));
     }
 
@@ -1790,11 +1878,19 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Hover the button
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Move,
+        );
         assert!(!left.load(Ordering::SeqCst));
 
         // Leave the button
-        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(350.0, 250.0),
+            PointerEventKind::Move,
+        );
         assert!(left.load(Ordering::SeqCst));
     }
 
@@ -1822,7 +1918,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
         assert!(clicked.load(Ordering::SeqCst));
     }
@@ -1848,9 +1948,17 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Down on button
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         // Up on root (outside button)
-        tree.handle_pointer_event(&mut state, pointer_event(350.0, 250.0), PointerEventKind::Up);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(350.0, 250.0),
+            PointerEventKind::Up,
+        );
         assert!(!clicked.load(Ordering::SeqCst));
     }
 
@@ -1882,11 +1990,19 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // First click
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
 
         // Second click (double)
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
 
         assert!(double_clicked.load(Ordering::SeqCst));
@@ -1958,7 +2074,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(down_fired.load(Ordering::SeqCst));
     }
 
@@ -1983,7 +2103,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
         assert!(up_fired.load(Ordering::SeqCst));
     }
@@ -2016,7 +2140,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(
             down_fired.load(Ordering::SeqCst),
             "on_pointer_down should fire even on draggable views"
@@ -2047,7 +2175,11 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Click: down then up at same position (no drag threshold crossed)
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
         assert!(
             click_fired.load(Ordering::SeqCst),
@@ -2079,8 +2211,16 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Down, then move far past threshold (default 5px), then up
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
-        tree.handle_pointer_event(&mut state, pointer_event(70.0, 25.0), PointerEventKind::Move);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(70.0, 25.0),
+            PointerEventKind::Move,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(70.0, 25.0), PointerEventKind::Up);
         assert!(
             !click_fired.load(Ordering::SeqCst),
@@ -2115,7 +2255,11 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Click to focus
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(focused.load(Ordering::SeqCst));
     }
 
@@ -2147,12 +2291,20 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Focus btn1 (at x=0..100)
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
         assert!(!blurred.load(Ordering::SeqCst));
 
         // Focus btn2 (at x=100..200) — should blur btn1
-        tree.handle_pointer_event(&mut state, pointer_event(150.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(150.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert!(blurred.load(Ordering::SeqCst));
     }
 
@@ -2415,7 +2567,10 @@ mod tests {
         assert_eq!(state.focused(), Some("btn2"));
 
         // Shift+Tab back to btn1
-        let shift = Modifiers { shift: true, ..Default::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
         tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, shift));
         assert_eq!(state.focused(), Some("btn1"));
     }
@@ -2559,10 +2714,8 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // No focus — key event should not be handled
-        let handled = tree.handle_key_event(
-            &mut state,
-            KeyEvent::down(Key::A, Modifiers::default()),
-        );
+        let handled =
+            tree.handle_key_event(&mut state, KeyEvent::down(Key::A, Modifiers::default()));
         assert!(!handled);
     }
 
@@ -2624,10 +2777,8 @@ mod tests {
         assert_eq!(state.focused(), Some("btn"));
 
         // Arrow key shouldn't change focus (no focus group)
-        let handled = tree.handle_key_event(
-            &mut state,
-            KeyEvent::down(Key::Right, Modifiers::default()),
-        );
+        let handled =
+            tree.handle_key_event(&mut state, KeyEvent::down(Key::Right, Modifiers::default()));
         assert!(!handled);
         assert_eq!(state.focused(), Some("btn"));
     }
@@ -2686,8 +2837,7 @@ mod tests {
 
     #[test]
     fn plain_view_is_not_focusable() {
-        let plain = View::new()
-            .style(Style::new().width(100.0).height(50.0));
+        let plain = View::new().style(Style::new().width(100.0).height(50.0));
         let plain_id = plain.id();
 
         let root = View::new()
@@ -2752,9 +2902,12 @@ mod tests {
 
     #[test]
     fn cursor_for_view_returns_custom() {
-        let btn = View::new()
-            .key("btn")
-            .style(Style::new().width(100.0).height(50.0).cursor(crate::api::CursorStyle::Pointer));
+        let btn = View::new().key("btn").style(
+            Style::new()
+                .width(100.0)
+                .height(50.0)
+                .cursor(crate::api::CursorStyle::Pointer),
+        );
         let btn_id = btn.id();
 
         let root = View::new()
@@ -2768,8 +2921,7 @@ mod tests {
 
     #[test]
     fn cursor_for_unknown_view_returns_default() {
-        let root = View::new()
-            .style(Style::new().width(400.0).height(300.0));
+        let root = View::new().style(Style::new().width(400.0).height(300.0));
         let tree = super::ViewTree::new(root).expect("tree");
 
         let cursor = tree.cursor_for_view(ViewId(999999));
@@ -2959,7 +3111,11 @@ mod tests {
 
         // Button is at (20, 20) due to padding. Click at (50, 35).
         // local_x should be 50-20=30, local_y should be 35-20=15
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 35.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 35.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 35.0), PointerEventKind::Up);
 
         let (lx, ly) = *local.lock().unwrap();
@@ -2987,7 +3143,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert_eq!(tree.captured(), Some(btn_id));
     }
 
@@ -3008,7 +3168,11 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         assert_eq!(tree.captured(), Some(btn_id));
 
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
@@ -3057,8 +3221,16 @@ mod tests {
         let tree = super::ViewTree::new(root).expect("tree");
         let m = tree.line_delta_multiplier();
         // Should be a positive, reasonable value on any platform
-        assert!(m > 0.0, "Default line_delta_multiplier should be positive: {}", m);
-        assert!(m <= 200.0, "Default line_delta_multiplier should be reasonable: {}", m);
+        assert!(
+            m > 0.0,
+            "Default line_delta_multiplier should be positive: {}",
+            m
+        );
+        assert!(
+            m <= 200.0,
+            "Default line_delta_multiplier should be reasonable: {}",
+            m
+        );
     }
 
     #[test]
@@ -3382,14 +3554,26 @@ mod tests {
         let mut state = InteractionContext::new();
 
         // Pointer down → filter sees Down
-        tree.handle_pointer_event(&mut state, pointer_event(100.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(100.0, 25.0),
+            PointerEventKind::Down,
+        );
         // Pointer up on same view → triggers Click dispatch via on_click
         tree.handle_pointer_event(&mut state, pointer_event(100.0, 25.0), PointerEventKind::Up);
 
         let kinds = received_kind.lock().unwrap();
-        assert!(kinds.contains(&PointerEventKind::Down), "Expected Down, got {:?}", *kinds);
+        assert!(
+            kinds.contains(&PointerEventKind::Down),
+            "Expected Down, got {:?}",
+            *kinds
+        );
         // Click is dispatched when pointer_up lands on the same view as pointer_down
-        assert!(kinds.contains(&PointerEventKind::Click), "Expected Click, got {:?}", *kinds);
+        assert!(
+            kinds.contains(&PointerEventKind::Click),
+            "Expected Click, got {:?}",
+            *kinds
+        );
     }
 
     #[test]
@@ -3405,7 +3589,8 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .event_filter(move |event| {
                 if let Event::Scroll(e) = event
-                    && e.modifiers.meta {
+                    && e.modifiers.meta
+                {
                     zoom_flag.store(true, Ordering::SeqCst);
                     return FilterResult::Consume;
                 }
@@ -3432,7 +3617,10 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
-            modifiers: Modifiers { meta: true, ..Default::default() },
+            modifiers: Modifiers {
+                meta: true,
+                ..Default::default()
+            },
         };
         tree.handle_scroll_event(&mut state, cmd_scroll);
         assert!(zoomed.load(Ordering::SeqCst));

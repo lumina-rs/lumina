@@ -502,7 +502,10 @@ impl Shortcut {
             || (cfg!(target_os = "macos") && self.modifiers.contains(&Modifier::Primary));
 
         // Ensure no extra modifiers are pressed
-        ctrl == expected_ctrl && shift == expected_shift && alt == expected_alt && cmd == expected_cmd
+        ctrl == expected_ctrl
+            && shift == expected_shift
+            && alt == expected_alt
+            && cmd == expected_cmd
     }
 
     /// Get the display string for this shortcut.

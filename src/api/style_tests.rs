@@ -3,8 +3,8 @@
 //! Separated from style.rs to keep the main module under 1500 lines.
 
 use crate::api::style::{
-    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position,
-    Style, StyleOverride, TextureId,
+    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
+    StyleOverride, TextureId,
 };
 use crate::api::{Color, Shape};
 
@@ -716,9 +716,7 @@ fn style_texture_layer_default_zero() {
 #[test]
 fn style_texture_layer_with_texture() {
     // texture_layer can be used alongside texture()
-    let style = Style::new()
-        .texture(TextureId(10), 0.8)
-        .texture_layer(5);
+    let style = Style::new().texture(TextureId(10), 0.8).texture_layer(5);
 
     assert_eq!(style.texture, TextureId(10));
     assert_eq!(style.texture_layer, 5);
@@ -728,9 +726,7 @@ fn style_texture_layer_with_texture() {
 #[test]
 fn style_texture_layer_with_scale() {
     // texture_layer works with texture_scale
-    let style = Style::new()
-        .texture_layer(7)
-        .texture_scale(2.0, 2.0);
+    let style = Style::new().texture_layer(7).texture_scale(2.0, 2.0);
 
     assert_eq!(style.texture_layer, 7);
     assert_eq!(style.texture_scale, [2.0, 2.0]);
@@ -1273,28 +1269,23 @@ fn layout_hash_overflow_changes_hash() {
 fn layout_hash_callout_deferred_shape_changes_hash() {
     use crate::api::{CalloutConfig, Edge};
     let base = Style::new();
-    let modified = Style::new()
-        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
+    let modified = Style::new().callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
     assert_ne!(base.layout_hash(), modified.layout_hash());
 }
 
 #[test]
 fn layout_hash_callout_edge_changes_hash() {
     use crate::api::{CalloutConfig, Edge};
-    let a = Style::new()
-        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
-    let b = Style::new()
-        .callout(CalloutConfig::new(Edge::Top).pointer_size(12.0, 8.0));
+    let a = Style::new().callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
+    let b = Style::new().callout(CalloutConfig::new(Edge::Top).pointer_size(12.0, 8.0));
     assert_ne!(a.layout_hash(), b.layout_hash());
 }
 
 #[test]
 fn layout_hash_callout_pointer_height_changes_hash() {
     use crate::api::{CalloutConfig, Edge};
-    let a = Style::new()
-        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
-    let b = Style::new()
-        .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 16.0));
+    let a = Style::new().callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0));
+    let b = Style::new().callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 16.0));
     assert_ne!(a.layout_hash(), b.layout_hash());
 }
 
@@ -1391,8 +1382,7 @@ fn layout_hash_text_color_does_not_change_hash() {
 #[test]
 fn layout_hash_gradient_does_not_change_hash() {
     let base = Style::new();
-    let modified = Style::new()
-        .gradient(crate::api::Color::RED, crate::api::Color::BLUE);
+    let modified = Style::new().gradient(crate::api::Color::RED, crate::api::Color::BLUE);
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 

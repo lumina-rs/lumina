@@ -20,13 +20,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{Color, Quad};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm, Compositor, RenderRequest,
 };
 use lumina::engine::DamageTracker;
+use lumina::{Color, Quad};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -64,7 +64,12 @@ impl ComparisonMode {
         match self {
             Self::BlurAlgorithms => ["Gaussian", "Kawase", "DualFilter", "No Blur"],
             Self::MaterialPresets => ["Frosted Glass", "Vibrant Dark", "Ultra Thin", "Thick"],
-            Self::VibrancyLevels => ["Vibrancy: 0.0", "Vibrancy: 0.8", "Vibrancy: 1.6", "Vibrancy: 2.4"],
+            Self::VibrancyLevels => [
+                "Vibrancy: 0.0",
+                "Vibrancy: 0.8",
+                "Vibrancy: 1.6",
+                "Vibrancy: 2.4",
+            ],
             Self::BlurRadii => ["Radius: 5", "Radius: 15", "Radius: 30", "Radius: 50"],
         }
     }
@@ -96,7 +101,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -178,7 +186,6 @@ impl ComparisonApp {
         let avg: f64 = self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
         if avg > 0.0 { 1.0 / avg } else { 0.0 }
     }
-
 }
 
 /// Creates a muted gradient background for testing blur and vibrancy.
@@ -191,8 +198,8 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
             .at(0.0, 0.0)
             .size(width, height)
             .gradient(
-                Color::srgb(0.15, 0.25, 0.30),  // Muted dark teal
-                Color::srgb(0.25, 0.22, 0.35),  // Muted slate purple
+                Color::srgb(0.15, 0.25, 0.30), // Muted dark teal
+                Color::srgb(0.25, 0.22, 0.35), // Muted slate purple
             )
             .gradient_angle_degrees(135.0),
     );
@@ -202,9 +209,9 @@ fn create_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
         let phase = i as f32 * 0.3 + time * 0.5;
         let x = (phase.sin() * 0.45 + 0.5) * width - 30.0;
         let y = ((phase * 0.6).cos() * 0.45 + 0.5) * height - 20.0;
-        let saturation = 0.2 + (i as f32 / 30.0) * 0.5;  // Reduced max saturation
+        let saturation = 0.2 + (i as f32 / 30.0) * 0.5; // Reduced max saturation
         let hue = ((i as f32 / 30.0) * 2.0 + time * 0.08) % 1.0;
-        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.45);  // Slightly darker
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.45); // Slightly darker
 
         instances.push(
             Quad::new()
@@ -322,10 +329,23 @@ fn create_regions_for_mode(mode: ComparisonMode, width: f32, height: f32) -> Vec
         ComparisonMode::BlurAlgorithms => {
             let base = BackdropConfig::default();
             [
-                BackdropConfig { algorithm: BlurAlgorithm::Gaussian, ..base },
-                BackdropConfig { algorithm: BlurAlgorithm::Kawase, ..base },
-                BackdropConfig { algorithm: BlurAlgorithm::DualFilter, ..base },
-                BackdropConfig { blur_radius: 0.0, vibrancy: 0.0, ..base }, // No blur
+                BackdropConfig {
+                    algorithm: BlurAlgorithm::Gaussian,
+                    ..base
+                },
+                BackdropConfig {
+                    algorithm: BlurAlgorithm::Kawase,
+                    ..base
+                },
+                BackdropConfig {
+                    algorithm: BlurAlgorithm::DualFilter,
+                    ..base
+                },
+                BackdropConfig {
+                    blur_radius: 0.0,
+                    vibrancy: 0.0,
+                    ..base
+                }, // No blur
             ]
         }
         ComparisonMode::MaterialPresets => [
@@ -337,19 +357,43 @@ fn create_regions_for_mode(mode: ComparisonMode, width: f32, height: f32) -> Vec
         ComparisonMode::VibrancyLevels => {
             let base = BackdropConfig::default();
             [
-                BackdropConfig { vibrancy: 0.0, ..base },
-                BackdropConfig { vibrancy: 0.8, ..base },
-                BackdropConfig { vibrancy: 1.6, ..base },
-                BackdropConfig { vibrancy: 2.4, ..base },
+                BackdropConfig {
+                    vibrancy: 0.0,
+                    ..base
+                },
+                BackdropConfig {
+                    vibrancy: 0.8,
+                    ..base
+                },
+                BackdropConfig {
+                    vibrancy: 1.6,
+                    ..base
+                },
+                BackdropConfig {
+                    vibrancy: 2.4,
+                    ..base
+                },
             ]
         }
         ComparisonMode::BlurRadii => {
             let base = BackdropConfig::default();
             [
-                BackdropConfig { blur_radius: 5.0, ..base },
-                BackdropConfig { blur_radius: 15.0, ..base },
-                BackdropConfig { blur_radius: 30.0, ..base },
-                BackdropConfig { blur_radius: 50.0, ..base },
+                BackdropConfig {
+                    blur_radius: 5.0,
+                    ..base
+                },
+                BackdropConfig {
+                    blur_radius: 15.0,
+                    ..base
+                },
+                BackdropConfig {
+                    blur_radius: 30.0,
+                    ..base
+                },
+                BackdropConfig {
+                    blur_radius: 50.0,
+                    ..base
+                },
             ]
         }
     };
@@ -361,8 +405,7 @@ fn create_regions_for_mode(mode: ComparisonMode, width: f32, height: f32) -> Vec
         .iter()
         .zip(configs.iter())
         .map(|((x, y), config)| {
-            BackdropRegion::new(*x, *y, half_w, half_h, *config)
-                .with_corner_radius(corner_radius)
+            BackdropRegion::new(*x, *y, half_w, half_h, *config).with_corner_radius(corner_radius)
         })
         .collect()
 }
@@ -389,7 +432,11 @@ impl ApplicationHandler for ComparisonApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .prewarm(PipelineSet::all())
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         self.window = Some(window);
@@ -429,7 +476,10 @@ impl ApplicationHandler for ComparisonApp {
                                 self.start_time = Instant::now()
                                     - std::time::Duration::from_secs_f32(self.pause_time);
                             }
-                            println!("Animation: {}", if self.paused { "PAUSED" } else { "RUNNING" });
+                            println!(
+                                "Animation: {}",
+                                if self.paused { "PAUSED" } else { "RUNNING" }
+                            );
                         }
                         PhysicalKey::Code(KeyCode::Digit1) => {
                             self.mode = ComparisonMode::BlurAlgorithms;
@@ -467,7 +517,9 @@ impl ApplicationHandler for ComparisonApp {
                 let pause_time = self.pause_time;
 
                 let Some(gpu) = &mut self.gpu else { return };
-                let Some(compositor) = &mut self.compositor else { return };
+                let Some(compositor) = &mut self.compositor else {
+                    return;
+                };
 
                 let time = if paused {
                     pause_time
@@ -511,12 +563,21 @@ impl ApplicationHandler for ComparisonApp {
                     }
                 };
 
-                let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
+                let view = output
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Render Encoder"),
+                        });
 
-                let clear_color = wgpu::Color { r: 0.05, g: 0.05, b: 0.08, a: 1.0 };
+                let clear_color = wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
+                };
 
                 // Use the new unified render API with RenderRequest
                 compositor
@@ -531,7 +592,7 @@ impl ApplicationHandler for ComparisonApp {
                             time,
                             damage: Some(&damage),
                             texture: None,
-                    textures: None,
+                            textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &regions,
                                 foreground: &foreground,

@@ -609,7 +609,12 @@ impl Gradient {
                 def.params0 = [self.angle, 0.0, 0.0, 0.0];
             }
             GradientType::Radial => {
-                def.params0 = [self.center[0], self.center[1], self.radius[0], self.radius[1]];
+                def.params0 = [
+                    self.center[0],
+                    self.center[1],
+                    self.radius[0],
+                    self.radius[1],
+                ];
                 def.params1 = [self.focal[0], self.focal[1], 0.0, 0.0];
             }
             GradientType::Conic => {
@@ -750,7 +755,11 @@ impl GradientBuffer {
     /// - `SyncResult::NoChanges` if buffer was already up-to-date
     /// - `SyncResult::Updated` if data was uploaded in place
     /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
-    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<super::SyncResult, GradientError> {
+    pub fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<super::SyncResult, GradientError> {
         if !self.dirty {
             return Ok(super::SyncResult::NoChanges);
         }
@@ -886,16 +895,10 @@ mod tests {
             .build();
         assert_eq!(linear.config[0] as u32, GradientType::Linear as u32);
 
-        let radial = Gradient::radial()
-            .stop(RED, 0.0)
-            .stop(BLUE, 1.0)
-            .build();
+        let radial = Gradient::radial().stop(RED, 0.0).stop(BLUE, 1.0).build();
         assert_eq!(radial.config[0] as u32, GradientType::Radial as u32);
 
-        let conic = Gradient::conic()
-            .stop(RED, 0.0)
-            .stop(BLUE, 1.0)
-            .build();
+        let conic = Gradient::conic().stop(RED, 0.0).stop(BLUE, 1.0).build();
         assert_eq!(conic.config[0] as u32, GradientType::Conic as u32);
     }
 
@@ -953,7 +956,10 @@ mod tests {
 
     #[test]
     fn test_linear_gradient_params() {
-        let grad = Gradient::linear(45.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
+        let grad = Gradient::linear(45.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .build();
 
         // Angle should be in radians
         let expected_angle = 45.0_f32.to_radians();

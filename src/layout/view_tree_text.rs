@@ -118,7 +118,12 @@ fn generate_text_recursive(
     apply_transform: bool,
     state: Option<&InteractionContext>,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -246,10 +251,20 @@ fn generate_text_recursive(
                         content_height * scale,
                     ])
                 } else {
-                    Some([content_x + tx, content_y + ty, content_width, content_height])
+                    Some([
+                        content_x + tx,
+                        content_y + ty,
+                        content_width,
+                        content_height,
+                    ])
                 }
             } else {
-                Some([content_x + tx, content_y + ty, content_width, content_height])
+                Some([
+                    content_x + tx,
+                    content_y + ty,
+                    content_width,
+                    content_height,
+                ])
             }
         } else {
             None
@@ -304,7 +319,10 @@ fn generate_text_recursive(
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale)
+            (
+                base_x + tx + scroll_x * accumulated_scale,
+                base_y + ty + scroll_y * accumulated_scale,
+            )
         } else {
             (base_x + tx, base_y + ty)
         };
@@ -386,7 +404,12 @@ fn generate_clipped_text_recursive(
     text_items: &mut Vec<PositionedText>,
     state: Option<&InteractionContext>,
 ) {
-    let TraversalPosition { parent_x, parent_y, parent_z, accumulated_scale } = ctx.pos;
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        accumulated_scale,
+    } = ctx.pos;
     let inherited_clip = ctx.clip;
     let inherited_text_color = ctx.inherited_text_color;
     let apply_transform = ctx.apply_transform;
@@ -469,7 +492,10 @@ fn generate_clipped_text_recursive(
     // Determine clip rect for children (in transformed space, includes translation)
     let child_clip = if view.style.overflow.clips() {
         let view_bounds = [x, y, width, height];
-        Some(view_tree_render::intersect_clip_rects(inherited_clip, view_bounds))
+        Some(view_tree_render::intersect_clip_rects(
+            inherited_clip,
+            view_bounds,
+        ))
     } else {
         inherited_clip
     };
@@ -536,8 +562,7 @@ fn generate_clipped_text_recursive(
                             view_width,
                             view_height,
                         ));
-                        let (clip_x, clip_y) =
-                            transform.apply_scale(content_x, content_y, &bounds);
+                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
                         Some([
                             clip_x + tx,
                             clip_y + ty,
@@ -545,10 +570,20 @@ fn generate_clipped_text_recursive(
                             content_height * scale,
                         ])
                     } else {
-                        Some([content_x + tx, content_y + ty, content_width, content_height])
+                        Some([
+                            content_x + tx,
+                            content_y + ty,
+                            content_width,
+                            content_height,
+                        ])
                     }
                 } else {
-                    Some([content_x + tx, content_y + ty, content_width, content_height])
+                    Some([
+                        content_x + tx,
+                        content_y + ty,
+                        content_width,
+                        content_height,
+                    ])
                 }
             } else {
                 None
@@ -623,7 +658,10 @@ fn generate_clipped_text_recursive(
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_interpolated(view.id(), alpha) {
-            (base_x + tx + scroll_x * accumulated_scale, base_y + ty + scroll_y * accumulated_scale)
+            (
+                base_x + tx + scroll_x * accumulated_scale,
+                base_y + ty + scroll_y * accumulated_scale,
+            )
         } else {
             (base_x + tx, base_y + ty)
         };
@@ -631,7 +669,14 @@ fn generate_clipped_text_recursive(
     // Recurse with updated clip bounds and inherited text color.
     // Skip children whose layout bounds are entirely outside the clip rect.
     for child in &view.children {
-        if super::view_tree_render::is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+        if super::view_tree_render::is_child_outside_clip(
+            tree,
+            child,
+            child_x,
+            child_y,
+            child_clip,
+            child_scale,
+        ) {
             continue;
         }
         generate_clipped_text_recursive(
@@ -663,8 +708,8 @@ mod tests {
     use super::*;
     use crate::api::StyleOverride;
     use crate::api::{Style, View};
-    use crate::layout::view_tree::ViewTree;
     use crate::layout::TextMeasurer;
+    use crate::layout::view_tree::ViewTree;
 
     struct MockMeasurer;
 
@@ -683,11 +728,7 @@ mod tests {
         }
     }
 
-    fn make_tree_with_text(
-        root: View,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) -> ViewTree {
+    fn make_tree_with_text(root: View, viewport_w: f32, viewport_h: f32) -> ViewTree {
         let mut tree = ViewTree::new(root).expect("tree creation");
         let mut measurer = MockMeasurer;
         tree.compute_layout_with_text(viewport_w, viewport_h, &mut measurer)
@@ -964,7 +1005,12 @@ mod tests {
             .text("Hi")
             .font_size(14.0);
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).text_color(Color::GREEN))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .text_color(Color::GREEN),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = generate_positioned_text(&tree, None, true);
@@ -980,7 +1026,12 @@ mod tests {
             .font_size(14.0)
             .text_color(Color::BLUE);
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).text_color(Color::RED))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .text_color(Color::RED),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = generate_positioned_text(&tree, None, true);
@@ -1047,7 +1098,12 @@ mod tests {
             .font_size(14.0)
             .text_overflow(TextOverflow::Wrap { max_lines: None });
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).overflow(Overflow::Hidden))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .overflow(Overflow::Hidden),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = generate_clipped_positioned_text(&tree, None, 1.0);
@@ -1067,7 +1123,12 @@ mod tests {
 
         let child = View::new()
             .key("btn")
-            .style(Style::new().width(100.0).height(40.0).background(Color::BLUE))
+            .style(
+                Style::new()
+                    .width(100.0)
+                    .height(40.0)
+                    .background(Color::BLUE),
+            )
             .hover_style(StyleOverride::new().text_color(Color::RED))
             .text("Click")
             .font_size(14.0);
@@ -1087,7 +1148,10 @@ mod tests {
         let items = generate_positioned_text(&tree, Some(&ctx), true);
         assert_eq!(items.len(), 1);
         // Hovered text color should be close to RED
-        assert!(items[0].color[0] > 0.5, "red channel should be high when hovered");
+        assert!(
+            items[0].color[0] > 0.5,
+            "red channel should be high when hovered"
+        );
     }
 
     // === Parent and child both have text ===
@@ -1128,7 +1192,12 @@ mod tests {
     #[test]
     fn translation_offsets_text_position() {
         let root = View::new()
-            .style(Style::new().width(200.0).height(50.0).translation(30.0, 20.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .translation(30.0, 20.0),
+            )
             .text("Hi")
             .font_size(16.0)
             .text_valign(TextValign::Top);
@@ -1136,8 +1205,16 @@ mod tests {
         let items = generate_positioned_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Translation should offset text by (30, 20) from the layout position
-        assert!((items[0].x - 30.0).abs() < 0.1, "x={}, expected 30.0", items[0].x);
-        assert!((items[0].y - 20.0).abs() < 0.1, "y={}, expected 20.0", items[0].y);
+        assert!(
+            (items[0].x - 30.0).abs() < 0.1,
+            "x={}, expected 30.0",
+            items[0].x
+        );
+        assert!(
+            (items[0].y - 20.0).abs() < 0.1,
+            "y={}, expected 20.0",
+            items[0].y
+        );
     }
 
     #[test]
@@ -1148,38 +1225,75 @@ mod tests {
             .font_size(14.0)
             .text_valign(TextValign::Top);
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).translation(50.0, 40.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .translation(50.0, 40.0),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = generate_positioned_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Child text should be offset by parent's translation
-        assert!((items[0].x - 50.0).abs() < 0.1, "x={}, expected 50.0", items[0].x);
-        assert!((items[0].y - 40.0).abs() < 0.1, "y={}, expected 40.0", items[0].y);
+        assert!(
+            (items[0].x - 50.0).abs() < 0.1,
+            "x={}, expected 50.0",
+            items[0].x
+        );
+        assert!(
+            (items[0].y - 40.0).abs() < 0.1,
+            "y={}, expected 40.0",
+            items[0].y
+        );
     }
 
     #[test]
     fn translation_accumulates_parent_and_child() {
         let child = View::new()
-            .style(Style::new().width(100.0).height(30.0).translation(10.0, 5.0))
+            .style(
+                Style::new()
+                    .width(100.0)
+                    .height(30.0)
+                    .translation(10.0, 5.0),
+            )
             .text("nested")
             .font_size(14.0)
             .text_valign(TextValign::Top);
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).translation(20.0, 15.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .translation(20.0, 15.0),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = generate_positioned_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Parent translation (20, 15) cascades to child, plus child's own (10, 5)
-        assert!((items[0].x - 30.0).abs() < 0.1, "x={}, expected 30.0", items[0].x);
-        assert!((items[0].y - 20.0).abs() < 0.1, "y={}, expected 20.0", items[0].y);
+        assert!(
+            (items[0].x - 30.0).abs() < 0.1,
+            "x={}, expected 30.0",
+            items[0].x
+        );
+        assert!(
+            (items[0].y - 20.0).abs() < 0.1,
+            "y={}, expected 20.0",
+            items[0].y
+        );
     }
 
     #[test]
     fn translation_with_padding_and_alignment() {
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).padding(10.0).translation(25.0, 15.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .padding(10.0)
+                    .translation(25.0, 15.0),
+            )
             .text("Hi")
             .font_size(16.0)
             .text_valign(TextValign::Top);
@@ -1188,14 +1302,27 @@ mod tests {
         assert_eq!(items.len(), 1);
         // content_x = 0 + 10 (padding), then translation adds 25 → 35
         // content_y = 0 + 10 (padding), then translation adds 15 → 25
-        assert!((items[0].x - 35.0).abs() < 0.1, "x={}, expected 35.0", items[0].x);
-        assert!((items[0].y - 25.0).abs() < 0.1, "y={}, expected 25.0", items[0].y);
+        assert!(
+            (items[0].x - 35.0).abs() < 0.1,
+            "x={}, expected 35.0",
+            items[0].x
+        );
+        assert!(
+            (items[0].y - 25.0).abs() < 0.1,
+            "y={}, expected 25.0",
+            items[0].y
+        );
     }
 
     #[test]
     fn translation_offsets_clip_bounds() {
         let root = View::new()
-            .style(Style::new().width(200.0).height(50.0).translation(30.0, 20.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .translation(30.0, 20.0),
+            )
             .text("Hello")
             .font_size(16.0)
             .text_overflow(TextOverflow::Clip);
@@ -1204,8 +1331,16 @@ mod tests {
         assert_eq!(items.len(), 1);
         let clip = items[0].clip_bounds.expect("should have clip bounds");
         // Clip bounds should be offset by translation
-        assert!((clip[0] - 30.0).abs() < 0.1, "clip_x={}, expected 30.0", clip[0]);
-        assert!((clip[1] - 20.0).abs() < 0.1, "clip_y={}, expected 20.0", clip[1]);
+        assert!(
+            (clip[0] - 30.0).abs() < 0.1,
+            "clip_x={}, expected 30.0",
+            clip[0]
+        );
+        assert!(
+            (clip[1] - 20.0).abs() < 0.1,
+            "clip_y={}, expected 20.0",
+            clip[1]
+        );
     }
 
     #[test]
@@ -1237,14 +1372,27 @@ mod tests {
             .text_valign(TextValign::Top)
             .text_overflow(TextOverflow::Wrap { max_lines: None });
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).translation(40.0, 30.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .translation(40.0, 30.0),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = generate_clipped_positioned_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // Child text should be offset by parent's translation
-        assert!((items[0].x - 40.0).abs() < 0.1, "x={}, expected 40.0", items[0].x);
-        assert!((items[0].y - 30.0).abs() < 0.1, "y={}, expected 30.0", items[0].y);
+        assert!(
+            (items[0].x - 40.0).abs() < 0.1,
+            "x={}, expected 40.0",
+            items[0].x
+        );
+        assert!(
+            (items[0].y - 30.0).abs() < 0.1,
+            "y={}, expected 30.0",
+            items[0].y
+        );
     }
 
     #[test]
@@ -1267,9 +1415,19 @@ mod tests {
         let items = generate_clipped_positioned_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // Clip bounds should include translation offset
-        let clip = items[0].clip_bounds.expect("should have clip bounds from Overflow::Hidden");
-        assert!((clip[0] - 50.0).abs() < 0.1, "clip_x={}, expected 50.0", clip[0]);
-        assert!((clip[1] - 25.0).abs() < 0.1, "clip_y={}, expected 25.0", clip[1]);
+        let clip = items[0]
+            .clip_bounds
+            .expect("should have clip bounds from Overflow::Hidden");
+        assert!(
+            (clip[0] - 50.0).abs() < 0.1,
+            "clip_x={}, expected 50.0",
+            clip[0]
+        );
+        assert!(
+            (clip[1] - 25.0).abs() < 0.1,
+            "clip_y={}, expected 25.0",
+            clip[1]
+        );
     }
 
     // === Subtree scale ===
@@ -1308,7 +1466,13 @@ mod tests {
             .font_size(16.0)
             .text_valign(TextValign::Top);
         let root = View::new()
-            .style(Style::new().width(400.0).height(300.0).padding(10.0).subtree_scale(2.0))
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(300.0)
+                    .padding(10.0)
+                    .subtree_scale(2.0),
+            )
             .child(child);
         let tree = make_tree_with_text(root, 400.0, 300.0);
         let items = generate_positioned_text(&tree, None, false);
@@ -1358,7 +1522,8 @@ mod tests {
         assert!(
             (items1[0].width - items2[0].width).abs() < 0.01,
             "no_scale width={}, scaled width={} — should match",
-            items1[0].width, items2[0].width
+            items1[0].width,
+            items2[0].width
         );
         // Font size should also match
         assert!(
@@ -1487,8 +1652,14 @@ mod tests {
             "Overflow::Scroll should clip text like Overflow::Hidden"
         );
         let clip = items[0].clip_bounds.unwrap();
-        assert!((clip[2] - 200.0).abs() < 0.1, "clip width should match container");
-        assert!((clip[3] - 80.0).abs() < 0.1, "clip height should match container");
+        assert!(
+            (clip[2] - 200.0).abs() < 0.1,
+            "clip width should match container"
+        );
+        assert!(
+            (clip[3] - 80.0).abs() < 0.1,
+            "clip height should match container"
+        );
     }
 
     #[test]

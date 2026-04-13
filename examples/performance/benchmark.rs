@@ -21,7 +21,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError};
 use lumina::compositor::RenderRequest;
-use lumina::{Compositor, Quad, Shape, Style, TriangleDirection, CLASSIC_STAR_RATIO};
+use lumina::{CLASSIC_STAR_RATIO, Compositor, Quad, Shape, Style, TriangleDirection};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -84,7 +84,10 @@ impl GpuState {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Device"),
                 required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits { max_immediate_size: 128, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits {
+                    max_immediate_size: 128,
+                    ..wgpu::Limits::default()
+                },
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -353,7 +356,8 @@ impl BenchmarkApp {
 
         // Use compositor's logical size for layout (handles HiDPI automatically)
         let (width, height) = compositor.logical_size();
-        let instances = create_benchmark_instances(width, height, time, self.quad_count, self.shape_mode);
+        let instances =
+            create_benchmark_instances(width, height, time, self.quad_count, self.shape_mode);
 
         // Get surface texture
         let output = match gpu.surface.get_current_texture() {
@@ -405,7 +409,7 @@ impl BenchmarkApp {
                     texture: None,
                     textures: None,
                     backdrop: None,
-                cursor: None,
+                    cursor: None,
                 },
             )
             .expect("render failed");
@@ -461,7 +465,11 @@ impl ApplicationHandler for BenchmarkApp {
             .size(size.width, size.height)
             .scale(scale_factor)
             .buffer_capacity(100_000)
-            .build(gpu.device.clone(), gpu.queue.clone(), gpu.surface_config.format)
+            .build(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                gpu.surface_config.format,
+            )
             .expect("Failed to create compositor");
 
         self.window = Some(window);

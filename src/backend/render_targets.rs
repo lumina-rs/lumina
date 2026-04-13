@@ -116,9 +116,7 @@ impl DepthStencilBuffer {
         mode: DepthStencilMode,
         label: Option<&str>,
     ) -> Result<Self, DepthStencilModeError> {
-        let format = mode
-            .format()
-            .ok_or(DepthStencilModeError)?;
+        let format = mode.format().ok_or(DepthStencilModeError)?;
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label,
@@ -233,7 +231,9 @@ impl DepthStencilBuffer {
             view_formats: &[],
         });
 
-        self.view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.view = self
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         self.width = width;
         self.height = height;
     }
@@ -625,8 +625,20 @@ impl RenderTargetManager {
         let blur_width = ((width as f32 * downsample_factor).ceil() as u32).max(1);
         let blur_height = ((height as f32 * downsample_factor).ceil() as u32).max(1);
 
-        let blur_a = pool.acquire(device, blur_width, blur_height, format, Some("Blur Target A"));
-        let blur_b = pool.acquire(device, blur_width, blur_height, format, Some("Blur Target B"));
+        let blur_a = pool.acquire(
+            device,
+            blur_width,
+            blur_height,
+            format,
+            Some("Blur Target A"),
+        );
+        let blur_b = pool.acquire(
+            device,
+            blur_width,
+            blur_height,
+            format,
+            Some("Blur Target B"),
+        );
 
         Self {
             scene,
@@ -716,7 +728,8 @@ impl RenderTargetManager {
                 new_scene_bucket.1,
                 mode,
                 Some("Depth/Stencil Buffer"),
-            ).ok();
+            )
+            .ok();
         }
 
         // Resize normal target if it exists and dimensions changed
@@ -826,7 +839,8 @@ impl RenderTargetManager {
                     self.scene.height,
                     mode,
                     Some("Depth/Stencil Buffer"),
-                ).ok();
+                )
+                .ok();
             }
         }
     }
@@ -1152,9 +1166,7 @@ mod tests {
     #[cfg(feature = "hdr")]
     #[test]
     fn negotiate_hdr_falls_back_to_srgb() {
-        let caps = make_caps(vec![
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ]);
+        let caps = make_caps(vec![wgpu::TextureFormat::Bgra8UnormSrgb]);
         let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
         assert_eq!(surface, wgpu::TextureFormat::Bgra8UnormSrgb);
         assert_eq!(render, wgpu::TextureFormat::Bgra8UnormSrgb);
@@ -1165,9 +1177,7 @@ mod tests {
     #[test]
     fn negotiate_hdr_non_srgb_fallback() {
         // On WebGPU, only non-sRGB formats may be offered
-        let caps = make_caps(vec![
-            wgpu::TextureFormat::Bgra8Unorm,
-        ]);
+        let caps = make_caps(vec![wgpu::TextureFormat::Bgra8Unorm]);
         let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
         assert_eq!(surface, wgpu::TextureFormat::Bgra8Unorm);
         // render_format gets sRGB suffix added
@@ -1178,9 +1188,7 @@ mod tests {
     #[cfg(feature = "hdr")]
     #[test]
     fn negotiate_hdr_rgba16float_only() {
-        let caps = make_caps(vec![
-            wgpu::TextureFormat::Rgba16Float,
-        ]);
+        let caps = make_caps(vec![wgpu::TextureFormat::Rgba16Float]);
         let (surface, render, is_hdr) = negotiate_hdr_surface_format(&caps);
         assert_eq!(surface, wgpu::TextureFormat::Rgba16Float);
         assert_eq!(render, wgpu::TextureFormat::Rgba16Float);

@@ -382,10 +382,7 @@ fn detect_motion_preference() -> MotionPreference {
 }
 
 // --- Linux implementation ---
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 fn detect_color_scheme() -> ColorScheme {
     use std::process::Command;
 
@@ -433,10 +430,7 @@ fn detect_color_scheme() -> ColorScheme {
     ColorScheme::Light
 }
 
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 fn detect_motion_preference() -> MotionPreference {
     use std::process::Command;
 
@@ -626,7 +620,10 @@ mod tests {
 
     #[test]
     fn test_motion_preference_equality() {
-        assert_eq!(MotionPreference::NoPreference, MotionPreference::NoPreference);
+        assert_eq!(
+            MotionPreference::NoPreference,
+            MotionPreference::NoPreference
+        );
         assert_eq!(MotionPreference::Reduce, MotionPreference::Reduce);
         assert_ne!(MotionPreference::NoPreference, MotionPreference::Reduce);
     }

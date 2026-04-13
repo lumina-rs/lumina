@@ -211,7 +211,10 @@ impl ContentSelector {
     /// at selection time.
     #[inline]
     pub fn is_dynamic(&self) -> bool {
-        matches!(self, Self::BelowContentBoundary | Self::AtOrAboveContentBoundary)
+        matches!(
+            self,
+            Self::BelowContentBoundary | Self::AtOrAboveContentBoundary
+        )
     }
 }
 
@@ -284,7 +287,6 @@ pub enum Effect {
     },
 }
 
-
 /// Load operation for a render target.
 ///
 /// Wraps `wgpu::LoadOp` to provide `Copy` semantics for use in render plans.
@@ -349,7 +351,6 @@ impl RenderPlan {
             max_z: 0.0,
         }
     }
-
 }
 
 impl Default for RenderPlan {
@@ -482,11 +483,17 @@ mod tests {
 
         // Raw z-based selectors return their value
         assert_eq!(ContentSelector::ZBelow(42.0).z_threshold(), Some(42.0));
-        assert_eq!(ContentSelector::ZAboveOrEqual(99.0).z_threshold(), Some(99.0));
+        assert_eq!(
+            ContentSelector::ZAboveOrEqual(99.0).z_threshold(),
+            Some(99.0)
+        );
 
         // Dynamic selectors return None (threshold computed at selection time)
         assert_eq!(ContentSelector::BelowContentBoundary.z_threshold(), None);
-        assert_eq!(ContentSelector::AtOrAboveContentBoundary.z_threshold(), None);
+        assert_eq!(
+            ContentSelector::AtOrAboveContentBoundary.z_threshold(),
+            None
+        );
 
         // Non-z-based selectors return None
         assert_eq!(ContentSelector::All.z_threshold(), None);
@@ -494,7 +501,10 @@ mod tests {
             ContentSelector::BatchRange { start: 0, end: 5 }.z_threshold(),
             None
         );
-        assert_eq!(ContentSelector::SolidRegions { count: 3 }.z_threshold(), None);
+        assert_eq!(
+            ContentSelector::SolidRegions { count: 3 }.z_threshold(),
+            None
+        );
     }
 
     #[test]
@@ -523,5 +533,4 @@ mod tests {
 
         assert_eq!(layer_selector.z_threshold(), z_selector.z_threshold());
     }
-
 }
