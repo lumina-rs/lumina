@@ -214,6 +214,7 @@ impl ClippedGroupRange {
 
 /// Describes one quad's backdrop classification for stratum splitting.
 /// Used by [`compute_stratum_boundaries`] to decide where strata split.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 struct QuadBackdropInfo {
     /// Whether this quad is a backdrop quad (material or flag).
@@ -227,9 +228,12 @@ struct QuadBackdropInfo {
 /// tuples, one per stratum. The final stratum always has
 /// `backdrop_region_count == 0`.
 ///
-/// This is the pure-logic core of the accumulator in `render_clipped_quads`.
-/// It is extracted here so the edge-case-rich boundary logic can be tested
-/// directly without GPU resources.
+/// This is a pure-logic mirror of the accumulator in `render_clipped_quads`.
+/// It exists so the edge-case-rich boundary logic can be tested directly
+/// without GPU resources. **Test-only**: production renders an equivalent
+/// inline loop that also interleaves GPU material lookups and buffer writes.
+/// A follow-up plan consolidates the two (see
+/// `docs/implementation_plans/STRATUM_BOUNDARIES_UNIFICATION_PLAN.md`).
 ///
 /// **Splitting rule:** every backdrop quad creates a z-boundary. The content
 /// before it closes into a stratum, and the backdrop quad starts the next one.
@@ -238,6 +242,7 @@ struct QuadBackdropInfo {
 /// stratum *it closed* (via `last_mut`), so the composite runs after that
 /// stratum's content renders. The backdrop quad's own SDF (glass fill, border)
 /// then renders in the subsequent stratum, on top of the composite.
+#[cfg(test)]
 fn compute_stratum_boundaries(quads: &[QuadBackdropInfo]) -> Vec<(u32, u32, u32)> {
     if quads.is_empty() {
         return vec![(0, 0, 0)];
