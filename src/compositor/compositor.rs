@@ -4374,9 +4374,15 @@ impl Compositor {
                                     .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self.resources.as_mut()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                let source_view = resources.clipped_scene_target.as_ref()
-                                    .ok_or(CompositorError::NotInitialized)?.view.clone();
-                                let (source_w, source_h) = self.state.physical_size;
+                                // Backdrop inside a scroll RTT must sample the
+                                // RTT itself — that's where the strata rendered
+                                // so far live. Sampling `clipped_scene_target`
+                                // here would pull from the *outer* (non-scroll)
+                                // scene, which the scroll content hasn't been
+                                // blitted into yet. That left the blur source
+                                // empty and the composite output solid black.
+                                let source_view = target.view.clone();
+                                let (source_w, source_h) = (target.width, target.height);
 
                                 crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
                                     resources,
