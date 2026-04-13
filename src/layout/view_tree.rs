@@ -2612,6 +2612,26 @@ impl ViewTree {
         self.continuous_animation_count > 0
     }
 
+    /// Returns true if any overlay still owes frames to its entry or exit
+    /// animation — i.e. its progress hasn't reached the resting target.
+    ///
+    /// This includes overlays that were just inserted this frame (progress
+    /// starts at `0.0`, target will be `1.0` once `update_overlay_animations`
+    /// runs). Without checking this from the frame scheduler, a newly-resolved
+    /// overlay (e.g. a context menu opened by right-click) would render at
+    /// opacity 0 on its first frame, and no further frame would be requested
+    /// until the next external input event arrived.
+    pub fn has_pending_overlay_animation(&self) -> bool {
+        const EPSILON: f32 = 1e-3;
+        self.overlays.iter().any(|o| {
+            if o.is_closing {
+                o.animation_progress > EPSILON
+            } else {
+                o.animation_progress < 1.0 - EPSILON
+            }
+        })
+    }
+
     /// Clears the scene cache's dirty key set.
     ///
     /// In production, this happens implicitly at the end of every frame

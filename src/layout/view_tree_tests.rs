@@ -2937,6 +2937,40 @@ fn update_overlay_animations_removes_closing_overlay_when_done() {
     assert_eq!(tree.overlay_count(), 0);
 }
 
+#[test]
+fn has_pending_overlay_animation_reports_freshly_inserted_overlay() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    assert!(!tree.has_pending_overlay_animation(), "empty tree");
+
+    // Freshly inserted overlay starts at progress 0 with no ticks applied —
+    // this is exactly the state after the resolver discovers a right-click
+    // context menu. The frame scheduler must see it as "pending" so another
+    // frame is requested to tick the entry spring.
+    tree.set_overlay(OverlayLayer::new("menu", ViewTree::new(View::new()).unwrap()));
+    assert!(
+        tree.has_pending_overlay_animation(),
+        "just-inserted overlay must be reported as pending"
+    );
+
+    // After the entry animation settles, no more frames are owed.
+    for _ in 0..200 {
+        tree.update_overlay_animations(0.016);
+    }
+    assert!(
+        !tree.has_pending_overlay_animation(),
+        "settled overlay must not force frames"
+    );
+
+    // Dismissing reopens the pending state until the exit animation finishes.
+    tree.close_overlay("menu");
+    assert!(
+        tree.has_pending_overlay_animation(),
+        "closing overlay still owes frames"
+    );
+}
+
 // === Alpha Mask Tests ===
 
 #[test]
