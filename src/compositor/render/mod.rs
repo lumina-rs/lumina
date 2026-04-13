@@ -670,16 +670,18 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state
-                    .scale_and_upload_to_buffer_with_z_range(
-                        queue,
-                        &mut resources.background_buffer,
-                        &mut resources.styles,
-                        &render_data.sorted_quads,
-                        Some(render_data.min_z),
-                        Some(render_data.max_z),
-                    )
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                // `background_buffer` is bound via `.slice()` fresh each frame — no
+                // bind group holds a long-lived reference — so the reallocation
+                // signal is dropped here.
+                self.state.scale_and_upload_to_buffer_with_z_range(
+                    device,
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                );
             }
 
             // Sync styles to GPU after quad upload populated them
@@ -943,14 +945,15 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state
-                .scale_and_upload_to_buffer(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    instances,
-                )
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            // `background_buffer` is bound via `.slice()` fresh each frame — no
+            // stashed reference — so the reallocation signal is dropped here.
+            self.state.scale_and_upload_to_buffer(
+                device,
+                queue,
+                &mut resources.background_buffer,
+                &mut resources.styles,
+                instances,
+            );
 
             let resources = self
                 .resources
@@ -1156,16 +1159,17 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state
-                    .scale_and_upload_to_buffer_with_z_range(
-                        queue,
-                        &mut resources.background_buffer,
-                        &mut resources.styles,
-                        &render_data.sorted_quads,
-                        Some(render_data.min_z),
-                        Some(render_data.max_z),
-                    )
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                // `background_buffer` is bound via `.slice()` fresh each frame — no
+                // stashed reference — so the reallocation signal is dropped here.
+                self.state.scale_and_upload_to_buffer_with_z_range(
+                    device,
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                );
             }
 
             // Sync styles to GPU after quad upload populated them
@@ -1374,16 +1378,17 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state
-                .scale_and_upload_to_buffer_with_z_range(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                )
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            // `background_buffer` is bound via `.slice()` fresh each frame — no
+            // stashed reference — so the reallocation signal is dropped here.
+            self.state.scale_and_upload_to_buffer_with_z_range(
+                device,
+                queue,
+                &mut resources.background_buffer,
+                &mut resources.styles,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            );
             render_data
         };
 
@@ -1759,16 +1764,17 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state
-                .scale_and_upload_to_buffer_with_z_range(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                )
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            // `background_buffer` is bound via `.slice()` fresh each frame — no
+            // stashed reference — so the reallocation signal is dropped here.
+            self.state.scale_and_upload_to_buffer_with_z_range(
+                device,
+                queue,
+                &mut resources.background_buffer,
+                &mut resources.styles,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            );
         }
 
         // Sync styles to GPU after quad upload populated them
@@ -2092,16 +2098,17 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state
-                    .scale_and_upload_to_buffer_with_z_range(
-                        queue,
-                        &mut resources.background_buffer,
-                        &mut resources.styles,
-                        &render_data.sorted_quads,
-                        Some(render_data.min_z),
-                        Some(render_data.max_z),
-                    )
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                // `background_buffer` is bound via `.slice()` fresh each frame — no
+                // stashed reference — so the reallocation signal is dropped here.
+                self.state.scale_and_upload_to_buffer_with_z_range(
+                    device,
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                );
             }
 
             // Generate and upload solid region quads
@@ -2124,14 +2131,14 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state
-                    .scale_and_upload_to_buffer(
-                        queue,
-                        &mut resources.solid_region_buffer,
-                        &mut resources.styles,
-                        &solid_quads,
-                    )
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                // `solid_region_buffer` is bound via `.slice()` fresh each frame.
+                self.state.scale_and_upload_to_buffer(
+                    device,
+                    queue,
+                    &mut resources.solid_region_buffer,
+                    &mut resources.styles,
+                    &solid_quads,
+                );
             }
 
             // Sync styles to GPU after quad upload populated them
@@ -2344,16 +2351,18 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state
-                .scale_and_upload_to_buffer_with_z_range(
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                )
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            // `background_buffer` and `solid_region_buffer` are bound via `.slice()`
+            // fresh each frame — no stashed reference — so the reallocation signal
+            // is dropped here.
+            self.state.scale_and_upload_to_buffer_with_z_range(
+                device,
+                queue,
+                &mut resources.background_buffer,
+                &mut resources.styles,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            );
 
             // Generate and upload solid region quads
             let solid_quads: Vec<QuadInstance> = backdrop
@@ -2369,14 +2378,13 @@ impl Compositor {
                         .corner_radii(region.corner_radii)
                 })
                 .collect();
-            self.state
-                .scale_and_upload_to_buffer(
-                    queue,
-                    &mut resources.solid_region_buffer,
-                    &mut resources.styles,
-                    &solid_quads,
-                )
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            self.state.scale_and_upload_to_buffer(
+                device,
+                queue,
+                &mut resources.solid_region_buffer,
+                &mut resources.styles,
+                &solid_quads,
+            );
 
             render_data
         };

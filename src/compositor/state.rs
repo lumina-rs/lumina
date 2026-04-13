@@ -12,7 +12,6 @@ use crate::api::Color;
 use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::render::RenderPlan;
-use crate::compositor::resources::BufferCapacityError;
 
 /// Error when a text batch has no computed text ranges.
 ///
@@ -1597,21 +1596,18 @@ impl CompositorState {
     /// This is the preferred method for uploading quads - each render stage
     /// should use its own InstanceBuffer to prevent buffer overwrites.
     ///
-    /// # Returns
-    ///
-    /// The number of instances uploaded on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `BufferCapacityError` if the number of quads exceeds buffer capacity.
+    /// Returns `(instance_count, sync_result)`. `sync_result` is
+    /// [`SyncResult::Reallocated`] if the buffer grew (callers must refresh
+    /// any references to the backing `wgpu::Buffer`).
     pub fn scale_and_upload_to_buffer(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
         styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
-    ) -> Result<usize, BufferCapacityError> {
-        self.scale_and_upload_to_buffer_with_z_range(queue, buffer, styles, quads, None, None)
+    ) -> (usize, crate::backend::SyncResult) {
+        self.scale_and_upload_to_buffer_with_z_range(device, queue, buffer, styles, quads, None, None)
     }
 
     /// Same as `scale_and_upload_to_buffer` but with explicit z range for consistent normalization.
@@ -1622,22 +1618,25 @@ impl CompositorState {
     /// Performs style-indexed instancing (Phase 15): extracts appearance fields into the
     /// shared `StyleBuffer` and uploads compact geometry-only instances to the vertex buffer.
     ///
-    /// # Errors
-    ///
-    /// Returns `BufferCapacityError` if the number of quads exceeds buffer capacity.
+    /// Returns `(instance_count, sync_result)`. `sync_result` is
+    /// [`SyncResult::Reallocated`] if the buffer grew — callers holding
+    /// references to the backing `wgpu::Buffer` (e.g. in bind groups) must
+    /// rebuild them.
+    #[allow(clippy::too_many_arguments)]
     pub fn scale_and_upload_to_buffer_with_z_range(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
         styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
         global_min_z: Option<f32>,
         global_max_z: Option<f32>,
-    ) -> Result<usize, BufferCapacityError> {
+    ) -> (usize, crate::backend::SyncResult) {
         if quads.is_empty() {
-            let (count, stats) = buffer.upload_delta(queue, &[])?;
+            let (count, stats, sync) = buffer.upload_delta(device, queue, &[]);
             self.delta_tracker.stats = stats;
-            return Ok(count);
+            return (count, sync);
         }
 
         // Use provided z range or compute from quads alone
@@ -1683,10 +1682,10 @@ impl CompositorState {
                 CompactInstance::from_quad(q, style_id)
             }));
 
-        // Delta upload: skip unchanged, partial-write dirty ranges, full-write on structural change
-        let (count, stats) = buffer.upload_delta(queue, &self.compact_instance_buffer)?;
+        // Delta upload: skip unchanged, partial-write dirty ranges, full-write on structural change or overflow
+        let (count, stats, sync) = buffer.upload_delta(device, queue, &self.compact_instance_buffer);
         self.delta_tracker.stats = stats;
-        Ok(count)
+        (count, sync)
     }
 
     /// Scales text instances for HiDPI and uploads to the GPU buffer.
@@ -2739,5 +2738,58 @@ mod tests {
                 _ => panic!("batch {i} type mismatch"),
             }
         }
+    }
+
+    // =========================================================================
+    // Auto-growth through scale_and_upload_to_buffer
+    //
+    // Higher-level coverage of the InstanceBuffer growth path exercised via the
+    // public API callers use in the render loop. Complements the unit tests in
+    // `resources::tests` which hit `upload` / `upload_delta` directly.
+    // =========================================================================
+
+    #[test]
+    fn scale_and_upload_grows_through_the_wrapper() {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::backend::style_buffer::StyleBuffer;
+        use crate::compositor::resources::InstanceBuffer;
+
+        let ctx = pollster::block_on(
+            HeadlessContext::new(HeadlessConfig::new(64, 64).force_software(true)),
+        )
+        .expect("acquire GPU device for scale_and_upload growth test");
+        let device = ctx.device();
+        let queue = ctx.queue();
+
+        // Start with a tiny capacity — the regression required an overflow on
+        // the delta path, so `upload_delta` is what runs under the wrapper.
+        let mut buffer = InstanceBuffer::new(device, 8, "test_state_grow");
+        let mut styles = StyleBuffer::new(device);
+        let mut state = CompositorState::new(800, 600, 1.0);
+
+        let quads: Vec<QuadInstance> = (0..64)
+            .map(|i| {
+                QuadInstance::new()
+                    .at(i as f32, i as f32)
+                    .size(10.0, 10.0)
+            })
+            .collect();
+
+        let (count, sync) = state.scale_and_upload_to_buffer_with_z_range(
+            device,
+            queue,
+            &mut buffer,
+            &mut styles,
+            &quads,
+            Some(0.0),
+            Some(0.0),
+        );
+
+        assert_eq!(count, 64);
+        assert_eq!(sync, crate::backend::SyncResult::Reallocated);
+        assert_eq!(buffer.len(), 64);
+
+        // Flush so wgpu surfaces any overflow error that slipped past growth.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

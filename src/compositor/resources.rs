@@ -5,33 +5,7 @@
 //! clean borrowing patterns in the unified render API.
 
 use crate::backend::buffers::CompactInstance;
-
-/// Error when an instance buffer's capacity is exceeded.
-///
-/// This error indicates that more quad instances were requested than the buffer
-/// can hold. Use `CompositorBuilder::buffer_capacity()` to increase the limit.
-#[derive(Debug, Clone)]
-pub struct BufferCapacityError {
-    /// The label of the buffer that overflowed.
-    pub buffer_label: &'static str,
-    /// Number of instances that were requested.
-    pub requested: usize,
-    /// Maximum capacity of the buffer.
-    pub capacity: usize,
-}
-
-impl std::fmt::Display for BufferCapacityError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} buffer capacity exceeded: {} instances requested but capacity is {}. \
-             Use CompositorBuilder::buffer_capacity() to increase.",
-            self.buffer_label, self.requested, self.capacity
-        )
-    }
-}
-
-impl std::error::Error for BufferCapacityError {}
+use crate::backend::SyncResult;
 
 // ============================================================================
 // ViewTreeTargetPool - Offscreen render targets for RTT ViewTrees
@@ -602,7 +576,7 @@ fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> V
 /// # Example
 ///
 /// ```rust,ignore
-/// let count = buffer.upload(queue, &scaled_quads);
+/// let (count, sync) = buffer.upload(device, queue, &scaled_quads);
 /// render_pass.set_vertex_buffer(1, buffer.slice());
 /// render_pass.draw(0..6, 0..buffer.len() as u32);
 /// ```
@@ -642,27 +616,29 @@ impl InstanceBuffer {
         }
     }
 
-    /// Uploads compact instances to the buffer.
+    /// Uploads compact instances to the buffer, auto-growing capacity as needed.
+    ///
+    /// If `instances.len()` exceeds the current capacity, the buffer is
+    /// reallocated to fit (doubling each time) before the data is written.
     ///
     /// # Returns
     ///
-    /// The number of instances uploaded on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `BufferCapacityError` if `instances.len() > capacity`.
+    /// `(count, sync_result)` where `sync_result` is
+    /// [`SyncResult::Reallocated`] if the buffer was recreated (callers
+    /// holding buffer references must refresh them) and [`SyncResult::Updated`]
+    /// otherwise.
     pub fn upload(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         instances: &[CompactInstance],
-    ) -> Result<usize, BufferCapacityError> {
-        if instances.len() > self.capacity {
-            return Err(BufferCapacityError {
-                buffer_label: self.label,
-                requested: instances.len(),
-                capacity: self.capacity,
-            });
-        }
+    ) -> (usize, SyncResult) {
+        let reallocated = if instances.len() > self.capacity {
+            self.grow_buffer(device, instances.len());
+            true
+        } else {
+            false
+        };
 
         let count = instances.len();
         if count > 0 {
@@ -670,7 +646,23 @@ impl InstanceBuffer {
         }
 
         self.len = count;
-        Ok(count)
+        let sync = if reallocated { SyncResult::Reallocated } else { SyncResult::Updated };
+        (count, sync)
+    }
+
+    /// Grows the GPU buffer to hold at least `required` instances.
+    ///
+    /// Capacity doubles from its current value, or jumps to `required` if
+    /// that is larger. The old buffer is dropped; any bind groups referencing
+    /// it must be rebuilt by the caller.
+    fn grow_buffer(&mut self, device: &wgpu::Device, required: usize) {
+        self.capacity = self.capacity.max(required) * 2;
+        self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(self.label),
+            size: (self.capacity * std::mem::size_of::<CompactInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
     }
 
     /// Returns the buffer slice for binding to a render pass.
@@ -726,38 +718,55 @@ impl InstanceBuffer {
     /// Compares `instances` against the data from the last `upload_delta` call:
     /// - **No changes:** Skips GPU upload entirely. Returns 0 bytes uploaded.
     /// - **Localized changes:** Writes only the changed byte ranges via `upload_range`.
-    /// - **Structural change (count differs):** Falls back to full `upload`.
+    /// - **Structural change (count differs, or overflow triggers grow):** Falls back to full `upload`.
+    ///
+    /// If `instances.len()` exceeds capacity the buffer is reallocated; the
+    /// previous-frame cache is cleared because the GPU contents are now
+    /// uninitialized and a full upload is forced.
     ///
     /// After the upload, stores `instances` for the next frame's comparison.
     ///
     /// # Returns
     ///
-    /// `(instance_count, stats)` on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns `BufferCapacityError` if `instances.len() > capacity`.
+    /// `(instance_count, stats, sync_result)` where `sync_result` is
+    /// [`SyncResult::Reallocated`] if the buffer was recreated (callers
+    /// holding references must refresh them), [`SyncResult::NoChanges`] if
+    /// nothing was written, and [`SyncResult::Updated`] otherwise.
     pub fn upload_delta(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         instances: &[CompactInstance],
-    ) -> Result<(usize, DeltaUploadStats), BufferCapacityError> {
+    ) -> (usize, DeltaUploadStats, SyncResult) {
         if instances.is_empty() {
             self.previous.clear();
             self.len = 0;
-            return Ok((0, DeltaUploadStats::default()));
+            return (0, DeltaUploadStats::default(), SyncResult::NoChanges);
         }
 
+        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
+
         if instances.len() > self.capacity {
-            return Err(BufferCapacityError {
-                buffer_label: self.label,
-                requested: instances.len(),
-                capacity: self.capacity,
-            });
+            // Overflow — grow, discard the previous-frame cache (its indices point
+            // into uninitialized GPU memory after reallocation), and force a full
+            // upload via `upload` so the logic stays in one place.
+            self.previous.clear();
+            self.previous.extend_from_slice(instances);
+            let (count, sync) = self.upload(device, queue, instances);
+            debug_assert_eq!(sync, SyncResult::Reallocated);
+            return (
+                count,
+                DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: count as u32,
+                    bytes_uploaded: count as u64 * instance_size,
+                    full_upload: true,
+                },
+                sync,
+            );
         }
 
         let count = instances.len();
-        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
 
         if count == self.previous.len() {
             let dirty_ranges = compute_dirty_ranges(&self.previous, instances);
@@ -765,7 +774,7 @@ impl InstanceBuffer {
             if dirty_ranges.is_empty() {
                 // Nothing changed — skip GPU upload entirely.
                 // `self.len` is already correct from the previous frame.
-                return Ok((
+                return (
                     count,
                     DeltaUploadStats {
                         total_instances: count as u32,
@@ -773,7 +782,8 @@ impl InstanceBuffer {
                         bytes_uploaded: 0,
                         full_upload: false,
                     },
-                ));
+                    SyncResult::NoChanges,
+                );
             }
 
             // Partial upload: write only dirty ranges
@@ -788,7 +798,7 @@ impl InstanceBuffer {
             self.previous.clear();
             self.previous.extend_from_slice(instances);
 
-            Ok((
+            (
                 count,
                 DeltaUploadStats {
                     total_instances: count as u32,
@@ -796,15 +806,16 @@ impl InstanceBuffer {
                     bytes_uploaded: bytes,
                     full_upload: false,
                 },
-            ))
+                SyncResult::Updated,
+            )
         } else {
-            // Structural change — full re-upload
+            // Structural change — full re-upload (no capacity overflow, so no realloc).
             self.previous.clear();
             self.previous.extend_from_slice(instances);
+            let (count, sync) = self.upload(device, queue, instances);
+            debug_assert_eq!(sync, SyncResult::Updated);
 
-            let count = self.upload(queue, instances)?;
-
-            Ok((
+            (
                 count,
                 DeltaUploadStats {
                     total_instances: count as u32,
@@ -812,7 +823,8 @@ impl InstanceBuffer {
                     bytes_uploaded: count as u64 * instance_size,
                     full_upload: true,
                 },
-            ))
+                sync,
+            )
         }
     }
 
@@ -1175,31 +1187,6 @@ mod tests {
         assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
     }
 
-    #[test]
-    fn buffer_capacity_error_display() {
-        let error = BufferCapacityError {
-            buffer_label: "background",
-            requested: 10000,
-            capacity: 5000,
-        };
-        let msg = format!("{}", error);
-        assert!(msg.contains("background"));
-        assert!(msg.contains("10000"));
-        assert!(msg.contains("5000"));
-        assert!(msg.contains("buffer_capacity"));
-    }
-
-    #[test]
-    fn buffer_capacity_error_is_std_error() {
-        let error = BufferCapacityError {
-            buffer_label: "test",
-            requested: 100,
-            capacity: 50,
-        };
-        // Verify it implements std::error::Error
-        let _: &dyn std::error::Error = &error;
-    }
-
     // =========================================================================
     // AlphaMaskTargetPool tests
     // =========================================================================
@@ -1376,5 +1363,161 @@ mod tests {
         }
         assert_eq!(dirty_count, 1);
         assert_eq!(bytes, 68); // CompactInstance is 68 bytes (52 + 16 for clip_rect)
+    }
+
+    // =========================================================================
+    // InstanceBuffer auto-growth tests
+    //
+    // Regression coverage for the bug where opening nested menus (e.g. a context
+    // menu + submenu) pushed the scene past the fixed 1024-instance capacity,
+    // causing `upload_delta` to abort. Downstream draw-range math still used
+    // the full count, so filled rounded-rects indexed into uninitialized memory
+    // and disappeared while text/borders (on separate pipelines) remained.
+    // =========================================================================
+
+    fn test_context() -> crate::backend::headless::HeadlessContext {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        let config = HeadlessConfig::new(64, 64).force_software(true);
+        pollster::block_on(HeadlessContext::new(config))
+            .expect("acquire GPU device for InstanceBuffer growth tests")
+    }
+
+    /// Waits for pending GPU work to complete so wgpu validation errors
+    /// (e.g. writing past a buffer's actual size) surface before the test
+    /// returns.
+    fn flush(device: &wgpu::Device) {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    #[test]
+    fn upload_below_capacity_is_not_reallocation() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_below_cap");
+
+        let instances: Vec<CompactInstance> =
+            (0..8).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let (count, sync) = buffer.upload(device, queue, &instances);
+
+        assert_eq!(count, 8);
+        assert_eq!(sync, SyncResult::Updated);
+        assert_eq!(buffer.capacity, 16, "capacity must not change below threshold");
+    }
+
+    #[test]
+    fn upload_overflow_grows_and_uploads_full_data() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_grow_full");
+
+        // 40 > initial capacity of 16 → must grow.
+        let instances: Vec<CompactInstance> = (0..40)
+            .map(|i| make_instance(i as f32, (i * 2) as f32, (i * 3) as f32))
+            .collect();
+        let (count, sync) = buffer.upload(device, queue, &instances);
+
+        assert_eq!(count, 40);
+        assert_eq!(sync, SyncResult::Reallocated);
+        assert!(buffer.capacity >= 40, "capacity {} must fit 40 instances", buffer.capacity);
+        assert_eq!(buffer.len(), 40);
+        // wgpu validates that `queue.write_buffer` fits the destination buffer,
+        // so a successful flush here means the whole 40-instance upload landed
+        // in the freshly grown buffer — the regression was the tail being left
+        // uninitialized because the upload aborted.
+        flush(device);
+    }
+
+    #[test]
+    fn upload_delta_overflow_is_the_regression_path() {
+        // Frame A: small upload under capacity (fills `previous` cache).
+        // Frame B: pushes past capacity — delta path must grow, discard the
+        // stale cache, and fully re-upload. This is the exact scenario that
+        // caused filled rounded-rects to disappear under nested menus.
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_delta_grow");
+
+        let frame_a: Vec<CompactInstance> =
+            (0..10).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let (count_a, stats_a, sync_a) = buffer.upload_delta(device, queue, &frame_a);
+        assert_eq!(count_a, 10);
+        assert_eq!(sync_a, SyncResult::Updated);
+        assert!(stats_a.full_upload);
+
+        let frame_b: Vec<CompactInstance> = (0..32)
+            .map(|i| make_instance(i as f32, 100.0 + i as f32, 0.0))
+            .collect();
+        let (count_b, stats_b, sync_b) = buffer.upload_delta(device, queue, &frame_b);
+
+        assert_eq!(count_b, 32);
+        assert_eq!(sync_b, SyncResult::Reallocated);
+        assert!(stats_b.full_upload, "realloc must force a full upload");
+        assert_eq!(stats_b.total_instances, 32);
+        assert_eq!(stats_b.dirty_instances, 32);
+        assert!(buffer.capacity >= 32);
+        assert_eq!(buffer.len(), 32);
+        // Flush so wgpu surfaces any validation error from writing more than
+        // the buffer can hold — which is exactly what would happen if growth
+        // were skipped here.
+        flush(device);
+    }
+
+    #[test]
+    fn upload_delta_after_realloc_reuses_cache_on_next_frame() {
+        // After growth, `previous` is rebuilt to mirror the new GPU state, so a
+        // no-op third frame with identical data must take the zero-byte path.
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 8, "test_delta_post_realloc");
+
+        let under: Vec<CompactInstance> =
+            (0..4).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let (_, _, s1) = buffer.upload_delta(device, queue, &under);
+        assert_eq!(s1, SyncResult::Updated);
+
+        let over: Vec<CompactInstance> =
+            (0..32).map(|i| make_instance(i as f32, 1.0, 0.0)).collect();
+        let (_, _, s2) = buffer.upload_delta(device, queue, &over);
+        assert_eq!(s2, SyncResult::Reallocated);
+
+        // Same data as last frame — nothing should be written.
+        let (count, stats, s3) = buffer.upload_delta(device, queue, &over);
+        assert_eq!(count, 32);
+        assert_eq!(s3, SyncResult::NoChanges);
+        assert_eq!(stats.bytes_uploaded, 0);
+        assert_eq!(stats.dirty_instances, 0);
+    }
+
+    #[test]
+    fn empty_upload_delta_reports_no_changes() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_empty");
+        let (count, stats, sync) = buffer.upload_delta(device, queue, &[]);
+        assert_eq!(count, 0);
+        assert_eq!(sync, SyncResult::NoChanges);
+        assert_eq!(stats.bytes_uploaded, 0);
+        assert_eq!(buffer.capacity, 16);
+        assert_eq!(buffer.len(), 0);
+    }
+
+    #[test]
+    fn grow_buffer_doubles_from_max_of_capacity_and_required() {
+        // Mirrors `StyleBuffer::grow_buffer`: capacity = max(capacity, required) * 2.
+        // Pin the policy so future tweaks are intentional.
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_grow_policy");
+
+        buffer.grow_buffer(device, 20);
+        assert_eq!(buffer.capacity, 40, "max(16, 20) * 2 = 40");
+
+        buffer.grow_buffer(device, 10);
+        assert_eq!(buffer.capacity, 80, "max(40, 10) * 2 = 80 (capacity dominates)");
     }
 }

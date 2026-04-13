@@ -2379,6 +2379,11 @@ impl Compositor {
             // Upload ALL sorted quads to GPU buffer ONCE
             // Use global z range for consistent normalization between quads and text
             if !render_data.sorted_quads.is_empty() {
+                let device = self
+                    .state
+                    .stored_device
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
                 let queue = self
                     .state
                     .stored_queue
@@ -2388,16 +2393,18 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state
-                    .scale_and_upload_to_buffer_with_z_range(
-                        &queue,
-                        &mut resources.background_buffer,
-                        &mut resources.styles,
-                        &render_data.sorted_quads,
-                        Some(render_data.min_z),
-                        Some(render_data.max_z),
-                    )
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                // `background_buffer` is bound via `.slice()` fresh each frame — no
+                // bind group holds a long-lived reference — so the reallocation
+                // signal from `scale_and_upload_to_buffer_with_z_range` is dropped here.
+                self.state.scale_and_upload_to_buffer_with_z_range(
+                    &device,
+                    &queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                );
             }
 
             // Sync styles to GPU after quad upload populated them
