@@ -1759,6 +1759,18 @@ impl View {
         self.handlers.as_deref()
     }
 
+    /// Returns a mutable reference to the event handlers, if any.
+    ///
+    /// Pairs with [`handlers()`](Self::handlers) to enable higher-level
+    /// widget wrappers (e.g. gesture primitives that compose on top of an
+    /// already-configured view) to capture, chain, or replace the existing
+    /// pointer / key / focus handlers instead of only being able to set
+    /// new ones.
+    #[inline]
+    pub fn handlers_mut(&mut self) -> Option<&mut EventHandlers> {
+        self.handlers.as_deref_mut()
+    }
+
     /// Ensures the handlers struct exists and returns a mutable reference.
     fn ensure_handlers(&mut self) -> &mut EventHandlers {
         self.handlers.get_or_insert_with(Box::default)
