@@ -180,6 +180,18 @@ pub struct Style {
     /// - `Hidden`: Children are clipped to this View's bounds (enables scroll containers)
     pub overflow: Overflow,
 
+    /// When true and `overflow` is `Scroll`, render this container's children to
+    /// an offscreen texture and cache that texture across frames.
+    ///
+    /// This is an opt-in optimization for scroll containers with heavy static
+    /// content (long documents, large forms). Leave `false` when the container
+    /// simply clips and scrolls interactive UI — every interaction (hover,
+    /// press, focus) invalidates the cache, so the offscreen pass becomes pure
+    /// overhead.
+    ///
+    /// Default: `false` (direct rendering every frame).
+    pub cache_scroll_content: bool,
+
     /// Whether to apply backdrop blur effect
     pub backdrop: bool,
     /// Backdrop blur amount
@@ -476,6 +488,7 @@ impl Style {
             opacity: 1.0,
             padding: [0.0; 4],
             overflow: Overflow::Visible,
+            cache_scroll_content: false,
             backdrop: false,
             backdrop_blur: 0.0,
             // Transform defaults
@@ -1259,6 +1272,17 @@ impl Style {
     #[inline]
     pub const fn overflow(mut self, overflow: Overflow) -> Self {
         self.overflow = overflow;
+        self
+    }
+
+    /// Enables offscreen-texture caching for a `Overflow::Scroll` container.
+    ///
+    /// Only meaningful when combined with `Overflow::Scroll`. See
+    /// [`Style::cache_scroll_content`](Self::cache_scroll_content) for the
+    /// trade-offs.
+    #[inline]
+    pub const fn cache_scroll_content(mut self, enabled: bool) -> Self {
+        self.cache_scroll_content = enabled;
         self
     }
 

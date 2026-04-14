@@ -642,7 +642,11 @@ fn generate_clipped_text_recursive(
 
     // Detect scroll containers: if this view has Overflow::Scroll and a key,
     // its children belong to a cacheable scroll container (matches quad pipeline).
-    let child_scroll_key = if view.style.overflow == Overflow::Scroll {
+    // Gated on `cache_scroll_content` to stay aligned with the quad pipeline —
+    // text scroll keys only make sense when the RTT cache is active.
+    let child_scroll_key = if view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content
+    {
         if let Some(ref key) = view.key {
             Some(key.as_ref())
         } else {
@@ -1567,7 +1571,8 @@ mod tests {
                     .width(200.0)
                     .height(100.0)
                     .column()
-                    .overflow(Overflow::Scroll),
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
             )
             .child(child);
         let root = View::new()
@@ -1602,7 +1607,8 @@ mod tests {
                     .width(200.0)
                     .height(100.0)
                     .column()
-                    .overflow(Overflow::Scroll),
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
             )
             .child(scrolled);
         let root = View::new()
@@ -1675,7 +1681,8 @@ mod tests {
                 Style::new()
                     .width(150.0)
                     .height(60.0)
-                    .overflow(Overflow::Scroll),
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
             )
             .child(text_child);
         let outer = View::new()
@@ -1684,7 +1691,8 @@ mod tests {
                 Style::new()
                     .width(300.0)
                     .height(200.0)
-                    .overflow(Overflow::Scroll),
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
             )
             .child(inner);
         let root = View::new()
@@ -1715,7 +1723,8 @@ mod tests {
                 Style::new()
                     .width(150.0)
                     .height(60.0)
-                    .overflow(Overflow::Scroll),
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
             )
             .child(text_child);
         let outer = View::new()
@@ -1724,7 +1733,8 @@ mod tests {
                 Style::new()
                     .width(300.0)
                     .height(200.0)
-                    .overflow(Overflow::Scroll),
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
             )
             .child(inner_scroll);
         let root = View::new()

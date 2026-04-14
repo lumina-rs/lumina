@@ -198,6 +198,7 @@ fn generate_clipped_scene_recursive(
             // blit the cached RTT. Only emit ScrollContainerInfo so
             // the compositor knows the container exists.
             if view.style.overflow == Overflow::Scroll
+                && view.style.cache_scroll_content
                 && let Some(ref key) = view.key
                 && cached_scroll_keys.contains(key.as_ref())
             {
@@ -208,7 +209,9 @@ fn generate_clipped_scene_recursive(
             // If this keyed view is a scroll container, determine its
             // scroll key so we can re-tag cached items that were stored
             // before text scroll key propagation was complete.
-            let replay_scroll_key = if view.style.overflow == Overflow::Scroll {
+            let replay_scroll_key = if view.style.overflow == Overflow::Scroll
+                && view.style.cache_scroll_content
+            {
                 view.key.as_deref()
             } else {
                 None
@@ -547,7 +550,13 @@ fn generate_clipped_scene_recursive(
 
     // Detect scroll containers: if this view has Overflow::Scroll and a key,
     // its children belong to a cacheable scroll container.
-    let child_scroll_key = if view.style.overflow == Overflow::Scroll {
+    //
+    // Only opt-in (`cache_scroll_content`) scroll containers participate in the
+    // RTT cache — otherwise scrolling works via hit-test/offset alone and we
+    // skip the offscreen-texture bookkeeping entirely.
+    let child_scroll_key = if view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content
+    {
         if let Some(ref key) = view.key {
             let key_str = key.to_string();
             // Record this scroll container for the compositor

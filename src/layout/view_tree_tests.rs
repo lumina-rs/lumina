@@ -7284,7 +7284,8 @@ fn scene_text_gets_scroll_container_key() {
                 .width(200.0)
                 .height(200.0)
                 .column()
-                .overflow(Overflow::Scroll),
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
         )
         .children(children);
 
@@ -7329,7 +7330,8 @@ fn scene_text_outside_scroll_has_no_key() {
                 .width(200.0)
                 .height(100.0)
                 .column()
-                .overflow(Overflow::Scroll),
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
         )
         .child(scrolled);
 
@@ -7374,7 +7376,8 @@ fn text_only_scroll_container_emits_scroll_info() {
                 .width(200.0)
                 .height(100.0)
                 .column()
-                .overflow(Overflow::Scroll),
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
         )
         .children(children);
 
@@ -7444,7 +7447,8 @@ fn scene_cache_replay_preserves_text_scroll_key() {
                 .width(200.0)
                 .height(200.0)
                 .column()
-                .overflow(Overflow::Scroll),
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
         )
         .children(children);
 
@@ -7516,7 +7520,8 @@ fn scene_and_separate_text_scroll_keys_match() {
                 .width(200.0)
                 .height(200.0)
                 .column()
-                .overflow(Overflow::Scroll),
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
         )
         .children(children);
 
