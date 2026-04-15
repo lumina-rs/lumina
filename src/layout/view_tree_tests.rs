@@ -7260,6 +7260,136 @@ fn scene_cache_stationary_keyed_view_still_uses_cache() {
     );
 }
 
+#[test]
+fn scene_cache_stale_clip_rect_when_flex_sibling_grows() {
+    // Regression: a keyed ancestor whose own visual hash and origin are
+    // unchanged, but whose allocated bounds shift because a flex sibling
+    // grew, must not replay its cached fragment with clip rects baked
+    // from the previous frame's bounds.
+    //
+    // This matches the lumina-builder symptom observed after decoupling
+    // RTT caching from Overflow::Scroll: selecting a widget on the
+    // canvas changed a panel's size via flex reflow, the sibling panel
+    // stayed at (0, 0) with an unchanged style, and cached descendant
+    // quads painted outside the panel's *current* clip because their
+    // clip_rect was still the previous (wider) bounds.
+    //
+    // The RTT path masked this bug: it routed cached scroll content
+    // through a texture sized to live container bounds, so stale baked
+    // clip rects never reached the fragment shader.
+
+    let build_root = |right_width: f32| {
+        View::new()
+            .key("root")
+            .style(Style::new().width(800.0).height(200.0).row())
+            .child(
+                View::new()
+                    .key("left")
+                    .style(
+                        Style::new()
+                            .flex_grow(1.0)
+                            .height(200.0)
+                            .overflow(Overflow::Hidden),
+                    )
+                    .child(
+                        View::new().key("inner").style(
+                            Style::new()
+                                .width(50.0)
+                                .height(50.0)
+                                .background(Color::GREEN),
+                        ),
+                    ),
+            )
+            .child(
+                View::new().key("right").style(
+                    Style::new()
+                        .width(right_width)
+                        .height(200.0)
+                        .background(Color::BLUE),
+                ),
+            )
+    };
+
+    // --- Frame A: Right narrow (100px) → Left flex-grows to 700px. ---
+    let mut tree = ViewTree::new(build_root(100.0)).expect("tree");
+    tree.compute_layout(800.0, 200.0).unwrap();
+
+    // Sanity-check the layout premise.
+    let left_id = tree.find_view_by_key("left").expect("left keyed");
+    let left_node = tree.get_node_for_view(left_id).expect("left node");
+    let left_layout_a = tree.get_layout(left_node).unwrap();
+    assert_eq!(
+        left_layout_a.size.width, 700.0,
+        "frame A: left should flex-grow to 800 − 100 = 700"
+    );
+    assert_eq!(left_layout_a.location.x, 0.0, "frame A: left anchored at x=0");
+
+    // Warm the scene cache — caches left's raw_quads with inner's clip
+    // rect = [0, 0, 700, 200] (intersection with left's Overflow::Hidden bounds).
+    let _warm = gen_scene(&mut tree);
+
+    // --- Frame B: rebuild with wider Right (500px) → Left shrinks to 300px. ---
+    // Left's own style is unchanged (flex_grow(1.0), height=200, Overflow::Hidden),
+    // its children list is unchanged, and its origin stays at (0, 0). Only
+    // Right's width style changed, so only Right's visual_hash differs.
+    tree.set_root(build_root(500.0)).unwrap();
+    tree.compute_layout(800.0, 200.0).unwrap();
+
+    let left_layout_b = tree.get_layout(left_node).unwrap();
+    assert_eq!(
+        left_layout_b.size.width, 300.0,
+        "frame B: left should shrink to 800 − 500 = 300"
+    );
+    assert_eq!(left_layout_b.location.x, 0.0, "frame B: left still at x=0");
+    assert!(
+        !tree.scene_cache.is_dirty("left"),
+        "left must not be marked dirty — its style, text, children, \
+         and origin are all unchanged across the rebuild"
+    );
+
+    // Scene with the stale cache still populated.
+    let scene_cached = gen_scene(&mut tree);
+
+    // Reference: regenerate from scratch with the cache cleared.
+    tree.scene_cache.clear_fragments();
+    let scene_fresh = gen_scene(&mut tree);
+
+    // The two scenes must be structurally identical. If cached replay
+    // emits quads with clip rects baked at frame A (width=700), they
+    // diverge from fresh regeneration which uses the current bounds
+    // (width=300).
+    assert_eq!(
+        scene_cached.quad_groups.len(),
+        scene_fresh.quad_groups.len(),
+        "cached and fresh scenes must emit the same number of quad groups",
+    );
+    for (i, (cached, fresh)) in scene_cached
+        .quad_groups
+        .iter()
+        .zip(&scene_fresh.quad_groups)
+        .enumerate()
+    {
+        assert_eq!(
+            cached.clip_rect, fresh.clip_rect,
+            "quad_groups[{i}] clip_rect diverged — cached replay is using \
+             a clip rect baked from frame A's 700px-wide left, but left \
+             is now only 300px wide: cached={:?} fresh={:?}",
+            cached.clip_rect, fresh.clip_rect,
+        );
+        assert_eq!(
+            cached.quads.len(),
+            fresh.quads.len(),
+            "quad_groups[{i}] quad count diverged",
+        );
+        for (qc, qf) in cached.quads.iter().zip(&fresh.quads) {
+            assert_eq!(
+                qc.position, qf.position,
+                "quad_groups[{i}] position diverged",
+            );
+        }
+    }
+}
+
 // =============================================================================
 // Scroll Container Overflow::Scroll Tests
 // =============================================================================

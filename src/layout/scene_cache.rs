@@ -48,8 +48,11 @@ pub(super) struct CachedRawQuad {
 
 /// Cached scene output for a single keyed subtree.
 ///
-/// Contains all quads, text, and scroll containers produced by the subtree,
-/// along with the input hash that produced them and the absolute position.
+/// A fragment is a pure function of `(view_tree, traversal_context)`. Replay is
+/// safe iff every input that produced the cached quads — the view's position
+/// and size, the incoming clip chain, the accumulated scale, and interaction
+/// state — matches at replay time. Each of those must be captured here and
+/// compared at the cache gate in [`generate_clipped_scene_recursive`].
 #[derive(Clone, Debug)]
 pub(super) struct CachedSceneFragment {
     /// Raw quads produced by this keyed view and all its descendants.
@@ -58,10 +61,73 @@ pub(super) struct CachedSceneFragment {
     pub text: Vec<PositionedText>,
     /// Scroll containers discovered in this subtree.
     pub scroll_containers: Vec<ScrollContainerInfo>,
-    /// Absolute position (x, y) when this fragment was cached.
+    /// Absolute position (x, y) of the keyed view when this fragment was cached.
     pub position: (f32, f32),
+    /// Allocated size (width, height) of the keyed view when this fragment was
+    /// cached. A change here means Taffy reflowed the subtree — baked-in
+    /// descendant positions and any `Overflow::Hidden` clip this view
+    /// contributed are potentially stale.
+    pub size: (f32, f32),
+    /// Hash of the incoming traversal context (clip rect, clip shapes, alpha
+    /// mask, accumulated scale) at cache time. A mismatch means an ancestor's
+    /// clip bounds or scale changed — baked-in composed clip rects inside this
+    /// fragment are now inconsistent with the live chain.
+    pub context_hash: u64,
     /// Hash of interaction state when this fragment was cached.
     pub interaction_hash: u64,
+}
+
+/// Hashes the incoming traversal context that produces a keyed subtree's
+/// cached output.
+///
+/// The cached fragment bakes in composed clip rects, clip shape stacks, alpha
+/// masks, and scale-adjusted quad sizes. If any of those inputs differ at
+/// replay time vs cache time, the cached quads are stale regardless of whether
+/// the keyed view itself is dirty.
+pub(super) fn hash_traversal_context(
+    current_clip: Option<[f32; 4]>,
+    current_clip_shapes: &[ClipRegion],
+    current_alpha_mask: Option<&AlphaMaskRegion>,
+    accumulated_scale: f32,
+) -> u64 {
+    use std::mem::discriminant;
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+    current_clip.is_some().hash(&mut hasher);
+    if let Some(rect) = current_clip {
+        for v in rect {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+
+    current_clip_shapes.len().hash(&mut hasher);
+    for region in current_clip_shapes {
+        discriminant(&region.shape).hash(&mut hasher);
+        for v in region.bounds {
+            v.to_bits().hash(&mut hasher);
+        }
+        for v in region.corner_radii {
+            v.to_bits().hash(&mut hasher);
+        }
+        region.depth.hash(&mut hasher);
+    }
+
+    current_alpha_mask.is_some().hash(&mut hasher);
+    if let Some(mask) = current_alpha_mask {
+        discriminant(&mask.shape).hash(&mut hasher);
+        for v in mask.bounds {
+            v.to_bits().hash(&mut hasher);
+        }
+        for v in mask.corner_radii {
+            v.to_bits().hash(&mut hasher);
+        }
+        mask.feather.to_bits().hash(&mut hasher);
+    }
+
+    accumulated_scale.to_bits().hash(&mut hasher);
+
+    hasher.finish()
 }
 
 /// Maps keyed views to their nearest keyed ancestor.
@@ -456,6 +522,8 @@ mod tests {
             text: vec![],
             scroll_containers: vec![],
             position: (x, y),
+            size: (0.0, 0.0),
+            context_hash: 0,
             interaction_hash: 0,
         }
     }

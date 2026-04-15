@@ -165,7 +165,22 @@ fn generate_clipped_scene_recursive(
         && !scene_cache.is_dirty(key)
         && let Some(cached) = scene_cache.get(key)
     {
-        // Compute current position for delta
+        // A cached fragment is a pure function of (view_tree, traversal_context).
+        // Replay is safe iff every input matches its cached counterpart:
+        //
+        //   * Position — any shift of this subtree invalidates the absolute
+        //     coordinates baked into raw_quads and clip rects.
+        //   * Size — a Taffy reflow of this view changes descendant positions
+        //     and any `Overflow::Hidden` clip this view contributes.
+        //   * Incoming clip chain + accumulated scale — cached clips are
+        //     composed with ancestor clips at cache time; if the ancestor clip
+        //     shrank (or grew) without moving this view, the cached composition
+        //     is stale. Likewise, scale changes invalidate baked quad sizes.
+        //
+        // Missing any of these checks is how the "smear" bug surfaces: a flex
+        // sibling grows, this view's bounds shrink, its origin stays put, its
+        // visual hash is unchanged — and without size/context validation we'd
+        // replay quads whose clip rect is the old wider bounds.
         let (x, y) = compute_absolute_position(
             tree,
             base_x,
@@ -176,22 +191,24 @@ fn generate_clipped_scene_recursive(
             apply_transform,
             &view.style,
         );
-        let (dx, dy) = (x - cached.position.0, y - cached.position.1);
+        let current_size = (base_width, base_height);
+        let current_ctx_hash = super::scene_cache::hash_traversal_context(
+            current_clip,
+            current_clip_shapes,
+            current_alpha_mask,
+            accumulated_scale,
+        );
 
-        // If the keyed view has moved, we cannot safely replay the
-        // cached fragment. Clip rects, clip shapes, and alpha masks
-        // baked into the fragment may originate from the keyed view
-        // itself or its descendants (e.g. a card with overflow:Hidden
-        // and corner radii). These internal clip rects are expressed
-        // in absolute coordinates and become stale when the subtree
-        // moves. We can't distinguish internal clips (which should
-        // shift) from ancestor clips (which should not), so the only
-        // correct option is to regenerate the subtree from scratch.
-        if dx != 0.0 || dy != 0.0 {
-            // Fall through to regeneration — clip rects will be
-            // recomputed from the current clip chain.
+        let context_matches = (x, y) == cached.position
+            && current_size == cached.size
+            && current_ctx_hash == cached.context_hash;
+
+        if !context_matches {
+            // Fall through to regeneration — one of the cache inputs
+            // differs from cache time, so clips/positions/sizes baked
+            // into the fragment may be stale.
         } else {
-            // Position unchanged — safe to replay cached fragment.
+            // Every cache input matches — safe to replay.
 
             // If this view is a scroll container with a valid content
             // layer cache, skip the quads/text — the compositor will
@@ -704,6 +721,12 @@ fn generate_clipped_scene_recursive(
         let scroll_containers_cached = scroll_containers[scroll_start..].to_vec();
 
         let interaction_hash = super::scene_cache::compute_interaction_hash(key, state);
+        let context_hash = super::scene_cache::hash_traversal_context(
+            current_clip,
+            current_clip_shapes,
+            current_alpha_mask,
+            accumulated_scale,
+        );
 
         scene_cache.insert(
             key.clone(),
@@ -712,6 +735,8 @@ fn generate_clipped_scene_recursive(
                 text,
                 scroll_containers: scroll_containers_cached,
                 position: (x, y),
+                size: (base_width, base_height),
+                context_hash,
                 interaction_hash,
             },
         );
