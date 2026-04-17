@@ -516,6 +516,41 @@ impl ViewTree {
             }
         }
 
+        // Fire on_pointer_up first — it's a hardware-level event ("button
+        // released") and captured views depend on it for cleanup (gesture
+        // state reset, resource release). Click synthesis below is a
+        // higher-level semantic event that happens *after* the physical
+        // release, matching the web DOM model where mouseup fires before
+        // click. The result is applied via handle_result (capture/release
+        // semantics, return value) and cached so that if click synthesis
+        // also fires, the on_pointer_up side effects have already taken
+        // place. If no click handler consumes, the on_pointer_up result
+        // determines handle_pointer_up's return value.
+        let pointer_up_result = self.call_handler(
+            view_id,
+            |h| h.on_pointer_up.as_ref(),
+            &event,
+            PointerEventKind::Up,
+        );
+        // Apply capture semantics from on_pointer_up immediately. Release
+        // and was_captured both clear capture; ConsumeAndCapture re-sets it
+        // (unusual on pointer_up but semantically valid).
+        match pointer_up_result {
+            Some(result) => {
+                if matches!(result, EventResult::Release) || was_captured {
+                    self.captured_view = None;
+                }
+                // handle_result also processes ConsumeAndCapture (re-capture)
+                // and sets the return value. We call it but defer using the
+                // bool until we know whether click synthesis consumed.
+                self.handle_result(result, view_id);
+            }
+            None if was_captured => {
+                self.captured_view = None;
+            }
+            None => {}
+        }
+
         if self.pointer_down_view == Some(view_id) {
             event.click_count = self.compute_click_count(event.x, event.y);
 
@@ -568,21 +603,13 @@ impl ViewTree {
             }
         }
 
-        if let Some(result) = self.call_handler(
-            view_id,
-            |h| h.on_pointer_up.as_ref(),
-            &event,
-            PointerEventKind::Up,
-        ) {
-            if matches!(result, EventResult::Release) || was_captured {
-                self.captured_view = None;
-            }
-            self.pointer_down_view = None;
-            return self.handle_result(result, view_id);
-        }
-
+        // No click handler consumed. Fall back to on_pointer_up's result
+        // for the return value (was the event handled?).
         self.pointer_down_view = None;
-        false
+        match pointer_up_result {
+            Some(result) => !matches!(result, EventResult::Propagate),
+            None => false,
+        }
     }
 
     fn handle_pointer_move(
@@ -3177,6 +3204,113 @@ mod tests {
 
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
         assert!(tree.captured().is_none());
+    }
+
+    /// Regression: a view that returns ConsumeAndCapture from pointer_down
+    /// and also has on_pointer_up + on_click handlers must (a) release
+    /// capture and (b) fire on_pointer_up for cleanup, even when on_click
+    /// consumes. Before the fix, on_click short-circuited
+    /// handle_pointer_up before on_pointer_up ran, so capture leaked and
+    /// gesture state was never reset.
+    #[test]
+    fn pointer_up_fires_and_clears_capture_when_on_click_consumes() {
+        let up_fired = Arc::new(AtomicBool::new(false));
+        let up_flag = up_fired.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(move |_| {
+                up_flag.store(true, Ordering::SeqCst);
+                EventResult::Release
+            })
+            .on_click(|| {});
+        let btn_id = btn.id();
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
+        assert_eq!(tree.captured(), Some(btn_id));
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(
+            tree.captured().is_none(),
+            "capture must clear on pointer_up even when on_click consumes"
+        );
+        assert!(
+            up_fired.load(Ordering::SeqCst),
+            "on_pointer_up must fire for cleanup even when on_click consumes"
+        );
+    }
+
+    /// A view with only on_pointer_up (no on_click) must have its result
+    /// determine the return value of handle_pointer_up.
+    #[test]
+    fn pointer_up_only_return_value_is_preserved() {
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(|_| EventResult::Release);
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        let handled =
+            tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+        assert!(handled, "Release from on_pointer_up should be treated as handled");
+        assert!(tree.captured().is_none());
+    }
+
+    /// Both on_click and on_pointer_up fire on the same pointer_up event.
+    /// on_pointer_up fires first (cleanup), on_click fires second (action).
+    #[test]
+    fn both_pointer_up_and_click_fire() {
+        let up_order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let click_order = up_order.clone();
+        let up_log = up_order.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_up(move |_| {
+                up_log.lock().unwrap().push("pointer_up");
+                EventResult::Propagate
+            })
+            .on_click(move || {
+                click_order.lock().unwrap().push("click");
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
+
+        let order = up_order.lock().unwrap();
+        assert_eq!(*order, vec!["pointer_up", "click"], "pointer_up must fire before click");
     }
 
     // ======================================================================
