@@ -440,6 +440,20 @@ pub struct QuadMaterial {
     pub reveal: [f32; 4],
     /// Reveal highlight color [r, g, b, a].
     pub reveal_color: [f32; 4],
+
+    // === Blur Dispatch (CPU-only, not read by the shader) ===
+    // These carry BackdropConfig fields consumed by the compositor when
+    // scheduling blur passes, so `Style::with_material(...)` can round-trip
+    // via `BackdropConfig::from_material`. The shader never reads them —
+    // layout assertions include them purely so Rust/WGSL sizes match.
+    /// Blur algorithm (`BlurAlgorithm as u32`). `0` = Kawase (default).
+    pub backdrop_algorithm: u32,
+    /// Downsample factor for blur passes. `0.0` is the sentinel for
+    /// "use the library default" (0.5); non-zero stores the explicit
+    /// `BackdropConfig::downsample_factor`.
+    pub backdrop_downsample_factor: f32,
+    /// Padding for GPU alignment — keeps total size a multiple of 16.
+    pub _pad_blur_dispatch: [f32; 2],
 }
 
 impl Default for QuadMaterial {
@@ -467,8 +481,9 @@ impl Default for QuadMaterial {
 
 /// Expected size of QuadMaterial in WGSL (in bytes).
 /// This value is computed by counting the struct fields in sdf.wgsl.
-/// 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal) = 480
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 480;
+/// 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple)
+/// + 32 (reveal) + 16 (blur dispatch: algorithm/downsample + pad) = 496
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 496;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -568,6 +583,12 @@ impl QuadMaterial {
         // Reveal disabled by default
         reveal: [0.0; 4],
         reveal_color: [0.0; 4],
+
+        // Blur dispatch — 0 encodes "use library defaults" on read-back
+        // (Kawase algorithm, 0.5 downsample factor).
+        backdrop_algorithm: 0,
+        backdrop_downsample_factor: 0.0,
+        _pad_blur_dispatch: [0.0; 2],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -688,6 +709,12 @@ impl QuadMaterial {
         for c in &self.reveal_color {
             c.to_bits().hash(&mut hasher);
         }
+
+        // Blur dispatch (algorithm/downsample change blur output even when
+        // every other field is identical, so they must participate in the
+        // content hash or MaterialCache will dedupe distinct configurations).
+        self.backdrop_algorithm.hash(&mut hasher);
+        self.backdrop_downsample_factor.to_bits().hash(&mut hasher);
 
         hasher.finish()
     }
@@ -887,6 +914,11 @@ impl Material {
         self.inner.backdrop_brightness = config.brightness;
         self.inner.backdrop_noise = config.noise_intensity;
         self.inner.backdrop_tint = config.tint.into();
+        // Blur dispatch fields — carried on QuadMaterial purely so
+        // `BackdropConfig::from_material` can round-trip them. The shader
+        // never reads these.
+        self.inner.backdrop_algorithm = config.algorithm as u32;
+        self.inner.backdrop_downsample_factor = config.downsample_factor;
         // Copy displacement settings from config
         self.inner.displacement_shape = config.displacement_shape;
         self.inner.displacement_strength = config.displacement_strength;
@@ -2054,8 +2086,9 @@ mod tests {
             0,
             "QuadMaterial size {size} is not 16-byte aligned"
         );
-        // 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal) = 480
-        assert_eq!(size, 480, "QuadMaterial size changed unexpectedly");
+        // 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple)
+        // + 32 (reveal) + 16 (blur dispatch: algorithm/downsample + pad) = 496
+        assert_eq!(size, 496, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2193,8 +2226,13 @@ mod tests {
         // Row 29: reveal_color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, reveal_color), 464);
 
-        // Final size check (30 rows × 16 bytes = 480 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 480);
+        // Row 30: backdrop_algorithm + backdrop_downsample_factor + _pad_blur_dispatch (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 480);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 484);
+        assert_eq!(offset_of!(QuadMaterial, _pad_blur_dispatch), 488);
+
+        // Final size check (31 rows × 16 bytes = 496 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 496);
     }
 
     #[test]

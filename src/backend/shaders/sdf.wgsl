@@ -117,6 +117,13 @@ struct QuadMaterial {
     // Reveal highlight (Windows Fluent cursor-tracking light)
     reveal: vec4<f32>,                     // [position_x, position_y, opacity, radius]
     reveal_color: vec4<f32>,               // reveal overlay color
+
+    // Blur dispatch (CPU-only on the Rust side; mirrored here purely so
+    // this struct's byte layout matches `QuadMaterial` — the shader never
+    // reads these fields).
+    backdrop_algorithm: u32,               // 0 = Kawase, 1 = Gaussian, 2 = DualFilter
+    backdrop_downsample_factor: f32,       // 0.0 sentinel = use library default
+    _pad_blur_dispatch_a: f32, _pad_blur_dispatch_b: f32,
 }
 
 // Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).

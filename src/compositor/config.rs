@@ -8,19 +8,39 @@ use crate::backend::pipelines::Pipeline;
 // ============================================================================
 
 /// Blur algorithm selection for backdrop effects.
+///
+/// `#[repr(u32)]` with `Kawase = 0` so a zero-initialized `QuadMaterial`
+/// (via `QuadMaterial::DEFAULT`) round-trips to the library default
+/// through `BackdropConfig::from_material`. Consumers that depend on a
+/// specific discriminant should use `algo as u32` and match on the
+/// explicit values below.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
 pub enum BlurAlgorithm {
     /// Classic Gaussian blur with separable passes.
     /// Highest quality, highest cost. Best for small radii (σ < 8).
-    Gaussian,
+    Gaussian = 1,
     /// Kawase blur using iterative box filtering.
     /// ~7× faster than Gaussian with near-identical results.
     /// Best for most use cases.
     #[default]
-    Kawase,
+    Kawase = 0,
     /// Dual-filter blur (downsample then upsample chain).
     /// ~14× faster than Gaussian. Best for very large blur radii.
-    DualFilter,
+    DualFilter = 2,
+}
+
+impl BlurAlgorithm {
+    /// Decodes a `QuadMaterial::backdrop_algorithm` u32 into a
+    /// [`BlurAlgorithm`]. Unknown values fall back to [`Self::Kawase`],
+    /// which is also the encoding of `0` (the zero-init default).
+    pub fn from_u32(value: u32) -> Self {
+        match value {
+            1 => BlurAlgorithm::Gaussian,
+            2 => BlurAlgorithm::DualFilter,
+            _ => BlurAlgorithm::Kawase,
+        }
+    }
 }
 
 /// Material quality presets for performance scaling.
@@ -1011,8 +1031,18 @@ impl BackdropConfig {
     /// let config = BackdropConfig::from_material(&material);
     /// ```
     pub fn from_material(material: &crate::backend::materials::QuadMaterial) -> Self {
+        // Downsample: 0.0 is the zero-init sentinel meaning "never
+        // explicitly set" — fall back to the library default (0.5) so a
+        // freshly-defaulted QuadMaterial round-trips cleanly.
+        let downsample_factor = if material.backdrop_downsample_factor > 0.0 {
+            material.backdrop_downsample_factor
+        } else {
+            Self::default().downsample_factor
+        };
         Self {
             blur_radius: material.backdrop_blur_radius,
+            downsample_factor,
+            algorithm: BlurAlgorithm::from_u32(material.backdrop_algorithm),
             vibrancy: material.backdrop_vibrancy,
             brightness: material.backdrop_brightness,
             noise_intensity: material.backdrop_noise,
@@ -1085,6 +1115,70 @@ mod tests {
     #[test]
     fn blur_algorithm_default_is_kawase() {
         assert_eq!(BlurAlgorithm::default(), BlurAlgorithm::Kawase);
+    }
+
+    #[test]
+    fn blur_algorithm_repr_roundtrip() {
+        // The #[repr(u32)] discriminants pin Kawase at 0 so a zero-init
+        // QuadMaterial round-trips to the library default. Lock the
+        // mapping — changing discriminants would silently corrupt every
+        // saved material.
+        assert_eq!(BlurAlgorithm::Kawase as u32, 0);
+        assert_eq!(BlurAlgorithm::Gaussian as u32, 1);
+        assert_eq!(BlurAlgorithm::DualFilter as u32, 2);
+
+        assert_eq!(BlurAlgorithm::from_u32(0), BlurAlgorithm::Kawase);
+        assert_eq!(BlurAlgorithm::from_u32(1), BlurAlgorithm::Gaussian);
+        assert_eq!(BlurAlgorithm::from_u32(2), BlurAlgorithm::DualFilter);
+        // Unknown discriminants fall back to Kawase rather than panicking.
+        assert_eq!(BlurAlgorithm::from_u32(42), BlurAlgorithm::Kawase);
+    }
+
+    #[test]
+    fn from_material_roundtrips_algorithm_and_downsample() {
+        use crate::backend::materials::Material;
+
+        for algorithm in [
+            BlurAlgorithm::Kawase,
+            BlurAlgorithm::Gaussian,
+            BlurAlgorithm::DualFilter,
+        ] {
+            for downsample in [0.125, 0.25, 0.5, 1.0] {
+                let input = BackdropConfig {
+                    algorithm,
+                    downsample_factor: downsample,
+                    blur_radius: 24.0,
+                    vibrancy: 1.2,
+                    brightness: 0.1,
+                    ..Default::default()
+                };
+                let quad_material = Material::new().backdrop_blur(input).build();
+                let output = BackdropConfig::from_material(&quad_material);
+                assert_eq!(
+                    output.algorithm, algorithm,
+                    "algorithm did not round-trip for {algorithm:?}"
+                );
+                assert!(
+                    (output.downsample_factor - downsample).abs() < 1e-6,
+                    "downsample did not round-trip: {} != {}",
+                    output.downsample_factor,
+                    downsample
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn from_default_material_reads_library_defaults() {
+        // A zero-init QuadMaterial must produce the library default
+        // BackdropConfig values for algorithm + downsample. Without the
+        // `0.0 → 0.5` sentinel handling in from_material, a freshly
+        // defaulted material would round-trip to downsample = 0.0, which
+        // breaks the blur dispatch.
+        let qm = crate::backend::materials::QuadMaterial::DEFAULT;
+        let cfg = BackdropConfig::from_material(&qm);
+        assert_eq!(cfg.algorithm, BlurAlgorithm::Kawase);
+        assert!((cfg.downsample_factor - 0.5).abs() < 1e-6);
     }
 
     #[test]
