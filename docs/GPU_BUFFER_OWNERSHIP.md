@@ -228,14 +228,18 @@ buffer in `CompositorResources` is wrapped; all `tests/visual/*` pass in
 debug mode; CI runs the visual suite in debug mode at least nightly so
 the trip-wire actually fires.
 
-### Phase 3 — `AppendWriter`, replace `mask_frame_offset` (half day)
+### Phase 3 — `AppendWriter`, replace `mask_frame_offset` ✅ done
 
-Generalise the `mask_frame_offset` mechanism from `ce9fdf1` into
-`InstanceBuffer::append_writer`. Migrate the foreground_buffer call
-sites. Delete `CompositorState::mask_frame_offset`. The existing
-regression test
-(`alpha_mask_main_and_overlay_dont_clobber_each_other`) is the
-acceptance test for this phase.
+Generalised the `mask_frame_offset` mechanism from `ce9fdf1` into
+`InstanceBuffer::append_writer` / `AppendWriter::write` (which owns the
+cursor and returns each write's absolute base) plus
+`InstanceBuffer::reset_append`. Migrated the foreground_buffer write site
+(`compositor.rs:5596`) off the `raw_buffer()` escape hatch and onto the
+writer; the reset moved into the per-frame resource-clear block. Deleted
+`CompositorState::mask_frame_offset` entirely. The golden regression test
+(`alpha_mask_main_and_overlay_dont_clobber_each_other`) passes, alongside
+new `AppendWriter` unit tests pinning the non-overlap / cursor-advance /
+grow-from-cursor invariants.
 
 ### Phase 4 — Migrate ambiguous buffers (sized per buffer)
 
@@ -334,7 +338,7 @@ are mutually-exclusive render strategies (text vs. non-text feature gate,
 | Buffer field          | Writers / frame | Owner module        | Classification        | `raw_buffer()` written externally? | Notes |
 | --------------------- | --------------- | ------------------- | --------------------- | ----------------------------------- | ----- |
 | `background_buffer`   | 1 (live)        | `compositor.rs`, `render/mod.rs` | **single-producer** | **yes** — 3 sites, all offset 0 full writes | Helper writes via `scale_and_upload_to_buffer{,_with_z_range}` (`state.rs`); raw writes at `compositor.rs:3025` (`render_to_view`, `#[cfg(not(text))]`), `:4318` (`render_clipped_quads`), `:7832` (`render_view_tree_to_texture`). The 2399/3025 pair in `render_to_view` is feature-gated mutually exclusive. **Footgun:** `render_view_tree_to_texture` (no live callers) writes `background_buffer` instead of `rtt_buffer` — would collide if a downstream caller interleaved it with a main render on one encoder. → Phase 4. |
-| `foreground_buffer`   | 1 + N overlays  | `compositor.rs`     | **append-pattern**    | **yes** — `compositor.rs:5609`      | The canonical Phase 3 target. Hand-rolled cursor `CompositorState::mask_frame_offset` (`state.rs:1449`): reset to 0 at `compositor.rs:3858` (top of `render_clipped_quads`), advanced at `:5613`, write at running offset `:5608`. Called once for the main tree + once per overlay (loop at `:5251`). This is exactly the `AppendWriter` candidate. |
+| `foreground_buffer`   | 1 + N overlays  | `compositor.rs`     | **append-pattern**    | no (Phase 3 done)                   | ✅ Migrated to `InstanceBuffer::append_writer` (`compositor.rs:5596`); cursor reset via `reset_append` in the per-frame resource block. The hand-rolled `mask_frame_offset` cursor is deleted. Called once for the main tree + once per overlay (loop at `:5251`); the `AppendWriter` owns the cursor so successive calls can't overlap. |
 | `solid_region_buffer` | 1 (live)        | `render/mod.rs`     | **single-producer**   | no                                  | Written only in `render_with_solid_backdrop` via `scale_and_upload_to_buffer`; the two sites (`render/mod.rs:2138`, `:2384`) are `#[cfg(feature="text")]` / `#[cfg(not)]` mutually exclusive. Offset 0, typed API only. |
 | `rtt_buffer`          | 1 per RTT pass  | `compositor.rs`     | **single-producer** (sequenced) | **yes** — `compositor.rs:8062` (write), `:8138` (read/`set_vertex_buffer`) | Written at offset 0 in `render_quads_and_text_to_texture`; each RTT target fully encodes its pass before the next write. Safe by sequencing — fragile if a future refactor batched RTT encodes before submit. → watch in Phase 4. |
 
@@ -394,12 +398,12 @@ Items flagged for **Phase 4** (latent risk, not live bugs):
    future batching regression trips immediately.
 
 Items that are the **escape-hatch surface** for Phase 5 (delete
-`raw_buffer()`): five write sites — `compositor.rs:3025`, `:4318`, `:7832`
-(background), `:8062` (rtt), all offset-0 full writes → `upload()`; and `:5609`
-(foreground append) → `AppendWriter` via Phase 3. Plus one read site, `:8138`
-(`rtt_buffer.raw_buffer().slice(..)`) → `slice()`. With those six migrated the
-method has no callers and is removed. Everything else already uses the typed
-`upload`/`sync`/`slice` families.
+`raw_buffer()`): four remaining write sites — `compositor.rs:3025`, `:4318`,
+`:7832` (background), `:8062` (rtt), all offset-0 full writes → `upload()`. Plus
+one read site, `:8138` (`rtt_buffer.raw_buffer().slice(..)`) → `slice()`. (The
+foreground append site is already migrated to `AppendWriter` as of Phase 3.)
+With those five migrated the method has no callers and is removed. Everything
+else already uses the typed `upload`/`sync`/`slice` families.
 
 ---
 

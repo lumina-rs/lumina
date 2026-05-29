@@ -3849,13 +3849,14 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             resources.materials.clear();
             resources.styles.clear();
-        }
 
-        // Reset the per-frame foreground_buffer cursor. Each subsequent
-        // `render_clipped_quad_groups` invocation (main, then each overlay)
-        // appends its alpha-mask quads at the running offset so writes don't
-        // clobber each other. See `mask_frame_offset` doc for the full story.
-        self.state.mask_frame_offset = 0;
+            // Reset the per-frame foreground_buffer append cursor. Each
+            // subsequent `render_clipped_quad_groups` invocation (main, then
+            // each overlay) appends its alpha-mask quads through an
+            // `AppendWriter` so writes land at non-overlapping offsets and
+            // can't clobber each other.
+            resources.foreground_buffer.reset_append();
+        }
 
         // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
@@ -5593,24 +5594,15 @@ impl Compositor {
                         .collect();
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
 
-                // Append to foreground_buffer at the running per-frame cursor
-                // so this call's writes don't clobber an earlier call's mask
-                // data. Each call must therefore also rebase its locally-
-                // computed mask_instance_start values to be absolute indices
-                // into foreground_buffer (done below).
-                let base = self.state.mask_frame_offset;
-                let needed = base as usize + compact_masks.len();
-                if needed > resources.foreground_buffer.capacity() {
-                    resources.foreground_buffer.grow_to(&device_ref, needed);
-                }
-                let byte_offset = (base as u64)
-                    * (std::mem::size_of::<crate::backend::buffers::CompactInstance>() as u64);
-                queue.write_buffer(
-                    resources.foreground_buffer.raw_buffer(),
-                    byte_offset,
-                    bytemuck::cast_slice(&compact_masks),
-                );
-                self.state.mask_frame_offset = needed as u32;
+                // Append this call's masks to foreground_buffer through the
+                // AppendWriter, which owns the per-frame cursor: successive
+                // calls (main tree, then each overlay) land at non-overlapping
+                // offsets and can't clobber one another. `base` is the absolute
+                // start index of this write.
+                let base = resources
+                    .foreground_buffer
+                    .append_writer(&device_ref)
+                    .write(&queue, &compact_masks);
 
                 // Rebase each coalesced set's mask_instance_start from "local
                 // to all_mask_instances" to "absolute index in foreground_buffer".

@@ -589,6 +589,12 @@ pub struct InstanceBuffer {
     /// Previous frame's compact instances for delta comparison.
     /// When the current frame's data matches, GPU upload is skipped entirely.
     previous: Vec<CompactInstance>,
+    /// Running offset (in instances) for append-only writing sessions.
+    ///
+    /// Owned by [`AppendWriter`]; reset to 0 once per frame via
+    /// [`reset_append`](InstanceBuffer::reset_append). Independent of `len`,
+    /// which tracks `upload`-family writes from offset 0.
+    append_cursor: usize,
 }
 
 impl InstanceBuffer {
@@ -613,6 +619,7 @@ impl InstanceBuffer {
             len: 0,
             label,
             previous: Vec::new(),
+            append_cursor: 0,
         }
     }
 
@@ -843,6 +850,32 @@ impl InstanceBuffer {
         }
     }
 
+    /// Resets the append cursor to 0.
+    ///
+    /// Call once per frame, before the frame's first [`append_writer`] write,
+    /// so a new frame's appends start at the buffer base. Buffers that only use
+    /// the [`upload`](Self::upload) family never need this.
+    ///
+    /// [`append_writer`]: Self::append_writer
+    pub fn reset_append(&mut self) {
+        self.append_cursor = 0;
+    }
+
+    /// Begins an append-only writing session continuing from the current cursor.
+    ///
+    /// The returned [`AppendWriter`] owns the cursor for its lifetime: each
+    /// [`write`](AppendWriter::write) lands at the next free offset and advances
+    /// the cursor, so multiple writers acquired across one frame (e.g. one per
+    /// render phase) cannot silently overwrite each other. Call
+    /// [`reset_append`](Self::reset_append) once at the top of the frame to
+    /// return the cursor to 0.
+    pub fn append_writer<'a>(&'a mut self, device: &'a wgpu::Device) -> AppendWriter<'a> {
+        AppendWriter {
+            buffer: self,
+            device,
+        }
+    }
+
     /// Returns a reference to the underlying wgpu buffer.
     ///
     /// This is useful for code that needs direct buffer access for legacy patterns
@@ -851,6 +884,51 @@ impl InstanceBuffer {
     /// For new code, prefer using [`upload()`](Self::upload) and [`slice()`](Self::slice).
     pub fn raw_buffer(&self) -> &wgpu::Buffer {
         &self.buffer
+    }
+}
+
+/// An append-only writing session over an [`InstanceBuffer`].
+///
+/// Owns the buffer's offset cursor for its lifetime. Every [`write`](Self::write)
+/// appends at a non-overlapping offset in call order and returns the absolute
+/// start index, so distinct callers within one frame cannot clobber each
+/// other's data — the historical multi-phase overwrite bug (a later write at
+/// offset 0 stomping an earlier phase's instances before the GPU reads them) is
+/// unrepresentable. There is deliberately no `write_at(offset, …)`.
+pub struct AppendWriter<'a> {
+    buffer: &'a mut InstanceBuffer,
+    device: &'a wgpu::Device,
+}
+
+impl<'a> AppendWriter<'a> {
+    /// Appends `instances` at the current cursor, growing the buffer if the
+    /// write would exceed capacity, and advances the cursor past them.
+    ///
+    /// Returns the absolute start index (in instances) of this write — use it
+    /// as the base for the draw range that reads these instances back.
+    ///
+    /// Growth recreates the underlying buffer, which is safe for the append
+    /// pattern because each consumer binds the buffer handle live at its own
+    /// encode time: a render pass encoded before a later grow keeps reading the
+    /// pre-grow buffer (the command encoder holds it alive), while writes after
+    /// the grow land in the new buffer at the same absolute offsets.
+    pub fn write(&mut self, queue: &wgpu::Queue, instances: &[CompactInstance]) -> u32 {
+        let start = self.buffer.append_cursor;
+        if instances.is_empty() {
+            return start as u32;
+        }
+        let end = start + instances.len();
+        if end > self.buffer.capacity {
+            self.buffer.grow_to(self.device, end);
+        }
+        let byte_offset = (start * std::mem::size_of::<CompactInstance>()) as u64;
+        queue.write_buffer(
+            &self.buffer.buffer,
+            byte_offset,
+            bytemuck::cast_slice(instances),
+        );
+        self.buffer.append_cursor = end;
+        start as u32
     }
 }
 
@@ -1544,5 +1622,94 @@ mod tests {
             buffer.capacity, 80,
             "max(40, 10) * 2 = 80 (capacity dominates)"
         );
+    }
+
+    // =========================================================================
+    // AppendWriter tests
+    //
+    // The append cursor is what keeps multi-phase alpha-mask writes from
+    // clobbering each other (the `ce9fdf1` / mask_frame_offset bug). These pin
+    // the non-overlap invariant: successive writes return strictly increasing,
+    // non-overlapping bases and the cursor advances by exactly the write length.
+    // =========================================================================
+
+    #[test]
+    fn append_writer_returns_non_overlapping_bases() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 64, "test_append_bases");
+
+        let batch_a: Vec<CompactInstance> =
+            (0..5).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let batch_b: Vec<CompactInstance> =
+            (0..3).map(|i| make_instance(i as f32, 1.0, 0.0)).collect();
+        let batch_c: Vec<CompactInstance> =
+            (0..7).map(|i| make_instance(i as f32, 2.0, 0.0)).collect();
+
+        // Each batch starts exactly where the previous ended — no overlap.
+        assert_eq!(buffer.append_writer(device).write(queue, &batch_a), 0);
+        assert_eq!(buffer.append_writer(device).write(queue, &batch_b), 5);
+        assert_eq!(buffer.append_writer(device).write(queue, &batch_c), 8);
+        assert_eq!(buffer.append_cursor, 15);
+        // A successful flush means all three writes fit the buffer at their
+        // distinct offsets — wgpu validates write bounds on submit.
+        flush(device);
+    }
+
+    #[test]
+    fn reset_append_returns_cursor_to_zero() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 32, "test_append_reset");
+
+        let batch: Vec<CompactInstance> =
+            (0..6).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        assert_eq!(buffer.append_writer(device).write(queue, &batch), 0);
+        assert_eq!(buffer.append_cursor, 6);
+
+        // New frame: reset, and the next write starts back at the base.
+        buffer.reset_append();
+        assert_eq!(buffer.append_cursor, 0);
+        assert_eq!(buffer.append_writer(device).write(queue, &batch), 0);
+    }
+
+    #[test]
+    fn append_writer_grows_when_write_exceeds_capacity() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 8, "test_append_grow");
+
+        // First append fills 6 of 8.
+        let first: Vec<CompactInstance> =
+            (0..6).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        assert_eq!(buffer.append_writer(device).write(queue, &first), 0);
+
+        // Second append (6 + 5 = 11 > 8) forces a grow but must continue from
+        // the cursor, not reset to 0 — the base stays 6.
+        let second: Vec<CompactInstance> =
+            (0..5).map(|i| make_instance(i as f32, 1.0, 0.0)).collect();
+        assert_eq!(buffer.append_writer(device).write(queue, &second), 6);
+        assert!(buffer.capacity >= 11, "capacity {} must fit 11", buffer.capacity);
+        assert_eq!(buffer.append_cursor, 11);
+        flush(device);
+    }
+
+    #[test]
+    fn append_writer_empty_write_is_noop() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_append_empty");
+
+        let batch: Vec<CompactInstance> =
+            (0..4).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        // First write lands at base 0 and advances the cursor to 4.
+        assert_eq!(buffer.append_writer(device).write(queue, &batch), 0);
+        // Empty write returns the current cursor and leaves it untouched.
+        assert_eq!(buffer.append_writer(device).write(queue, &[]), 4);
+        assert_eq!(buffer.append_cursor, 4);
     }
 }

@@ -1445,24 +1445,6 @@ pub struct CompositorState {
     /// Stats are forwarded from [`InstanceBuffer::upload_delta`] after each upload.
     /// Query via [`Compositor::delta_upload_stats()`].
     pub(crate) delta_tracker: DeltaUploadTracker,
-
-    /// Running offset (in instances) into `foreground_buffer` for the current
-    /// `render_clipped_quads` frame.
-    ///
-    /// `render_clipped_quad_groups` may be invoked multiple times per frame
-    /// (once for the main tree, then once per overlay) and each call writes
-    /// its coalesced alpha-mask quads to `foreground_buffer`. Because each
-    /// call would otherwise write at offset 0, later calls' writes used to
-    /// clobber earlier ones — and since wgpu defers `queue.write_buffer`
-    /// until submit, the GPU only sees the *last* write at offset 0. Earlier
-    /// calls' already-encoded render passes then read the wrong mask quad,
-    /// causing the wrong shape to be written into the alpha-mask RTT.
-    ///
-    /// Reset to 0 at the start of [`Compositor::render_clipped_quads`], then
-    /// incremented by each `render_clipped_quad_groups` call so writes land
-    /// at non-overlapping byte offsets and each [`CoalescedMask`]'s
-    /// `mask_instance_start` is absolute relative to `foreground_buffer`.
-    pub(crate) mask_frame_offset: u32,
 }
 
 impl CompositorState {
@@ -1524,7 +1506,6 @@ impl CompositorState {
             plan_dirty: true, // Start dirty to force initial plan build
             debug_mode: 0,
             delta_tracker: DeltaUploadTracker::new(),
-            mask_frame_offset: 0,
         }
     }
 
