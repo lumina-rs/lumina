@@ -3842,10 +3842,20 @@ impl Compositor {
         }
         self.frame_number += 1;
 
-        // Clear materials before converting quads (materials are recreated each frame)
+        // Clear materials and styles before converting quads (recreated each frame).
+        // Without clearing styles, the dedup_map persists across frames and the
+        // styles vec grows unbounded — each new InstanceStyle (e.g. when material
+        // IDs shift between frames) appends a new entry, never reclaiming stale ones.
         if let Some(resources) = self.resources.as_mut() {
             resources.materials.clear();
+            resources.styles.clear();
         }
+
+        // Reset the per-frame foreground_buffer cursor. Each subsequent
+        // `render_clipped_quad_groups` invocation (main, then each overlay)
+        // appends its alpha-mask quads at the running offset so writes don't
+        // clobber each other. See `mask_frame_offset` doc for the full story.
+        self.state.mask_frame_offset = 0;
 
         // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
@@ -4294,6 +4304,16 @@ impl Compositor {
                     group_ranges.len() as u32,
                     "background",
                 );
+                // This is a raw `queue.write_buffer` rather than going through
+                // `InstanceBuffer::upload`, so the auto-grow that
+                // `upload`/`upload_delta` perform doesn't fire here. Guard the
+                // write with an explicit `grow_to` so a high instance count
+                // (e.g. when an overlay opens and the compact buffer briefly
+                // exceeds the previous high-water mark) doesn't truncate.
+                let inst_count = self.state.compact_instance_buffer.len();
+                if inst_count > resources.background_buffer.capacity() {
+                    resources.background_buffer.grow_to(device, inst_count);
+                }
                 queue.write_buffer(
                     resources.background_buffer.raw_buffer(),
                     0,
@@ -5528,13 +5548,16 @@ impl Compositor {
             if !coalesced_masks.is_empty()
                 && let Some(resources) = self.resources.as_mut()
             {
-                let _ = resources.materials.sync(&device, &queue);
+                let mat_sync = resources.materials.sync(&device, &queue);
                 let _ = resources.gradients.sync(&device, &queue);
                 let poly_sync = resources.polygons.sync(&device, &queue);
-                if poly_sync
+                let any_rebuild = mat_sync
                     .as_ref()
                     .is_ok_and(|s| s.needs_bind_group_rebuild())
-                {
+                    || poly_sync
+                        .as_ref()
+                        .is_ok_and(|s| s.needs_bind_group_rebuild());
+                if any_rebuild {
                     resources.materials_gradients_bind_group = resources
                         .sdf_pipeline
                         .create_materials_gradients_bind_group(
@@ -5549,6 +5572,12 @@ impl Compositor {
 
             // Convert mask QuadInstances to CompactInstances and upload
             if !all_mask_instances.is_empty() {
+                let device_ref = self
+                    .state
+                    .stored_device
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .clone();
                 let resources = self
                     .resources
                     .as_mut()
@@ -5563,15 +5592,31 @@ impl Compositor {
                         })
                         .collect();
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
+
+                // Append to foreground_buffer at the running per-frame cursor
+                // so this call's writes don't clobber an earlier call's mask
+                // data. Each call must therefore also rebase its locally-
+                // computed mask_instance_start values to be absolute indices
+                // into foreground_buffer (done below).
+                let base = self.state.mask_frame_offset;
+                let needed = base as usize + compact_masks.len();
+                if needed > resources.foreground_buffer.capacity() {
+                    resources.foreground_buffer.grow_to(&device_ref, needed);
+                }
+                let byte_offset = (base as u64)
+                    * (std::mem::size_of::<crate::backend::buffers::CompactInstance>() as u64);
                 queue.write_buffer(
                     resources.foreground_buffer.raw_buffer(),
-                    0,
+                    byte_offset,
                     bytemuck::cast_slice(&compact_masks),
                 );
+                self.state.mask_frame_offset = needed as u32;
+
+                // Rebase each coalesced set's mask_instance_start from "local
+                // to all_mask_instances" to "absolute index in foreground_buffer".
+                for cm in &mut coalesced_masks {
+                    cm.mask_instance_start += base;
+                }
 
                 // Sync styles after mask conversion populated them
                 let device_ref = self

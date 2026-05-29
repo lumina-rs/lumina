@@ -84,6 +84,9 @@ mod animations;
 #[path = "visual/alpha_masks.rs"]
 mod alpha_masks;
 
+#[path = "visual/alpha_mask_multi_phase.rs"]
+mod alpha_mask_multi_phase;
+
 #[path = "visual/overflow_clip.rs"]
 mod overflow_clip;
 

@@ -4,8 +4,8 @@
 //! independently from mutable per-frame state. This separation enables
 //! clean borrowing patterns in the unified render API.
 
-use crate::backend::buffers::CompactInstance;
 use crate::backend::SyncResult;
+use crate::backend::buffers::CompactInstance;
 
 // ============================================================================
 // ViewTreeTargetPool - Offscreen render targets for RTT ViewTrees
@@ -646,7 +646,11 @@ impl InstanceBuffer {
         }
 
         self.len = count;
-        let sync = if reallocated { SyncResult::Reallocated } else { SyncResult::Updated };
+        let sync = if reallocated {
+            SyncResult::Reallocated
+        } else {
+            SyncResult::Updated
+        };
         (count, sync)
     }
 
@@ -681,6 +685,17 @@ impl InstanceBuffer {
     /// of valid instances to draw.
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn grow_to(&mut self, device: &wgpu::Device, required: usize) {
+        if required > self.capacity {
+            self.grow_buffer(device, required);
+            self.previous.clear();
+        }
     }
 
     /// Uploads a contiguous range of instances at a specific buffer offset.
@@ -1402,7 +1417,10 @@ mod tests {
 
         assert_eq!(count, 8);
         assert_eq!(sync, SyncResult::Updated);
-        assert_eq!(buffer.capacity, 16, "capacity must not change below threshold");
+        assert_eq!(
+            buffer.capacity, 16,
+            "capacity must not change below threshold"
+        );
     }
 
     #[test]
@@ -1420,7 +1438,11 @@ mod tests {
 
         assert_eq!(count, 40);
         assert_eq!(sync, SyncResult::Reallocated);
-        assert!(buffer.capacity >= 40, "capacity {} must fit 40 instances", buffer.capacity);
+        assert!(
+            buffer.capacity >= 40,
+            "capacity {} must fit 40 instances",
+            buffer.capacity
+        );
         assert_eq!(buffer.len(), 40);
         // wgpu validates that `queue.write_buffer` fits the destination buffer,
         // so a successful flush here means the whole 40-instance upload landed
@@ -1518,6 +1540,9 @@ mod tests {
         assert_eq!(buffer.capacity, 40, "max(16, 20) * 2 = 40");
 
         buffer.grow_buffer(device, 10);
-        assert_eq!(buffer.capacity, 80, "max(40, 10) * 2 = 80 (capacity dominates)");
+        assert_eq!(
+            buffer.capacity, 80,
+            "max(40, 10) * 2 = 80 (capacity dominates)"
+        );
     }
 }
