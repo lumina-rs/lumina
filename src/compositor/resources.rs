@@ -1692,7 +1692,11 @@ mod tests {
         let second: Vec<CompactInstance> =
             (0..5).map(|i| make_instance(i as f32, 1.0, 0.0)).collect();
         assert_eq!(buffer.append_writer(device).write(queue, &second), 6);
-        assert!(buffer.capacity >= 11, "capacity {} must fit 11", buffer.capacity);
+        assert!(
+            buffer.capacity >= 11,
+            "capacity {} must fit 11",
+            buffer.capacity
+        );
         assert_eq!(buffer.append_cursor, 11);
         flush(device);
     }

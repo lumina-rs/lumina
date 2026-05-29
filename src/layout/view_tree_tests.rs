@@ -7322,7 +7322,10 @@ fn scene_cache_stale_clip_rect_when_flex_sibling_grows() {
         left_layout_a.size.width, 700.0,
         "frame A: left should flex-grow to 800 − 100 = 700"
     );
-    assert_eq!(left_layout_a.location.x, 0.0, "frame A: left anchored at x=0");
+    assert_eq!(
+        left_layout_a.location.x, 0.0,
+        "frame A: left anchored at x=0"
+    );
 
     // Warm the scene cache — caches left's raw_quads with inner's clip
     // rect = [0, 0, 700, 200] (intersection with left's Overflow::Hidden bounds).

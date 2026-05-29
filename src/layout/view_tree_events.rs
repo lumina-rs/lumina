@@ -3272,10 +3272,17 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         let handled =
             tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
-        assert!(handled, "Release from on_pointer_up should be treated as handled");
+        assert!(
+            handled,
+            "Release from on_pointer_up should be treated as handled"
+        );
         assert!(tree.captured().is_none());
     }
 
@@ -3306,11 +3313,19 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
         let mut state = InteractionContext::new();
 
-        tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Down);
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Down,
+        );
         tree.handle_pointer_event(&mut state, pointer_event(50.0, 25.0), PointerEventKind::Up);
 
         let order = up_order.lock().unwrap();
-        assert_eq!(*order, vec!["pointer_up", "click"], "pointer_up must fire before click");
+        assert_eq!(
+            *order,
+            vec!["pointer_up", "click"],
+            "pointer_up must fire before click"
+        );
     }
 
     // ======================================================================

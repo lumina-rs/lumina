@@ -226,13 +226,12 @@ fn generate_clipped_scene_recursive(
             // If this keyed view is a scroll container, determine its
             // scroll key so we can re-tag cached items that were stored
             // before text scroll key propagation was complete.
-            let replay_scroll_key = if view.style.overflow == Overflow::Scroll
-                && view.style.cache_scroll_content
-            {
-                view.key.as_deref()
-            } else {
-                None
-            };
+            let replay_scroll_key =
+                if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
+                    view.key.as_deref()
+                } else {
+                    None
+                };
 
             for cq in &cached.raw_quads {
                 quads.push((
@@ -571,30 +570,29 @@ fn generate_clipped_scene_recursive(
     // Only opt-in (`cache_scroll_content`) scroll containers participate in the
     // RTT cache — otherwise scrolling works via hit-test/offset alone and we
     // skip the offscreen-texture bookkeeping entirely.
-    let child_scroll_key = if view.style.overflow == Overflow::Scroll
-        && view.style.cache_scroll_content
-    {
-        if let Some(ref key) = view.key {
-            let key_str = key.to_string();
-            // Record this scroll container for the compositor
-            scroll_containers.push(ScrollContainerInfo {
-                key: key_str.clone(),
-                bounds: [x, y, width, height],
-            });
+    let child_scroll_key =
+        if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
+            if let Some(ref key) = view.key {
+                let key_str = key.to_string();
+                // Record this scroll container for the compositor
+                scroll_containers.push(ScrollContainerInfo {
+                    key: key_str.clone(),
+                    bounds: [x, y, width, height],
+                });
 
-            // If this container has a valid cache, skip its entire subtree.
-            // The compositor will blit the cached RTT texture instead.
-            if cached_scroll_keys.contains(&key_str) {
-                return;
+                // If this container has a valid cache, skip its entire subtree.
+                // The compositor will blit the cached RTT texture instead.
+                if cached_scroll_keys.contains(&key_str) {
+                    return;
+                }
+
+                Some(key.as_ref())
+            } else {
+                current_scroll_key
             }
-
-            Some(key.as_ref())
         } else {
             current_scroll_key
-        }
-    } else {
-        current_scroll_key
-    };
+        };
 
     // Clip rect for children
     let child_clip = if view.style.overflow.clips() {

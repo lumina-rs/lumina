@@ -299,6 +299,9 @@ impl SortedRenderData {
     ///
     /// Available without the `text` feature for embedded/minimal builds that
     /// need backdrop blur, feedback effects, and texture compositing.
+    // Live only under `#[cfg(not(feature = "text"))]` (see render/mod.rs) and in
+    // tests; the default text-on build reaches the equivalent via `from_items`.
+    #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn from_quads(quads: &[QuadInstance]) -> Self {
         // Debug validation
         #[cfg(debug_assertions)]
@@ -587,11 +590,11 @@ impl SortedRenderData {
     /// Inserts a TextureQuad batch at the appropriate z-position.
     ///
     /// The batch is inserted to maintain z-sorted order among all batches.
-    /// Use this after `render_view_tree_to_texture()` to composite an offscreen
-    /// ViewTree at its proper z-position relative to other content.
+    /// Use this after `render_quads_and_text_to_texture()` to composite an
+    /// offscreen ViewTree at its proper z-position relative to other content.
     ///
     /// # Arguments
-    /// * `target_index` - Index from `render_view_tree_to_texture()`
+    /// * `target_index` - Index from `render_quads_and_text_to_texture()`
     /// * `dest_rect` - Destination in logical pixels [x, y, width, height]
     /// * `opacity` - Opacity from RenderTransform (0.0 to 1.0)
     /// * `corner_radii` - Corner radii for rounded clipping
@@ -774,6 +777,9 @@ impl SortedRenderData {
     /// Returns the minimum z-index for batches in a given range.
     ///
     /// Useful for computing the z-threshold when splitting into background/foreground.
+    // Part of the non-text rendering API; exercised by tests and reachable only
+    // under `#[cfg(not(feature = "text"))]`.
+    #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn min_z_in_range(&self, start: usize, end: usize) -> f32 {
         (start..end.min(self.batches.len()))
             .map(|i| self.batch_min_z(i))

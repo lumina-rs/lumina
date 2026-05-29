@@ -95,6 +95,9 @@ impl RenderTarget {
 /// [`AtOrAboveLayer`]: ContentSelector::AtOrAboveLayer
 /// [`RenderLayer::z_threshold()`]: crate::backend::RenderLayer::z_threshold
 #[derive(Debug, Clone, PartialEq)]
+// Several variants are constructed only under `#[cfg(not(feature = "text"))]`
+// render paths and in tests; allow them to be "unconstructed" in text-on builds.
+#[cfg_attr(feature = "text", allow(dead_code))]
 pub enum ContentSelector {
     /// All batches.
     All,
@@ -174,6 +177,7 @@ impl ContentSelector {
     /// Selects content below the foreground layer, which is what gets
     /// blurred for backdrop effects.
     #[inline]
+    #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn backdrop_source() -> Self {
         Self::BelowLayer(crate::RenderLayer::Foreground)
     }
@@ -182,6 +186,7 @@ impl ContentSelector {
     ///
     /// Selects content at or above the foreground layer threshold.
     #[inline]
+    #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn foreground() -> Self {
         Self::AtOrAboveLayer(crate::RenderLayer::Foreground)
     }
@@ -194,6 +199,7 @@ impl ContentSelector {
     /// - `BatchRange` / `SolidRegions` (not z-based)
     /// - `All` (no threshold)
     #[inline]
+    #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn z_threshold(&self) -> Option<f32> {
         match self {
             Self::All => None,

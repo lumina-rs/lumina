@@ -644,17 +644,16 @@ fn generate_clipped_text_recursive(
     // its children belong to a cacheable scroll container (matches quad pipeline).
     // Gated on `cache_scroll_content` to stay aligned with the quad pipeline —
     // text scroll keys only make sense when the RTT cache is active.
-    let child_scroll_key = if view.style.overflow == Overflow::Scroll
-        && view.style.cache_scroll_content
-    {
-        if let Some(ref key) = view.key {
-            Some(key.as_ref())
+    let child_scroll_key =
+        if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
+            if let Some(ref key) = view.key {
+                Some(key.as_ref())
+            } else {
+                current_scroll_key
+            }
         } else {
             current_scroll_key
-        }
-    } else {
-        current_scroll_key
-    };
+        };
 
     // Apply scroll offset and per-view translation to children's coordinates
     // Translation cascades to children (like CSS transform: translate), matching quad pipeline
