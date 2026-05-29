@@ -142,10 +142,13 @@ silently overwrite each other" bug is unrepresentable. The current
 `mask_frame_offset` field on `CompositorState` is a special-case
 hand-rolled version of this; generalise it and delete the special case.
 
-**Side effect.** `InstanceBuffer::raw_buffer()` either disappears or is
-renamed `raw_buffer_unchecked()` and gated to a documented set of blessed
-call sites (the slice goes to `set_vertex_buffer`, etc.). Greppability
-goes way up.
+**Side effect.** `InstanceBuffer::raw_buffer()` **disappears entirely.** The
+Phase 1 inventory found it has no irreplaceable use: every read site is a
+`set_vertex_buffer` that `slice()` already serves, and every write site is a
+full-buffer offset-0 write that `upload()` already does (or the foreground
+append, which is what `AppendWriter` is for). A method that no longer exists
+can't be called from a future branch — a stronger guarantee than a renamed
+`_unchecked` hatch behind a documented allowlist. See Phase 5.
 
 ### Layer 3 — Debug-Build Overlap Detection
 
@@ -246,11 +249,28 @@ For each buffer flagged ambiguous in Phase 1:
 This is where the bulk of the work lives, but each ticket is small and
 independent.
 
-### Phase 5 — Lock the door (~1 hr)
+### Phase 5 — Remove the door (~1 hr)
 
-- Rename `InstanceBuffer::raw_buffer()` → `raw_buffer_unchecked()` with
-  a doc comment listing the blessed call sites (`set_vertex_buffer` and
-  similar). Add a `#[deprecated]` shim if needed for in-flight branches.
+Phase 1 established that `InstanceBuffer::raw_buffer()` has no irreplaceable
+use, so the goal here is **deletion**, not a gated rename. Migrate its six
+call sites onto the typed API, then delete the method:
+
+- **Read site → `slice()`.** `compositor.rs:8138`
+  (`rtt_buffer.raw_buffer().slice(..)`) becomes `rtt_buffer.slice()`. This is
+  the only read; every other buffer already binds via `slice()`.
+- **Offset-0 write sites → `upload()`.** `compositor.rs:3025`, `:4318`,
+  `:7832` (background) and `:8062` (rtt) are all
+  `queue.write_buffer(buf.raw_buffer(), 0, …)` — exactly `upload()`. Switching
+  deletes the manual `grow_to` guard at `:4314` (`upload()` auto-grows).
+  **Caveat:** these paths track their draw count separately (e.g. from
+  `compact_instance_buffer.len()`), not from `InstanceBuffer::len()`; after the
+  switch, confirm the draw range is still sized from the right source rather
+  than blindly trusting the now-populated `len()`.
+- **Foreground append site → `AppendWriter`.** `compositor.rs:5609` is handled
+  by Phase 3; once that lands this site is already migrated.
+- **Delete `InstanceBuffer::raw_buffer()`.** With all six sites gone, remove
+  the method outright. No `_unchecked` rename, no `#[deprecated]` shim, no
+  allowlist to police — a deleted method is uncallable.
 - Add a one-paragraph note to CLAUDE.md's wgpu section pointing at this
   doc and at `AppendWriter` as the default.
 - Consider a custom `clippy::disallowed_methods` entry that flags
@@ -269,8 +289,8 @@ The bug class is retired when *all* of the following hold:
    would panic on a regression of any historical overwrite bug.
 3. **APIs make the bug unrepresentable.** Append-pattern buffers expose
    only `AppendWriter`; frame-upfront buffers expose only a single
-   `prepare_*` entry point. `raw_buffer()` (renamed) is called only from
-   a documented allowlist.
+   `prepare_*` entry point. `InstanceBuffer::raw_buffer()` no longer exists —
+   reads go through `slice()`, writes through `upload()`/`AppendWriter`.
 4. **Coverage.** One regression test per shared buffer that fails when
    the buffer is written from multiple sites without coordination.
 5. **Discoverability.** A future contributor who reaches for
@@ -294,24 +314,92 @@ The bug class is retired when *all* of the following hold:
   preparation more aggressively). Time-box each ticket.
 - **What this does *not* fix.** Bind-group cache pointer reuse
   (`2fac84d`'s root cause) is a different mechanism and needs its own
-  treatment. Adjacent bug class, separate doc when we get there.
+  treatment. Adjacent bug class, documented separately in
+  [`BIND_GROUP_CACHE_IDENTITY.md`](BIND_GROUP_CACHE_IDENTITY.md).
 
 ---
 
 ## Buffer Inventory
 
-*To be filled in during Phase 1.*
+*Filled in during Phase 1 (2026-05-29). Every per-frame GPU buffer reachable
+through `CompositorResources` is catalogued below, grouped by ownership shape.
+"Writers / frame" counts how many times the buffer is written on **one live
+render path**, not how many call sites exist in the source — most call sites
+are mutually-exclusive render strategies (text vs. non-text feature gate,
+`render_to_view` vs. `render_clipped_quads` vs. the executor paths in
+`render/mod.rs`) of which exactly one runs per frame.*
 
-| Buffer field                  | Writers | Owner module      | Classification     | `raw_buffer` exposed? | Notes |
-| ----------------------------- | ------- | ----------------- | ------------------ | --------------------- | ----- |
-| `background_buffer`           | TBD     | `compositor.rs`   | TBD                | TBD                   | TBD   |
-| `foreground_buffer`           | 1 site, multi-call | `compositor.rs` | append-pattern    | yes                   | currently uses `mask_frame_offset` |
-| `styles.gpu_buffer`           | TBD     | `style_buffer.rs` | TBD                | TBD                   | TBD   |
-| `materials.gpu_buffer`        | TBD     | `materials.rs`    | TBD                | TBD                   | TBD   |
-| `gradients.gpu_buffer`        | TBD     | `gradients.rs`    | TBD                | TBD                   | TBD   |
-| `polygons.gpu_buffer`         | TBD     | `polygon_buffer.rs` | TBD              | TBD                   | TBD   |
-| `dynamic_uniform_buffer` (material pipeline) | TBD | `pipelines/material.rs` | frame-upfront | n/a (typed entry point) | gold-standard example |
-| (extend as found)             |         |                   |                    |                       |       |
+### Group A — `InstanceBuffer` vertex buffers (direct fields)
+
+| Buffer field          | Writers / frame | Owner module        | Classification        | `raw_buffer()` written externally? | Notes |
+| --------------------- | --------------- | ------------------- | --------------------- | ----------------------------------- | ----- |
+| `background_buffer`   | 1 (live)        | `compositor.rs`, `render/mod.rs` | **single-producer** | **yes** — 3 sites, all offset 0 full writes | Helper writes via `scale_and_upload_to_buffer{,_with_z_range}` (`state.rs`); raw writes at `compositor.rs:3025` (`render_to_view`, `#[cfg(not(text))]`), `:4318` (`render_clipped_quads`), `:7832` (`render_view_tree_to_texture`). The 2399/3025 pair in `render_to_view` is feature-gated mutually exclusive. **Footgun:** `render_view_tree_to_texture` (no live callers) writes `background_buffer` instead of `rtt_buffer` — would collide if a downstream caller interleaved it with a main render on one encoder. → Phase 4. |
+| `foreground_buffer`   | 1 + N overlays  | `compositor.rs`     | **append-pattern**    | **yes** — `compositor.rs:5609`      | The canonical Phase 3 target. Hand-rolled cursor `CompositorState::mask_frame_offset` (`state.rs:1449`): reset to 0 at `compositor.rs:3858` (top of `render_clipped_quads`), advanced at `:5613`, write at running offset `:5608`. Called once for the main tree + once per overlay (loop at `:5251`). This is exactly the `AppendWriter` candidate. |
+| `solid_region_buffer` | 1 (live)        | `render/mod.rs`     | **single-producer**   | no                                  | Written only in `render_with_solid_backdrop` via `scale_and_upload_to_buffer`; the two sites (`render/mod.rs:2138`, `:2384`) are `#[cfg(feature="text")]` / `#[cfg(not)]` mutually exclusive. Offset 0, typed API only. |
+| `rtt_buffer`          | 1 per RTT pass  | `compositor.rs`     | **single-producer** (sequenced) | **yes** — `compositor.rs:8062` (write), `:8138` (read/`set_vertex_buffer`) | Written at offset 0 in `render_quads_and_text_to_texture`; each RTT target fully encodes its pass before the next write. Safe by sequencing — fragile if a future refactor batched RTT encodes before submit. → watch in Phase 4. |
+
+### Group B — storage-buffer caches (sub-struct fields, `sync()` once per frame)
+
+| Buffer field           | Writers / frame | Owner module                | Classification      | `raw_buffer()` escape? | Notes |
+| ---------------------- | --------------- | --------------------------- | ------------------- | ---------------------- | ----- |
+| `materials.gpu_buffer` | ≤1              | `backend/materials.rs`      | **single-producer** | no (read-only `gpu_buffer()` for bind group) | `sync()` writes offset 0 full buffer, dirty-tracked (`materials.rs:1778`). Call sites `compositor.rs:2270`, `:5551` mutually exclusive. |
+| `gradients.gpu_buffer` | ≤1              | `backend/gradients.rs`      | **single-producer** | no                     | `sync()` offset 0, dirty-tracked (`gradients.rs:777`). |
+| `polygons.gpu_buffer`  | ≤1              | `backend/polygon_buffer.rs` | **single-producer** | no                     | `sync()` offset 0, dirty-tracked (`polygon_buffer.rs:493`). |
+| `styles.gpu_buffer`    | ≤1              | `backend/style_buffer.rs`   | **single-producer** | no                     | `sync()` offset 0, dirty-tracked (`style_buffer.rs:149`). Synced *after* quad conversion populates it (`compositor.rs:2426`/`:4325`/`:5631`), not upfront — still one write per live path. |
+
+### Group C — raw `wgpu::Buffer` text fields (`Option`, feature-gated)
+
+| Buffer field                   | Writers / frame | Owner module      | Classification      | Notes |
+| ------------------------------ | --------------- | ----------------- | ------------------- | ----- |
+| `text_instance_buffer`         | 1 (live)        | `render/mod.rs`   | **single-producer** | Offset 0; 3 mutually-exclusive executor paths (`render/mod.rs:818`/`1300`/`1675`). The `render/text.rs` copy is dead code (`#![allow(dead_code)]`). |
+| `styled_text_instance_buffer`  | 1 (live)        | `render/mod.rs`   | **single-producer** | Mirrors plain text (`render/mod.rs:843`/`1323`/`1698`). |
+| `vibrant_text_instance_buffer` | 1 (live)        | `render/mod.rs`   | **single-producer** | Mirrors plain text (`render/mod.rs:871`/`1347`/`1724`). |
+| `rtt_text_instance_buffer`     | 1 per RTT       | `compositor.rs`   | **single-producer** | `compositor.rs:8308`, offset 0. Deliberately separate from main text buffer — the `7df586d` fix. |
+| `rtt_text_uniform_buffer`      | 1 per RTT       | `compositor.rs`   | **single-producer** | `compositor.rs:8319`, offset 0. Separate uniform buffer so RTT viewport size can't clobber the main pass — the `7df586d` fix. |
+| `sdf_text_instance_buffer`     | 0–1             | `render/text.rs`  | **single-producer** | Offset 0 (`render/text.rs:847`); separate from raster text to avoid stride overflow. Only reachable through the dead-code `text.rs` module today. |
+
+### Group D — pipeline-internal per-frame uniform buffers
+
+These are not direct `CompositorResources` fields but are written every frame
+and belong to the same bug class. Included for completeness.
+
+| Buffer                                        | Writers / frame | Owner module                  | Classification        | Notes |
+| --------------------------------------------- | --------------- | ----------------------------- | --------------------- | ----- |
+| `MaterialPipeline::dynamic_uniform_buffer`    | 1 (batched)     | `backend/pipelines/material.rs` | **frame-upfront** (gold standard) | All region uniforms written upfront via the single `prepare_region_uniforms` call (`compositor.rs:4412`; writes loop at `material.rs:1542`). Consumers receive dynamic offsets. The pattern Phase 3 generalises. |
+| `BlurPipeline::horizontal_uniform_buffer`     | 1               | `backend/pipelines/blur.rs`   | **per-pass private**  | Separate H buffer (`blur.rs:279`). The `ed29b00` fix: split the formerly-shared blur uniform into two buffers + two bind groups. |
+| `BlurPipeline::vertical_uniform_buffer`       | 1               | `backend/pipelines/blur.rs`   | **per-pass private**  | Separate V buffer (`blur.rs:343`). |
+| `KawasePipeline::uniform_buffer`              | 0 (live)        | `backend/pipelines/kawase.rs` | **single-producer / latent footgun** | The shared buffer (`kawase.rs:306`, offset 0) is written *only* by `encode_blur`/`encode_iteration`, which have **no live callers** — every live blur routes through `encode_blur_isolated` (per-iteration temp buffers: `backdrop_subpass.rs:564`, `executor.rs:1138`). The racy `encode_blur` is a multi-pass-same-offset footgun that should be deleted. → Phase 4/5 cleanup. |
+| `DualFilterPipeline::uniform_buffer`          | 0 (live)        | `backend/pipelines/dual_filter.rs` | **latent footgun** | `encode_blur` reuses the shared buffer at offset 0 across every mip pass (`dual_filter.rs:591`/`646`/`704`/`761`) — the `ed29b00` shape — but it is **never on a live path**: both dispatch sites fall `DualFilter` back to Kawase isolated mode (`backdrop_subpass.rs:477`, `executor.rs:1190-1191`). `encode_final_upsample` (`dual_filter.rs:1046`) already uses an isolated buffer. → Phase 4: delete `encode_blur` or convert its passes to isolated/dynamic-offset uniforms before it ever ships on a live path. |
+
+### Triage outcome
+
+**No live overwrite bug found** — every buffer on a live render path is either
+single-producer (offset-0 full write, mutually-exclusive call sites),
+frame-upfront, per-pass-private, or the already-coordinated `foreground_buffer`
+append cursor. The historical fixes (`ed29b00`, `7df586d`) all hold.
+
+Items flagged for **Phase 4** (latent risk, not live bugs):
+
+1. **`KawasePipeline::encode_blur` / `encode_iteration`** — dead racy methods
+   that write a shared uniform across deferred passes. Delete, or fold into the
+   isolated path. (Removes the trap before someone calls them.)
+2. **`DualFilterPipeline::encode_blur`** — same shape, currently unreachable
+   because `DualFilter` falls back to Kawase. Either delete, make it isolated,
+   or wire it up correctly *with* isolation before exposing it.
+3. **`render_view_tree_to_texture` writing `background_buffer`** — a public,
+   internally-unused RTT entry point that ignores the dedicated `rtt_buffer`.
+   Point it at `rtt_buffer` for consistency and collision-safety.
+4. **`rtt_buffer` cross-RTT sequencing** — safe today only because RTT passes
+   are encoded one-at-a-time. A good `TrackedBuffer` (Phase 2) candidate so any
+   future batching regression trips immediately.
+
+Items that are the **escape-hatch surface** for Phase 5 (delete
+`raw_buffer()`): five write sites — `compositor.rs:3025`, `:4318`, `:7832`
+(background), `:8062` (rtt), all offset-0 full writes → `upload()`; and `:5609`
+(foreground append) → `AppendWriter` via Phase 3. Plus one read site, `:8138`
+(`rtt_buffer.raw_buffer().slice(..)`) → `slice()`. With those six migrated the
+method has no callers and is removed. Everything else already uses the typed
+`upload`/`sync`/`slice` families.
 
 ---
 
