@@ -253,32 +253,39 @@ For each buffer flagged ambiguous in Phase 1:
 This is where the bulk of the work lives, but each ticket is small and
 independent.
 
-### Phase 5 — Remove the door (~1 hr)
+### Phase 5 — Remove the door ✅ done
 
-Phase 1 established that `InstanceBuffer::raw_buffer()` has no irreplaceable
-use, so the goal here is **deletion**, not a gated rename. Migrate its six
-call sites onto the typed API, then delete the method:
+Phase 1 established that `InstanceBuffer::raw_buffer()` had no irreplaceable
+use, so the goal was **deletion**, not a gated rename. Outcome:
 
-- **Read site → `slice()`.** `compositor.rs:8138`
-  (`rtt_buffer.raw_buffer().slice(..)`) becomes `rtt_buffer.slice()`. This is
-  the only read; every other buffer already binds via `slice()`.
-- **Offset-0 write sites → `upload()`.** `compositor.rs:3025`, `:4318`,
-  `:7832` (background) and `:8062` (rtt) are all
-  `queue.write_buffer(buf.raw_buffer(), 0, …)` — exactly `upload()`. Switching
-  deletes the manual `grow_to` guard at `:4314` (`upload()` auto-grows).
-  **Caveat:** these paths track their draw count separately (e.g. from
-  `compact_instance_buffer.len()`), not from `InstanceBuffer::len()`; after the
-  switch, confirm the draw range is still sized from the right source rather
-  than blindly trusting the now-populated `len()`.
-- **Foreground append site → `AppendWriter`.** `compositor.rs:5609` is handled
-  by Phase 3; once that lands this site is already migrated.
-- **Delete `InstanceBuffer::raw_buffer()`.** With all six sites gone, remove
-  the method outright. No `_unchecked` rename, no `#[deprecated]` shim, no
-  allowlist to police — a deleted method is uncallable.
-- Add a one-paragraph note to CLAUDE.md's wgpu section pointing at this
-  doc and at `AppendWriter` as the default.
-- Consider a custom `clippy::disallowed_methods` entry that flags
-  `queue.write_buffer` outside `TrackedBuffer`'s implementation.
+- **Read site → `slice()`.** The lone read (`rtt_buffer.raw_buffer().slice(..)`)
+  became `rtt_buffer.slice()`.
+- **Clean offset-0 writes → `upload()`.** `render_clipped_quads`
+  (`background_buffer`, already `CompactInstance`) now calls `upload()`,
+  deleting the manual `grow_to` guard. The `len()` caveat held — that path
+  sizes its draw range from group ranges, not `InstanceBuffer::len()`.
+- **Foreground append → `AppendWriter`.** Done in Phase 3.
+- **Format-bug writes → convert-then-`upload()`.** Two of the "offset-0" sites
+  turned out to write the obsolete 128-byte `QuadInstance` into the 68-byte
+  `CompactInstance`-layout buffer and never synced the style/material caches —
+  broken since the Phase 15 (`a0099b7`) migration, masked by missing coverage.
+  `render_quads_and_text_to_texture` (live RTT-transform path) and the
+  `render_to_view` non-text branch now route through
+  `scale_and_upload_to_buffer{,_with_z_range}` (which converts to
+  `CompactInstance` and populates `styles`) plus a material/gradient/polygon/
+  style sync. The dead `render_view_tree_to_texture` (the third such site) was
+  deleted outright in the preceding commit.
+- **Deleted `InstanceBuffer::raw_buffer()`** (and the now-orphaned
+  `capacity()`). No `_unchecked` rename, no shim, no allowlist — the method is
+  gone. `rg raw_buffer src/` returns nothing.
+- **Coverage.** Added `tests/visual/rtt_transform.rs` — a golden over the
+  RTT-transform path (`render_view_tree` → `render_quads_and_text_to_texture`)
+  that renders garbage against the pre-fix format mismatch. Verified the
+  rendered output by eye, not just that it runs.
+
+Still open (cheap follow-ups, not blockers): a CLAUDE.md wgpu-section note
+pointing here and at `AppendWriter`, and a `clippy::disallowed_methods` gate on
+stray `queue.write_buffer` once `TrackedBuffer` (Phase 2) lands.
 
 ---
 
@@ -337,10 +344,10 @@ are mutually-exclusive render strategies (text vs. non-text feature gate,
 
 | Buffer field          | Writers / frame | Owner module        | Classification        | `raw_buffer()` written externally? | Notes |
 | --------------------- | --------------- | ------------------- | --------------------- | ----------------------------------- | ----- |
-| `background_buffer`   | 1 (live)        | `compositor.rs`, `render/mod.rs` | **single-producer** | **yes** — 3 sites, all offset 0 full writes | Helper writes via `scale_and_upload_to_buffer{,_with_z_range}` (`state.rs`); raw writes at `compositor.rs:3025` (`render_to_view`, `#[cfg(not(text))]`), `:4318` (`render_clipped_quads`), `:7832` (`render_view_tree_to_texture`). The 2399/3025 pair in `render_to_view` is feature-gated mutually exclusive. **Footgun:** `render_view_tree_to_texture` (no live callers) writes `background_buffer` instead of `rtt_buffer` — would collide if a downstream caller interleaved it with a main render on one encoder. → Phase 4. |
+| `background_buffer`   | 1 (live)        | `compositor.rs`, `render/mod.rs` | **single-producer** | no (Phase 5 done)                   | ✅ All writes now go through `scale_and_upload_to_buffer{,_with_z_range}` / `upload()`. The `render_to_view` text/non-text branches are feature-gated mutually exclusive; the non-text branch was also converted off the obsolete `QuadInstance` raw write. The dead `render_view_tree_to_texture` footgun (wrote `background_buffer` instead of `rtt_buffer`) was deleted. |
 | `foreground_buffer`   | 1 + N overlays  | `compositor.rs`     | **append-pattern**    | no (Phase 3 done)                   | ✅ Migrated to `InstanceBuffer::append_writer` (`compositor.rs:5596`); cursor reset via `reset_append` in the per-frame resource block. The hand-rolled `mask_frame_offset` cursor is deleted. Called once for the main tree + once per overlay (loop at `:5251`); the `AppendWriter` owns the cursor so successive calls can't overlap. |
 | `solid_region_buffer` | 1 (live)        | `render/mod.rs`     | **single-producer**   | no                                  | Written only in `render_with_solid_backdrop` via `scale_and_upload_to_buffer`; the two sites (`render/mod.rs:2138`, `:2384`) are `#[cfg(feature="text")]` / `#[cfg(not)]` mutually exclusive. Offset 0, typed API only. |
-| `rtt_buffer`          | 1 per RTT pass  | `compositor.rs`     | **single-producer** (sequenced) | **yes** — `compositor.rs:8062` (write), `:8138` (read/`set_vertex_buffer`) | Written at offset 0 in `render_quads_and_text_to_texture`; each RTT target fully encodes its pass before the next write. Safe by sequencing — fragile if a future refactor batched RTT encodes before submit. → watch in Phase 4. |
+| `rtt_buffer`          | 1 per RTT pass  | `compositor.rs`     | **single-producer** (sequenced) | no (Phase 5 done)               | ✅ `render_quads_and_text_to_texture` now uploads via `scale_and_upload_to_buffer_with_z_range` (converting `QuadInstance`→`CompactInstance` + syncing styles — it previously wrote the wrong format) and binds via `slice()`. Each RTT target fully encodes its pass before the next write; safe by sequencing — fragile if a future refactor batched RTT encodes before submit. Covered by `tests/visual/rtt_transform.rs`. |
 
 ### Group B — storage-buffer caches (sub-struct fields, `sync()` once per frame)
 
@@ -390,20 +397,17 @@ Items flagged for **Phase 4** (latent risk, not live bugs):
 2. **`DualFilterPipeline::encode_blur`** — same shape, currently unreachable
    because `DualFilter` falls back to Kawase. Either delete, make it isolated,
    or wire it up correctly *with* isolation before exposing it.
-3. **`render_view_tree_to_texture` writing `background_buffer`** — a public,
-   internally-unused RTT entry point that ignores the dedicated `rtt_buffer`.
-   Point it at `rtt_buffer` for consistency and collision-safety.
+3. ~~**`render_view_tree_to_texture` writing `background_buffer`**~~ — ✅
+   resolved: the dead function was deleted in Phase 5.
 4. **`rtt_buffer` cross-RTT sequencing** — safe today only because RTT passes
    are encoded one-at-a-time. A good `TrackedBuffer` (Phase 2) candidate so any
    future batching regression trips immediately.
 
-Items that are the **escape-hatch surface** for Phase 5 (delete
-`raw_buffer()`): four remaining write sites — `compositor.rs:3025`, `:4318`,
-`:7832` (background), `:8062` (rtt), all offset-0 full writes → `upload()`. Plus
-one read site, `:8138` (`rtt_buffer.raw_buffer().slice(..)`) → `slice()`. (The
-foreground append site is already migrated to `AppendWriter` as of Phase 3.)
-With those five migrated the method has no callers and is removed. Everything
-else already uses the typed `upload`/`sync`/`slice` families.
+The **escape-hatch surface** is now gone: ✅ `InstanceBuffer::raw_buffer()` is
+deleted (Phase 5). All buffer writes go through the typed
+`upload`/`upload_delta`/`AppendWriter`/`sync` families, and all binds through
+`slice()`. The Phase 5 work also fixed a latent `QuadInstance`→`CompactInstance`
+format bug on the RTT and non-text paths uncovered during the migration.
 
 ---
 

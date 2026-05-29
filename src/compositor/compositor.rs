@@ -2998,35 +2998,74 @@ impl Compositor {
             }
         }
 
-        // Non-text feature: just render quads sequentially
+        // Non-text feature: render quads through the style-indexed instancing
+        // path (Phase 15), matching the text path's upload. `scale_and_upload`
+        // applies the compositor scale, converts QuadInstance -> CompactInstance
+        // (the SDF pipeline's vertex format), and populates the style buffer;
+        // syncing the caches keeps the bind group consistent.
         #[cfg(not(feature = "text"))]
         {
+            let device = self
+                .state
+                .stored_device
+                .clone()
+                .ok_or(CompositorError::NotInitialized)?;
             let queue = self
                 .state
                 .stored_queue
-                .as_ref()
+                .clone()
                 .ok_or(CompositorError::NotInitialized)?;
+
+            let count = quads.len();
+            if count > 0 {
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                self.state.scale_and_upload_to_buffer(
+                    &device,
+                    &queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    quads,
+                );
+                let mat_sync = resources
+                    .materials
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let grad_sync = resources
+                    .gradients
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let poly_sync = resources
+                    .polygons
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let style_sync = resources
+                    .styles
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if mat_sync.needs_bind_group_rebuild()
+                    || grad_sync.needs_bind_group_rebuild()
+                    || poly_sync.needs_bind_group_rebuild()
+                    || style_sync.needs_bind_group_rebuild()
+                {
+                    resources.materials_gradients_bind_group = resources
+                        .sdf_pipeline
+                        .create_materials_gradients_bind_group(
+                            &device,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                        );
+                }
+            }
+
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            let needs_scaling = (scale - 1.0).abs() >= 0.001;
-
-            let count = quads.len();
-            if count > 0 {
-                self.state.scaled_quad_buffer.clear();
-                self.state.scaled_quad_buffer.extend(
-                    quads
-                        .iter()
-                        .map(|q| if needs_scaling { q.scaled(scale) } else { *q }),
-                );
-                trace_quad_upload(&self.state.scaled_quad_buffer, 1, "background");
-                queue.write_buffer(
-                    resources.background_buffer.raw_buffer(),
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_quad_buffer),
-                );
-            }
 
             let load_op = if clear_color.is_some() {
                 wgpu::LoadOp::Clear(wgpu_clear_color)
@@ -4305,20 +4344,14 @@ impl Compositor {
                     group_ranges.len() as u32,
                     "background",
                 );
-                // This is a raw `queue.write_buffer` rather than going through
-                // `InstanceBuffer::upload`, so the auto-grow that
-                // `upload`/`upload_delta` perform doesn't fire here. Guard the
-                // write with an explicit `grow_to` so a high instance count
-                // (e.g. when an overlay opens and the compact buffer briefly
-                // exceeds the previous high-water mark) doesn't truncate.
-                let inst_count = self.state.compact_instance_buffer.len();
-                if inst_count > resources.background_buffer.capacity() {
-                    resources.background_buffer.grow_to(device, inst_count);
-                }
-                queue.write_buffer(
-                    resources.background_buffer.raw_buffer(),
-                    0,
-                    bytemuck::cast_slice(&self.state.compact_instance_buffer),
+                // `upload` auto-grows to fit a high instance count (e.g. when an
+                // overlay opens and the compact buffer briefly exceeds the
+                // previous high-water mark). Reallocation is safe to ignore:
+                // background_buffer is bound via `.slice()` fresh each frame.
+                resources.background_buffer.upload(
+                    device,
+                    queue,
+                    &self.state.compact_instance_buffer,
                 );
             }
 
@@ -7790,33 +7823,59 @@ impl Compositor {
         // Store queue reference for text rendering
         self.state.stored_queue = Some(Arc::new(queue.clone()));
 
-        // Upload quads to buffer with z-normalization
-        // RTT quads need z normalized to [0,1] range to avoid GPU clipping
+        // Upload quads to rtt_buffer via the style-indexed instancing path
+        // (Phase 15). `scale_and_upload_to_buffer_with_z_range` converts each
+        // QuadInstance into the CompactInstance format the SDF pipeline's vertex
+        // layout expects, populates the shared style buffer, and z-normalizes to
+        // [0,1] to avoid GPU clipping. Then sync the material/gradient/polygon/
+        // style caches (the quads registered materials via `to_instance`) so the
+        // bind group reflects this RTT pass's data.
         if !render_data.sorted_quads.is_empty() {
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let max_z = render_data.max_z;
-            let normalized_quads: Vec<_> = render_data
-                .sorted_quads
-                .iter()
-                .map(|q| {
-                    let mut quad = *q;
-                    quad.position[2] = if max_z > 0.0 {
-                        (q.position[2] / max_z) * 0.999 + 0.0005
-                    } else {
-                        0.5
-                    };
-                    quad
-                })
-                .collect();
-            trace_quad_upload(&normalized_quads, render_data.batches.len() as u32, "rtt");
-            queue.write_buffer(
-                resources.rtt_buffer.raw_buffer(),
-                0,
-                bytemuck::cast_slice(&normalized_quads),
+            self.state.scale_and_upload_to_buffer_with_z_range(
+                device,
+                queue,
+                &mut resources.rtt_buffer,
+                &mut resources.styles,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
             );
+
+            let mat_sync = resources
+                .materials
+                .sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let grad_sync = resources
+                .gradients
+                .sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let poly_sync = resources
+                .polygons
+                .sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            let style_sync = resources
+                .styles
+                .sync(device, queue)
+                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+            if mat_sync.needs_bind_group_rebuild()
+                || grad_sync.needs_bind_group_rebuild()
+                || poly_sync.needs_bind_group_rebuild()
+                || style_sync.needs_bind_group_rebuild()
+            {
+                resources.materials_gradients_bind_group = resources
+                    .sdf_pipeline
+                    .create_materials_gradients_bind_group(
+                        device,
+                        resources.materials.gpu_buffer(),
+                        resources.gradients.gpu_buffer(),
+                        resources.polygons.gpu_buffer(),
+                        resources.styles.gpu_buffer(),
+                    );
+            }
         }
 
         // Frame uniforms for the offscreen target size
@@ -7889,7 +7948,7 @@ impl Compositor {
                     );
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.rtt_buffer.raw_buffer().slice(..));
+                    render_pass.set_vertex_buffer(1, resources.rtt_buffer.slice());
                     render_pass.draw(0..6, *start..(*start + *count));
                     is_first = false;
                 }

@@ -39,6 +39,9 @@ mod simple;
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
+#[path = "visual/rtt_transform.rs"]
+mod rtt_transform;
+
 #[path = "visual/accessibility.rs"]
 mod accessibility;
 

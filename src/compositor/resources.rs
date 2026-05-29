@@ -694,10 +694,6 @@ impl InstanceBuffer {
         self.len
     }
 
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
     pub fn grow_to(&mut self, device: &wgpu::Device, required: usize) {
         if required > self.capacity {
             self.grow_buffer(device, required);
@@ -874,16 +870,6 @@ impl InstanceBuffer {
             buffer: self,
             device,
         }
-    }
-
-    /// Returns a reference to the underlying wgpu buffer.
-    ///
-    /// This is useful for code that needs direct buffer access for legacy patterns
-    /// (e.g., `queue.write_buffer`) or when combining with other wgpu operations.
-    ///
-    /// For new code, prefer using [`upload()`](Self::upload) and [`slice()`](Self::slice).
-    pub fn raw_buffer(&self) -> &wgpu::Buffer {
-        &self.buffer
     }
 }
 
