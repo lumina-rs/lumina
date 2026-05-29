@@ -5,6 +5,8 @@
 
 use taffy::prelude::*;
 
+use std::collections::HashSet;
+
 use super::LayoutError;
 
 /// Context attached to layout nodes that need custom measurement.
@@ -33,6 +35,22 @@ pub enum NodeContext {
 /// Layout context that manages the Taffy layout tree.
 pub struct Layout {
     taffy: TaffyTree<NodeContext>,
+    /// The set of node ids currently live in `taffy`.
+    ///
+    /// Taffy's accessors (`parent`, `remove`, …) index slotmaps directly and
+    /// **panic** with "invalid SlotMap key used" on a stale id rather than
+    /// returning an error. The view-tree diff frees dead nodes in an
+    /// orphan-cleanup pass that queries `parent()` on every node it intends to
+    /// remove; if an id reaches that pass already gone (it can be listed twice
+    /// in `patch_subtree`'s drain-based orphan set), the query crashes the app.
+    ///
+    /// Mirroring liveness here lets [`Layout::parent`] and
+    /// [`Layout::remove_node`] be *total* over node existence — a missing id
+    /// reads as "no parent" / "nothing to remove" instead of panicking. Every
+    /// node enters via the `create_*` methods and leaves via `remove_node`, so
+    /// this set stays in lockstep with `taffy` (nothing mutates the tree
+    /// through `taffy_mut`).
+    live: HashSet<NodeId>,
 }
 
 impl Layout {
@@ -40,6 +58,7 @@ impl Layout {
     pub fn new() -> Self {
         Self {
             taffy: TaffyTree::new(),
+            live: HashSet::new(),
         }
     }
 
@@ -49,7 +68,9 @@ impl Layout {
     ///
     /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
     pub fn create_node(&mut self, style: Style) -> Result<NodeId, LayoutError> {
-        Ok(self.taffy.new_leaf(style)?)
+        let node = self.taffy.new_leaf(style)?;
+        self.live.insert(node);
+        Ok(node)
     }
 
     /// Creates a new layout node with context for custom measurement.
@@ -65,7 +86,9 @@ impl Layout {
         style: Style,
         context: NodeContext,
     ) -> Result<NodeId, LayoutError> {
-        Ok(self.taffy.new_leaf_with_context(style, context)?)
+        let node = self.taffy.new_leaf_with_context(style, context)?;
+        self.live.insert(node);
+        Ok(node)
     }
 
     /// Creates a new layout node with children.
@@ -84,11 +107,15 @@ impl Layout {
         // This leaves stale entries that cause panics if the old parent is
         // later removed (remove() iterates children and accesses the slotmap).
         for &child in children {
-            if let Some(old_parent) = self.taffy.parent(child) {
+            if self.live.contains(&child)
+                && let Some(old_parent) = self.taffy.parent(child)
+            {
                 let _ = self.taffy.remove_child(old_parent, child);
             }
         }
-        Ok(self.taffy.new_with_children(style, children)?)
+        let node = self.taffy.new_with_children(style, children)?;
+        self.live.insert(node);
+        Ok(node)
     }
 
     /// Updates the style of an existing node.
@@ -191,8 +218,23 @@ impl Layout {
     }
 
     /// Returns the parent of a node, or `None` if it has no parent.
+    ///
+    /// Total over node existence: a node that is no longer in the tree reads
+    /// as having no parent rather than panicking inside taffy's slotmap. See
+    /// the [`live`](Self::live) field for why this matters.
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
+        if !self.live.contains(&node) {
+            return None;
+        }
         self.taffy.parent(node)
+    }
+
+    /// Returns whether `node` is currently live in the tree (not yet removed).
+    ///
+    /// Lets callers assert their node maps don't reference freed nodes without
+    /// risking a panic from taffy's slotmap-indexing accessors.
+    pub(crate) fn is_live(&self, node: NodeId) -> bool {
+        self.live.contains(&node)
     }
 
     /// Removes a node from the Taffy tree, freeing its memory.
@@ -205,6 +247,12 @@ impl Layout {
     ///
     /// Returns [`LayoutError::NodeCreation`] if the node could not be removed.
     pub fn remove_node(&mut self, node: NodeId) -> Result<NodeId, LayoutError> {
+        // Idempotent: a node can surface in an orphan set more than once
+        // (e.g. `patch_subtree` drains its orphans into a `Vec`), and a second
+        // `taffy.remove` of the same id panics on the freed slotmap key.
+        if !self.live.remove(&node) {
+            return Ok(node);
+        }
         Ok(self.taffy.remove(node)?)
     }
 
@@ -271,6 +319,63 @@ impl Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+
+    fn style() -> Style {
+        Style::default()
+    }
+
+    /// Querying the parent of a node that has already been removed must not
+    /// panic. Taffy's `parent()` indexes a slotmap directly and aborts with
+    /// "invalid SlotMap key used" on a stale id; the view-tree's orphan
+    /// cleanup relies on this being total. Regression for the inspector-scroll
+    /// crash (`patch_subtree` → `parent()` on a freed node).
+    #[test]
+    fn parent_is_total_over_removed_nodes() {
+        let mut layout = Layout::new();
+        let child = layout.create_node(style()).expect("child");
+        let parent = layout
+            .create_node_with_children(style(), &[child])
+            .expect("parent");
+
+        assert_eq!(layout.parent(child), Some(parent));
+
+        // Removing the parent detaches the child (taffy sets its parent to
+        // None) but leaves the child live.
+        layout.remove_node(parent).expect("remove parent");
+
+        // The dead parent now reads as parentless instead of panicking.
+        assert_eq!(layout.parent(parent), None);
+        // The child survived and is now a root.
+        assert_eq!(layout.parent(child), None);
+    }
+
+    /// Removing the same node twice is a no-op the second time rather than a
+    /// double-free panic — the exact hazard in `patch_subtree`, whose orphan
+    /// set is a `Vec` that can list one node more than once.
+    #[test]
+    fn remove_node_is_idempotent() {
+        let mut layout = Layout::new();
+        let node = layout.create_node(style()).expect("node");
+
+        assert!(layout.remove_node(node).is_ok());
+        assert!(layout.remove_node(node).is_ok());
+    }
+
+    /// A node id minted by a different tree is unknown here, so it reads as
+    /// parentless rather than indexing a foreign slotmap.
+    #[test]
+    fn parent_of_foreign_node_is_none() {
+        let mut other = Layout::new();
+        let foreign = other.create_node(style()).expect("foreign");
+
+        let here = Layout::new();
+        assert_eq!(here.parent(foreign), None);
     }
 }
 

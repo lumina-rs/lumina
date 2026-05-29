@@ -827,14 +827,24 @@ impl ViewTree {
 
         // 10. Remove orphaned Taffy nodes.
         //
-        //    Whatever's left in `self.old_key_to_node` after the build is
-        //    exactly the orphan set: every patched-subtree key was inserted
-        //    at step 8, and the builder drained each one it reused. Drain
-        //    here both empties the field for the next call and yields the
-        //    orphan NodeIds in O(component size) — no full-tree scan of
-        //    `view_to_node.values()`.
+        //    What's left in `self.old_key_to_node` after the build is the set
+        //    of keys the builder did not reuse — but a key going unreused does
+        //    NOT mean its node is dead. Auto-keys are positional (`__<path>`),
+        //    so when siblings reorder a node gets reused under a *different*
+        //    key than it was registered under; its stale old key lingers here
+        //    while the node is very much alive under the new one. Freeing such
+        //    a node would corrupt a live view (and, before `Layout` guarded
+        //    stale ids, panic taffy). So an orphan is an old node that is no
+        //    longer in `view_to_node` — the same definition the full-rebuild
+        //    paths (`build_layout_tree`, `rebuild_layout_tree_with_text`) use.
         {
-            let mut orphans: Vec<NodeId> = self.old_key_to_node.drain().map(|(_, n)| n).collect();
+            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
+            let mut orphans: Vec<NodeId> = self
+                .old_key_to_node
+                .drain()
+                .map(|(_, n)| n)
+                .filter(|n| !live.contains(n))
+                .collect();
 
             while !orphans.is_empty() {
                 let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
