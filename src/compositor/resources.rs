@@ -544,6 +544,125 @@ fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> V
 }
 
 // ============================================================================
+// TrackedBuffer - debug-time overlapping-write trip-wire
+// ============================================================================
+
+/// Returns true if two half-open ranges share any byte. Adjacent ranges
+/// (`a.end == b.start`) and empty ranges do not overlap.
+#[cfg(debug_assertions)]
+fn ranges_overlap(a: &std::ops::Range<u64>, b: &std::ops::Range<u64>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+/// A `wgpu::Buffer` that, in debug builds, records every byte range written to
+/// it within a frame and trips a `debug_assert!` when two writes overlap.
+///
+/// # Why
+///
+/// `queue.write_buffer` looks immediate but is deferred until `queue.submit()`.
+/// Two writes to the same `(offset, len)` within one submission collapse to
+/// *last-write-wins, visible to every render pass at once* — so a pass encoded
+/// between the two writes, believing it reads the first, silently reads the
+/// second. This is the overwrite bug class catalogued in
+/// `docs/GPU_BUFFER_OWNERSHIP.md`; it has recurred six times because nothing
+/// makes it observable at the moment it's written.
+///
+/// `TrackedBuffer` makes it observable. Every [`InstanceBuffer`] write flows
+/// through [`write`](Self::write), so the first frame that reintroduces an
+/// overlapping write panics in debug with a message pointing at the doc.
+/// [`reset_frame_tracking`](Self::reset_frame_tracking) clears the log once per
+/// frame (via [`InstanceBuffer::begin_frame`]); writes within a frame accumulate
+/// and are checked against each other.
+///
+/// # Cost
+///
+/// In release builds the per-frame log and the label do not exist and [`write`]
+/// is a thin forward to `queue.write_buffer` — a zero-overhead newtype. The
+/// safety net is debug-only by design (per `docs/GPU_BUFFER_OWNERSHIP.md`,
+/// Layer 3): nothing load-bearing may live in the `#[cfg(debug_assertions)]`
+/// paths.
+///
+/// [`write`]: Self::write
+pub struct TrackedBuffer {
+    inner: wgpu::Buffer,
+    /// Debug label, surfaced in the overlap panic message.
+    #[cfg(debug_assertions)]
+    label: &'static str,
+    /// Byte ranges written since the last [`reset_frame_tracking`].
+    ///
+    /// [`reset_frame_tracking`]: Self::reset_frame_tracking
+    #[cfg(debug_assertions)]
+    writes_this_frame: Vec<std::ops::Range<u64>>,
+}
+
+impl TrackedBuffer {
+    /// Wraps an existing `wgpu::Buffer`. `label` is used only in the debug
+    /// overlap message.
+    pub fn new(inner: wgpu::Buffer, label: &'static str) -> Self {
+        // The label feeds only the debug overlap message; release builds carry
+        // neither it nor the per-frame log.
+        #[cfg(not(debug_assertions))]
+        let _ = label;
+        Self {
+            inner,
+            #[cfg(debug_assertions)]
+            label,
+            #[cfg(debug_assertions)]
+            writes_this_frame: Vec::new(),
+        }
+    }
+
+    /// Writes `data` at `offset`.
+    ///
+    /// In debug builds, asserts the written range does not overlap any prior
+    /// write since the last [`reset_frame_tracking`](Self::reset_frame_tracking).
+    /// An overlap means a later write will clobber an earlier one at submit
+    /// time — see the type-level docs. In release builds this forwards directly
+    /// to `queue.write_buffer`.
+    pub fn write(&mut self, queue: &wgpu::Queue, offset: u64, data: &[u8]) {
+        #[cfg(debug_assertions)]
+        {
+            let new_range = offset..offset + data.len() as u64;
+            // Empty writes touch no bytes and can't clobber anything; skip both
+            // the check and the log so adjacent zero-length writes never alias.
+            if !data.is_empty() {
+                let clobbered = self
+                    .writes_this_frame
+                    .iter()
+                    .find(|prior| ranges_overlap(prior, &new_range))
+                    .cloned();
+                debug_assert!(
+                    clobbered.is_none(),
+                    "TrackedBuffer({}): overlapping writes in one frame — {:?} then {:?}. \
+                     The later write clobbers the earlier one at submit time, so any render \
+                     pass encoded between them reads corrupted data. Coordinate the writers \
+                     (single upload, AppendWriter, or frame-upfront preparation). See \
+                     docs/GPU_BUFFER_OWNERSHIP.md.",
+                    self.label,
+                    clobbered,
+                    new_range,
+                );
+                self.writes_this_frame.push(new_range);
+            }
+        }
+        queue.write_buffer(&self.inner, offset, data);
+    }
+
+    /// Returns a slice of the underlying buffer for binding to a render pass.
+    pub fn slice<S: std::ops::RangeBounds<u64>>(&self, bounds: S) -> wgpu::BufferSlice<'_> {
+        self.inner.slice(bounds)
+    }
+
+    /// Clears the per-frame write log. Call once per frame, before the frame's
+    /// first write, so writes from the previous frame don't alias this frame's.
+    /// No-op in release builds.
+    pub fn reset_frame_tracking(&mut self) {
+        #[cfg(debug_assertions)]
+        self.writes_this_frame.clear();
+    }
+}
+
+// ============================================================================
 // InstanceBuffer - Owned GPU buffer for quad instances
 // ============================================================================
 
@@ -581,7 +700,7 @@ fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> V
 /// render_pass.draw(0..6, 0..buffer.len() as u32);
 /// ```
 pub struct InstanceBuffer {
-    buffer: wgpu::Buffer,
+    buffer: TrackedBuffer,
     capacity: usize,
     /// Number of instances currently in the buffer (set after upload)
     len: usize,
@@ -592,7 +711,7 @@ pub struct InstanceBuffer {
     /// Running offset (in instances) for append-only writing sessions.
     ///
     /// Owned by [`AppendWriter`]; reset to 0 once per frame via
-    /// [`reset_append`](InstanceBuffer::reset_append). Independent of `len`,
+    /// [`begin_frame`](InstanceBuffer::begin_frame). Independent of `len`,
     /// which tracks `upload`-family writes from offset 0.
     append_cursor: usize,
 }
@@ -614,7 +733,7 @@ impl InstanceBuffer {
         });
 
         Self {
-            buffer,
+            buffer: TrackedBuffer::new(buffer, label),
             capacity,
             len: 0,
             label,
@@ -649,7 +768,8 @@ impl InstanceBuffer {
 
         let count = instances.len();
         if count > 0 {
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(instances));
+            self.buffer
+                .write(queue, 0, bytemuck::cast_slice(instances));
         }
 
         self.len = count;
@@ -668,12 +788,16 @@ impl InstanceBuffer {
     /// it must be rebuilt by the caller.
     fn grow_buffer(&mut self, device: &wgpu::Device, required: usize) {
         self.capacity = self.capacity.max(required) * 2;
-        self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        // A fresh buffer is fresh GPU memory, so its per-frame write log starts
+        // empty — writes to the old buffer (kept alive by any encoder that
+        // already bound it) can't alias writes to the new one.
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(self.label),
             size: (self.capacity * std::mem::size_of::<CompactInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        self.buffer = TrackedBuffer::new(buffer, self.label);
     }
 
     /// Returns the buffer slice for binding to a render pass.
@@ -684,6 +808,19 @@ impl InstanceBuffer {
     /// ```
     pub fn slice(&self) -> wgpu::BufferSlice<'_> {
         self.buffer.slice(..)
+    }
+
+    /// Resets per-frame state for a new frame: returns the [`AppendWriter`]
+    /// cursor to 0 and clears the debug overlapping-write log.
+    ///
+    /// Call once per frame, before the frame's first write, from each render
+    /// entry point. Resetting the cursor lets a new frame's appends start at
+    /// the buffer base; clearing the write log lets [`TrackedBuffer`] check
+    /// this frame's writes against each other without aliasing the previous
+    /// frame's (the log clear is a no-op in release).
+    pub fn begin_frame(&mut self) {
+        self.append_cursor = 0;
+        self.buffer.reset_frame_tracking();
     }
 
     /// Returns the number of instances currently in the buffer.
@@ -712,7 +849,7 @@ impl InstanceBuffer {
     ///
     /// Panics in debug builds if `start_index + quads.len() > capacity`.
     pub fn upload_range(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         start_index: usize,
         instances: &[CompactInstance],
@@ -728,7 +865,8 @@ impl InstanceBuffer {
             return;
         }
         let byte_offset = (start_index * std::mem::size_of::<CompactInstance>()) as u64;
-        queue.write_buffer(&self.buffer, byte_offset, bytemuck::cast_slice(instances));
+        self.buffer
+            .write(queue, byte_offset, bytemuck::cast_slice(instances));
     }
 
     /// Uploads instances using delta comparison against the previous frame.
@@ -846,24 +984,13 @@ impl InstanceBuffer {
         }
     }
 
-    /// Resets the append cursor to 0.
-    ///
-    /// Call once per frame, before the frame's first [`append_writer`] write,
-    /// so a new frame's appends start at the buffer base. Buffers that only use
-    /// the [`upload`](Self::upload) family never need this.
-    ///
-    /// [`append_writer`]: Self::append_writer
-    pub fn reset_append(&mut self) {
-        self.append_cursor = 0;
-    }
-
     /// Begins an append-only writing session continuing from the current cursor.
     ///
     /// The returned [`AppendWriter`] owns the cursor for its lifetime: each
     /// [`write`](AppendWriter::write) lands at the next free offset and advances
     /// the cursor, so multiple writers acquired across one frame (e.g. one per
     /// render phase) cannot silently overwrite each other. Call
-    /// [`reset_append`](Self::reset_append) once at the top of the frame to
+    /// [`begin_frame`](Self::begin_frame) once at the top of the frame to
     /// return the cursor to 0.
     pub fn append_writer<'a>(&'a mut self, device: &'a wgpu::Device) -> AppendWriter<'a> {
         AppendWriter {
@@ -908,11 +1035,9 @@ impl<'a> AppendWriter<'a> {
             self.buffer.grow_to(self.device, end);
         }
         let byte_offset = (start * std::mem::size_of::<CompactInstance>()) as u64;
-        queue.write_buffer(
-            &self.buffer.buffer,
-            byte_offset,
-            bytemuck::cast_slice(instances),
-        );
+        self.buffer
+            .buffer
+            .write(queue, byte_offset, bytemuck::cast_slice(instances));
         self.buffer.append_cursor = end;
         start as u32
     }
@@ -1150,6 +1275,25 @@ pub struct CompositorResources {
 }
 
 impl CompositorResources {
+    /// Prepares every owned instance buffer for a new frame.
+    ///
+    /// Resets each [`InstanceBuffer`]'s [`AppendWriter`] cursor to 0 and clears
+    /// its debug overlapping-write log. Call this once at the top of every
+    /// render entry point, before any GPU writes — it is the per-frame reset
+    /// that lets [`TrackedBuffer`] tell apart "two writers clobbering each other
+    /// this frame" (a bug) from "the same buffer rewritten next frame" (fine).
+    ///
+    /// RTT passes write `rtt_buffer` *before* the terminal render call that
+    /// invokes this; that ordering is deliberate. Multiple RTT passes in one
+    /// frame accumulate overlapping offset-0 writes and trip the wire at the
+    /// second write, before this reset clears the log for the next frame.
+    pub fn begin_frame(&mut self) {
+        self.background_buffer.begin_frame();
+        self.foreground_buffer.begin_frame();
+        self.solid_region_buffer.begin_frame();
+        self.rtt_buffer.begin_frame();
+    }
+
     /// Checks if a specific pipeline is available.
     #[allow(dead_code)] // Useful for downstream API consumers
     pub fn has_pipeline(&self, pipeline: Pipeline) -> bool {
@@ -1644,7 +1788,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_append_returns_cursor_to_zero() {
+    fn begin_frame_returns_cursor_to_zero() {
         let ctx = test_context();
         let device = ctx.device();
         let queue = ctx.queue();
@@ -1655,8 +1799,10 @@ mod tests {
         assert_eq!(buffer.append_writer(device).write(queue, &batch), 0);
         assert_eq!(buffer.append_cursor, 6);
 
-        // New frame: reset, and the next write starts back at the base.
-        buffer.reset_append();
+        // New frame: reset the cursor (and the overlap log), so the next write
+        // starts back at the base and the re-used offset 0 isn't flagged as a
+        // clobber of the previous frame's write.
+        buffer.begin_frame();
         assert_eq!(buffer.append_cursor, 0);
         assert_eq!(buffer.append_writer(device).write(queue, &batch), 0);
     }
@@ -1701,5 +1847,95 @@ mod tests {
         // Empty write returns the current cursor and leaves it untouched.
         assert_eq!(buffer.append_writer(device).write(queue, &[]), 4);
         assert_eq!(buffer.append_cursor, 4);
+    }
+
+    // =========================================================================
+    // TrackedBuffer overlapping-write trip-wire (Phase 2)
+    //
+    // The debug-build defense for the overwrite bug class in
+    // docs/GPU_BUFFER_OWNERSHIP.md. These pin: (1) two writers clobbering the
+    // same offset within one frame trip the wire; (2) the per-frame reset and
+    // the AppendWriter cursor both keep legitimate write patterns silent.
+    // The trip-wire is `debug_assert!`-gated, so the panic tests only run in
+    // debug builds.
+    // =========================================================================
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "overlapping writes in one frame")]
+    fn tracked_buffer_trips_on_two_offset_zero_uploads_in_one_frame() {
+        // The rtt_buffer multi-RTT-pass shape: two full uploads at offset 0
+        // with no `begin_frame` between them. The second clobbers the first
+        // before the GPU reads it, so the second write must trip the wire.
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 64, "test_overlap_upload");
+
+        let batch: Vec<CompactInstance> =
+            (0..4).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        buffer.upload(device, queue, &batch);
+        buffer.upload(device, queue, &batch);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "overlapping writes in one frame")]
+    fn tracked_buffer_trips_on_append_overlapping_a_prior_upload() {
+        // An append landing inside a range a previous writer already claimed
+        // this frame (the historical foreground_buffer / mask_frame_offset
+        // shape, before the cursor coordinated the offsets).
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 64, "test_overlap_append");
+
+        let batch: Vec<CompactInstance> =
+            (0..6).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        // Upload writes bytes 0..6*stride from offset 0 but does not move the
+        // append cursor, so the appended write at offset 0 overlaps it.
+        buffer.upload(device, queue, &batch);
+        buffer.append_writer(device).write(queue, &batch);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn tracked_buffer_silent_after_begin_frame() {
+        // Re-uploading at offset 0 in a *new* frame is the normal single-
+        // producer pattern and must not trip the wire.
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 64, "test_overlap_reset");
+
+        let batch: Vec<CompactInstance> =
+            (0..4).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        for _ in 0..3 {
+            buffer.begin_frame();
+            buffer.upload(device, queue, &batch);
+        }
+        flush(device);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn tracked_buffer_silent_on_disjoint_delta_ranges() {
+        // upload_delta writes only the changed (non-overlapping) ranges within
+        // a frame. Distinct edits must stay silent.
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 64, "test_overlap_delta");
+
+        let frame_a = vec![make_instance(0.0, 0.0, 0.0); 20];
+        buffer.begin_frame();
+        buffer.upload_delta(device, queue, &frame_a);
+
+        let mut frame_b = frame_a.clone();
+        frame_b[3].position[0] = 1.0;
+        frame_b[15].position[0] = 1.0;
+        buffer.begin_frame();
+        buffer.upload_delta(device, queue, &frame_b);
+        flush(device);
     }
 }

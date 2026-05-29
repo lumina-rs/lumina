@@ -210,6 +210,13 @@ impl Compositor {
         // Pre-registered materials (e.g., in resumed()) remain valid throughout the
         // application lifetime.
 
+        // Prepare the owned instance buffers for this frame (reset append
+        // cursors + clear the debug overlapping-write log). See
+        // CompositorResources::begin_frame.
+        if let Some(resources) = self.resources.as_mut() {
+            resources.begin_frame();
+        }
+
         // Convert Quads to QuadInstances, auto-registering materials
         // This is the key ergonomic improvement - users never have to think about materials
         let instances = self.convert_quads(request.quads);
@@ -309,6 +316,12 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: InstanceRenderRequest,
     ) -> Result<(), CompositorError> {
+        // Prepare the owned instance buffers for this frame (reset append
+        // cursors + clear the debug overlapping-write log). See
+        // CompositorResources::begin_frame.
+        if let Some(resources) = self.resources.as_mut() {
+            resources.begin_frame();
+        }
         let backdrop = request.backdrop.map(|b| (b.regions, b.foreground));
         self.render_with_instances(
             device,
@@ -410,6 +423,15 @@ impl Compositor {
             Self::grow_text_buffers_if_needed(&mut self.state, resources, device);
         }
         self.frame_number += 1;
+
+        // Prepare the owned instance buffers for this frame (reset append
+        // cursors + clear the debug overlapping-write log). RTT passes wrote
+        // `rtt_buffer` before this terminal call, so an intra-frame double-write
+        // would already have tripped during the RTT loop; clearing here only
+        // readies the log for the next frame. See CompositorResources::begin_frame.
+        if let Some(resources) = self.resources.as_mut() {
+            resources.begin_frame();
+        }
 
         // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
         // via content hashing - identical materials return the same ID across frames.

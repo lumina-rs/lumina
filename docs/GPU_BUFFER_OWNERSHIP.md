@@ -220,13 +220,55 @@ Produce a one-screen table in this doc, mapping every GPU buffer in
 The output goes into a **Buffer Inventory** section appended to this doc.
 Anything classified "ambiguous" gets a Phase 4 ticket.
 
-### Phase 2 — `TrackedBuffer` wrapper, deployed to all shared buffers (half day)
+### Phase 2 — `TrackedBuffer` wrapper, deployed to all shared buffers ✅ done
 
-The debug-time trip-wire. Cheap to land, immediately defends against
-future regressions of bugs we haven't found yet. Acceptance: every shared
-buffer in `CompositorResources` is wrapped; all `tests/visual/*` pass in
-debug mode; CI runs the visual suite in debug mode at least nightly so
-the trip-wire actually fires.
+The debug-time trip-wire. `TrackedBuffer` (`resources.rs`) wraps a
+`wgpu::Buffer`; in debug builds it records every written byte range for the
+current frame and `debug_assert!`s — **not** `panic!`s, per the no-panic rule —
+when a new write overlaps a prior one. In release it is a zero-overhead newtype:
+the per-frame log and the label don't exist and `write` forwards straight to
+`queue.write_buffer`.
+
+Deployment leaned on the Phase 5 outcome that **all** instance-buffer writes
+flow through `InstanceBuffer` (no more `raw_buffer()` escape hatch). So rather
+than wrap each shared buffer at every call site, `InstanceBuffer`'s inner buffer
+*is* a `TrackedBuffer`, and the three write paths (`upload`, `upload_range`,
+`AppendWriter::write`) route through it. That covers all four shared
+`CompositorResources` instance buffers — `background_buffer`,
+`foreground_buffer`, `solid_region_buffer`, `rtt_buffer` — at one chokepoint.
+`upload_range` became `&mut self` (its only caller, `upload_delta`, already had
+`&mut`); no `RefCell` is needed, so no `Sync` surprises.
+
+**Per-frame reset.** There is no single frame-begin point, so the reset
+(`CompositorResources::begin_frame` → `InstanceBuffer::begin_frame`, which also
+subsumes the old `reset_append` cursor reset) is wired into the six
+driver-reachable terminal render entry points, none of which nest:
+`render_to_view`, `render_clipped_quads` (compositor.rs), and `render`,
+`render_instances`, `render_with_auto_backdrop` (render/mod.rs).
+`render_to_view_immediate` and `render_to_view_with_rtt` delegate to
+`render_to_view`; `render_with_solid_backdrop` is internal to
+`render_with_auto_backdrop` — so they inherit the reset and adding one would
+double-reset.
+
+**The rtt_buffer subtlety.** RTT passes write `rtt_buffer` (offset 0, once per
+pass) in the driver's RTT loop *before* the terminal render call. That ordering
+is load-bearing: two RTT passes in one frame accumulate overlapping offset-0
+writes and trip the wire at the *second* write — the latent multi-RTT bug from
+Phase 4 item 4 — before the terminal `begin_frame` clears the log for the next
+frame. So the trip-wire defends the rtt_buffer batching hazard without a false
+positive on the single-RTT-per-frame scenes that exist today (verified: no
+current test renders 2+ RTT trees in one submit).
+
+Acceptance met: every shared instance buffer routes through `TrackedBuffer`; the
+full `tests/visual` suite passes in debug with no overlap trip (the only 2
+failures are the pre-existing `clipped_backdrop_scroll_single_panel` /
+`corner_pixels_match_between_paths` golden diffs); release compiles
+warning-clean. Regression coverage: `tracked_buffer_*` unit tests pin that two
+offset-0 uploads in one frame and an append overlapping a prior upload both trip
+(debug-gated `#[should_panic]`), while a re-upload after `begin_frame` and
+disjoint delta ranges stay silent. *Still open:* a CI job running the visual
+suite in debug mode at least nightly so the trip-wire fires in CI, not just
+locally.
 
 ### Phase 3 — `AppendWriter`, replace `mask_frame_offset` ✅ done
 
@@ -295,9 +337,11 @@ The bug class is retired when *all* of the following hold:
 
 1. **Inventory.** Every shared GPU buffer in `CompositorResources` is
    classified and documented in the Buffer Inventory section.
-2. **Wrapped.** Every shared buffer routes its writes through
-   `TrackedBuffer`. Debug-build CI exercises the visual test suite and
-   would panic on a regression of any historical overwrite bug.
+2. **Wrapped.** ✅ Every shared instance buffer routes its writes through
+   `TrackedBuffer` (Phase 2): `InstanceBuffer`'s inner buffer *is* a
+   `TrackedBuffer`, so `upload`/`upload_range`/`AppendWriter::write` all trip on
+   an overlapping write. *Remaining:* a debug-build CI job exercising the visual
+   suite so the trip-wire fires in CI on a future regression, not just locally.
 3. **APIs make the bug unrepresentable.** Append-pattern buffers expose
    only `AppendWriter`; frame-upfront buffers expose only a single
    `prepare_*` entry point. `InstanceBuffer::raw_buffer()` no longer exists —
@@ -399,9 +443,11 @@ Items flagged for **Phase 4** (latent risk, not live bugs):
    or wire it up correctly *with* isolation before exposing it.
 3. ~~**`render_view_tree_to_texture` writing `background_buffer`**~~ — ✅
    resolved: the dead function was deleted in Phase 5.
-4. **`rtt_buffer` cross-RTT sequencing** — safe today only because RTT passes
-   are encoded one-at-a-time. A good `TrackedBuffer` (Phase 2) candidate so any
-   future batching regression trips immediately.
+4. ~~**`rtt_buffer` cross-RTT sequencing**~~ — ✅ now under the `TrackedBuffer`
+   trip-wire (Phase 2). It is written offset-0 once per RTT pass in the driver's
+   RTT loop, before the terminal render call resets the log, so two RTT passes in
+   one frame trip the wire at the second write. Safe today (no scene renders 2+
+   RTT trees per submit); the day one does, the debug build says so immediately.
 
 The **escape-hatch surface** is now gone: ✅ `InstanceBuffer::raw_buffer()` is
 deleted (Phase 5). All buffer writes go through the typed

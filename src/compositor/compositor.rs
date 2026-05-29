@@ -2211,6 +2211,15 @@ impl Compositor {
         tracker.set_render_target_count(1);
         self.frame_tracker = Some(tracker);
 
+        // Prepare the owned instance buffers for this frame (reset append
+        // cursors + clear the debug overlapping-write log). Any RTT passes
+        // wrote `rtt_buffer` before this terminal call; clearing here readies
+        // it for the next frame without masking an intra-frame double-write,
+        // which would already have tripped during the RTT loop.
+        if let Some(resources) = self.resources.as_mut() {
+            resources.begin_frame();
+        }
+
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
@@ -3889,12 +3898,13 @@ impl Compositor {
             resources.materials.clear();
             resources.styles.clear();
 
-            // Reset the per-frame foreground_buffer append cursor. Each
-            // subsequent `render_clipped_quad_groups` invocation (main, then
-            // each overlay) appends its alpha-mask quads through an
-            // `AppendWriter` so writes land at non-overlapping offsets and
-            // can't clobber each other.
-            resources.foreground_buffer.reset_append();
+            // Prepare the owned instance buffers for this frame: reset every
+            // AppendWriter cursor (so each subsequent `render_clipped_quad_groups`
+            // invocation — main, then each overlay — appends its alpha-mask
+            // quads at non-overlapping offsets) and clear the debug overlapping-
+            // write log (so this frame's writes are checked against each other,
+            // not the previous frame's).
+            resources.begin_frame();
         }
 
         // Check if any group uses shape clipping or alpha masks
