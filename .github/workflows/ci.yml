@@ -19,6 +19,29 @@ jobs:
       - run: cargo test --features testing --lib
       - run: cargo clippy --all-features -- -D warnings
 
+  # Compile configurations the default build never sees. `text` is a default
+  # feature, so `cargo check --all-features` (and plain `cargo check`) leave all
+  # `#[cfg(not(feature = "text"))]` code UNCOMPILED — inactive cfg blocks are
+  # parsed but never type-/borrow-checked. That blind spot let the no-text build
+  # silently drift into compile errors. `--all-features` is the *worst* probe
+  # for a negative cfg; only `--no-default-features` reaches it.
+  #
+  # Non-blocking for now: the no-text build has known pre-existing breakage.
+  # This job makes that visible in every run and catches further drift. Once the
+  # no-text build compiles, drop `continue-on-error` to make it a hard gate.
+  feature-matrix:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-hack --locked
+      # Each feature on its own, plus --no-default-features and --all-features.
+      - run: cargo hack check --each-feature --no-dev-deps
+      # Explicit canary for the advertised "minimal/embedded" (no-text) profile.
+      - run: cargo check --no-default-features --features desktop,a11y,default-fonts
+
   security:
     runs-on: ubuntu-latest
     steps:
