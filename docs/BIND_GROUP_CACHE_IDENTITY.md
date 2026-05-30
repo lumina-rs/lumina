@@ -1,8 +1,8 @@
 # Bind Group Cache Identity — Ending the Pointer-Key Bug Class
 
-**Status:** Proposed
+**Status:** Proposed — Phase 4 done (blur caches retired); Phases 2, 3, 5 open
 **Author:** fenwyk
-**Last revised:** 2026-05-29
+**Last revised:** 2026-05-30
 
 ---
 
@@ -40,11 +40,13 @@ The incidents, in commit order:
 | --------- | ---------- | ------------------------------------------------------------------------ |
 | `2fac84d` | 2026-04-12 | Kawase + Gaussian blur cached bind groups by view pointer; consecutive per-region calls reused the same stack address, so region 1 blurred region 0's texture layer |
 
-One *confirmed, root-caused* incident — but the pattern that produced it is
-still present in **nine** caches across the pipeline layer (see Cache
-Inventory). The `2fac84d` fix was applied locally (the *isolated* blur encode
-paths now create fresh bind groups); the keying pattern itself was never
-retired. We fixed the fire, not the wiring.
+One *confirmed, root-caused* incident — but the pattern that produced it was
+present in **eleven** caches across the pipeline layer (see Cache Inventory).
+The two dead blur caches (`kawase`, `dual_filter`) have since been retired in
+Phase 4, leaving **nine**; the rest still key on addresses. The `2fac84d` fix
+was applied locally (the *isolated* blur encode paths now create fresh bind
+groups); the keying pattern itself was never retired. We fixed the fire, not
+the wiring.
 
 ---
 
@@ -153,8 +155,8 @@ and let it drop with the encoder**, exactly as `blit::encode_copy_isolated`
 
 This is not a new primitive — it's making the *already-correct* isolated
 pattern the *only* pattern. Delete `get_or_create_bind_group` from
-`blit`, `material`, `feedback` (and the dead `kawase` / `dual_filter` copies)
-and inline a fresh `create_bind_group` at each call site.
+`blit`, `material`, `feedback` and inline a fresh `create_bind_group` at each
+call site. (The dead `kawase` / `dual_filter` copies are already gone — Phase 4.)
 
 > If profiling ever shows a transient path that is genuinely hot enough to need
 > a cache, the correct key is a **stable generation id**, not an address: mint a
@@ -211,12 +213,24 @@ inconsistency. **Acceptance:** the existing `2fac84d` multi-stratum goldens
 `clipped_backdrop_overlay`) pass, plus a new "two regions, two distinct sources,
 one command encoder" test that fails against a pointer-keyed cache.
 
-### Phase 4 — Delete dead blur caches (~1 hr)
+### Phase 4 — Delete dead blur caches ✅ done
 
-`kawase` and `dual_filter` keep pointer-keyed caches that only their *unused*
-non-isolated encode methods consume (the live blur path is `encode_blur_isolated`;
-`DualFilter` falls back to Kawase — see `GPU_BUFFER_OWNERSHIP.md` Group D).
-Delete the dead methods and their caches together.
+Both blur pointer caches are gone.
+
+- **`kawase`** kept a pointer-keyed cache that only the *dead* `encode_iteration`
+  consumed. Deleting `encode_blur`/`encode_iteration` orphaned the cache (and the
+  shared uniform buffer); both were removed. The live path was already
+  `encode_blur_isolated` (fresh bind group per iteration).
+- **`dual_filter`** was *not* simply deleted — `DualFilter` was a public blur
+  algorithm that had been silently falling back to Kawase. It was rebuilt in
+  per-region isolated mode (`encode_blur_isolated`, one `MipPyramid` + fresh
+  uniform/source bind groups per region), and its shared `encode_blur` + pointer
+  cache were removed. So `dual_filter` is now Layer-2-compliant (fresh-per-use),
+  not merely dead-code-deleted. See `GPU_BUFFER_OWNERSHIP.md` Phase 4 for the
+  blur side of this change.
+
+Both `clear_bind_group_cache()` methods and the `kawase`/`dual_filter` calls in
+`Compositor::clear_bind_group_caches` were removed with them.
 
 ### Phase 5 — Lock the door (~1 hr)
 
@@ -263,8 +277,8 @@ in the pipeline layer. "Live?" means a non-dead code path consumes it.*
 | `material.rs:950` (source)                     | `params.source`                | composite source views            | yes   | `clear_bind_group_cache` on resize          | **latent** → Layer 2 |
 | `material.rs:1022` (temporal)                  | `params.previous_frame`        | feedback ping-pong (A/B, recurring addresses) | yes | `clear_bind_group_cache` on resize | **latent** → Layer 2 |
 | `feedback.rs:332`                              | `params.source`                | feedback ping-pong (owned, stable)| yes   | `clear_bind_group_cache` on resize          | **latent** → Layer 2 |
-| `kawase.rs:266`                                | `texture_view`                 | per-region blur input             | no    | `clear_bind_group_cache`                    | **dead** (live path uses `encode_blur_isolated`) → Layer 4 |
-| `dual_filter.rs:424`                           | `texture_view`                 | per-mip blur input                | no    | `clear_bind_group_cache`                    | **dead** (`DualFilter` falls back to Kawase) → Layer 4 |
+| ~~`kawase.rs:266`~~                            | `texture_view`                 | per-region blur input             | —     | —                                           | ✅ **removed** (Phase 4): cache + `encode_iteration` deleted; live path is `encode_blur_isolated` |
+| ~~`dual_filter.rs:424`~~                       | `texture_view`                 | per-mip blur input                | —     | —                                           | ✅ **removed** (Phase 4): DualFilter rebuilt fresh-per-use (`encode_pass_isolated`); shared `encode_blur` + cache deleted |
 
 \* `sdf_text` is reachable only through the `render/text.rs` module, which is
 currently `#![allow(dead_code)]`. Treated as live for the migration since it
