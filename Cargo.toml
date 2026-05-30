@@ -28,7 +28,7 @@ winit = "0.30.12"
 glam = "0.30.9"
 
 # Layout - High-performance Flexbox/Grid engine
-taffy = { version = "0.9.2", features = ["content_size"] }
+taffy = { version = "0.10.1", features = ["content_size"] }
 
 # Typography - Native-quality text shaping with font fallback
 # Optional: disabled for embedded-minimal builds with pre-rendered text assets
