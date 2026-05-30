@@ -290,7 +290,14 @@ pub struct ScrollEvent {
     pub y: f32,
     /// Horizontal scroll delta (positive = scroll right).
     pub delta_x: f32,
-    /// Vertical scroll delta (positive = scroll down).
+    /// Raw vertical scroll delta. Positive scrolls *up*, toward the content's
+    /// top; negative scrolls down. The OS natural-scroll preference is already
+    /// folded into the sign.
+    ///
+    /// This is a raw platform value whose sign convention is easy to invert by
+    /// accident. When deciding scroll *direction*, prefer
+    /// [`scroll_up_amount`](Self::scroll_up_amount), which names the convention,
+    /// over reading this field directly.
     pub delta_y: f32,
     /// Whether this is a precise (trackpad) or line-based (mouse wheel) scroll.
     ///
@@ -353,6 +360,19 @@ impl ScrollEvent {
     pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
         self.modifiers = modifiers;
         self
+    }
+
+    /// Vertical scroll intent in document space: positive scrolls toward the
+    /// content's top ("scroll up"), negative toward the bottom. The OS
+    /// natural-scroll preference is already resolved into the sign.
+    ///
+    /// Prefer this over reading [`delta_y`](Self::delta_y) directly when
+    /// deciding direction; `delta_y` is a raw platform value whose sign
+    /// convention is easy to invert by accident. A scroll container moves its
+    /// offset *opposite* the scroll direction, so it reads
+    /// `apply_delta(-event.scroll_up_amount())`.
+    pub fn scroll_up_amount(&self) -> f32 {
+        self.delta_y
     }
 }
 
@@ -735,6 +755,19 @@ mod tests {
         assert!(e.precise);
         assert_eq!(e.phase, ScrollPhase::Moved);
         assert!(e.modifiers.alt);
+    }
+
+    #[test]
+    fn scroll_up_amount_sign_convention() {
+        // Positive delta_y means scrolling up (toward the content's top).
+        let up = ScrollEvent::new(0.0, 0.0, 0.0, 12.5);
+        assert_eq!(up.scroll_up_amount(), 12.5);
+        assert!(up.scroll_up_amount() > 0.0);
+
+        // Negative delta_y means scrolling down (toward the content's bottom).
+        let down = ScrollEvent::new(0.0, 0.0, 0.0, -12.5);
+        assert_eq!(down.scroll_up_amount(), -12.5);
+        assert!(down.scroll_up_amount() < 0.0);
     }
 
     // ScrollPhase tests
