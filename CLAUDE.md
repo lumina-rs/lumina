@@ -188,6 +188,8 @@ Web is a first-class target. All code must work on `wasm32-unknown-unknown`. Web
 - When batching draw calls, accumulate all data first, write once, then issue draws
 - Treat GPU buffer management like concurrent code—assume race conditions until proven otherwise
 
+**Shared instance buffers go through `InstanceBuffer`, never a raw `queue.write_buffer`.** The compositor's per-frame vertex buffers (`background`/`foreground`/`solid_region`/`rtt`) are written only via `InstanceBuffer::upload`/`upload_delta` (single offset-0 producer) or `AppendWriter` (non-overlapping append cursor) — there is no `raw_buffer()` escape hatch. Their inner buffer is a `TrackedBuffer` that, in debug builds, `debug_assert!`s when two writes overlap in one frame (the deferred-write clobber above). If you add a new shared per-frame buffer, give it the same shape: one writer, or an append cursor, plus per-frame `begin_frame` reset. For bind groups, mirror this: own the binding beside its resource or build it fresh per use — never key a cache on a `view as *const _ as usize` address.
+
 ## Development Guidelines
 
 ### Code Standards

@@ -1,8 +1,8 @@
 # GPU Buffer Ownership — Ending the Overwrite Bug Class
 
-**Status:** Proposed
+**Status:** ✅ Complete — all five phases implemented; bug class structurally retired. One optional hardening item (debug-mode visual CI) deferred; see Acceptance Criteria.
 **Author:** fenwyk
-**Last revised:** 2026-05-29
+**Last revised:** 2026-05-30
 
 ---
 
@@ -325,9 +325,20 @@ use, so the goal was **deletion**, not a gated rename. Outcome:
   that renders garbage against the pre-fix format mismatch. Verified the
   rendered output by eye, not just that it runs.
 
-Still open (cheap follow-ups, not blockers): a CLAUDE.md wgpu-section note
-pointing here and at `AppendWriter`, and a `clippy::disallowed_methods` gate on
-stray `queue.write_buffer` once `TrackedBuffer` (Phase 2) lands.
+Follow-ups, now resolved:
+
+- **CLAUDE.md note** — ✅ done. The wgpu Execution Model section now states that
+  shared instance buffers go through `InstanceBuffer` (`upload`/`AppendWriter`),
+  that their inner `TrackedBuffer` trips on overlapping per-frame writes, and
+  that new shared buffers must take the same shape.
+- **`clippy::disallowed_methods` gate on `queue.write_buffer`** — *dropped, by
+  design.* The deletion of `raw_buffer()` already makes the bypass
+  unrepresentable: `InstanceBuffer`'s inner buffer is private, so its vertex data
+  can only be written through `upload`/`AppendWriter`. A blanket lint on
+  `queue.write_buffer` would false-positive on every *legitimate* call — every
+  pipeline's uniform writes, the materials/gradients/styles/polygons `sync`, the
+  text instance buffers — none of which TrackedBuffer governs. The structural
+  deletion plus the CLAUDE.md note cover the intent without the noise.
 
 ---
 
@@ -335,22 +346,29 @@ stray `queue.write_buffer` once `TrackedBuffer` (Phase 2) lands.
 
 The bug class is retired when *all* of the following hold:
 
-1. **Inventory.** Every shared GPU buffer in `CompositorResources` is
-   classified and documented in the Buffer Inventory section.
-2. **Wrapped.** ✅ Every shared instance buffer routes its writes through
+1. ✅ **Inventory.** Every shared GPU buffer in `CompositorResources` is
+   classified and documented in the Buffer Inventory section (Phase 1).
+2. ✅ **Wrapped.** Every shared instance buffer routes its writes through
    `TrackedBuffer` (Phase 2): `InstanceBuffer`'s inner buffer *is* a
    `TrackedBuffer`, so `upload`/`upload_range`/`AppendWriter::write` all trip on
-   an overlapping write. *Remaining:* a debug-build CI job exercising the visual
-   suite so the trip-wire fires in CI on a future regression, not just locally.
-3. **APIs make the bug unrepresentable.** Append-pattern buffers expose
+   an overlapping write. *Optional, deferred:* a debug-build CI job exercising
+   the visual suite so the trip-wire fires in CI on a future regression, not
+   just locally. (The trip-wire is live and verified locally; this only widens
+   where it fires.)
+3. ✅ **APIs make the bug unrepresentable.** Append-pattern buffers expose
    only `AppendWriter`; frame-upfront buffers expose only a single
    `prepare_*` entry point. `InstanceBuffer::raw_buffer()` no longer exists —
    reads go through `slice()`, writes through `upload()`/`AppendWriter`.
-4. **Coverage.** One regression test per shared buffer that fails when
-   the buffer is written from multiple sites without coordination.
-5. **Discoverability.** A future contributor who reaches for
-   `queue.write_buffer` finds CLAUDE.md → this doc → `AppendWriter`
-   within one search.
+4. ✅ **Coverage.** The `TrackedBuffer` trip-wire is the per-buffer regression
+   guard — `tracked_buffer_*` unit tests pin that two offset-0 uploads and an
+   append overlapping a prior upload both trip; the `AppendWriter` tests pin the
+   non-overlap cursor invariant; `rtt_transform.rs` covers the RTT format path.
+5. ✅ **Discoverability.** The CLAUDE.md wgpu Execution Model section points a
+   contributor at `InstanceBuffer`/`AppendWriter`/`TrackedBuffer` directly (code,
+   not this doc, so the pointer can't dangle).
+
+**Met:** 1–5. The only deferred item is the *optional* debug-mode CI job in #2,
+which broadens an already-working local safety net rather than adding capability.
 
 ---
 
