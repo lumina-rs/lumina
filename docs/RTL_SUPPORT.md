@@ -10,7 +10,7 @@ This document specifies how Lumina will support right-to-left languages (Arabic,
 
 | Component | RTL Status | Notes |
 |-----------|------------|-------|
-| Layout direction | Not exposed | Taffy 0.9.2 supports `Direction` but Lumina doesn't pass it |
+| Layout direction | Not exposed | Taffy 0.10.1 reverses box flow for `Direction::Rtl` but Lumina doesn't pass it |
 | Logical properties | None | Only physical `left`/`right`/`top`/`bottom` |
 | Text bidi | Automatic | cosmic-text + HarfBuzz handle bidi natively per Unicode Bidi Algorithm |
 | Text direction API | Not exposed | No way to force LTR/RTL — direction inferred from content |
@@ -28,7 +28,7 @@ The one thing that works today: if you put Arabic text in a `Label`, cosmic-text
 
 2. **Logical over physical.** APIs prefer `start`/`end` over `left`/`right`. Physical properties remain available for cases that genuinely need them (e.g., a fixed-position HUD element).
 
-3. **Taffy does the work.** Taffy already implements CSS-spec `direction` and resolves logical properties. Lumina's job is to expose this, not reimplement it.
+3. **Taffy reverses box flow; Lumina resolves logical properties.** When `style.direction` is `Rtl`, Taffy lays children out right-to-left across Flexbox, CSS Grid, and Block (reversed box flow, grid column placement, horizontal overflow and scrollbar side). It does **not** expose logical (`start`/`end`) margin/padding/inset — those stay physical `left`/`right`/`top`/`bottom` — and it does **not** inherit `direction` across nesting levels. Resolving Lumina's logical properties to physical edges, and cascading the resolved direction to descendants, is Lumina's job.
 
 4. **Bidi text is free.** cosmic-text handles it. Lumina needs to expose direction *control* (forcing a direction, embedding overrides), not implement bidi shaping.
 
@@ -142,7 +142,7 @@ enum LogicalOrPhysical {
 }
 ```
 
-Taffy accepts logical properties natively via `LengthPercentageAuto` with `start`/`end` fields on its `Inset`, `Margin`, and `Padding` types.
+Taffy's margin/inset/padding are physical `Rect<T>` (`left`/`right`/`top`/`bottom`) — there are no `start`/`end` fields. Lumina resolves these logical properties to physical edges itself (see Layer 2); Taffy then reverses the box flow for `direction: Rtl`.
 
 ### Layer 2: Taffy Integration
 
@@ -152,21 +152,17 @@ The `convert_style_to_taffy()` function needs these changes:
 
 1. **Pass direction to Taffy:**
    ```rust
-   taffy_style.direction = match style.direction {
-       Direction::Ltr => taffy::Direction::LTR,
-       Direction::Rtl => taffy::Direction::RTL,
-       Direction::Auto => {
-           // Resolve from inherited direction (passed as parameter)
-           // or fall back to LTR at root
-           inherited_direction
-       }
+   taffy_style.direction = match resolved_direction {
+       Direction::Ltr => taffy::Direction::Ltr,
+       Direction::Rtl => taffy::Direction::Rtl,
    };
    ```
+   `taffy::Direction` has only `Ltr`/`Rtl` — `Auto` is resolved by Lumina (from inherited direction, falling back to LTR at the root, or from the first strong directional character) *before* this conversion.
 
-2. **Map logical properties to Taffy's logical fields:**
-   Taffy's `Rect<LengthPercentageAuto>` for margin/padding supports `start`/`end` directly when direction is set. The conversion function maps `LogicalOrPhysical::Logical` to Taffy's start/end fields.
+2. **Resolve logical properties to physical edges:**
+   Taffy's margin/inset (`Rect<LengthPercentageAuto>`) and padding (`Rect<LengthPercentage>`) are physical — `left`/`right`/`top`/`bottom`, no `start`/`end`. The conversion maps each logical property to a physical edge using the resolved direction: in LTR `inline_start → left`, in RTL `inline_start → right` (and vice-versa for `inline_end`). Taffy will then reverse the box flow, so children with a leading-edge margin sit correctly at the start of the RTL flow.
 
-3. **Direction inheritance:** During layout computation, `compute_layout()` must track the resolved direction per node and pass it to children. Taffy handles this internally — once `direction` is set on a node's style, Taffy resolves `start`/`end` properties for that subtree.
+3. **Direction inheritance is Lumina's job.** Taffy reads `direction` from each node's *own* `Style` and defaults it to `Ltr` per node — it does **not** inherit a parent's direction across nesting levels. Lumina resolves the inherited/`Auto` direction while walking the view tree and writes the resolved value onto every node's Taffy `Style`, so each nested subtree flows correctly.
 
 ### Layer 3: Text Direction
 
@@ -397,7 +393,7 @@ fn focus_start_maps_to_correct_physical_direction() {
 
 | Crate | Role | Status |
 |-------|------|--------|
-| `taffy` 0.9.2 | `Direction` enum, logical property resolution | Already a dependency; `Direction` support exists but unused |
+| `taffy` 0.10.1 | `Direction` enum, RTL box-flow reversal | Already a dependency; box-flow reversal exists but unused. Logical-property resolution is Lumina's job — Taffy's margin/padding/inset are physical |
 | `cosmic-text` 0.15.0 | Bidi text shaping via HarfBuzz, buffer direction | Already a dependency; bidi works automatically |
 | `accesskit` | `TextDirection` on accessibility nodes | Already a dependency; direction property exists |
 | `unicode-bidi` | Resolve `Direction::Auto` from text content | Transitive dependency of cosmic-text |
