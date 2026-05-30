@@ -563,13 +563,12 @@ fn ranges_overlap(a: &std::ops::Range<u64>, b: &std::ops::Range<u64>) -> bool {
 /// Two writes to the same `(offset, len)` within one submission collapse to
 /// *last-write-wins, visible to every render pass at once* — so a pass encoded
 /// between the two writes, believing it reads the first, silently reads the
-/// second. This is the overwrite bug class catalogued in
-/// `docs/GPU_BUFFER_OWNERSHIP.md`; it has recurred six times because nothing
+/// second. This overwrite bug class has recurred repeatedly because nothing
 /// makes it observable at the moment it's written.
 ///
 /// `TrackedBuffer` makes it observable. Every [`InstanceBuffer`] write flows
 /// through [`write`](Self::write), so the first frame that reintroduces an
-/// overlapping write panics in debug with a message pointing at the doc.
+/// overlapping write trips a `debug_assert!` naming the offending offsets.
 /// [`reset_frame_tracking`](Self::reset_frame_tracking) clears the log once per
 /// frame (via [`InstanceBuffer::begin_frame`]); writes within a frame accumulate
 /// and are checked against each other.
@@ -578,9 +577,8 @@ fn ranges_overlap(a: &std::ops::Range<u64>, b: &std::ops::Range<u64>) -> bool {
 ///
 /// In release builds the per-frame log and the label do not exist and [`write`]
 /// is a thin forward to `queue.write_buffer` — a zero-overhead newtype. The
-/// safety net is debug-only by design (per `docs/GPU_BUFFER_OWNERSHIP.md`,
-/// Layer 3): nothing load-bearing may live in the `#[cfg(debug_assertions)]`
-/// paths.
+/// safety net is debug-only by design: nothing load-bearing may live in the
+/// `#[cfg(debug_assertions)]` paths.
 ///
 /// [`write`]: Self::write
 pub struct TrackedBuffer {
@@ -636,8 +634,7 @@ impl TrackedBuffer {
                     "TrackedBuffer({}): overlapping writes in one frame — {:?} then {:?}. \
                      The later write clobbers the earlier one at submit time, so any render \
                      pass encoded between them reads corrupted data. Coordinate the writers \
-                     (single upload, AppendWriter, or frame-upfront preparation). See \
-                     docs/GPU_BUFFER_OWNERSHIP.md.",
+                     (single upload, AppendWriter, or frame-upfront preparation).",
                     self.label,
                     clobbered,
                     new_range,
@@ -1852,8 +1849,8 @@ mod tests {
     // =========================================================================
     // TrackedBuffer overlapping-write trip-wire (Phase 2)
     //
-    // The debug-build defense for the overwrite bug class in
-    // docs/GPU_BUFFER_OWNERSHIP.md. These pin: (1) two writers clobbering the
+    // The debug-build defense for the deferred-write overwrite bug class.
+    // These pin: (1) two writers clobbering the
     // same offset within one frame trip the wire; (2) the per-frame reset and
     // the AppendWriter cursor both keep legitimate write patterns silent.
     // The trip-wire is `debug_assert!`-gated, so the panic tests only run in
