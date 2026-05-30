@@ -7582,12 +7582,9 @@ impl Compositor {
     /// holding references to stale texture views.
     pub fn clear_bind_group_caches(&mut self) {
         if let Some(ref mut resources) = self.resources {
-            if let Some(kawase) = &mut resources.kawase_pipeline {
-                kawase.clear_bind_group_cache();
-            }
-            if let Some(dual_filter) = &mut resources.dual_filter_pipeline {
-                dual_filter.clear_bind_group_cache();
-            }
+            // Kawase and DualFilter no longer hold pointer-keyed bind-group
+            // caches — their isolated encode paths build fresh bind groups per
+            // pass — so there is nothing to clear here for them.
             resources.blit_pipeline.clear_bind_group_cache();
             if let Some(material) = &mut resources.material_pipeline {
                 material.clear_bind_group_cache();

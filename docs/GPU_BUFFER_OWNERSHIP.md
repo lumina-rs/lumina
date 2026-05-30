@@ -423,8 +423,8 @@ and belong to the same bug class. Included for completeness.
 | `MaterialPipeline::dynamic_uniform_buffer`    | 1 (batched)     | `backend/pipelines/material.rs` | **frame-upfront** (gold standard) | All region uniforms written upfront via the single `prepare_region_uniforms` call (`compositor.rs:4412`; writes loop at `material.rs:1542`). Consumers receive dynamic offsets. The pattern Phase 3 generalises. |
 | `BlurPipeline::horizontal_uniform_buffer`     | 1               | `backend/pipelines/blur.rs`   | **per-pass private**  | Separate H buffer (`blur.rs:279`). The `ed29b00` fix: split the formerly-shared blur uniform into two buffers + two bind groups. |
 | `BlurPipeline::vertical_uniform_buffer`       | 1               | `backend/pipelines/blur.rs`   | **per-pass private**  | Separate V buffer (`blur.rs:343`). |
-| `KawasePipeline::uniform_buffer`              | 0 (live)        | `backend/pipelines/kawase.rs` | **single-producer / latent footgun** | The shared buffer (`kawase.rs:306`, offset 0) is written *only* by `encode_blur`/`encode_iteration`, which have **no live callers** — every live blur routes through `encode_blur_isolated` (per-iteration temp buffers: `backdrop_subpass.rs:564`, `executor.rs:1138`). The racy `encode_blur` is a multi-pass-same-offset footgun that should be deleted. → Phase 4/5 cleanup. |
-| `DualFilterPipeline::uniform_buffer`          | 0 (live)        | `backend/pipelines/dual_filter.rs` | **latent footgun** | `encode_blur` reuses the shared buffer at offset 0 across every mip pass (`dual_filter.rs:591`/`646`/`704`/`761`) — the `ed29b00` shape — but it is **never on a live path**: both dispatch sites fall `DualFilter` back to Kawase isolated mode (`backdrop_subpass.rs:477`, `executor.rs:1190-1191`). `encode_final_upsample` (`dual_filter.rs:1046`) already uses an isolated buffer. → Phase 4: delete `encode_blur` or convert its passes to isolated/dynamic-offset uniforms before it ever ships on a live path. |
+| ~~`KawasePipeline::uniform_buffer`~~          | —               | `backend/pipelines/kawase.rs` | ✅ **removed** | The shared uniform buffer and pointer-keyed bind-group cache were deleted along with `encode_blur`/`encode_iteration` (Phase 4). Every blur now goes through `encode_blur_isolated`, which builds per-pass temp buffers and fresh bind groups — no shared per-frame uniform state remains. |
+| ~~`DualFilterPipeline::uniform_buffer`~~      | —               | `backend/pipelines/dual_filter.rs` | ✅ **removed** | DualFilter was ported to per-region isolated mode (Phase 4): the shared `encode_blur`, its shared uniform buffer, and its pointer cache were deleted. `encode_blur_isolated` builds a temp uniform buffer + fresh source bind group per pass and runs each region through its own `MipPyramid`. |
 
 ### Triage outcome
 
@@ -435,12 +435,27 @@ append cursor. The historical fixes (`ed29b00`, `7df586d`) all hold.
 
 Items flagged for **Phase 4** (latent risk, not live bugs):
 
-1. **`KawasePipeline::encode_blur` / `encode_iteration`** — dead racy methods
-   that write a shared uniform across deferred passes. Delete, or fold into the
-   isolated path. (Removes the trap before someone calls them.)
-2. **`DualFilterPipeline::encode_blur`** — same shape, currently unreachable
-   because `DualFilter` falls back to Kawase. Either delete, make it isolated,
-   or wire it up correctly *with* isolation before exposing it.
+1. ~~**`KawasePipeline::encode_blur` / `encode_iteration`**~~ — ✅ deleted. They
+   were the superseded predecessors of `encode_blur_isolated` (which fixes both
+   the shared-uniform deferred-write race and the pointer-keyed bind-group cache
+   that returns a stale group when a pool view's stack address is reused). With
+   them gone, Kawase's whole pointer cache and shared uniform buffer were dead
+   and were removed too — so `KawasePipeline` no longer carries either footgun.
+2. ~~**`DualFilterPipeline::encode_blur`**~~ — ✅ resolved by *building* the
+   feature rather than deleting it. DualFilter was never a live blur — both
+   dispatch sites silently routed `BlurAlgorithm::DualFilter` to Kawase, while
+   the public enum + examples advertised it. It is now ported to a per-region
+   isolated encode: each region blurs through its own reusable mip pyramid
+   (`MipPyramid`, pooled by region slot) with a fresh uniform buffer and source
+   bind group per pass, so any number of regions can blur into one encoder
+   without their deferred writes or bind groups aliasing. Both dispatch sites
+   (`backdrop_subpass.rs`, `executor.rs`) now run DualFilter, falling back to
+   Kawase only when the pipeline is absent. The old shared-pyramid `encode_blur`
+   + pointer cache were deleted. The gap that hid this — `PipelineSet::rich()`
+   (the test-harness preset) omitting `Pipeline::DualFilter`, so the existing
+   `golden_blur_dual_filter` only ever captured the Kawase fallback — is fixed;
+   a new `dual_filter_diverges_from_kawase` test renders the same scene with
+   each algorithm and asserts they differ, so a silent fallback can't return.
 3. ~~**`render_view_tree_to_texture` writing `background_buffer`**~~ — ✅
    resolved: the dead function was deleted in Phase 5.
 4. ~~**`rtt_buffer` cross-RTT sequencing**~~ — ✅ now under the `TrackedBuffer`

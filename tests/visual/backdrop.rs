@@ -190,6 +190,78 @@ fn golden_blur_dual_filter() {
     );
 }
 
+/// Guards against DualFilter silently falling back to Kawase.
+///
+/// DualFilter was unreachable for a long time — both blur dispatch sites routed
+/// `BlurAlgorithm::DualFilter` to the Kawase path, so selecting it produced
+/// Kawase output. The golden for `blur_dual_filter` can't catch a regression of
+/// that on its own (a fallback would just reproduce the Kawase blur the golden
+/// might happen to tolerate). This renders the *same* scene with each algorithm
+/// and asserts the pyramid blur is meaningfully different from the iterative
+/// one — i.e. DualFilter is actually running.
+#[test]
+#[ignore = "requires GPU backend"]
+fn dual_filter_diverges_from_kawase() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+
+    let background = create_backdrop_background();
+    let foreground: Vec<QuadInstance> = vec![];
+    let region = |algorithm| {
+        [
+            BackdropRegion::new(
+                100.0,
+                75.0,
+                200.0,
+                150.0,
+                BackdropConfig {
+                    blur_radius: 25.0,
+                    algorithm,
+                    ..BackdropConfig::default()
+                },
+            )
+            .with_corner_radius(16.0),
+        ]
+    };
+
+    let kawase = harness
+        .render_with_backdrop(
+            &background,
+            &region(BlurAlgorithm::Kawase),
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("Kawase render failed");
+    let dual_filter = harness
+        .render_with_backdrop(
+            &background,
+            &region(BlurAlgorithm::DualFilter),
+            &foreground,
+            wgpu::Color::WHITE,
+        )
+        .expect("DualFilter render failed");
+
+    assert_eq!(kawase.len(), dual_filter.len(), "frame sizes must match");
+    let differing = kawase
+        .chunks_exact(4)
+        .zip(dual_filter.chunks_exact(4))
+        .filter(|(k, d)| {
+            // Compare RGB with a small tolerance so trivial rounding doesn't count.
+            (0..3).any(|c| (k[c] as i16 - d[c] as i16).abs() > 8)
+        })
+        .count();
+    let total = kawase.len() / 4;
+    let percent = differing as f32 / total as f32 * 100.0;
+
+    // The two algorithms produce visibly different blurs over the region; if
+    // DualFilter silently fell back to Kawase the frames would be identical.
+    assert!(
+        percent > 2.0,
+        "DualFilter output is within {percent:.2}% of Kawase — it is likely \
+         falling back to Kawase instead of running the pyramid blur"
+    );
+}
+
 /// Test different blur radii
 #[test]
 #[ignore = "requires GPU backend"]

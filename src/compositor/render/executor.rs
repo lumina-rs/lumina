@@ -33,7 +33,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, FeedbackPassParams, KawasePipeline,
+    BlitCopyParams, BlurPassParams, DualFilterPipeline, FeedbackPassParams, KawasePipeline,
 };
 use crate::compositor::Compositor;
 use crate::compositor::config::BlurAlgorithm;
@@ -1187,9 +1187,34 @@ impl Compositor {
                             apply_kawase(encoder, resources)
                         }
                     }
-                    BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
-                        // Use Kawase for both (DualFilter falls back to Kawase in per-region mode)
-                        apply_kawase(encoder, resources)
+                    BlurAlgorithm::Kawase => apply_kawase(encoder, resources),
+                    BlurAlgorithm::DualFilter => {
+                        // DualFilter blurs the region's scene copy (in blur_a)
+                        // into its own per-region mip pyramid and writes the
+                        // result to blur_b. Falls back to Kawase if the
+                        // DualFilter pipeline is absent or its pyramid can't be
+                        // built for this region's size.
+                        let blurred = resources.dual_filter_pipeline.as_ref().is_some_and(
+                            |dual_filter| {
+                                let levels = DualFilterPipeline::radius_to_levels(*radius);
+                                dual_filter.encode_blur_isolated(
+                                    encoder,
+                                    device,
+                                    region_index,
+                                    blur_a,
+                                    blur_b,
+                                    blur_width,
+                                    blur_height,
+                                    levels,
+                                    *linear_space,
+                                )
+                            },
+                        );
+                        if blurred {
+                            false // result written to blur_b
+                        } else {
+                            apply_kawase(encoder, resources)
+                        }
                     }
                 };
 

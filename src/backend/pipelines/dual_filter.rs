@@ -26,8 +26,7 @@
 //!
 //! SIGGRAPH 2015 - ARM "Bandwidth-efficient rendering"
 
-use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -60,23 +59,6 @@ impl Default for DualFilterUniforms {
     }
 }
 
-/// Parameters for a DualFilter blur operation.
-pub struct DualFilterBlurParams<'a> {
-    /// Source texture view to read from.
-    pub source: &'a wgpu::TextureView,
-    /// Target texture view to write final result to.
-    pub target: &'a wgpu::TextureView,
-    /// Width of the source texture in pixels.
-    pub width: u32,
-    /// Height of the source texture in pixels.
-    pub height: u32,
-    /// Number of mip levels (more levels = larger blur radius).
-    /// Recommended: 2-5. Default: 3.
-    pub levels: u32,
-    /// Process in linear color space (prevents dark halos).
-    pub linear_space: bool,
-}
-
 /// A mip level texture for the pyramid blur.
 struct MipLevel {
     #[allow(dead_code)] // Texture must be kept alive for view to remain valid
@@ -84,6 +66,20 @@ struct MipLevel {
     view: wgpu::TextureView,
     width: u32,
     height: u32,
+}
+
+/// One region's reusable downsample/upsample mip chain.
+///
+/// DualFilter blurs by downsampling through `levels` progressively-halved
+/// textures and upsampling back. Each region that blurs in a single command
+/// encoder needs its *own* chain: a shared one would have a later region's
+/// downsample clobber an earlier region's intermediates before the GPU reads
+/// them — the deferred-write hazard, but for textures. Pyramids are pooled per
+/// region slot and reused across frames; `base_size` lets a slot detect when it
+/// must be rebuilt for a new resolution.
+struct MipPyramid {
+    levels: Vec<MipLevel>,
+    base_size: (u32, u32),
 }
 
 /// Pipeline for DualFilter blur rendering.
@@ -103,18 +99,17 @@ pub struct DualFilterPipeline {
     downsample_pipeline_linear: wgpu::RenderPipeline,
     upsample_pipeline: wgpu::RenderPipeline,
     upsample_pipeline_linear: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Mip level textures for pyramid blur
-    mip_levels: Vec<MipLevel>,
-    /// Current base size for mip levels
-    current_size: (u32, u32),
-    /// Target format for textures
+    /// Target format for mip textures
     target_format: wgpu::TextureFormat,
-    /// Cached bind groups keyed by texture view pointer address.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    /// Per-region mip pyramids, indexed by region slot and reused across frames.
+    ///
+    /// Behind a `RefCell` so [`encode_blur_isolated`](Self::encode_blur_isolated)
+    /// can grow and reuse the pyramids through a `&self` receiver — the dispatch
+    /// sites hold the pipeline by shared reference.
+    pyramids: RefCell<Vec<MipPyramid>>,
 }
 
 impl DualFilterPipeline {
@@ -316,24 +311,6 @@ impl DualFilterPipeline {
                 cache: None,
             });
 
-        // Create uniform buffer
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("DualFilter Uniform Buffer"),
-            size: std::mem::size_of::<DualFilterUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Create uniform bind group
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DualFilter Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
         // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("DualFilter Sampler"),
@@ -350,42 +327,49 @@ impl DualFilterPipeline {
             downsample_pipeline_linear,
             upsample_pipeline,
             upsample_pipeline_linear,
-            uniform_buffer,
-            uniform_bind_group,
+            uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
-            mip_levels: Vec::new(),
-            current_size: (0, 0),
             target_format,
-            cached_bind_groups: RefCell::new(HashMap::new()),
+            pyramids: RefCell::new(Vec::new()),
         }
     }
 
-    /// Ensures mip level textures are created for the given size.
-    fn ensure_mip_levels(&mut self, device: &wgpu::Device, width: u32, height: u32, levels: u32) {
-        let levels = levels.min(MAX_MIP_LEVELS as u32) as usize;
-
-        // Check if we need to recreate textures
-        if self.current_size == (width, height) && self.mip_levels.len() >= levels {
+    /// Ensures a reusable mip pyramid exists at `region_slot` for the given base
+    /// size and level count, rebuilding it only when the slot is new, the base
+    /// size changed, or more levels are needed. Otherwise it is reused across
+    /// frames so steady-state blurring allocates no textures.
+    fn ensure_pyramid(
+        &self,
+        device: &wgpu::Device,
+        region_slot: usize,
+        width: u32,
+        height: u32,
+        levels: usize,
+    ) {
+        let mut pyramids = self.pyramids.borrow_mut();
+        if pyramids.len() <= region_slot {
+            pyramids.resize_with(region_slot + 1, || MipPyramid {
+                levels: Vec::new(),
+                base_size: (0, 0),
+            });
+        }
+        let pyramid = &mut pyramids[region_slot];
+        if pyramid.base_size == (width, height) && pyramid.levels.len() >= levels {
             return;
         }
 
-        // Clear cached bind groups when recreating textures
-        self.cached_bind_groups.borrow_mut().clear();
-        self.mip_levels.clear();
-
+        pyramid.levels.clear();
         let mut w = width;
         let mut h = height;
-
         for i in 0..levels {
-            // Halve size for each level (except level 0 which matches source)
+            // Level 0 matches the source resolution; each deeper level halves it.
             if i > 0 {
                 w = (w / 2).max(1);
                 h = (h / 2).max(1);
             }
-
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(&format!("DualFilter Mip Level {}", i)),
+                label: Some("DualFilter Region Mip"),
                 size: wgpu::Extent3d {
                     width: w,
                     height: h,
@@ -399,374 +383,138 @@ impl DualFilterPipeline {
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
-
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-            self.mip_levels.push(MipLevel {
+            pyramid.levels.push(MipLevel {
                 texture,
                 view,
                 width: w,
                 height: h,
             });
         }
-
-        self.current_size = (width, height);
+        pyramid.base_size = (width, height);
     }
 
-    /// Gets or creates a bind group for the given texture view.
+    /// Encodes a complete DualFilter blur for one region into its own mip
+    /// pyramid, reading from `source` and writing the final result to `target`.
     ///
-    /// Returns a `Ref` to the bind group that must be held during the render pass.
-    fn get_or_create_bind_group(
+    /// The pyramid downsamples `source -> mip[0] -> ... -> mip[levels-1]` then
+    /// upsamples back `... -> mip[0] -> target`. Every pass builds a fresh
+    /// uniform buffer and source bind group, and the intermediates live in
+    /// `self.pyramids[region_slot]`, so any number of regions can blur into one
+    /// command encoder without their deferred writes or bind groups aliasing.
+    ///
+    /// Returns `false` if the pyramid is empty (zero levels), letting the caller
+    /// fall back to another blur.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_blur_isolated(
         &self,
-        device: &wgpu::Device,
-        texture_view: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let key = texture_view as *const _ as usize;
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("DualFilter Texture Bind Group"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
-    }
-
-    /// Clears the bind group cache.
-    ///
-    /// Call this when render targets are resized or recreated.
-    pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
-    }
-
-    /// Returns the number of cached bind groups.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
-    }
-
-    /// Updates the uniform buffer with new parameters.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &DualFilterUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
-    }
-
-    /// Encodes a complete DualFilter blur.
-    ///
-    /// The blur uses a pyramid approach:
-    /// 1. Downsample: source -> mip[0] -> mip[1] -> ... -> mip[levels-1]
-    /// 2. Upsample: mip[levels-1] -> ... -> mip[1] -> mip[0] -> target
-    ///
-    /// # Returns
-    ///
-    /// Returns true on success. The result is written to `params.target`.
-    pub fn encode_blur(
-        &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
         device: &wgpu::Device,
-        params: &DualFilterBlurParams<'_>,
+        region_slot: usize,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        levels: u32,
+        linear_space: bool,
     ) -> bool {
-        let levels = params.levels.max(1).min(MAX_MIP_LEVELS as u32);
+        let levels = (levels.max(1) as usize).min(MAX_MIP_LEVELS);
+        self.ensure_pyramid(device, region_slot, width, height, levels);
 
-        // Ensure we have enough mip levels
-        self.ensure_mip_levels(device, params.width, params.height, levels);
-
-        if self.mip_levels.is_empty() {
+        let pyramids = self.pyramids.borrow();
+        let pyramid = &pyramids[region_slot];
+        if pyramid.levels.is_empty() {
             return false;
         }
 
-        let offset = 1.0; // Standard offset for dual filter
+        let offset = 1.0;
 
-        // Phase 1: Downsample
-        // source -> mip[0]
-        {
-            let mip0_width = self.mip_levels[0].width;
-            let mip0_height = self.mip_levels[0].height;
-            self.encode_downsample_pass(
-                encoder,
-                queue,
-                device,
-                params.source,
-                0,
-                mip0_width,
-                mip0_height,
-                params.linear_space,
+        // Downsample phase: source -> mip[0], then mip[i] -> mip[i + 1].
+        let m0 = &pyramid.levels[0];
+        self.encode_pass_isolated(
+            encoder, device, true, linear_space, source, &m0.view, m0.width, m0.height, offset,
+        );
+        for i in 0..levels - 1 {
+            let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i + 1]);
+            self.encode_pass_isolated(
+                encoder, device, true, linear_space, &src.view, &dst.view, dst.width, dst.height,
                 offset,
             );
         }
 
-        // mip[i] -> mip[i+1] for remaining levels
-        for i in 0..(levels as usize - 1) {
-            // Get dimensions before the mutable borrow
-            let dst_width = self.mip_levels[i + 1].width;
-            let dst_height = self.mip_levels[i + 1].height;
-            self.encode_downsample_between_mips(
-                encoder,
-                queue,
-                device,
-                i,
-                i + 1,
-                dst_width,
-                dst_height,
-                params.linear_space,
+        // Upsample phase: mip[i] -> mip[i - 1], then mip[0] -> target.
+        for i in (1..levels).rev() {
+            let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i - 1]);
+            self.encode_pass_isolated(
+                encoder, device, false, linear_space, &src.view, &dst.view, dst.width, dst.height,
                 offset,
             );
         }
-
-        // Phase 2: Upsample
-        // mip[levels-1] -> mip[levels-2] -> ... -> mip[0]
-        for i in (1..levels as usize).rev() {
-            let dst_width = self.mip_levels[i - 1].width;
-            let dst_height = self.mip_levels[i - 1].height;
-            self.encode_upsample_between_mips(
-                encoder,
-                queue,
-                device,
-                i,
-                i - 1,
-                dst_width,
-                dst_height,
-                params.linear_space,
-                offset,
-            );
-        }
-
-        // Final upsample: mip[0] -> target
-        {
-            self.encode_upsample_to_target(
-                encoder,
-                queue,
-                device,
-                0,
-                params.target,
-                params.width,
-                params.height,
-                params.linear_space,
-                offset,
-            );
-        }
+        let m0 = &pyramid.levels[0];
+        self.encode_pass_isolated(
+            encoder, device, false, linear_space, &m0.view, target, width, height, offset,
+        );
 
         true
     }
 
-    /// Encodes a downsample pass from external source to a mip level.
+    /// Encodes one downsample or upsample pass with its own uniform buffer and
+    /// source bind group — no shared state a sibling pass could clobber.
     #[allow(clippy::too_many_arguments)]
-    fn encode_downsample_pass(
-        &mut self,
+    fn encode_pass_isolated(
+        &self,
         encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
         device: &wgpu::Device,
+        downsample: bool,
+        linear_space: bool,
         source: &wgpu::TextureView,
-        dst_mip: usize,
-        dst_width: u32,
-        dst_height: u32,
-        linear_space: bool,
-        offset: f32,
-    ) {
-        let pipeline = if linear_space {
-            &self.downsample_pipeline_linear
-        } else {
-            &self.downsample_pipeline
-        };
-
-        let uniforms = DualFilterUniforms {
-            texel_size: [1.0 / dst_width as f32, 1.0 / dst_height as f32],
-            offset,
-            _padding: 0.0,
-        };
-        self.update_uniforms(queue, &uniforms);
-
-        let Some(bind_group) = self.get_or_create_bind_group(device, source) else {
-            return;
-        };
-        let target = &self.mip_levels[dst_mip].view;
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("DualFilter Downsample Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-    }
-
-    /// Encodes a downsample pass between two mip levels.
-    #[allow(clippy::too_many_arguments)]
-    fn encode_downsample_between_mips(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        device: &wgpu::Device,
-        src_mip: usize,
-        dst_mip: usize,
-        dst_width: u32,
-        dst_height: u32,
-        linear_space: bool,
-        offset: f32,
-    ) {
-        let pipeline = if linear_space {
-            &self.downsample_pipeline_linear
-        } else {
-            &self.downsample_pipeline
-        };
-
-        let uniforms = DualFilterUniforms {
-            texel_size: [1.0 / dst_width as f32, 1.0 / dst_height as f32],
-            offset,
-            _padding: 0.0,
-        };
-        self.update_uniforms(queue, &uniforms);
-
-        // Get bind group for source before borrowing mip_levels mutably
-        let src_view = &self.mip_levels[src_mip].view;
-        let Some(bind_group) = self.get_or_create_bind_group(device, src_view) else {
-            return;
-        };
-
-        let target = &self.mip_levels[dst_mip].view;
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("DualFilter Downsample Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-    }
-
-    /// Encodes an upsample pass between two mip levels.
-    #[allow(clippy::too_many_arguments)]
-    fn encode_upsample_between_mips(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        device: &wgpu::Device,
-        src_mip: usize,
-        dst_mip: usize,
-        dst_width: u32,
-        dst_height: u32,
-        linear_space: bool,
-        offset: f32,
-    ) {
-        let pipeline = if linear_space {
-            &self.upsample_pipeline_linear
-        } else {
-            &self.upsample_pipeline
-        };
-
-        let uniforms = DualFilterUniforms {
-            texel_size: [1.0 / dst_width as f32, 1.0 / dst_height as f32],
-            offset,
-            _padding: 0.0,
-        };
-        self.update_uniforms(queue, &uniforms);
-
-        let src_view = &self.mip_levels[src_mip].view;
-        let Some(bind_group) = self.get_or_create_bind_group(device, src_view) else {
-            return;
-        };
-
-        let target = &self.mip_levels[dst_mip].view;
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("DualFilter Upsample Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-    }
-
-    /// Encodes an upsample pass from mip level to external target.
-    #[allow(clippy::too_many_arguments)]
-    fn encode_upsample_to_target(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        device: &wgpu::Device,
-        src_mip: usize,
         target: &wgpu::TextureView,
-        target_width: u32,
-        target_height: u32,
-        linear_space: bool,
+        dst_width: u32,
+        dst_height: u32,
         offset: f32,
     ) {
-        let pipeline = if linear_space {
-            &self.upsample_pipeline_linear
-        } else {
-            &self.upsample_pipeline
-        };
-
         let uniforms = DualFilterUniforms {
-            texel_size: [1.0 / target_width as f32, 1.0 / target_height as f32],
+            texel_size: [1.0 / dst_width as f32, 1.0 / dst_height as f32],
             offset,
             _padding: 0.0,
         };
-        self.update_uniforms(queue, &uniforms);
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("DualFilter Temp Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("DualFilter Temp Uniform Bind Group"),
+            layout: &self.uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("DualFilter Source Bind Group (Isolated)"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
 
-        let src_view = &self.mip_levels[src_mip].view;
-        let Some(bind_group) = self.get_or_create_bind_group(device, src_view) else {
-            return;
+        let pipeline = match (downsample, linear_space) {
+            (true, false) => &self.downsample_pipeline,
+            (true, true) => &self.downsample_pipeline_linear,
+            (false, false) => &self.upsample_pipeline,
+            (false, true) => &self.upsample_pipeline_linear,
         };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("DualFilter Upsample to Target Pass"),
+            label: Some("DualFilter Blur Pass (Isolated)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
@@ -783,8 +531,8 @@ impl DualFilterPipeline {
         });
 
         render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 

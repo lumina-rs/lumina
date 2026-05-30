@@ -24,9 +24,6 @@
 //! GDC 2003 - Kawase, "Frame Buffer Postprocessing Effects in
 //! DOUBLE-S.T.E.A.L (Wreckless)"
 
-use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
-
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
@@ -71,21 +68,18 @@ pub struct KawaseBlurParams<'a> {
 
 /// Pipeline for Kawase blur rendering.
 ///
-/// # Performance: Bind Group Caching
-///
-/// This pipeline caches bind groups keyed by texture view pointer address.
-/// This eliminates per-frame bind group allocations during blur passes.
-/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
-/// render targets are resized/recreated.
+/// All blurring goes through [`encode_blur_isolated`](Self::encode_blur_isolated),
+/// which builds a fresh uniform buffer and source bind group per iteration. That
+/// avoids the two hazards a shared, pointer-keyed cache reintroduces when several
+/// regions blur into one command encoder: a shared uniform buffer whose deferred
+/// writes collapse to last-write-wins, and a bind group cache keyed on a texture
+/// view's stack address — which a later region's view can reuse, handing back a
+/// bind group that points at the wrong texture.
 pub struct KawasePipeline {
     pipeline: wgpu::RenderPipeline,
     pipeline_linear: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached bind groups keyed by texture view pointer address.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
 }
 
 impl KawasePipeline {
@@ -215,24 +209,6 @@ impl KawasePipeline {
             cache: None,
         });
 
-        // Create uniform buffer
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Kawase Uniform Buffer"),
-            size: std::mem::size_of::<KawaseUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Create uniform bind group
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Kawase Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
         // Create sampler for blur texture sampling
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Kawase Sampler"),
@@ -247,174 +223,9 @@ impl KawasePipeline {
         Self {
             pipeline,
             pipeline_linear,
-            uniform_buffer,
-            uniform_bind_group,
             texture_bind_group_layout,
             sampler,
-            cached_bind_groups: RefCell::new(HashMap::new()),
         }
-    }
-
-    /// Gets or creates a cached bind group for the texture view.
-    ///
-    /// Returns a `Ref` to the bind group that must be held during the render pass.
-    fn get_or_create_bind_group(
-        &self,
-        device: &wgpu::Device,
-        texture_view: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let key = texture_view as *const _ as usize;
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Kawase Texture Bind Group (Cached)"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
-    }
-
-    /// Clears the bind group cache.
-    ///
-    /// Call this when render targets are resized or recreated.
-    pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
-    }
-
-    /// Returns the number of cached bind groups.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
-    }
-
-    /// Updates the uniform buffer with new parameters.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &KawaseUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
-    }
-
-    /// Encodes a single Kawase blur iteration.
-    ///
-    /// This is the low-level method. For most use cases, prefer
-    /// [`encode_blur`](Self::encode_blur) which handles ping-pong buffering.
-    #[allow(clippy::too_many_arguments)]
-    pub fn encode_iteration(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        device: &wgpu::Device,
-        source: &wgpu::TextureView,
-        target: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        offset: f32,
-        linear_space: bool,
-    ) {
-        let uniforms = KawaseUniforms {
-            texel_size: [1.0 / width as f32, 1.0 / height as f32],
-            offset,
-            _padding: 0.0,
-        };
-        self.update_uniforms(queue, &uniforms);
-
-        let Some(bind_group) = self.get_or_create_bind_group(device, source) else {
-            return;
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Kawase Blur Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        let pipeline = if linear_space {
-            &self.pipeline_linear
-        } else {
-            &self.pipeline
-        };
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-    }
-
-    /// Encodes a complete Kawase blur with multiple iterations.
-    ///
-    /// Uses ping-pong buffering between `blur_a` and `blur_b` textures.
-    /// After completion, the result is in the texture that was the last target.
-    ///
-    /// # Returns
-    ///
-    /// Returns `true` if the result is in `blur_a`, `false` if in `blur_b`.
-    /// This allows the caller to know which texture to read from.
-    #[allow(clippy::too_many_arguments)]
-    pub fn encode_blur(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        device: &wgpu::Device,
-        blur_a: &wgpu::TextureView,
-        blur_b: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        iterations: u32,
-        linear_space: bool,
-    ) -> bool {
-        let iterations = iterations.max(1);
-        let mut result_in_a = false;
-
-        for i in 0..iterations {
-            // Offset increases each iteration: 0.5, 1.5, 2.5, 3.5, ...
-            let offset = i as f32 + 0.5;
-
-            // Alternate between textures
-            let (source, target) = if i % 2 == 0 {
-                (blur_a, blur_b)
-            } else {
-                (blur_b, blur_a)
-            };
-
-            self.encode_iteration(
-                encoder,
-                queue,
-                device,
-                source,
-                target,
-                width,
-                height,
-                offset,
-                linear_space,
-            );
-
-            result_in_a = i % 2 == 1;
-        }
-
-        result_in_a
     }
 
     /// Encodes a complete Kawase blur with isolated uniform data per iteration.

@@ -159,6 +159,7 @@ impl PipelineSet {
                 Pipeline::Text,
                 Pipeline::StyledText,
                 Pipeline::Kawase,
+                Pipeline::DualFilter,
                 Pipeline::Material,
                 Pipeline::Blit,
             ]
@@ -357,9 +358,10 @@ mod tests {
         assert!(set.contains(Pipeline::Text));
         assert!(set.contains(Pipeline::StyledText));
         assert!(set.contains(Pipeline::Kawase));
+        assert!(set.contains(Pipeline::DualFilter));
         assert!(set.contains(Pipeline::Material));
         assert!(set.contains(Pipeline::Blit));
-        assert_eq!(set.len(), 6);
+        assert_eq!(set.len(), 7);
     }
 
     #[test]

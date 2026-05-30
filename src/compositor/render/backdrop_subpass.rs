@@ -35,7 +35,8 @@
 //!   `composite_region_adaptive` branch.
 
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, KawasePipeline, MaterialUniforms, RegionIndex,
+    BlitCopyParams, BlurPassParams, DualFilterPipeline, KawasePipeline, MaterialUniforms,
+    RegionIndex,
 };
 use crate::compositor::BlurAlgorithm;
 use crate::compositor::backdrop::BackdropRegion;
@@ -474,10 +475,22 @@ fn encode_one_region(
                 )
             }
         }
-        BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => kawase_fallback(
+        BlurAlgorithm::Kawase => kawase_fallback(
             resources,
             encoder,
             device,
+            &blur_a_view,
+            &blur_b_view,
+            blur_w,
+            blur_h,
+            config.blur_radius,
+            config.linear_space,
+        ),
+        BlurAlgorithm::DualFilter => dual_filter_blur(
+            resources,
+            encoder,
+            device,
+            region_pool_index,
             &blur_a_view,
             &blur_b_view,
             blur_w,
@@ -544,9 +557,9 @@ fn encode_one_region(
 
 /// Encodes the Kawase blur passes and returns whether the result lives in A.
 ///
-/// Extracted because both the explicit Kawase/DualFilter cases and the
-/// Gaussian fallback (when no Gaussian pipeline is initialized) need the
-/// same encode sequence.
+/// Extracted because the explicit Kawase case, the Gaussian fallback (when no
+/// Gaussian pipeline is initialized), and the DualFilter fallback (when no
+/// DualFilter pipeline is initialized) all need the same encode sequence.
 #[allow(clippy::too_many_arguments)]
 fn kawase_fallback(
     resources: &CompositorResources,
@@ -578,6 +591,47 @@ fn kawase_fallback(
         );
         true // Result stays in A (the unblurred copy from pass 1)
     }
+}
+
+/// Encodes a DualFilter pyramid blur for one region and returns whether the
+/// result lives in A.
+///
+/// The region's scene copy is in `blur_a`; the blur writes its result to
+/// `blur_b`, so this returns `false`. `region_slot` selects the region's own
+/// mip pyramid so concurrent regions don't share intermediates. Falls back to
+/// Kawase when the DualFilter pipeline is absent or its pyramid can't be built.
+#[allow(clippy::too_many_arguments)]
+fn dual_filter_blur(
+    resources: &CompositorResources,
+    encoder: &mut wgpu::CommandEncoder,
+    device: &wgpu::Device,
+    region_slot: usize,
+    blur_a: &wgpu::TextureView,
+    blur_b: &wgpu::TextureView,
+    blur_w: u32,
+    blur_h: u32,
+    radius: f32,
+    linear_space: bool,
+) -> bool {
+    if let Some(ref dual_filter) = resources.dual_filter_pipeline {
+        let levels = DualFilterPipeline::radius_to_levels(radius);
+        if dual_filter.encode_blur_isolated(
+            encoder, device, region_slot, blur_a, blur_b, blur_w, blur_h, levels, linear_space,
+        ) {
+            return false; // result written to blur_b
+        }
+    }
+    kawase_fallback(
+        resources,
+        encoder,
+        device,
+        blur_a,
+        blur_b,
+        blur_w,
+        blur_h,
+        radius,
+        linear_space,
+    )
 }
 
 /// Builds the composite geometry for a region in *screen-space* (no target

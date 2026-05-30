@@ -51,9 +51,7 @@ pub use blit::{
     MaskedBlitPipeline,
 };
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
-pub use dual_filter::{
-    DualFilterBlurParams, DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms,
-};
+pub use dual_filter::{DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
 pub use material::{
