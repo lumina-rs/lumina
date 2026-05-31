@@ -97,6 +97,16 @@ impl ViewTree {
     /// [delta gate](MOMENTUM_BEGIN_MIN_DELTA) is what tells them apart: the momentum
     /// `Started` already carries the flick's velocity, while a touch-down reports ~0
     /// movement. This is the only place that sees the full, ordered phase stream.
+    ///
+    /// This runs on every platform and keys purely on the event *shape* — there is
+    /// no OS branch. macOS is simply the source that exhibits this lifecycle today;
+    /// any input that emits the same `Started`-after-lift-carrying-velocity shape is
+    /// detected identically, and one that doesn't leaves `momentum` false (the
+    /// physics then supplies its own momentum from estimated velocity). The bias is
+    /// deliberate: it demands positive evidence to call something momentum, so an
+    /// unrecognized source degrades to the fallback rather than misreading an active
+    /// drag (the expensive failure).
+    ///
     /// Returns the raw momentum flag (the caller gates it on `precise`, since momentum
     /// is always precise) and advances `last_scroll_phase`/`scroll_momentum`.
     pub(super) fn track_scroll_momentum(

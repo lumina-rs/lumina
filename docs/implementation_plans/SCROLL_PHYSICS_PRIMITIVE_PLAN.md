@@ -432,11 +432,21 @@ naming it as the destination.
 - **Scope.** Stage 1 now; Stage 2 (engine-managed scrolling) as a follow-up.
   *Recommended* — Stage 1 fixes the bug and relocates the tooling at low risk; Stage
   2's event-loop changes deserve their own pass.
-- **Dual momentum sources.** Lumina-ui's own velocity-momentum (estimated at
-  `Ended`, integrated in `tick`) remains the fallback for platforms that don't emit
-  OS momentum (Linux, some Windows touchpads); macOS uses OS momentum. Keep both,
-  now cleanly separated by the `momentum` flag. Revisit unifying them only if the
-  fallback proves redundant in practice.
+- **Dual momentum sources, selected by capability not OS.** Two momentum sources
+  coexist: our own velocity-momentum (estimated at `Ended`, integrated in `tick`)
+  and consumed OS momentum. Which one drives a given gesture is decided *per gesture
+  from the event stream*, never by a platform `cfg`: the physics always arms the
+  estimated-velocity fallback at finger-lift, and if a momentum-begin event arrives
+  it supersedes it. So a source that emits OS momentum uses it; one that doesn't
+  falls back — and a source whose behavior changes (e.g. a future Linux/Windows
+  compositor that starts emitting momentum) is picked up automatically, no code
+  change. macOS is simply the source that emits OS momentum *today*. The signal is
+  layered by confidence and "unifies upward": an authoritative platform flag (winit
+  exposing `momentumPhase`, if it ever does) would slot in *above* the shape-based
+  reconstruction, both writing the same `ScrollEvent.momentum`, with `Scroller`
+  unchanged. The detector is biased toward false-negatives (miss → graceful
+  fallback) over false-positives (misread active drag → the halt), which is what
+  makes deferring to it across unknown future sources safe.
 
 ## Known limitation
 

@@ -367,10 +367,11 @@ impl AxisState {
                 self.velocity = 0.0;
             }
             ScrollPhase::Ended => {
-                // Finger lifted — arm momentum from the estimated velocity. On macOS
-                // the OS momentum stream supersedes this (the momentum-begin above
-                // zeroes it); on platforms with no OS momentum (Linux, some Windows
-                // touchpads) this is the fallback that `tick` integrates.
+                // Finger lifted — arm momentum from the estimated velocity. This is
+                // the fallback the physics integrates when no OS momentum follows. If
+                // the source does emit OS momentum, its momentum-begin (above)
+                // supersedes this by zeroing the velocity — decided per gesture from
+                // the event stream, never per platform.
                 let estimated = self.estimate_velocity(now);
                 self.velocity = estimated.clamp(-MAX_MOMENTUM_VELOCITY, MAX_MOMENTUM_VELOCITY);
                 self.clear_samples();

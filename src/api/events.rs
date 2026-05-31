@@ -317,14 +317,20 @@ pub struct ScrollEvent {
     /// True if this event is OS-provided post-lift momentum rather than an active
     /// finger drag.
     ///
-    /// On macOS this is reconstructed from the event lifecycle because winit
-    /// collapses `NSEvent.momentumPhase` into plain `TouchPhase`, discarding the
-    /// one field that would name it directly. A scroll container should *stop*
-    /// feeding deltas into an already-overscrolled edge once `momentum` is true,
-    /// letting the bounce spring take over instead of accumulating past the edge.
+    /// This is a *capability* signal, not a platform one — a consumer reads it the
+    /// same way regardless of which OS produced the event. Input sources that emit
+    /// their own momentum stream after finger-lift set it; sources that don't leave
+    /// it `false`, and the consumer supplies its own momentum from estimated
+    /// velocity instead. A scroll container should *stop* feeding deltas into an
+    /// already-overscrolled edge once `momentum` is true, letting the bounce spring
+    /// take over instead of accumulating past the edge.
     ///
-    /// Defaults to `false` for active drags, mouse wheels, and platforms that
-    /// don't generate OS momentum.
+    /// Where the platform doesn't expose it directly it is reconstructed from the
+    /// event lifecycle (see the winit layer). macOS is that case today — winit
+    /// collapses `NSEvent.momentumPhase` into plain `TouchPhase`, discarding the
+    /// field that would name it — but the reconstruction keys on event *shape*, so
+    /// any source emitting the same shape is handled identically; nothing branches
+    /// on the OS. Defaults to `false`.
     pub momentum: bool,
     /// Active modifier keys.
     pub modifiers: Modifiers,
