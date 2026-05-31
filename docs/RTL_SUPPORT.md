@@ -200,6 +200,13 @@ The SDF shader, quad instance format, and compositing pipeline are direction-agn
 
 **One exception: gradients.** A `linear-gradient(to right, red, blue)` should arguably mirror to `to left` in RTL contexts. CSS does **not** do this (gradients are physical), and we should follow that convention. If a user wants a direction-aware gradient, they use `to inline-end` — but this is a future enhancement, not a launch requirement.
 
+**A second exception: compositor features that read resolved direction.** A few compositor-level behaviors are direction-aware even though ordinary quad emission is not — they need the *inline direction* of a subtree at render time, not a physical coordinate Taffy has already resolved:
+
+- **Screen transitions.** `NavigationStack`'s `SlidePush` slides the incoming screen in from the *trailing* edge — right in LTR, left in RTL — while the outgoing screen parallaxes toward the leading edge. The screen-transition compositor reads the transition region's resolved direction to pick the slide sign (`trailing_sign`). See [`implementation_plans/SCREEN_TRANSITION_PLAN.md`](implementation_plans/SCREEN_TRANSITION_PLAN.md).
+- **Edge-anchored overlays.** A leading/trailing `Drawer` (lumina-ui Presentation) anchors and slides from the inline-start/end edge.
+
+For these, the resolved direction must be **queryable**, not merely written into each node's Taffy style during conversion. Layer 2 already resolves direction while walking the tree; expose it via `ViewTree::resolved_direction(view_id) -> Direction` (with a root-level convenience) so compositor consumers can read the trailing edge without re-deriving inheritance. Until that accessor lands, these consumers take `trailing_sign` as an explicit caller parameter — which is what the screen-transition plan specifies as its interim contract.
+
 ### Layer 5: Focus & Navigation
 
 **File:** `src/layout/types.rs`
@@ -275,7 +282,8 @@ These are application-level or toolkit-level concerns, not compositor primitives
 4. Add logical property builder methods (`margin_inline_start`, etc.)
 5. Update `convert_style_to_taffy()` to pass direction and resolve logical properties
 6. Add direction inheritance tracking in layout computation
-7. Unit tests: verify that `margin_inline_start(16)` produces physical left margin in LTR, right margin in RTL
+7. Expose resolved direction for render-time consumers: `ViewTree::resolved_direction(view_id) -> Direction` plus a root-level convenience, consumed by screen transitions and edge-anchored overlays (see Layer 4)
+8. Unit tests: verify that `margin_inline_start(16)` produces physical left margin in LTR, right margin in RTL; verify `resolved_direction()` reports the inherited direction for a nested node
 
 ### Phase 2: Text Direction
 
@@ -302,7 +310,7 @@ These are application-level or toolkit-level concerns, not compositor primitives
 This happens in the `lumina-ui` crate, not the compositor, but is listed for completeness:
 
 1. All lumina-ui widgets use logical properties internally (`padding_inline_start` instead of `padding_left`)
-2. Widgets that have directional semantics (Breadcrumb separator, SplitView divider position, ScrollView scrollbar position) respect inherited direction
+2. Widgets that have directional semantics (Breadcrumb separator, SplitView divider position, ScrollView scrollbar position, NavigationStack slide direction, Drawer edge anchoring) respect inherited direction
 3. Icon `mirror_in_rtl` property
 4. lumina-builder locale preview uses direction to mirror the canvas
 
