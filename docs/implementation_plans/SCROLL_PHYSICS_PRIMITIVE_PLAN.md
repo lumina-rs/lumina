@@ -1,17 +1,27 @@
 # Scroll Physics Primitive — Relocate `ScrollState` into Lumina as `Scroller`
 
-**Status:** Stage 1 implemented (2026-05-31); Stage 2 still proposed
+**Status:** ✅ Stage 1 complete — merged to `main` (lumina + lumina-ui), 2026-05-31. Stage 2 still proposed.
 **Date:** 2026-05-30
 **Repos touched:** `lumina` (gains the primitive + the fix), `lumina-ui` (becomes a reader)
 
-> **Stage 1 landed.** The physics now lives in `lumina/src/layout/scroll.rs` as
+> **Stage 1 shipped.** The physics lives in `lumina/src/layout/scroll.rs` as
 > `lumina::Scroller` (with `OverscrollMode`); `ScrollEvent.momentum` is
 > reconstructed in `view_tree_winit.rs` and replaces the dead predicate; lumina-ui
 > re-exports `Scroller`/`ScrollState` and rewires its widgets to `apply_event*`.
-> A deterministic regression test (`momentum_does_not_accumulate_past_edge`)
-> reproduces the −90px runaway with the old predicate and confirms the −23px cap
-> with the fix; winit reconstruction has its own unit tests. Stage 2 (engine-managed
-> scrolling) remains future work.
+>
+> The momentum reconstruction was then refined against a **ground-truth macOS
+> trackpad trace** — the gap-only heuristic sketched below proved insufficient — which
+> surfaced and fixed three issues beyond the original overscroll runaway:
+> - **delta gate** — a re-touch mid-glide is no longer misread as momentum (a
+>   touch-down begins at ~0 movement, momentum begins at the flick's velocity), so a
+>   reversing drag isn't dropped at an edge (the felt "halt");
+> - **once-only velocity zero** — OS momentum disables our integrator at the
+>   momentum-begin, not every frame, so the bounce spring isn't restarted (a sawtooth jitter);
+> - **absorb latch** — a stream that overshoots is absorbed for its remainder, so the
+>   spring's return in-bounds isn't shoved back over by leftover momentum (a second, delayed bounce).
+>
+> Deterministic tests (injectable clock) replay the captured streams. Stage 2
+> (engine-managed scrolling) remains future work.
 
 ## Summary
 
@@ -240,11 +250,17 @@ pub struct ScrollEvent {
 ```
 
 winit discards the one field that would make this trivial (`momentumPhase`), so
-Lumina reconstructs it from **event ordering + timing** in `view_tree_winit.rs` —
-the only place that sees the full, ordered phase stream. macOS always emits momentum
-as a `Started` (momentumPhase `Began`) immediately after the finger-lift `Ended`,
-then `Moved`s until a final `Ended`. A fresh gesture's touch-begin `Started` is
-separated from prior activity by a human-scale gap.
+Lumina reconstructs it from **event ordering, timing, and movement** in
+`view_tree_winit.rs` — the only place that sees the full, ordered phase stream.
+macOS emits momentum as a `Started` (momentumPhase `Began`) immediately after the
+finger-lift `Ended`, then `Moved`s until a final `Ended`.
+
+The decisive signal — ground-truthed against a real trackpad, after timing alone
+proved insufficient — is the **first-event delta**. A touch-down `Started` reports
+~0 movement (observed ≤4px); a momentum-begin `Started` already carries the flick's
+velocity (observed ≥60px). Timing alone fails because a *reversing re-touch* also
+trails the previous glide's `Ended` within the gap, yet must stay an active gesture;
+the delta gate is what separates them.
 
 State added to the winit handler: `scroll_momentum: bool`, `last_scroll_phase`,
 `last_scroll_at: Instant`.
@@ -252,10 +268,14 @@ State added to the winit handler: `scroll_momentum: bool`, `last_scroll_phase`,
 ```text
 on MouseWheel -> ScrollEvent (compute `momentum` before dispatch):
   gap = now - last_scroll_at
+  delta_mag = hypot(delta_x, delta_y)
   match phase:
     Started:
-      // momentum-begin if it trails a lift almost immediately; else a real touch
-      scroll_momentum = (last_phase == Ended) && (gap < MOMENTUM_BEGIN_GAP)  // ~100ms
+      // momentum-begin trails a lift AND already carries the flick's velocity;
+      // a touch-down / reversal trails it too but begins at ~0 movement.
+      scroll_momentum = (last_phase == Ended)
+                        && (gap < MOMENTUM_BEGIN_GAP)            // ~100ms (generous)
+                        && (delta_mag >= MOMENTUM_BEGIN_MIN_DELTA) // ~8px (the real gate)
     Moved:
       scroll_momentum = scroll_momentum            // carry
     Ended:
@@ -278,6 +298,20 @@ let is_os_momentum = event.momentum;   // was: precise && phase == ScrollPhase::
 dropped and `tick`'s bounce spring eases the ~−23px active-drag overshoot back to
 0. In-bounds momentum past the edge no longer accumulates. This is precisely what
 the original guard intended.
+
+**Scroller-side momentum handling (refined from the trackpad trace).** OS momentum
+drives position directly and never feeds velocity estimation. Two subtleties the
+trace exposed:
+
+- *Disable our integrator once, not per event.* The active finger-lift `Ended` arms
+  a fallback velocity (for platforms with no OS momentum). On macOS the OS stream
+  supersedes it, so the momentum-begin (`Started`) zeroes velocity **once** — re-zeroing
+  on every momentum event restarts the bounce spring ~60×/s (a visible sawtooth).
+- *Absorb the overshoot.* A flick streams momentum for ~0.5s. The bounce spring can
+  return the offset in-bounds while the stream is still arriving, which would shove it
+  back past the edge — a second, delayed bounce. So once a stream overshoots, an
+  `momentum_absorbed` latch drops the remainder of *that* stream (reset at the next
+  momentum-begin or any active gesture).
 
 ### Secondary bug fix
 
@@ -407,9 +441,10 @@ naming it as the destination.
 ## Known limitation
 
 Because winit collapses `momentumPhase`, `momentum` is *reconstructed*, not read.
-The `MOMENTUM_BEGIN_GAP` (~100ms) gate is robust for normal use — momentum-begin
-trails a lift within a frame, while a deliberate re-flick has human latency. The one
-misclassification is a *very fast* re-flick (<~100ms after the previous momentum
-ended) while still slightly overscrolled; impact is minor (one flick's first event
-treated as momentum during a bounce). The principled fix would be upstream winit
-exposing `momentumPhase`; the gate is the pragmatic reconstruction until then.
+With the delta gate, the gap-only misclassification (every reversal trailing a glide
+within ~100ms) is gone. The one remaining ambiguity is a re-touch whose **first event
+already moves ≥`MOMENTUM_BEGIN_MIN_DELTA`** within the gap of a glide's `Ended` —
+i.e. slamming the trackpad mid-motion the instant momentum ends. It's far rarer than
+the every-reversal misread the gap-only heuristic produced, and the impact is one
+event treated as momentum. The principled fix would be upstream winit exposing
+`momentumPhase`; the delta-gated reconstruction is the pragmatic stand-in until then.
