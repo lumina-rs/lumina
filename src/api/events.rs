@@ -314,6 +314,18 @@ pub struct ScrollEvent {
     /// Defaults to `ScrollPhase::Unknown` for mouse wheel events and platforms
     /// that don't report phases.
     pub phase: ScrollPhase,
+    /// True if this event is OS-provided post-lift momentum rather than an active
+    /// finger drag.
+    ///
+    /// On macOS this is reconstructed from the event lifecycle because winit
+    /// collapses `NSEvent.momentumPhase` into plain `TouchPhase`, discarding the
+    /// one field that would name it directly. A scroll container should *stop*
+    /// feeding deltas into an already-overscrolled edge once `momentum` is true,
+    /// letting the bounce spring take over instead of accumulating past the edge.
+    ///
+    /// Defaults to `false` for active drags, mouse wheels, and platforms that
+    /// don't generate OS momentum.
+    pub momentum: bool,
     /// Active modifier keys.
     pub modifiers: Modifiers,
 }
@@ -327,6 +339,7 @@ impl Default for ScrollEvent {
             delta_y: 0.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         }
     }
@@ -353,6 +366,12 @@ impl ScrollEvent {
     /// Sets the scroll phase for this event.
     pub fn with_phase(mut self, phase: ScrollPhase) -> Self {
         self.phase = phase;
+        self
+    }
+
+    /// Marks this scroll event as OS-provided momentum (post finger-lift).
+    pub fn with_momentum(mut self, momentum: bool) -> Self {
+        self.momentum = momentum;
         self
     }
 
@@ -733,6 +752,7 @@ mod tests {
         assert_eq!(e.delta_y, 0.0);
         assert!(!e.precise);
         assert_eq!(e.phase, ScrollPhase::Unknown);
+        assert!(!e.momentum);
     }
 
     #[test]
@@ -750,10 +770,12 @@ mod tests {
         let e = ScrollEvent::new(0.0, 0.0, 0.0, 100.0)
             .with_precise(true)
             .with_phase(ScrollPhase::Moved)
+            .with_momentum(true)
             .with_modifiers(Modifiers::alt());
 
         assert!(e.precise);
         assert_eq!(e.phase, ScrollPhase::Moved);
+        assert!(e.momentum);
         assert!(e.modifiers.alt);
     }
 
@@ -961,6 +983,7 @@ mod tests {
             delta_y: 5.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
         let event = Event::Scroll(&scroll);

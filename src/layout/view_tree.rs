@@ -23,7 +23,7 @@ use super::types::{ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTr
 use super::view_tree_hit_test;
 use super::view_tree_render;
 use super::view_tree_text;
-use crate::api::events::Modifiers;
+use crate::api::events::{Modifiers, ScrollPhase};
 use crate::api::{Overflow, Quad, Style, View, ViewId};
 
 // ==========================================================================
@@ -251,6 +251,17 @@ pub struct ViewTree {
     ///
     /// Override with [`set_line_delta_multiplier`](Self::set_line_delta_multiplier).
     pub(super) line_delta_multiplier: f32,
+    /// Whether the in-flight scroll gesture is OS-provided momentum.
+    ///
+    /// winit collapses macOS `NSEvent.momentumPhase` into plain `TouchPhase`, so
+    /// momentum is reconstructed from the event lifecycle (a `Started` that trails
+    /// a finger-lift `Ended` within [`MOMENTUM_BEGIN_GAP`]). Carried into
+    /// [`ScrollEvent::momentum`](crate::api::events::ScrollEvent::momentum).
+    pub(super) scroll_momentum: bool,
+    /// Phase of the previous scroll event (for momentum reconstruction).
+    pub(super) last_scroll_phase: ScrollPhase,
+    /// Timestamp of the previous scroll event (for momentum reconstruction).
+    pub(super) last_scroll_at: Instant,
 
     /// Monotonically increasing counter, incremented on each `set_root()`.
     /// Used by content layer caching to detect when scroll container content
@@ -342,6 +353,9 @@ impl ViewTree {
             scale_factor: 1.0,
             cursor_position: (0.0, 0.0),
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
+            scroll_momentum: false,
+            last_scroll_phase: ScrollPhase::Unknown,
+            last_scroll_at: now,
             rebuild_counter: 0,
             scene_cache: super::scene_cache::SceneCache::new(),
             continuous_animation_count: initial_animation_count,

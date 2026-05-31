@@ -2677,6 +2677,7 @@ fn overlay_scroll_routes_to_overlay() {
         delta_y: 10.0,
         precise: false,
         phase: ScrollPhase::Unknown,
+        momentum: false,
         modifiers: Modifiers::default(),
     };
 
@@ -2717,6 +2718,7 @@ fn overlay_scroll_blocked_outside_blocking_overlay() {
         delta_y: 10.0,
         precise: false,
         phase: ScrollPhase::Unknown,
+        momentum: false,
         modifiers: Modifiers::default(),
     };
 

@@ -38,6 +38,7 @@ mod interaction_state;
 pub(crate) mod lis;
 mod overlay;
 pub(crate) mod scene_cache;
+mod scroll;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
 mod text_measurer;
@@ -57,6 +58,10 @@ pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use interaction_state::InteractionContext;
 pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
+pub use scroll::{
+    OverscrollMode, Scroller, DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD,
+    MAX_MOMENTUM_VELOCITY, RUBBER_BAND_COEFFICIENT, VELOCITY_THRESHOLD, VELOCITY_WINDOW,
+};
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;

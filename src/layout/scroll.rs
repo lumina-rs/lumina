@@ -1,0 +1,1682 @@
+//! Scroll physics primitive.
+//!
+//! [`Scroller`] is the engine-level state machine that turns scroll *input* (a
+//! [`ScrollEvent`], or a raw delta) into a scroll *offset*: momentum decay,
+//! velocity estimation, iOS-style rubber-band overscroll, and the bounce spring.
+//! It sits between the winit translation that produces [`ScrollEvent`]s and the
+//! `ViewTree` offset application that consumes the result — the "how things move"
+//! middle of the scroll loop, alongside [`spring_step`](crate::math::spring_step)
+//! which it builds on.
+//!
+//! Widgets read the offset; they do not own the physics. A typical frame:
+//!
+//! ```ignore
+//! let mut scroller = Scroller::new().with_overscroll(OverscrollMode::Bounce);
+//! scroller.set_bounds(content_w, viewport_w, content_h, viewport_h);
+//!
+//! scroller.apply_event(&scroll_event); // reads delta / precise / phase / momentum
+//! scroller.tick(dt);                   // momentum decay, rubber band, bounce spring
+//! let (x, y) = (scroller.offset_x(), scroller.offset());
+//! ```
+
+use web_time::Instant;
+
+use crate::api::events::{ScrollEvent, ScrollPhase};
+use crate::math::spring_step;
+
+// =============================================================================
+// Overscroll Mode
+// =============================================================================
+
+/// Behavior when scrolling past content boundaries.
+///
+/// macOS/iOS use rubber-band bounce, Android shows an edge glow,
+/// and Windows clamps to a hard stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverscrollMode {
+    /// Rubber-band bounce (macOS/iOS).
+    Bounce,
+    /// Colored edge glow (Android).
+    Glow,
+    /// Hard stop — no overscroll (Windows).
+    #[default]
+    Clamp,
+}
+
+// =============================================================================
+// Scroll Physics Constants (Apple-derived)
+// =============================================================================
+
+/// Apple's normal deceleration rate (per millisecond).
+/// After 1 second: 0.998^1000 ≈ 0.135 (13.5% velocity remaining).
+pub const DECELERATION_NORMAL: f32 = 0.998;
+
+/// Apple's fast deceleration rate (per millisecond).
+/// After 1 second: 0.99^1000 ≈ 0.000043 (essentially stopped).
+pub const DECELERATION_FAST: f32 = 0.99;
+
+/// Coefficient for rubber-band overscroll resistance during active input.
+/// From Apple's UIScrollView implementation.
+pub const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
+
+/// Sensitivity multiplier for edge glow intensity.
+/// Higher = glow appears faster from small overscroll amounts.
+const GLOW_SENSITIVITY: f32 = 4.0;
+
+/// Exponential decay rate for edge glow (per second).
+/// Higher = faster fade. At 8.0, full decay ≈ 0.6s (matches Android EdgeEffect recede).
+const GLOW_DECAY_RATE: f32 = 8.0;
+
+/// Time window for velocity estimation (seconds).
+/// Only samples within this window contribute to velocity calculation.
+pub const VELOCITY_WINDOW: f32 = 0.1; // 100ms
+
+/// Grace period before momentum kicks in (seconds).
+/// Prevents momentum from starting while user is still actively scrolling.
+pub const INPUT_GRACE_PERIOD: f32 = 0.05; // 50ms
+
+/// Minimum velocity threshold (pixels/second).
+/// Below this, momentum stops completely.
+pub const VELOCITY_THRESHOLD: f32 = 0.5;
+
+/// Maximum momentum velocity (pixels/second).
+/// Caps how fast momentum can go, even from fast flicks.
+/// iOS typically caps around 1000-1500 px/s for comfortable scrolling.
+pub const MAX_MOMENTUM_VELOCITY: f32 = 1200.0;
+
+/// Maximum samples to keep in the ring buffer.
+const MAX_SAMPLES: usize = 10;
+
+// =============================================================================
+// Clock
+// =============================================================================
+
+/// Monotonic time source for the physics, in seconds.
+///
+/// Production uses the wall clock ([`Instant`]); the grace period and velocity
+/// window only need a consistent monotonic reading. Tests use a manual clock so
+/// an event stream can be replayed deterministically without `sleep`.
+#[derive(Debug, Clone)]
+enum Clock {
+    /// Wall-clock time, measured as elapsed seconds since `start`.
+    System { start: Instant },
+    /// Test clock advanced explicitly via [`Scroller::advance_time`].
+    Manual { now: f32 },
+}
+
+impl Clock {
+    fn now(&self) -> f32 {
+        match self {
+            Clock::System { start } => start.elapsed().as_secs_f32(),
+            Clock::Manual { now } => *now,
+        }
+    }
+
+    fn advance(&mut self, dt: f32) {
+        if let Clock::Manual { now } = self {
+            *now += dt;
+        }
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Clock::System {
+            start: Instant::now(),
+        }
+    }
+}
+
+// =============================================================================
+// Scroll Sample
+// =============================================================================
+
+/// A single scroll input sample with timestamp.
+#[derive(Debug, Clone, Copy)]
+struct ScrollSample {
+    /// When this sample was recorded (clock seconds).
+    timestamp_secs: f32,
+    /// The delta value (in pixels).
+    delta: f32,
+}
+
+// =============================================================================
+// Axis State
+// =============================================================================
+
+/// Per-axis scroll state with velocity estimation.
+///
+/// Time-source-free: the owning [`Scroller`] reads its [`Clock`] once per call
+/// and threads `now` in, so the same engine can run on the wall clock in
+/// production and a manual clock in tests.
+#[derive(Debug, Clone)]
+struct AxisState {
+    /// Display offset in pixels (what consumers see and use for positioning).
+    /// Computed from `raw_offset` via rubber-band formula when overscrolling.
+    offset: f32,
+    /// Raw unclamped offset — the "truth" of where the user has scrolled.
+    /// Equal to `offset` when in-bounds. Exceeds bounds during overscroll.
+    raw_offset: f32,
+    /// Current scroll velocity in pixels/second (estimated or momentum).
+    velocity: f32,
+    /// Ring buffer of recent scroll samples for velocity estimation.
+    samples: [Option<ScrollSample>; MAX_SAMPLES],
+    /// Write index for ring buffer.
+    sample_index: usize,
+    /// Number of valid samples in buffer.
+    sample_count: usize,
+    /// Time of last input (for grace period detection), in clock seconds.
+    last_input_time: f32,
+    /// Target offset for animated scroll-to (None = no animation in progress).
+    scroll_target: Option<f32>,
+    /// Glow intensity at the start edge (top/left), 0.0–1.0.
+    glow_start: f32,
+    /// Glow intensity at the end edge (bottom/right), 0.0–1.0.
+    glow_end: f32,
+    /// Latches once the current OS-momentum stream has overshot an edge, so the
+    /// rest of that stream is absorbed rather than re-applied. Without it, the
+    /// bounce spring returns the offset in-bounds while the (still-arriving)
+    /// momentum stream pushes it back past the edge — a second, delayed bounce.
+    /// Reset at each momentum-begin and on any active gesture.
+    momentum_absorbed: bool,
+}
+
+impl Default for AxisState {
+    fn default() -> Self {
+        Self {
+            offset: 0.0,
+            raw_offset: 0.0,
+            velocity: 0.0,
+            samples: [None; MAX_SAMPLES],
+            sample_index: 0,
+            sample_count: 0,
+            last_input_time: 0.0,
+            scroll_target: None,
+            glow_start: 0.0,
+            glow_end: 0.0,
+            momentum_absorbed: false,
+        }
+    }
+}
+
+impl AxisState {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn at(offset: f32) -> Self {
+        Self {
+            offset,
+            raw_offset: offset,
+            ..Default::default()
+        }
+    }
+
+    /// Apple's rubber-band position formula.
+    ///
+    /// Maps an overscroll distance to a displayed distance. The result is
+    /// asymptotic to `viewport` — no matter how far you overscroll, the
+    /// displayed offset never exceeds the viewport size.
+    ///
+    /// Formula: `(1 - 1 / (x * c / d + 1)) * d`
+    /// where x = overscroll pixels, c = coefficient (0.55), d = viewport size.
+    ///
+    /// Properties:
+    /// - Continuous at the boundary (0 overscroll = 0 displayed)
+    /// - Path-independent (same total movement = same result regardless of event count)
+    /// - Matches iOS UIScrollView behavior
+    fn rubber_band_position(overscroll: f32, viewport: f32) -> f32 {
+        if viewport <= 0.0 || overscroll.abs() < 0.001 {
+            return 0.0;
+        }
+        let c = RUBBER_BAND_COEFFICIENT;
+        let abs_x = overscroll.abs();
+        let d = viewport;
+        let clamped = (1.0 - 1.0 / (abs_x * c / d + 1.0)) * d;
+        clamped.copysign(overscroll)
+    }
+
+    /// Computes the display offset from raw_offset using rubber-band for overscroll.
+    fn display_offset(&self, max_scroll: f32, viewport_size: f32) -> f32 {
+        if self.raw_offset < 0.0 {
+            Self::rubber_band_position(self.raw_offset, viewport_size)
+        } else if self.raw_offset > max_scroll {
+            let overscroll = self.raw_offset - max_scroll;
+            max_scroll + Self::rubber_band_position(overscroll, viewport_size)
+        } else {
+            self.raw_offset
+        }
+    }
+
+    /// Updates the display offset from raw_offset.
+    fn sync_display_offset(&mut self, max_scroll: f32, viewport_size: f32) {
+        self.offset = self.display_offset(max_scroll, viewport_size);
+    }
+
+    /// Records a scroll delta sample and applies it directly to position.
+    ///
+    /// When overscrolling (past bounds), behavior depends on `overscroll_mode`:
+    /// - **Bounce**: iOS-style rubber-band resistance
+    /// - **Clamp**: Hard stop at boundaries
+    /// - **Glow**: Hard stop + tracks glow intensity for edge overlay
+    ///
+    /// # Arguments
+    /// * `now` - Current clock time in seconds (from the owning [`Scroller`])
+    /// * `delta` - Scroll delta in pixels
+    /// * `precise` - Whether this is a precise (trackpad) event
+    /// * `phase` - Scroll gesture phase from the platform
+    /// * `momentum` - Whether this is OS-provided post-lift momentum (not an
+    ///   active finger drag). Drives the overscroll guard below.
+    /// * `max_scroll` - Maximum scroll offset (content_size - viewport_size)
+    /// * `viewport_size` - Size of the viewport for rubber-band calculation
+    /// * `overscroll_mode` - How to handle overscroll
+    ///
+    /// The `phase` field drives momentum behavior:
+    /// - `Started`/`Moved`: Active input — apply deltas, estimate velocity
+    /// - `Ended`: Finger lifted — begin momentum from estimated velocity
+    /// - `Unknown`: No phase info (mouse wheel, some platforms) — use the
+    ///   `precise` heuristic
+    #[allow(clippy::too_many_arguments)]
+    fn apply_delta(
+        &mut self,
+        now: f32,
+        delta: f32,
+        precise: bool,
+        phase: ScrollPhase,
+        momentum: bool,
+        max_scroll: f32,
+        viewport_size: f32,
+        overscroll_mode: OverscrollMode,
+    ) {
+        // User interaction cancels any in-progress animated scroll
+        self.scroll_target = None;
+
+        // OS-provided momentum (post finger-lift), reconstructed in the winit layer
+        // because winit collapses `momentumPhase` into plain `TouchPhase` (see
+        // `ScrollEvent::momentum`). It drives position directly and never feeds
+        // velocity estimation — the OS already shaped the decay curve.
+        if momentum {
+            // The momentum-begin (`Started`) supersedes any velocity our estimator
+            // armed at the finger-lift `Ended`: kill it once, here, so it neither
+            // double-integrates in-bounds nor seeds the bounce spring with the full
+            // flick velocity. Crucially we do NOT re-zero on the following momentum
+            // events — that would restart the spring every frame (a visible jitter).
+            if phase == ScrollPhase::Started {
+                self.velocity = 0.0;
+                self.momentum_absorbed = false; // new stream
+            }
+            match overscroll_mode {
+                OverscrollMode::Bounce => {
+                    let is_overscrolled = self.raw_offset < 0.0 || self.raw_offset > max_scroll;
+                    if is_overscrolled || self.momentum_absorbed {
+                        // Once this stream overshoots, absorb the rest of it. Dropping
+                        // only while `is_overscrolled` isn't enough: the bounce spring
+                        // returns the offset in-bounds mid-stream, and the still-arriving
+                        // momentum would push it back past the edge — a second bounce.
+                        // The latch keeps dropping until the stream ends, leaving
+                        // `velocity` to the spring so it isn't interrupted.
+                        self.momentum_absorbed = true;
+                    } else {
+                        self.raw_offset += delta;
+                        self.sync_display_offset(max_scroll, viewport_size);
+                    }
+                }
+                OverscrollMode::Clamp => {
+                    self.raw_offset = (self.raw_offset + delta).clamp(0.0, max_scroll);
+                    self.offset = self.raw_offset;
+                }
+                OverscrollMode::Glow => {
+                    self.apply_glow_delta(delta, max_scroll, viewport_size);
+                }
+            }
+            return;
+        }
+
+        // --- Active input (finger on trackpad) or mouse wheel ---
+        // A real gesture supersedes any prior momentum, including its absorb latch.
+        self.momentum_absorbed = false;
+        match overscroll_mode {
+            OverscrollMode::Bounce => {
+                // Apply to raw offset; the rubber-band formula maps it to display.
+                self.raw_offset += delta;
+                self.sync_display_offset(max_scroll, viewport_size);
+            }
+            OverscrollMode::Clamp => {
+                self.raw_offset = (self.raw_offset + delta).clamp(0.0, max_scroll);
+                self.offset = self.raw_offset;
+            }
+            OverscrollMode::Glow => {
+                self.apply_glow_delta(delta, max_scroll, viewport_size);
+            }
+        }
+
+        self.last_input_time = now;
+
+        match phase {
+            ScrollPhase::Started | ScrollPhase::Moved => {
+                // Active gesture — record samples for velocity estimation,
+                // but don't start momentum yet (finger is still on trackpad).
+                let sample = ScrollSample {
+                    timestamp_secs: now,
+                    delta,
+                };
+                self.samples[self.sample_index] = Some(sample);
+                self.sample_index = (self.sample_index + 1) % MAX_SAMPLES;
+                self.sample_count = (self.sample_count + 1).min(MAX_SAMPLES);
+                // Keep velocity zeroed during active input — momentum hasn't started.
+                self.velocity = 0.0;
+            }
+            ScrollPhase::Ended => {
+                // Finger lifted — arm momentum from the estimated velocity. On macOS
+                // the OS momentum stream supersedes this (the momentum-begin above
+                // zeroes it); on platforms with no OS momentum (Linux, some Windows
+                // touchpads) this is the fallback that `tick` integrates.
+                let estimated = self.estimate_velocity(now);
+                self.velocity = estimated.clamp(-MAX_MOMENTUM_VELOCITY, MAX_MOMENTUM_VELOCITY);
+                self.clear_samples();
+            }
+            ScrollPhase::Cancelled => {
+                // Gesture cancelled — stop everything.
+                self.velocity = 0.0;
+                self.clear_samples();
+            }
+            ScrollPhase::Unknown => {
+                // No phase info — fall back to precise/mouse-wheel heuristic.
+                if precise {
+                    // Precise event with no phase (rare/synthetic). Apply delta
+                    // directly without arming our own momentum; don't clear
+                    // velocity so any in-progress momentum keeps blending.
+                } else {
+                    // Mouse wheel: provide our own momentum.
+                    let sample = ScrollSample {
+                        timestamp_secs: now,
+                        delta,
+                    };
+                    self.samples[self.sample_index] = Some(sample);
+                    self.sample_index = (self.sample_index + 1) % MAX_SAMPLES;
+                    self.sample_count = (self.sample_count + 1).min(MAX_SAMPLES);
+
+                    let estimated = self.estimate_velocity(now);
+                    self.velocity = estimated.clamp(-MAX_MOMENTUM_VELOCITY, MAX_MOMENTUM_VELOCITY);
+                }
+            }
+        }
+    }
+
+    /// Applies a delta in [`OverscrollMode::Glow`]: clamps to bounds and accrues
+    /// edge-glow intensity from the attempted overscroll. Shared by the active and
+    /// OS-momentum paths.
+    fn apply_glow_delta(&mut self, delta: f32, max_scroll: f32, viewport_size: f32) {
+        let new_offset = self.raw_offset + delta;
+        if new_offset < 0.0 {
+            let overscroll_amount = -new_offset;
+            self.glow_start =
+                (self.glow_start + overscroll_amount * GLOW_SENSITIVITY / viewport_size).min(1.0);
+        } else if new_offset > max_scroll && max_scroll > 0.0 {
+            let overscroll_amount = new_offset - max_scroll;
+            self.glow_end =
+                (self.glow_end + overscroll_amount * GLOW_SENSITIVITY / viewport_size).min(1.0);
+        }
+        self.raw_offset = new_offset.clamp(0.0, max_scroll);
+        self.offset = self.raw_offset;
+    }
+
+    /// Estimates velocity from recent samples using linear regression over time.
+    fn estimate_velocity(&self, current_time: f32) -> f32 {
+        if self.sample_count < 2 {
+            return 0.0;
+        }
+
+        let cutoff = current_time - VELOCITY_WINDOW;
+        let mut total_delta = 0.0;
+        let mut first_time = f32::MAX;
+        let mut last_time = f32::MIN;
+        let mut valid_count = 0;
+
+        // Collect samples within the velocity window
+        for i in 0..self.sample_count {
+            let idx = (self.sample_index + MAX_SAMPLES - 1 - i) % MAX_SAMPLES;
+            if let Some(sample) = self.samples[idx] {
+                if sample.timestamp_secs >= cutoff {
+                    total_delta += sample.delta;
+                    first_time = first_time.min(sample.timestamp_secs);
+                    last_time = last_time.max(sample.timestamp_secs);
+                    valid_count += 1;
+                }
+            }
+        }
+
+        if valid_count < 2 {
+            return 0.0;
+        }
+
+        let time_span = last_time - first_time;
+        if time_span > 0.001 {
+            total_delta / time_span // pixels per second
+        } else {
+            0.0
+        }
+    }
+
+    /// Clears all samples (e.g., when programmatically setting offset).
+    fn clear_samples(&mut self) {
+        self.samples = [None; MAX_SAMPLES];
+        self.sample_index = 0;
+        self.sample_count = 0;
+    }
+
+    /// Physics tick for this axis.
+    fn tick(
+        &mut self,
+        now: f32,
+        dt: f32,
+        content_size: f32,
+        viewport_size: f32,
+        deceleration_rate: f32,
+        overscroll_mode: OverscrollMode,
+    ) {
+        let max_scroll = (content_size - viewport_size).max(0.0);
+        let time_since_input = now - self.last_input_time;
+
+        // Decay glow intensity (exponential: half-life ≈ 0.35s)
+        if overscroll_mode == OverscrollMode::Glow {
+            let glow_decay = (-dt * GLOW_DECAY_RATE).exp();
+            self.glow_start *= glow_decay;
+            self.glow_end *= glow_decay;
+            if self.glow_start < 0.01 {
+                self.glow_start = 0.0;
+            }
+            if self.glow_end < 0.01 {
+                self.glow_end = 0.0;
+            }
+        }
+
+        // Animated scroll-to target takes priority over everything else
+        if let Some(target) = self.scroll_target {
+            // Smooth spring animation toward target
+            // stiffness=200, damping=1.0 gives a ~0.35s smooth ease-out (Apple-like)
+            (self.raw_offset, self.velocity) =
+                spring_step(self.raw_offset, self.velocity, target, 200.0, 1.0, dt);
+
+            // Settle when close enough
+            if (self.raw_offset - target).abs() < 0.5 && self.velocity.abs() < 0.5 {
+                self.raw_offset = target;
+                self.offset = target;
+                self.velocity = 0.0;
+                self.scroll_target = None;
+            } else {
+                self.offset = self.raw_offset;
+            }
+            return;
+        }
+
+        match overscroll_mode {
+            OverscrollMode::Bounce => {
+                if time_since_input > INPUT_GRACE_PERIOD {
+                    // No active input — check if we need to bounce back or coast.
+                    let is_overscrolled = self.raw_offset < 0.0 || self.raw_offset > max_scroll;
+
+                    if is_overscrolled {
+                        // Spring in DISPLAY space for consistent visual timing.
+                        // The rubber-band formula compresses raw_offset nonlinearly,
+                        // so springing raw_offset gives depth-dependent return times
+                        // (deeper overscroll = slower return). Springing the display
+                        // offset directly gives consistent ~200ms snap-back regardless
+                        // of overscroll depth — matching Apple's UIScrollView.
+                        let display_target = self.offset.clamp(0.0, max_scroll);
+                        (self.offset, self.velocity) =
+                            spring_step(self.offset, self.velocity, display_target, 300.0, 1.0, dt);
+
+                        // Settle when close enough
+                        if (self.offset - display_target).abs() < 0.5
+                            && self.velocity.abs() < 0.5
+                        {
+                            self.offset = display_target;
+                            self.raw_offset = display_target;
+                            self.velocity = 0.0;
+                        } else {
+                            // Keep raw_offset in sync: if user grabs during bounce-back,
+                            // apply_delta will start from current raw_offset, so set it
+                            // to match the display (undoing rubber-band compression).
+                            self.raw_offset = self.offset;
+                        }
+                    } else {
+                        // In-bounds momentum: integrate raw_offset, then decay velocity.
+                        self.raw_offset += self.velocity * dt;
+                        let decay = deceleration_rate.powf(dt * 1000.0);
+                        self.velocity *= decay;
+
+                        if self.velocity.abs() < VELOCITY_THRESHOLD {
+                            self.velocity = 0.0;
+                        }
+                        // Route through the rubber-band display map: a fast own-momentum
+                        // frame can carry raw_offset across the edge in one step, and the
+                        // display offset must never leak that uncompressed value (the next
+                        // tick's spring would otherwise snap back from a too-deep offset).
+                        self.offset = self.display_offset(max_scroll, viewport_size);
+                    }
+                }
+            }
+            OverscrollMode::Clamp | OverscrollMode::Glow => {
+                if time_since_input > INPUT_GRACE_PERIOD {
+                    // Momentum phase: integrate raw_offset, then decay velocity.
+                    self.raw_offset += self.velocity * dt;
+                    let decay = deceleration_rate.powf(dt * 1000.0);
+                    self.velocity *= decay;
+
+                    // Glow: momentum hitting the edge creates a glow burst
+                    if overscroll_mode == OverscrollMode::Glow {
+                        if self.raw_offset <= 0.0 && self.velocity < -VELOCITY_THRESHOLD {
+                            self.glow_start = (self.glow_start
+                                + self.velocity.abs() * dt * GLOW_SENSITIVITY
+                                    / viewport_size)
+                                .min(1.0);
+                        }
+                        if self.raw_offset >= max_scroll && self.velocity > VELOCITY_THRESHOLD {
+                            self.glow_end = (self.glow_end
+                                + self.velocity.abs() * dt * GLOW_SENSITIVITY
+                                    / viewport_size)
+                                .min(1.0);
+                        }
+                    }
+
+                    // Clamp to bounds and stop velocity at edges
+                    if self.raw_offset < 0.0 {
+                        self.raw_offset = 0.0;
+                        self.velocity = 0.0;
+                    } else if self.raw_offset > max_scroll {
+                        self.raw_offset = max_scroll;
+                        self.velocity = 0.0;
+                    }
+
+                    self.offset = self.raw_offset;
+
+                    if self.velocity.abs() < VELOCITY_THRESHOLD {
+                        self.velocity = 0.0;
+                    }
+                }
+            }
+        }
+        // During grace period: no momentum applied, position already updated by apply_delta
+    }
+}
+
+// =============================================================================
+// Scroller
+// =============================================================================
+
+/// Scroll physics state with velocity estimation and Apple-style momentum.
+///
+/// Turns scroll input into a scroll offset:
+/// - Deltas are applied directly to position
+/// - Velocity is estimated from the rate of incoming deltas
+/// - When input stops, momentum is simulated using Apple's deceleration constants
+/// - Overscroll behavior depends on the mode (bounce, clamp, or glow)
+///
+/// Supports both vertical and horizontal scrolling. The primary entry point is
+/// [`apply_event`](Self::apply_event) (and its per-axis variants), which read
+/// delta, `precise`, `phase`, and `momentum` straight off a [`ScrollEvent`] so
+/// consumers don't re-derive direction or momentum at the call site. The
+/// lower-level [`apply_delta`](Self::apply_delta) variants remain for
+/// programmatic and test callers.
+#[derive(Debug, Clone)]
+pub struct Scroller {
+    /// Vertical axis state.
+    vertical: AxisState,
+    /// Horizontal axis state.
+    horizontal: AxisState,
+    /// Monotonic time source (wall clock in production, manual in tests).
+    clock: Clock,
+    /// Deceleration rate (per millisecond). Default is DECELERATION_NORMAL.
+    deceleration_rate: f32,
+    /// Content height for rubber-band calculation.
+    content_height: f32,
+    /// Viewport height for rubber-band calculation.
+    viewport_height: f32,
+    /// Content width for rubber-band calculation.
+    content_width: f32,
+    /// Viewport width for rubber-band calculation.
+    viewport_width: f32,
+    /// Overscroll behavior (bounce, clamp, glow).
+    overscroll_mode: OverscrollMode,
+}
+
+impl Default for Scroller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for Scroller {
+    fn eq(&self, other: &Self) -> bool {
+        // Compare observable state, configuration, AND bounds.
+        // Signal::set() skips updates when PartialEq returns true, so every field
+        // that affects scroll behavior must be compared here. The clock is a time
+        // source, not observable state, and is deliberately excluded.
+        self.overscroll_mode == other.overscroll_mode
+            && (self.vertical.offset - other.vertical.offset).abs() < 0.001
+            && (self.vertical.velocity - other.vertical.velocity).abs() < 0.1
+            && (self.horizontal.offset - other.horizontal.offset).abs() < 0.001
+            && (self.horizontal.velocity - other.horizontal.velocity).abs() < 0.1
+            && self.vertical.scroll_target == other.vertical.scroll_target
+            && self.horizontal.scroll_target == other.horizontal.scroll_target
+            && (self.vertical.glow_start - other.vertical.glow_start).abs() < 0.001
+            && (self.vertical.glow_end - other.vertical.glow_end).abs() < 0.001
+            && (self.horizontal.glow_start - other.horizontal.glow_start).abs() < 0.001
+            && (self.horizontal.glow_end - other.horizontal.glow_end).abs() < 0.001
+            && (self.content_height - other.content_height).abs() < 0.5
+            && (self.viewport_height - other.viewport_height).abs() < 0.5
+            && (self.content_width - other.content_width).abs() < 0.5
+            && (self.viewport_width - other.viewport_width).abs() < 0.5
+    }
+}
+
+impl Scroller {
+    /// Creates a new scroller at offset 0.
+    pub fn new() -> Self {
+        Self {
+            vertical: AxisState::new(),
+            horizontal: AxisState::new(),
+            clock: Clock::default(),
+            deceleration_rate: DECELERATION_NORMAL,
+            content_height: 0.0,
+            viewport_height: 0.0,
+            content_width: 0.0,
+            viewport_width: 0.0,
+            overscroll_mode: OverscrollMode::default(),
+        }
+    }
+
+    /// Creates a scroller at a specific vertical offset.
+    pub fn at(offset: f32) -> Self {
+        Self {
+            vertical: AxisState::at(offset),
+            ..Self::new()
+        }
+    }
+
+    /// Creates a scroller at specific offsets.
+    pub fn at_xy(offset_x: f32, offset_y: f32) -> Self {
+        Self {
+            vertical: AxisState::at(offset_y),
+            horizontal: AxisState::at(offset_x),
+            ..Self::new()
+        }
+    }
+
+    /// Sets the deceleration rate. Use DECELERATION_NORMAL or DECELERATION_FAST.
+    pub fn with_deceleration(mut self, rate: f32) -> Self {
+        self.deceleration_rate = rate;
+        self
+    }
+
+    /// Sets the overscroll behavior.
+    pub fn with_overscroll(mut self, mode: OverscrollMode) -> Self {
+        self.overscroll_mode = mode;
+        self
+    }
+
+    /// Sets the overscroll mode (mutating).
+    pub fn set_overscroll_mode(&mut self, mode: OverscrollMode) {
+        self.overscroll_mode = mode;
+    }
+
+    /// Returns the current overscroll mode.
+    pub fn overscroll_mode(&self) -> OverscrollMode {
+        self.overscroll_mode
+    }
+
+    /// Sets the content and viewport dimensions for rubber-band physics.
+    ///
+    /// Call this when dimensions change (e.g., after layout or content updates).
+    pub fn set_bounds(
+        &mut self,
+        content_width: f32,
+        viewport_width: f32,
+        content_height: f32,
+        viewport_height: f32,
+    ) {
+        self.content_width = content_width;
+        self.viewport_width = viewport_width;
+        self.content_height = content_height;
+        self.viewport_height = viewport_height;
+    }
+
+    /// Sets the vertical bounds for rubber-band physics.
+    pub fn set_vertical_bounds(&mut self, content_height: f32, viewport_height: f32) {
+        self.content_height = content_height;
+        self.viewport_height = viewport_height;
+    }
+
+    /// Sets the horizontal bounds for rubber-band physics.
+    pub fn set_horizontal_bounds(&mut self, content_width: f32, viewport_width: f32) {
+        self.content_width = content_width;
+        self.viewport_width = viewport_width;
+    }
+
+    /// Current vertical scroll offset in pixels.
+    pub fn offset(&self) -> f32 {
+        self.vertical.offset
+    }
+
+    /// Current vertical scroll velocity in pixels/second.
+    pub fn velocity(&self) -> f32 {
+        self.vertical.velocity
+    }
+
+    /// Current horizontal scroll offset in pixels.
+    pub fn offset_x(&self) -> f32 {
+        self.horizontal.offset
+    }
+
+    /// Current horizontal scroll velocity in pixels/second.
+    pub fn velocity_x(&self) -> f32 {
+        self.horizontal.velocity
+    }
+
+    /// Current 2D scroll offset `(x, y)` in pixels.
+    pub fn offset_2d(&self) -> (f32, f32) {
+        (self.horizontal.offset, self.vertical.offset)
+    }
+
+    /// Returns the viewport height.
+    pub fn viewport_height(&self) -> f32 {
+        self.viewport_height
+    }
+
+    /// Returns the viewport width.
+    pub fn viewport_width(&self) -> f32 {
+        self.viewport_width
+    }
+
+    /// Returns the content height.
+    pub fn content_height(&self) -> f32 {
+        self.content_height
+    }
+
+    /// Returns the content width.
+    pub fn content_width(&self) -> f32 {
+        self.content_width
+    }
+
+    /// Sets the vertical scroll offset directly (stops any momentum).
+    #[doc(hidden)]
+    pub fn set_offset(&mut self, offset: f32) {
+        self.vertical.offset = offset;
+        self.vertical.raw_offset = offset;
+        self.vertical.velocity = 0.0;
+        self.vertical.clear_samples();
+    }
+
+    #[doc(hidden)]
+    pub fn set_velocity(&mut self, velocity: f32) {
+        self.vertical.velocity = velocity;
+    }
+
+    #[doc(hidden)]
+    pub fn set_offset_x(&mut self, offset: f32) {
+        self.horizontal.offset = offset;
+        self.horizontal.raw_offset = offset;
+        self.horizontal.velocity = 0.0;
+        self.horizontal.clear_samples();
+    }
+
+    #[doc(hidden)]
+    pub fn set_velocity_x(&mut self, velocity: f32) {
+        self.horizontal.velocity = velocity;
+    }
+
+    /// Applies a scroll event to both axes.
+    ///
+    /// The primary entry point for scroll input. Reads delta, `precise`,
+    /// `phase`, and `momentum` straight off the event. Vertical movement uses
+    /// [`ScrollEvent::scroll_up_amount`] (a scroll container moves *opposite*
+    /// the scroll direction); horizontal uses `delta_x` directly.
+    ///
+    /// For single-axis containers, prefer [`apply_event_vertical`](Self::apply_event_vertical)
+    /// or [`apply_event_horizontal`](Self::apply_event_horizontal): they avoid
+    /// touching the unused axis and, for horizontal, fold the mouse-wheel
+    /// `delta_y` into horizontal motion.
+    pub fn apply_event(&mut self, event: &ScrollEvent) {
+        let now = self.clock.now();
+        let max_h = (self.content_width - self.viewport_width).max(0.0);
+        self.horizontal.apply_delta(
+            now,
+            -event.delta_x,
+            event.precise,
+            event.phase,
+            event.momentum,
+            max_h,
+            self.viewport_width,
+            self.overscroll_mode,
+        );
+        let max_v = (self.content_height - self.viewport_height).max(0.0);
+        self.vertical.apply_delta(
+            now,
+            -event.scroll_up_amount(),
+            event.precise,
+            event.phase,
+            event.momentum,
+            max_v,
+            self.viewport_height,
+            self.overscroll_mode,
+        );
+    }
+
+    /// Applies a scroll event to the vertical axis only.
+    pub fn apply_event_vertical(&mut self, event: &ScrollEvent) {
+        let now = self.clock.now();
+        let max_scroll = (self.content_height - self.viewport_height).max(0.0);
+        self.vertical.apply_delta(
+            now,
+            -event.scroll_up_amount(),
+            event.precise,
+            event.phase,
+            event.momentum,
+            max_scroll,
+            self.viewport_height,
+            self.overscroll_mode,
+        );
+    }
+
+    /// Applies a scroll event to the horizontal axis only.
+    ///
+    /// A plain mouse wheel reports only `delta_y`; a horizontal container should
+    /// still scroll from it, so the larger-magnitude of `delta_x`/`delta_y` is
+    /// used as the horizontal delta.
+    pub fn apply_event_horizontal(&mut self, event: &ScrollEvent) {
+        let now = self.clock.now();
+        let delta = if event.delta_x.abs() > event.delta_y.abs() {
+            event.delta_x
+        } else {
+            event.delta_y
+        };
+        let max_scroll = (self.content_width - self.viewport_width).max(0.0);
+        self.horizontal.apply_delta(
+            now,
+            -delta,
+            event.precise,
+            event.phase,
+            event.momentum,
+            max_scroll,
+            self.viewport_width,
+            self.overscroll_mode,
+        );
+    }
+
+    /// Applies a raw vertical scroll delta (programmatic / non-event callers).
+    ///
+    /// `momentum` is treated as `false` — programmatic deltas are never OS
+    /// momentum. Event-driven callers should use [`apply_event_vertical`](Self::apply_event_vertical)
+    /// so the momentum signal is honored.
+    pub fn apply_delta(&mut self, delta: f32, precise: bool, phase: ScrollPhase) {
+        let now = self.clock.now();
+        let max_scroll = (self.content_height - self.viewport_height).max(0.0);
+        self.vertical.apply_delta(
+            now,
+            delta,
+            precise,
+            phase,
+            false,
+            max_scroll,
+            self.viewport_height,
+            self.overscroll_mode,
+        );
+    }
+
+    /// Applies a raw horizontal scroll delta (programmatic / non-event callers).
+    pub fn apply_delta_x(&mut self, delta: f32, precise: bool, phase: ScrollPhase) {
+        let now = self.clock.now();
+        let max_scroll = (self.content_width - self.viewport_width).max(0.0);
+        self.horizontal.apply_delta(
+            now,
+            delta,
+            precise,
+            phase,
+            false,
+            max_scroll,
+            self.viewport_width,
+            self.overscroll_mode,
+        );
+    }
+
+    /// Applies raw horizontal and vertical scroll deltas (programmatic callers).
+    pub fn apply_delta_xy(&mut self, delta_x: f32, delta_y: f32, precise: bool, phase: ScrollPhase) {
+        self.apply_delta_x(delta_x, precise, phase);
+        self.apply_delta(delta_y, precise, phase);
+    }
+
+    /// Advances the physics by `dt` seconds on both axes.
+    ///
+    /// Uses the stored bounds (set via [`set_bounds`](Self::set_bounds) and
+    /// friends) and deceleration rate. Call this in your physics tick loop
+    /// (e.g. 240Hz via `Engine::consume_tick`). Ticking an axis with zero
+    /// scrollable range is inert, so a single-axis consumer can call this
+    /// unconditionally.
+    pub fn tick(&mut self, dt: f32) {
+        let now = self.clock.now();
+        let mode = self.overscroll_mode;
+        let dr = self.deceleration_rate;
+        self.horizontal
+            .tick(now, dt, self.content_width, self.viewport_width, dr, mode);
+        self.vertical
+            .tick(now, dt, self.content_height, self.viewport_height, dr, mode);
+    }
+
+    /// Returns the vertical glow intensities (top, bottom) for [`OverscrollMode::Glow`].
+    ///
+    /// Both values range from 0.0 (no glow) to 1.0 (maximum glow).
+    /// Only meaningful when `overscroll_mode` is `Glow`; always (0, 0) otherwise.
+    pub fn glow_vertical(&self) -> (f32, f32) {
+        (self.vertical.glow_start, self.vertical.glow_end)
+    }
+
+    /// Returns the horizontal glow intensities (left, right) for [`OverscrollMode::Glow`].
+    pub fn glow_horizontal(&self) -> (f32, f32) {
+        (self.horizontal.glow_start, self.horizontal.glow_end)
+    }
+
+    /// Scrolls to an arbitrary vertical offset.
+    ///
+    /// When `animated` is true, uses spring physics for a smooth transition.
+    /// When false, the scroll is instant. The target is clamped to valid bounds.
+    pub fn scroll_to(&mut self, y: f32, animated: bool) {
+        let max_scroll = (self.content_height - self.viewport_height).max(0.0);
+        let target = y.clamp(0.0, max_scroll);
+        if animated {
+            self.vertical.scroll_target = Some(target);
+        } else {
+            self.vertical.offset = target;
+            self.vertical.raw_offset = target;
+            self.vertical.velocity = 0.0;
+            self.vertical.clear_samples();
+            self.vertical.scroll_target = None;
+        }
+    }
+
+    /// Scrolls to an arbitrary horizontal offset.
+    ///
+    /// When `animated` is true, uses spring physics for a smooth transition.
+    /// When false, the scroll is instant. The target is clamped to valid bounds.
+    pub fn scroll_to_x(&mut self, x: f32, animated: bool) {
+        let max_scroll = (self.content_width - self.viewport_width).max(0.0);
+        let target = x.clamp(0.0, max_scroll);
+        if animated {
+            self.horizontal.scroll_target = Some(target);
+        } else {
+            self.horizontal.offset = target;
+            self.horizontal.raw_offset = target;
+            self.horizontal.velocity = 0.0;
+            self.horizontal.clear_samples();
+            self.horizontal.scroll_target = None;
+        }
+    }
+
+    /// Scrolls to an arbitrary 2D offset.
+    ///
+    /// When `animated` is true, both axes animate with spring physics
+    /// independently. When false, both snap instantly.
+    pub fn scroll_to_xy(&mut self, x: f32, y: f32, animated: bool) {
+        self.scroll_to_x(x, animated);
+        self.scroll_to(y, animated);
+    }
+
+    /// Scrolls to ensure an item is visible (instant).
+    pub fn scroll_to_item(&mut self, index: usize, item_height: f32, viewport_height: f32) {
+        self.scroll_to_item_ex(index, item_height, viewport_height, false);
+    }
+
+    /// Scrolls to ensure an item is visible, optionally with smooth animation.
+    ///
+    /// When `animated` is true, the scroll uses spring physics for a smooth
+    /// transition (Apple-style). When false, the scroll is instant.
+    pub fn scroll_to_item_ex(
+        &mut self,
+        index: usize,
+        item_height: f32,
+        viewport_height: f32,
+        animated: bool,
+    ) {
+        let item_top = index as f32 * item_height;
+        let item_bottom = item_top + item_height;
+
+        let target = if item_top < self.vertical.offset {
+            Some(item_top)
+        } else if item_bottom > self.vertical.offset + viewport_height {
+            Some(item_bottom - viewport_height)
+        } else {
+            None // Already visible
+        };
+
+        if let Some(target) = target {
+            if animated {
+                self.vertical.scroll_target = Some(target);
+            } else {
+                self.vertical.offset = target;
+                self.vertical.raw_offset = target;
+                self.vertical.velocity = 0.0;
+                self.vertical.clear_samples();
+                self.vertical.scroll_target = None;
+            }
+        }
+    }
+
+    /// Switches this scroller to a manual (test) clock starting at `t = 0`.
+    ///
+    /// Lets tests replay an event stream deterministically: advance the clock
+    /// with [`advance_time`](Self::advance_time) between `apply_*`/`tick` calls
+    /// instead of relying on wall-clock timing.
+    #[doc(hidden)]
+    pub fn with_manual_clock(mut self) -> Self {
+        self.clock = Clock::Manual { now: 0.0 };
+        self
+    }
+
+    /// Advances a manual clock by `dt` seconds. No-op on the wall clock.
+    #[doc(hidden)]
+    pub fn advance_time(&mut self, dt: f32) {
+        self.clock.advance(dt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // =========================================================================
+    // Apply / momentum / overscroll modes
+    // =========================================================================
+
+    #[test]
+    fn apply_delta_moves_offset() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        // Mouse-wheel-style input (precise=false, Unknown phase).
+        scroll.apply_delta(100.0, false, ScrollPhase::Unknown);
+        for _ in 0..20 {
+            scroll.tick(0.016);
+        }
+        assert!(scroll.offset() > 0.0, "offset should have moved");
+    }
+
+    #[test]
+    fn scroll_to_item_visible_is_noop() {
+        let mut scroll = Scroller::at(100.0);
+        // Item 3 at height 40: y=120..160. Viewport at offset 100 shows 100..400.
+        // Item is visible, so no change.
+        scroll.scroll_to_item(3, 40.0, 300.0);
+        assert!(
+            (scroll.offset() - 100.0).abs() < 0.01,
+            "offset should stay at 100, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn clamp_prevents_overscroll() {
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        // Try to scroll past the top (negative)
+        scroll.apply_delta(-100.0, false, ScrollPhase::Unknown);
+        assert!(
+            scroll.offset().abs() < 0.01,
+            "Clamp should prevent negative offset, got {}",
+            scroll.offset()
+        );
+
+        // Scroll to end
+        let max = 700.0; // 1000 - 300
+        scroll.set_offset(max);
+        scroll.apply_delta(100.0, false, ScrollPhase::Unknown);
+        assert!(
+            (scroll.offset() - max).abs() < 0.01,
+            "Clamp should prevent overscroll past max, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn clamp_allows_normal_scrolling() {
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.apply_delta(50.0, false, ScrollPhase::Unknown);
+        assert!(
+            (scroll.offset() - 50.0).abs() < 0.01,
+            "Clamp should allow normal scrolling, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn glow_tracks_overscroll_intensity() {
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Glow);
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        // Glow should start at zero
+        let (top, bottom) = scroll.glow_vertical();
+        assert!(top < 0.01 && bottom < 0.01, "Glow should start at zero");
+
+        // Scroll past top edge — should create top glow
+        scroll.apply_delta(-60.0, false, ScrollPhase::Unknown);
+        let (top, _) = scroll.glow_vertical();
+        assert!(top > 0.0, "Scrolling past top should create glow, got {top}");
+        // Offset should be clamped to 0
+        assert!(
+            scroll.offset().abs() < 0.01,
+            "Glow should clamp offset to bounds, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn glow_decays_over_time() {
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Glow);
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        // Create glow
+        scroll.apply_delta(-60.0, false, ScrollPhase::Unknown);
+        let (initial_glow, _) = scroll.glow_vertical();
+        assert!(initial_glow > 0.0);
+
+        // Tick many times — glow should decay
+        for _ in 0..1000 {
+            scroll.tick(1.0 / 240.0);
+        }
+        let (decayed_glow, _) = scroll.glow_vertical();
+        assert!(
+            decayed_glow < initial_glow * 0.1,
+            "Glow should have decayed significantly: {initial_glow} -> {decayed_glow}"
+        );
+    }
+
+    #[test]
+    fn bounce_allows_overscroll() {
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Bounce);
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        // Bounce allows scrolling past bounds (rubber-band)
+        scroll.apply_delta(-100.0, false, ScrollPhase::Unknown);
+        assert!(
+            scroll.offset() < 0.0,
+            "Bounce should allow negative offset, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn with_overscroll_builder() {
+        let scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        assert_eq!(scroll.overscroll_mode(), OverscrollMode::Clamp);
+
+        let scroll = Scroller::new().with_overscroll(OverscrollMode::Glow);
+        assert_eq!(scroll.overscroll_mode(), OverscrollMode::Glow);
+    }
+
+    // =========================================================================
+    // Rubber-band formula
+    // =========================================================================
+
+    #[test]
+    fn rubber_band_zero_overscroll_returns_zero() {
+        let result = AxisState::rubber_band_position(0.0, 600.0);
+        assert!(result.abs() < 0.001, "Zero overscroll should give zero display: {result}");
+    }
+
+    #[test]
+    fn rubber_band_zero_viewport_returns_zero() {
+        let result = AxisState::rubber_band_position(100.0, 0.0);
+        assert_eq!(result, 0.0, "Zero viewport should return zero");
+    }
+
+    #[test]
+    fn rubber_band_is_asymptotic_to_viewport() {
+        let viewport = 600.0;
+        // Even extreme overscroll should not exceed viewport
+        let result = AxisState::rubber_band_position(100_000.0, viewport);
+        assert!(
+            result < viewport,
+            "Rubber-band should be asymptotic to viewport: got {result} (viewport {viewport})"
+        );
+        assert!(
+            result > viewport * 0.9,
+            "Extreme overscroll should be close to viewport: got {result}"
+        );
+    }
+
+    #[test]
+    fn rubber_band_preserves_sign() {
+        let pos = AxisState::rubber_band_position(100.0, 600.0);
+        let neg = AxisState::rubber_band_position(-100.0, 600.0);
+        assert!(pos > 0.0, "Positive overscroll should give positive display");
+        assert!(neg < 0.0, "Negative overscroll should give negative display");
+        assert!(
+            (pos + neg).abs() < 0.001,
+            "Symmetric overscroll should give symmetric display: {pos} vs {neg}"
+        );
+    }
+
+    #[test]
+    fn rubber_band_is_monotonic() {
+        let viewport = 600.0;
+        let mut prev = 0.0;
+        for x in (10..=500).step_by(10) {
+            let result = AxisState::rubber_band_position(x as f32, viewport);
+            assert!(
+                result > prev,
+                "Rubber-band should be monotonically increasing: {result} <= {prev} at x={x}"
+            );
+            prev = result;
+        }
+    }
+
+    #[test]
+    fn rubber_band_path_independence() {
+        // Key property: applying delta all at once vs incrementally should give
+        // the same display offset, because the formula operates on position, not deltas.
+        let mut scroll_a = Scroller::new().with_overscroll(OverscrollMode::Bounce);
+        scroll_a.set_vertical_bounds(1000.0, 300.0);
+
+        let mut scroll_b = Scroller::new().with_overscroll(OverscrollMode::Bounce);
+        scroll_b.set_vertical_bounds(1000.0, 300.0);
+
+        // A: one big delta past the top
+        scroll_a.apply_delta(-200.0, false, ScrollPhase::Unknown);
+
+        // B: many small deltas totaling the same
+        for _ in 0..20 {
+            scroll_b.apply_delta(-10.0, false, ScrollPhase::Unknown);
+        }
+
+        let diff = (scroll_a.offset() - scroll_b.offset()).abs();
+        assert!(
+            diff < 0.1,
+            "Path-independent rubber-band: single={}, incremental={}, diff={diff}",
+            scroll_a.offset(),
+            scroll_b.offset()
+        );
+    }
+
+    #[test]
+    fn rubber_band_bounce_back_settles_at_bounds() {
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Bounce)
+            .with_manual_clock();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        // Overscroll past top
+        scroll.apply_delta(-200.0, false, ScrollPhase::Unknown);
+        assert!(scroll.offset() < 0.0);
+
+        // Advance past INPUT_GRACE_PERIOD (50ms) so the bounce-back spring activates.
+        scroll.advance_time(0.06);
+
+        // Tick until settled (simulate 2 seconds at 240Hz)
+        for _ in 0..480 {
+            scroll.tick(1.0 / 240.0);
+        }
+        assert!(
+            scroll.offset().abs() < 1.0,
+            "Bounce-back should settle at 0, got {}",
+            scroll.offset()
+        );
+    }
+
+    // =========================================================================
+    // Phase-aware momentum
+    // =========================================================================
+
+    #[test]
+    fn phase_ended_triggers_momentum() {
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Clamp)
+            .with_manual_clock();
+        scroll.set_vertical_bounds(10000.0, 300.0);
+
+        // Simulate trackpad gesture: Started -> multiple Moved -> Ended, advancing
+        // the clock between samples so velocity estimation sees real time spans.
+        scroll.apply_delta(10.0, true, ScrollPhase::Started);
+        for _ in 0..5 {
+            scroll.advance_time(0.016);
+            scroll.apply_delta(20.0, true, ScrollPhase::Moved);
+        }
+        scroll.apply_delta(0.0, true, ScrollPhase::Ended);
+
+        assert!(
+            scroll.velocity().abs() > 0.0,
+            "Ended phase should trigger momentum, velocity={}",
+            scroll.velocity()
+        );
+    }
+
+    /// Regression test for the runaway-overscroll bug: OS momentum past an edge
+    /// must not accumulate beyond the active-drag rubber-band envelope.
+    ///
+    /// Replays the macOS event stream — an active drag past the top to the
+    /// rubber-band cap, finger lift, then a decaying OS-momentum glide
+    /// (`momentum: true`) interleaved with ticks — and asserts the post-lift
+    /// overscroll peak stays within the active-drag peak. Before the fix the
+    /// dead `precise && phase == Unknown` guard let momentum pour past the edge
+    /// to ~−100px; now the `momentum` flag drops it at the edge.
+    #[test]
+    fn momentum_does_not_accumulate_past_edge() {
+        let viewport = 300.0;
+        let content = 1000.0;
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Bounce)
+            .with_manual_clock();
+        scroll.set_vertical_bounds(content, viewport);
+
+        // Phase 1: active drag UP past the top edge (finger on trackpad).
+        // delta_y > 0 = "scroll up"; the container moves opposite, so we feed
+        // negative deltas to drive the offset below zero (overscroll at top).
+        scroll.advance_time(0.0);
+        scroll.apply_event_vertical(&drag(0.0, ScrollPhase::Started));
+        for _ in 0..3 {
+            scroll.advance_time(0.008);
+            scroll.apply_event_vertical(&drag(15.0, ScrollPhase::Moved)); // up → offset down
+        }
+        scroll.advance_time(0.008);
+        scroll.apply_event_vertical(&drag(0.0, ScrollPhase::Ended)); // finger lift
+
+        // Raw overscroll of −45px compresses to roughly −23px of display at this
+        // viewport — the rubber-band cap the plan documents for an active drag.
+        let active_peak = scroll.offset();
+        assert!(
+            active_peak < 0.0 && active_peak > -40.0,
+            "active drag should rubber-band past the top, got {active_peak}"
+        );
+
+        // Phase 2: OS momentum glide (finger up), momentum=true, interleaved with tick().
+        let mut overall_peak = active_peak;
+        scroll.advance_time(0.008);
+        scroll.apply_event_vertical(&momentum(20.0, ScrollPhase::Started));
+        scroll.tick(0.008);
+        overall_peak = overall_peak.min(scroll.offset());
+
+        let mut d = 20.0_f32;
+        for _ in 0..30 {
+            d *= 0.9; // decaying momentum, as the OS sends
+            scroll.advance_time(0.008);
+            scroll.apply_event_vertical(&momentum(d, ScrollPhase::Moved));
+            scroll.tick(0.008);
+            overall_peak = overall_peak.min(scroll.offset());
+        }
+        scroll.advance_time(0.008);
+        scroll.apply_event_vertical(&momentum(0.0, ScrollPhase::Ended));
+        scroll.tick(0.008);
+        overall_peak = overall_peak.min(scroll.offset());
+
+        // The fix: momentum past the edge is dropped, so the overall overscroll
+        // peak never meaningfully exceeds the active-drag peak. (A small epsilon
+        // covers the single edge-crossing momentum event before the guard trips.)
+        assert!(
+            overall_peak >= active_peak - 12.0,
+            "OS momentum accumulated past the active-drag envelope: active={active_peak:.2}, \
+             overall={overall_peak:.2} (regression: runaway overscroll is back)"
+        );
+
+        // And it must spring back to rest at the top.
+        for _ in 0..200 {
+            scroll.advance_time(0.008);
+            scroll.tick(0.008);
+        }
+        assert!(
+            scroll.offset().abs() < 0.5,
+            "should settle back to the top edge, got {}",
+            scroll.offset()
+        );
+    }
+
+    /// The reversal-halt scenario at the physics layer: while overscrolled past the
+    /// top, an *active* drag back toward content must move the offset (only OS
+    /// momentum is dropped at an edge). Before the reconstruction fix, the reversal
+    /// drag was misflagged as momentum and dropped here — the felt halt.
+    #[test]
+    fn active_drag_while_overscrolled_follows_finger() {
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Bounce)
+            .with_manual_clock();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+
+        // Drag up past the top edge into overscroll.
+        scroll.advance_time(0.0);
+        scroll.apply_event_vertical(&drag(0.0, ScrollPhase::Started));
+        scroll.advance_time(0.008);
+        scroll.apply_event_vertical(&drag(60.0, ScrollPhase::Moved));
+        let overscrolled = scroll.offset();
+        assert!(overscrolled < 0.0, "should be overscrolled past the top");
+
+        // Reverse: an active drag back toward content must be applied, not dropped.
+        scroll.advance_time(0.008);
+        scroll.apply_event_vertical(&drag(-40.0, ScrollPhase::Moved));
+        assert!(
+            scroll.offset() > overscrolled,
+            "active reversal drag must move the offset (got {} from {overscrolled})",
+            scroll.offset()
+        );
+    }
+
+    /// A momentum stream that overshoots an edge must bounce exactly once, even
+    /// though the OS keeps sending momentum for the rest of the (decaying) stream.
+    /// Without the absorb latch the spring returns the offset in-bounds mid-stream
+    /// and the leftover momentum pushes it back over — a second, delayed bounce.
+    #[test]
+    fn momentum_does_not_double_bounce() {
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Bounce)
+            .with_manual_clock();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.scroll_to(200.0, false); // mid-content
+
+        // Brief active touch to establish the gesture lifecycle, then lift.
+        scroll.advance_time(0.0);
+        scroll.apply_event_vertical(&drag(0.0, ScrollPhase::Started));
+        scroll.advance_time(0.016);
+        scroll.apply_event_vertical(&drag(0.0, ScrollPhase::Ended));
+
+        // A strong, long upward momentum stream: glides in-bounds, overshoots the
+        // top, and keeps arriving for the rest of the decaying stream.
+        let mut d = 100.0_f32;
+        scroll.advance_time(0.016);
+        scroll.apply_event_vertical(&momentum(d, ScrollPhase::Started));
+
+        let mut episodes = 0;
+        let mut was_over = false;
+        for _ in 0..60 {
+            d *= 0.92;
+            scroll.advance_time(0.016);
+            scroll.apply_event_vertical(&momentum(d, ScrollPhase::Moved));
+            for _ in 0..4 {
+                scroll.advance_time(0.004);
+                scroll.tick(0.004);
+            }
+            let over = scroll.offset() < -1.0;
+            if over && !was_over {
+                episodes += 1; // counted a fresh entry into overscroll
+            }
+            was_over = over;
+        }
+        // Let any residual settle.
+        for _ in 0..200 {
+            scroll.advance_time(0.008);
+            scroll.tick(0.008);
+        }
+
+        assert!(
+            episodes <= 1,
+            "overscroll must bounce once, not repeatedly (episodes={episodes})"
+        );
+        assert!(
+            scroll.offset().abs() < 0.5,
+            "should settle at the top edge, got {}",
+            scroll.offset()
+        );
+    }
+
+    // =========================================================================
+    // scroll_to / scroll_to_x / scroll_to_xy
+    // =========================================================================
+
+    #[test]
+    fn scroll_to_instant_sets_offset() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.scroll_to(200.0, false);
+        assert!((scroll.offset() - 200.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn scroll_to_x_instant_sets_offset() {
+        let mut scroll = Scroller::new();
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        scroll.scroll_to_x(150.0, false);
+        assert!((scroll.offset_x() - 150.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn scroll_to_xy_instant_sets_both_offsets() {
+        let mut scroll = Scroller::new();
+        scroll.set_bounds(1000.0, 300.0, 800.0, 200.0);
+        scroll.scroll_to_xy(100.0, 250.0, false);
+        assert!((scroll.offset_x() - 100.0).abs() < 0.1);
+        assert!((scroll.offset() - 250.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn scroll_to_instant_clamps_to_bounds() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(500.0, 300.0);
+        // max scroll = 500 - 300 = 200
+        scroll.scroll_to(999.0, false);
+        assert!((scroll.offset() - 200.0).abs() < 0.1);
+
+        scroll.scroll_to(-50.0, false);
+        assert!(scroll.offset().abs() < 0.1);
+    }
+
+    #[test]
+    fn scroll_to_x_instant_clamps_to_bounds() {
+        let mut scroll = Scroller::new();
+        scroll.set_horizontal_bounds(400.0, 300.0);
+        // max scroll = 400 - 300 = 100
+        scroll.scroll_to_x(500.0, false);
+        assert!((scroll.offset_x() - 100.0).abs() < 0.1);
+
+        scroll.scroll_to_x(-10.0, false);
+        assert!(scroll.offset_x().abs() < 0.1);
+    }
+
+    #[test]
+    fn scroll_to_animated_sets_target() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.scroll_to(400.0, true);
+        // Offset should NOT have moved yet — target is set for tick() to animate
+        assert!(scroll.offset().abs() < 0.1, "offset should still be 0 before tick");
+        assert!(scroll.vertical.scroll_target.is_some());
+        assert!((scroll.vertical.scroll_target.unwrap() - 400.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn scroll_to_animated_converges_after_ticks() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.scroll_to(300.0, true);
+
+        // Simulate ~1 second of physics ticks at 60fps
+        for _ in 0..60 {
+            scroll.tick(1.0 / 60.0);
+        }
+
+        // Should have converged to target (within 1px)
+        assert!(
+            (scroll.offset() - 300.0).abs() < 1.0,
+            "Expected ~300, got {}",
+            scroll.offset()
+        );
+        // Target should be cleared after convergence
+        assert!(scroll.vertical.scroll_target.is_none());
+    }
+
+    #[test]
+    fn scroll_to_x_animated_converges_after_ticks() {
+        let mut scroll = Scroller::new();
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        scroll.scroll_to_x(250.0, true);
+
+        // Simulate ~1 second of physics ticks at 60fps
+        for _ in 0..60 {
+            scroll.tick(1.0 / 60.0);
+        }
+
+        assert!(
+            (scroll.offset_x() - 250.0).abs() < 1.0,
+            "Expected ~250, got {}",
+            scroll.offset_x()
+        );
+        assert!(scroll.horizontal.scroll_target.is_none());
+    }
+
+    #[test]
+    fn scroll_to_xy_animated_converges_both_axes() {
+        let mut scroll = Scroller::new();
+        scroll.set_bounds(1000.0, 300.0, 800.0, 200.0);
+        scroll.scroll_to_xy(200.0, 350.0, true);
+
+        // Simulate ~1 second at 60fps
+        for _ in 0..60 {
+            scroll.tick(1.0 / 60.0);
+        }
+
+        assert!(
+            (scroll.offset_x() - 200.0).abs() < 1.0,
+            "Expected x ~200, got {}",
+            scroll.offset_x()
+        );
+        assert!(
+            (scroll.offset() - 350.0).abs() < 1.0,
+            "Expected y ~350, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn scroll_to_animated_cancelled_by_user_input() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.scroll_to(400.0, true);
+        assert!(scroll.vertical.scroll_target.is_some());
+
+        // User scrolls — should cancel the animation
+        scroll.apply_delta(10.0, false, ScrollPhase::Unknown);
+        assert!(scroll.vertical.scroll_target.is_none());
+    }
+
+    #[test]
+    fn scroll_to_instant_clears_velocity() {
+        let mut scroll = Scroller::new();
+        scroll.set_vertical_bounds(1000.0, 300.0);
+
+        // Give it some velocity
+        scroll.apply_delta(50.0, false, ScrollPhase::Unknown);
+        assert!(scroll.velocity().abs() > 0.0 || scroll.offset() > 0.0);
+
+        // Instant scroll_to should zero velocity
+        scroll.scroll_to(100.0, false);
+        assert!(scroll.velocity().abs() < 0.1);
+        assert!((scroll.offset() - 100.0).abs() < 0.1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Test helpers
+    // -------------------------------------------------------------------------
+
+    /// A `delta_y` (scroll-up amount) as an active finger drag.
+    fn drag(scroll_up: f32, phase: ScrollPhase) -> ScrollEvent {
+        ScrollEvent::new(0.0, 0.0, 0.0, scroll_up)
+            .with_precise(true)
+            .with_phase(phase)
+    }
+
+    /// A `delta_y` as OS-provided post-lift momentum.
+    fn momentum(scroll_up: f32, phase: ScrollPhase) -> ScrollEvent {
+        drag(scroll_up, phase).with_momentum(true)
+    }
+}
+

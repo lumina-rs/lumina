@@ -2367,6 +2367,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
 
@@ -2410,6 +2411,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
         let handled = tree.handle_scroll_event(&mut state, scroll);
@@ -3493,6 +3495,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
 
@@ -3532,6 +3535,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
 
@@ -3671,6 +3675,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
         tree.handle_scroll_event(&mut state, scroll);
@@ -3766,6 +3771,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers {
                 meta: true,
                 ..Default::default()
@@ -3783,6 +3789,7 @@ mod tests {
             delta_y: 10.0,
             precise: false,
             phase: ScrollPhase::Unknown,
+            momentum: false,
             modifiers: Modifiers::default(),
         };
         tree.handle_scroll_event(&mut state, plain_scroll);

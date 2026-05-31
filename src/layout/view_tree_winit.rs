@@ -14,6 +14,27 @@ use crate::api::shortcuts::Key;
 
 use super::view_tree::ViewTree;
 
+/// Max gap between a finger-lift `Ended` and the momentum-begin `Started` for the
+/// latter to be classified as OS momentum rather than a fresh touch.
+///
+/// macOS emits the momentum-begin in the same burst as the lift (observed ≤8ms),
+/// so this is generous; the [delta gate](MOMENTUM_BEGIN_MIN_DELTA) is the real
+/// discriminator. See [`ScrollEvent::momentum`].
+const MOMENTUM_BEGIN_GAP: f32 = 0.1; // 100ms
+
+/// Minimum first-event delta (logical px) for a post-lift `Started` to count as
+/// momentum-begin rather than a finger touch-down.
+///
+/// This is the signal that separates OS momentum from a reversal / re-touch: a
+/// finger touch-down reports ~0 movement on its first event (you've placed
+/// fingers, not moved them), while OS momentum begins at the flick's velocity.
+/// Ground-truthed on a macOS trackpad: touch-down `Started` carried ≤4px,
+/// momentum-begin `Started` carried ≥60px. Without this gate the gap heuristic
+/// latches `momentum=true` across a reversing scrub (each re-touch lands within
+/// the gap of the previous glide's `Ended`), and the misflagged active drag gets
+/// dropped at an overscrolled edge — a tangible scroll halt.
+const MOMENTUM_BEGIN_MIN_DELTA: f32 = 8.0;
+
 impl ViewTree {
     // ==========================================================================
     // Winit Integration
@@ -62,6 +83,55 @@ impl ViewTree {
     #[inline]
     pub fn line_delta_multiplier(&self) -> f32 {
         self.line_delta_multiplier
+    }
+
+    /// Reconstructs whether a scroll event is OS-provided momentum from the gesture
+    /// lifecycle, given `gap` (seconds since the previous scroll event) and
+    /// `delta_mag` (the event's movement magnitude in logical px).
+    ///
+    /// winit collapses macOS `NSEvent.momentumPhase` into plain `TouchPhase`, so the
+    /// momentum signal is rebuilt from ordering, timing, and movement: macOS emits
+    /// the momentum stream as a `Started` (momentumPhase `Began`) immediately after
+    /// the finger-lift `Ended`, then `Moved`s, then a final `Ended`. A *touch-down*
+    /// also produces a `Started` right after a prior gesture, so the
+    /// [delta gate](MOMENTUM_BEGIN_MIN_DELTA) is what tells them apart: the momentum
+    /// `Started` already carries the flick's velocity, while a touch-down reports ~0
+    /// movement. This is the only place that sees the full, ordered phase stream.
+    /// Returns the raw momentum flag (the caller gates it on `precise`, since momentum
+    /// is always precise) and advances `last_scroll_phase`/`scroll_momentum`.
+    pub(super) fn track_scroll_momentum(
+        &mut self,
+        phase: ScrollPhase,
+        gap: f32,
+        delta_mag: f32,
+    ) -> bool {
+        let momentum = match phase {
+            ScrollPhase::Started => {
+                // Momentum-begin: trails a lift within a frame AND already carries the
+                // flick's velocity. The delta gate is essential — a reversal/re-touch
+                // also trails the previous glide's `Ended` within the gap, but begins
+                // at ~0 movement, so it (correctly) stays an active gesture.
+                self.scroll_momentum = self.last_scroll_phase == ScrollPhase::Ended
+                    && gap < MOMENTUM_BEGIN_GAP
+                    && delta_mag >= MOMENTUM_BEGIN_MIN_DELTA;
+                self.scroll_momentum
+            }
+            ScrollPhase::Moved => self.scroll_momentum, // carry
+            ScrollPhase::Ended => {
+                // The finger-lift `Ended` carries false; a momentum-stream `Ended`
+                // carries true. Either way momentum is over after this event.
+                let was_momentum = self.scroll_momentum;
+                self.scroll_momentum = false;
+                was_momentum
+            }
+            ScrollPhase::Cancelled => {
+                self.scroll_momentum = false;
+                false
+            }
+            ScrollPhase::Unknown => false,
+        };
+        self.last_scroll_phase = phase;
+        momentum
     }
 
     /// Returns `PlatformOutput` with cursor style and IME state based on interaction state.
@@ -289,6 +359,15 @@ impl ViewTree {
                     TouchPhase::Cancelled => ScrollPhase::Cancelled,
                 };
 
+                // Reconstruct OS momentum from the event lifecycle (winit collapses
+                // macOS `NSEvent.momentumPhase` into plain `TouchPhase`). The time
+                // read stays here; the state machine is a pure, testable helper.
+                let now = Instant::now();
+                let gap = now.duration_since(self.last_scroll_at).as_secs_f32();
+                let delta_mag = (delta_x * delta_x + delta_y * delta_y).sqrt();
+                let momentum = self.track_scroll_momentum(scroll_phase, gap, delta_mag);
+                self.last_scroll_at = now;
+
                 let scroll_event = ScrollEvent {
                     x: self.cursor_position.0,
                     y: self.cursor_position.1,
@@ -296,6 +375,10 @@ impl ViewTree {
                     delta_y,
                     precise,
                     phase: scroll_phase,
+                    // OS momentum is always delivered as precise pixel deltas; gating
+                    // on `precise` keeps line-based mouse wheels from ever being
+                    // misread as momentum regardless of their phase sequence.
+                    momentum: momentum && precise,
                     modifiers: self.modifiers,
                 };
                 self.handle_scroll_event(state, scroll_event);
@@ -425,5 +508,126 @@ impl ViewTree {
         {
             let _ = on_ime(&event);
         }
+    }
+}
+
+#[cfg(test)]
+mod momentum_tests {
+    use super::*;
+    use crate::api::View;
+
+    fn tree() -> ViewTree {
+        ViewTree::new(View::new()).expect("tree")
+    }
+
+    // Gaps: momentum trails the lift within a frame; a deliberate re-engage is
+    // human-scale. MOMENTUM_BEGIN_GAP is 100ms.
+    const FRAME_GAP: f32 = 0.008; // 8ms
+    const HUMAN_GAP: f32 = 0.30; // 300ms
+
+    // First-event deltas, ground-truthed on a macOS trackpad: a finger touch-down
+    // reports ~0 movement (observed 0–4px), while a momentum-begin carries the
+    // flick velocity (observed ≥62px). MOMENTUM_BEGIN_MIN_DELTA is 8px.
+    const TOUCH_DELTA: f32 = 2.0;
+    const FLICK_DELTA: f32 = 60.0;
+
+    /// A clean flick: active drag, finger lift, then the OS momentum stream.
+    /// Only the post-lift momentum events are flagged.
+    #[test]
+    fn clean_flick_flags_only_post_lift_stream() {
+        let mut t = tree();
+        // Active drag (finger down): touch-down Started (~0 px), then Moved.
+        assert!(!t.track_scroll_momentum(ScrollPhase::Started, HUMAN_GAP, TOUCH_DELTA));
+        assert!(!t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 88.0));
+        assert!(!t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 210.0));
+        // Finger lift: the Ended itself is not momentum.
+        assert!(!t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0));
+        // OS momentum begins immediately after the lift, carrying the flick velocity.
+        assert!(t.track_scroll_momentum(ScrollPhase::Started, FRAME_GAP, FLICK_DELTA));
+        assert!(t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 400.0));
+        assert!(t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 320.0));
+        // The momentum stream's terminating Ended carries true, then clears.
+        assert!(t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0));
+        assert!(!t.scroll_momentum);
+    }
+
+    /// A slow drag with no flick: a later touch is a fresh gesture, not momentum.
+    #[test]
+    fn slow_drag_then_pause_is_not_momentum() {
+        let mut t = tree();
+        t.track_scroll_momentum(ScrollPhase::Started, HUMAN_GAP, TOUCH_DELTA);
+        t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 20.0);
+        t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0);
+        // A new touch begins after a human-scale pause → not momentum.
+        assert!(!t.track_scroll_momentum(ScrollPhase::Started, HUMAN_GAP, TOUCH_DELTA));
+        assert!(!t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 30.0));
+    }
+
+    /// The fix, ground-truthed: a reversal/re-touch arrives within the gap of the
+    /// previous glide's `Ended`, but its first event reports ~0 movement, so the
+    /// delta gate keeps it an active gesture instead of latching momentum. Without
+    /// it, the misflagged drag is dropped at an overscrolled edge — the felt halt.
+    #[test]
+    fn reversal_within_gap_stays_active() {
+        let mut t = tree();
+        // A momentum stream just ended.
+        t.track_scroll_momentum(ScrollPhase::Started, FRAME_GAP, FLICK_DELTA);
+        t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 200.0);
+        t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0);
+        // Reversal: a finger touch-down inside the gap, but ~0 first movement.
+        assert!(
+            !t.track_scroll_momentum(ScrollPhase::Started, FRAME_GAP, TOUCH_DELTA),
+            "a re-touch with ~0 first movement is an active gesture, not momentum"
+        );
+        // ...and the active drag that follows stays active (no latch).
+        assert!(!t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 40.0));
+        assert!(!t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, 62.0));
+        assert!(!t.scroll_momentum);
+    }
+
+    /// Regression for the captured reversal scrub (scroll.log lines ~811–841): a
+    /// momentum stream ends, then the user re-touches and scrubs — the flag must
+    /// not stay latched across the whole sequence.
+    #[test]
+    fn reversal_scrub_never_latches_momentum() {
+        let mut t = tree();
+        // Momentum glide, then its Ended.
+        t.track_scroll_momentum(ScrollPhase::Started, FRAME_GAP, FLICK_DELTA);
+        for d in [400.0, 250.0, 84.0] {
+            t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, d);
+        }
+        t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0);
+        // Re-touch 56ms later (within the 100ms gap), tiny first move, then a scrub
+        // reversing direction — every event must be active.
+        let scrub = t.track_scroll_momentum(ScrollPhase::Started, 0.056, TOUCH_DELTA);
+        assert!(!scrub, "re-touch must be active");
+        for d in [40.0, 44.0, 62.0, 34.0, 370.0, 408.0] {
+            assert!(
+                !t.track_scroll_momentum(ScrollPhase::Moved, FRAME_GAP, d),
+                "scrub Moved must stay active, never momentum"
+            );
+        }
+    }
+
+    /// The now-narrow known limitation: a re-touch whose *first* event already moves
+    /// fast (≥8px) within the gap is still read as momentum. This requires slamming
+    /// the trackpad mid-motion immediately after a glide — far rarer than the
+    /// every-reversal misread the gap-only heuristic produced.
+    #[test]
+    fn fast_first_move_retouch_is_the_remaining_ambiguity() {
+        let mut t = tree();
+        t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0);
+        assert!(t.track_scroll_momentum(ScrollPhase::Started, FRAME_GAP, FLICK_DELTA));
+    }
+
+    /// A cancelled gesture clears momentum tracking.
+    #[test]
+    fn cancelled_clears_momentum() {
+        let mut t = tree();
+        t.track_scroll_momentum(ScrollPhase::Ended, FRAME_GAP, 0.0);
+        t.track_scroll_momentum(ScrollPhase::Started, FRAME_GAP, FLICK_DELTA); // armed
+        assert!(t.scroll_momentum);
+        assert!(!t.track_scroll_momentum(ScrollPhase::Cancelled, FRAME_GAP, 0.0));
+        assert!(!t.scroll_momentum);
     }
 }
