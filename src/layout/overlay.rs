@@ -777,11 +777,20 @@ pub trait OverlayResolver {
     ///   untouched (spring and trees preserved),
     /// - [`Clear`](ScreenTransitionResolution::Clear) to remove it.
     ///
+    /// A resolver that returns `Keep` while a transition runs must switch to
+    /// `Clear` once it observes [`TransitionState::Completed`](crate::layout::TransitionState)
+    /// and commits the destination — the engine never auto-clears, so the
+    /// incoming screen stays live until the consumer hands off (this is what
+    /// makes the swap seamless).
+    ///
     /// # Default Implementation
     ///
-    /// Returns [`Clear`](ScreenTransitionResolution::Clear), so a resolver that
-    /// doesn't drive screen transitions opts out for free and existing
-    /// resolvers are unaffected.
+    /// Returns [`Clear`](ScreenTransitionResolution::Clear): with no override,
+    /// no resolver-driven transition is ever active. Note this *clears* the slot
+    /// each layout — a resolver, once set, owns the screen-transition slot (just
+    /// as it owns resolver-managed overlays), so drive transitions through this
+    /// method rather than mixing a set resolver with manual
+    /// [`begin_screen_transition`](ViewTree::begin_screen_transition).
     fn resolve_screen_transition(
         &self,
         _tree: &ViewTree,
