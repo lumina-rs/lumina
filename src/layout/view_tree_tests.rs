@@ -3114,6 +3114,223 @@ fn update_overlay_animations_removes_closing_overlay_when_done() {
     assert_eq!(tree.overlay_count(), 0);
 }
 
+// === Screen Transition Slot Tests ===
+
+#[test]
+fn screen_transition_begin_clear_roundtrip() {
+    use crate::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle};
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    assert!(tree.screen_transition().is_none());
+
+    let st = ScreenTransition::new(
+        ViewTree::new(View::new()).unwrap(),
+        ViewTree::new(View::new()).unwrap(),
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        crate::Transition::SMOOTH,
+    );
+    tree.begin_screen_transition(st);
+    assert!(tree.screen_transition().is_some());
+
+    let cleared = tree.clear_screen_transition();
+    assert!(cleared.is_some());
+    assert!(tree.screen_transition().is_none());
+}
+
+#[test]
+fn update_screen_transition_advances_and_completes() {
+    use crate::layout::{NavDirection, ScreenTransitionStyle, TransitionState};
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    assert!(
+        !tree.update_screen_transition(0.016),
+        "no transition → not animating"
+    );
+
+    let st = crate::layout::ScreenTransition::new(
+        ViewTree::new(View::new()).unwrap(),
+        ViewTree::new(View::new()).unwrap(),
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        crate::Transition::SNAPPY,
+    );
+    tree.begin_screen_transition(st);
+    assert_eq!(tree.screen_transition().unwrap().state, TransitionState::Running);
+
+    let mut animating = true;
+    for _ in 0..600 {
+        animating = tree.update_screen_transition(0.016);
+        if !animating {
+            break;
+        }
+    }
+    assert!(!animating, "spring should settle");
+    let st = tree.screen_transition().unwrap();
+    assert_eq!(st.state, TransitionState::Completed);
+    assert!((st.progress - 1.0).abs() < 1e-3);
+    // Ticking a completed transition is inert.
+    assert!(!tree.update_screen_transition(0.016));
+}
+
+#[test]
+fn begin_screen_transition_replaces_inflight() {
+    use crate::layout::{NavDirection, ScreenTransitionStyle};
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+
+    let first = crate::layout::ScreenTransition::new(
+        ViewTree::new(View::new()).unwrap(),
+        ViewTree::new(View::new()).unwrap(),
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        crate::Transition::SMOOTH,
+    );
+    tree.begin_screen_transition(first);
+    // Advance the first transition partway.
+    tree.update_screen_transition(0.05);
+    assert!(tree.screen_transition().unwrap().progress > 0.0);
+
+    // A second begin (e.g. a pop interrupting a push) replaces it from rest —
+    // exactly one slot, the new one.
+    let second = crate::layout::ScreenTransition::new(
+        ViewTree::new(View::new()).unwrap(),
+        ViewTree::new(View::new()).unwrap(),
+        ScreenTransitionStyle::slide(),
+        NavDirection::Pop,
+        crate::Transition::SMOOTH,
+    );
+    tree.begin_screen_transition(second);
+    let st = tree.screen_transition().unwrap();
+    assert_eq!(st.direction, NavDirection::Pop);
+    assert_eq!(st.progress, 0.0, "fresh transition starts from rest");
+}
+
+#[test]
+fn resolve_screen_transition_defaults_to_clear() {
+    use crate::layout::{OverlayResolver, ScreenTransitionResolution};
+
+    struct PlainResolver;
+    impl OverlayResolver for PlainResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _m: &mut dyn TextMeasurer,
+            _vp: (f32, f32),
+        ) -> Vec<crate::layout::OverlayLayer> {
+            Vec::new()
+        }
+    }
+
+    let tree = ViewTree::new(View::new()).unwrap();
+    let mut measurer = MockMeasurer;
+    let resolution = PlainResolver.resolve_screen_transition(&tree, &mut measurer, (800.0, 600.0));
+    assert!(matches!(resolution, ScreenTransitionResolution::Clear));
+}
+
+#[test]
+fn default_resolver_clears_manual_transition_on_layout() {
+    // A resolver, once set, owns the screen-transition slot (like it owns
+    // resolver-managed overlays). A resolver that doesn't drive transitions uses
+    // the default `Clear`, so a layout wipes a manually-begun transition. Apps
+    // either drive transitions through the resolver or don't set one.
+    use crate::layout::{NavDirection, OverlayResolver, ScreenTransitionStyle};
+
+    struct PlainResolver;
+    impl OverlayResolver for PlainResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _m: &mut dyn TextMeasurer,
+            _vp: (f32, f32),
+        ) -> Vec<crate::layout::OverlayLayer> {
+            Vec::new()
+        }
+    }
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(PlainResolver)));
+    tree.begin_screen_transition(crate::layout::ScreenTransition::new(
+        ViewTree::new(View::new()).unwrap(),
+        ViewTree::new(View::new()).unwrap(),
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        crate::Transition::SMOOTH,
+    ));
+    assert!(tree.screen_transition().is_some());
+
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    assert!(
+        tree.screen_transition().is_none(),
+        "default resolver should clear the slot during layout"
+    );
+}
+
+#[test]
+fn resolver_begin_then_keep_preserves_spring() {
+    use crate::layout::{
+        NavDirection, OverlayResolver, ScreenTransition, ScreenTransitionResolution,
+        ScreenTransitionStyle,
+    };
+    use std::cell::Cell;
+
+    struct OnceResolver {
+        began: Cell<bool>,
+    }
+    impl OverlayResolver for OnceResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _m: &mut dyn TextMeasurer,
+            _vp: (f32, f32),
+        ) -> Vec<crate::layout::OverlayLayer> {
+            Vec::new()
+        }
+        fn resolve_screen_transition(
+            &self,
+            _tree: &ViewTree,
+            _m: &mut dyn TextMeasurer,
+            _vp: (f32, f32),
+        ) -> ScreenTransitionResolution {
+            if self.began.get() {
+                ScreenTransitionResolution::Keep
+            } else {
+                self.began.set(true);
+                ScreenTransitionResolution::Begin(Box::new(ScreenTransition::new(
+                    ViewTree::new(View::new()).unwrap(),
+                    ViewTree::new(View::new()).unwrap(),
+                    ScreenTransitionStyle::slide(),
+                    NavDirection::Push,
+                    crate::Transition::SMOOTH,
+                )))
+            }
+        }
+    }
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(OnceResolver {
+        began: Cell::new(false),
+    })));
+    let mut measurer = MockMeasurer;
+
+    // First layout: Begin installs a transition at rest.
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    assert!(tree.screen_transition().is_some());
+    assert_eq!(tree.screen_transition().unwrap().progress, 0.0);
+
+    // Advance the spring, then a second layout returns Keep.
+    for _ in 0..5 {
+        tree.update_screen_transition(0.016);
+    }
+    let advanced = tree.screen_transition().unwrap().progress;
+    assert!(advanced > 0.0, "spring should have advanced");
+
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    let after_keep = tree.screen_transition().unwrap().progress;
+    assert_eq!(after_keep, advanced, "Keep must preserve the running spring");
+}
+
 #[test]
 fn has_pending_overlay_animation_reports_freshly_inserted_overlay() {
     use crate::layout::OverlayLayer;

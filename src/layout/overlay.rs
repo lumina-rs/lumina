@@ -26,6 +26,7 @@
 use crate::api::Color;
 use crate::math::Spring1D;
 
+use super::screen_transition::ScreenTransitionResolution;
 use super::text_measurer::TextMeasurer;
 use super::view_tree::ViewTree;
 
@@ -758,6 +759,36 @@ pub trait OverlayResolver {
     /// exactly as before.
     fn handle_escape(&self, _tree: &ViewTree, _overlay_key: &str) -> bool {
         false
+    }
+
+    /// Discovers or advances a screen transition for this frame.
+    ///
+    /// Called once per layout, after [`resolve`](Self::resolve), with the same
+    /// shared `&ViewTree` (so it can read the live transition via
+    /// [`ViewTree::screen_transition`] to detect completion). This is the screen
+    /// analog of `resolve` — it lets a navigation stack emit a two-screen
+    /// transition through the one discovery mechanism resolvers already drive,
+    /// rather than introducing a second pass.
+    ///
+    /// Returns:
+    /// - [`Begin`](ScreenTransitionResolution::Begin) to install a new
+    ///   transition (replacing any in-flight one),
+    /// - [`Keep`](ScreenTransitionResolution::Keep) to leave the in-flight one
+    ///   untouched (spring and trees preserved),
+    /// - [`Clear`](ScreenTransitionResolution::Clear) to remove it.
+    ///
+    /// # Default Implementation
+    ///
+    /// Returns [`Clear`](ScreenTransitionResolution::Clear), so a resolver that
+    /// doesn't drive screen transitions opts out for free and existing
+    /// resolvers are unaffected.
+    fn resolve_screen_transition(
+        &self,
+        _tree: &ViewTree,
+        _text_measurer: &mut dyn TextMeasurer,
+        _viewport: (f32, f32),
+    ) -> ScreenTransitionResolution {
+        ScreenTransitionResolution::Clear
     }
 
     /// Updates the currently hovered view for tooltip tracking.

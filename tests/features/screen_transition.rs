@@ -1,0 +1,257 @@
+//! Screen-transition compositing tests through the headless renderer.
+//!
+//! Verifies that [`ScreenTransition`] composites two whole screens correctly at
+//! a mid-transition frame: the on-top screen occludes the beneath screen
+//! (including its text) where they overlap, each screen sits at the
+//! direction-derived offset, and the endpoints (`progress` 0 and 1) show exactly
+//! one screen. These exercise the live render path
+//! ([`HeadlessContext::render_view_tree_with_screen_transition`]) and the shared
+//! `collect_screen_transition_render_data` the renderer also uses.
+
+use lumina::api::{Color, View};
+use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+use lumina::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle, ViewTree};
+use lumina::Transition;
+
+const W: u32 = 400;
+const H: u32 = 300;
+const BG: wgpu::Color = wgpu::Color {
+    r: 0.05,
+    g: 0.05,
+    b: 0.08,
+    a: 1.0,
+};
+
+fn red() -> Color {
+    Color::srgb(0.9, 0.15, 0.15)
+}
+fn green() -> Color {
+    Color::srgb(0.15, 0.8, 0.2)
+}
+
+/// A screen that fills the viewport with a solid color.
+fn solid_screen(color: Color) -> ViewTree {
+    let view = View::new()
+        .with_style(|s| s.background(color).width_percent(100.0).height_percent(100.0));
+    ViewTree::new(view).expect("screen tree")
+}
+
+/// A screen filled with `color` and packed with large white text, so a screen
+/// composited on top of it must occlude visible glyphs.
+fn texty_screen(color: Color) -> ViewTree {
+    let mut rows = Vec::new();
+    for row in 0..8 {
+        rows.push(
+            View::new()
+                .text(format!("OUTGOING SCREEN TEXT ROW {row}"))
+                .font_size(20.0)
+                .text_color(Color::WHITE)
+                .with_style(|s| s.padding(6.0)),
+        );
+    }
+    let view = View::new()
+        .with_style(|s| {
+            s.background(color)
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .gap(4.0)
+        })
+        .children(rows);
+    ViewTree::new(view).expect("texty screen tree")
+}
+
+fn empty_main() -> ViewTree {
+    let view = View::new().with_style(|s| {
+        s.background(Color::srgb(0.05, 0.05, 0.08))
+            .width_percent(100.0)
+            .height_percent(100.0)
+    });
+    ViewTree::new(view).expect("main tree")
+}
+
+/// Lays out the main tree and both screen trees at the viewport size.
+fn layout_all(ctx: &mut HeadlessContext, main: &mut ViewTree, screens: &mut [&mut ViewTree]) {
+    let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+    main.compute_layout_with_text(W as f32, H as f32, measurer)
+        .expect("main layout");
+    for s in screens {
+        s.compute_layout_with_text(W as f32, H as f32, measurer)
+            .expect("screen layout");
+    }
+}
+
+fn px(pixels: &[u8], x: u32, y: u32) -> (u8, u8, u8) {
+    let idx = ((y * W + x) * 4) as usize;
+    (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+}
+
+fn ctx() -> HeadlessContext {
+    let config = HeadlessConfig::new(W, H).with_text();
+    pollster::block_on(HeadlessContext::new(config)).expect("HeadlessContext")
+}
+
+// =============================================================================
+// Push: incoming slides in over the trailing edge, outgoing parallaxes beneath
+// =============================================================================
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn push_midpoint_composites_both_screens() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = solid_screen(red());
+    let mut incoming = solid_screen(green());
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    // Mid-transition push. At progress 0.5 (LTR, vw = 400):
+    //   incoming (green, on top) offset_x = +200 → spans [200, 600]
+    //   outgoing (red, beneath)  offset_x = -60  → spans [-60, 340]
+    let mut st =
+        ScreenTransition::new(outgoing, incoming, ScreenTransitionStyle::slide(), NavDirection::Push, Transition::SMOOTH);
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx
+        .render_view_tree_with_screen_transition(&main, BG)
+        .expect("render");
+
+    // Left region: only the outgoing (red) screen.
+    let (r, g, b) = px(&pixels, 40, 150);
+    assert!(
+        r > 120 && r > g && r > b,
+        "left should be outgoing red, got ({r},{g},{b})"
+    );
+
+    // Overlap region (x=300 ∈ both): incoming on top must occlude outgoing.
+    let (r, g, b) = px(&pixels, 300, 150);
+    assert!(
+        g > 120 && g > r && g > b,
+        "overlap should be incoming green (occludes outgoing), got ({r},{g},{b})"
+    );
+
+    // Right region (x=370): incoming only (outgoing ended at 340).
+    let (r, g, b) = px(&pixels, 370, 150);
+    assert!(
+        g > 120 && g > r && g > b,
+        "right should be incoming green, got ({r},{g},{b})"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn push_incoming_occludes_outgoing_text() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = texty_screen(red()); // red bg + white text
+    let mut incoming = solid_screen(green()); // opaque green, no text
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    let mut st =
+        ScreenTransition::new(outgoing, incoming, ScreenTransitionStyle::slide(), NavDirection::Push, Transition::SMOOTH);
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx
+        .render_view_tree_with_screen_transition(&main, BG)
+        .expect("render");
+
+    // Where incoming covers the outgoing screen (x≥200), no white text from the
+    // outgoing screen may bleed through. Scan the overlap band for white pixels.
+    let mut white = 0;
+    for y in 0..H {
+        for x in 220..330 {
+            let (r, g, b) = px(&pixels, x, y);
+            if r > 200 && g > 200 && b > 200 {
+                white += 1;
+            }
+        }
+    }
+    assert_eq!(
+        white, 0,
+        "outgoing screen text bled through the incoming screen ({white} white px)"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn push_endpoints_show_single_screen() {
+    let mut ctx = ctx();
+
+    // progress 0.0 → outgoing at identity fills the viewport (incoming offscreen right).
+    {
+        let mut main = empty_main();
+        let mut outgoing = solid_screen(red());
+        let mut incoming = solid_screen(green());
+        layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+        let mut st = ScreenTransition::new(
+            outgoing,
+            incoming,
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        st.progress = 0.0;
+        main.begin_screen_transition(st);
+        let pixels = ctx
+            .render_view_tree_with_screen_transition(&main, BG)
+            .expect("render");
+        let (r, g, b) = px(&pixels, 200, 150);
+        assert!(r > 120 && r > g && r > b, "progress 0 should be all red, got ({r},{g},{b})");
+    }
+
+    // progress 1.0 → incoming at identity fills the viewport.
+    {
+        let mut main = empty_main();
+        let mut outgoing = solid_screen(red());
+        let mut incoming = solid_screen(green());
+        layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+        let mut st = ScreenTransition::new(
+            outgoing,
+            incoming,
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        st.progress = 1.0;
+        main.begin_screen_transition(st);
+        let pixels = ctx
+            .render_view_tree_with_screen_transition(&main, BG)
+            .expect("render");
+        let (r, g, b) = px(&pixels, 200, 150);
+        assert!(g > 120 && g > r && g > b, "progress 1 should be all green, got ({r},{g},{b})");
+    }
+}
+
+// =============================================================================
+// Pop: outgoing slides out on top, incoming parallaxes back in beneath
+// =============================================================================
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn pop_midpoint_outgoing_on_top() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = solid_screen(red());
+    let mut incoming = solid_screen(green());
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    // Pop at progress 0.5: outgoing (red, on top) offset_x = +200 → [200,600];
+    // incoming (green, beneath) offset_x = -60 → [-60,340].
+    let mut st =
+        ScreenTransition::new(outgoing, incoming, ScreenTransitionStyle::slide(), NavDirection::Pop, Transition::SMOOTH);
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx
+        .render_view_tree_with_screen_transition(&main, BG)
+        .expect("render");
+
+    // Left: incoming only (green).
+    let (r, g, b) = px(&pixels, 40, 150);
+    assert!(g > 120 && g > r && g > b, "left should be incoming green, got ({r},{g},{b})");
+
+    // Overlap (x=300): outgoing on top occludes incoming → red.
+    let (r, g, b) = px(&pixels, 300, 150);
+    assert!(r > 120 && r > g && r > b, "overlap should be outgoing red (on top), got ({r},{g},{b})");
+}

@@ -1,0 +1,683 @@
+//! Screen transitions: a transient cross-animation between two whole screens.
+//!
+//! A [`ScreenTransition`] animates from one full screen to another — the
+//! iOS-style push where the incoming screen slides in over the trailing edge
+//! while the outgoing screen parallaxes out beneath it, and its time-reverse for
+//! pop. It is the primitive a navigation stack emits on a route change.
+//!
+//! # Why this isn't an overlay
+//!
+//! An [`OverlayLayer`](super::OverlayLayer) animates *one* tree by *one*
+//! progress, always renders above the main content, and (for resolver-driven
+//! layers) only animates on entry. A screen push needs *two* trees
+//! cross-animating on *one* shared progress, sitting in a band *between* the
+//! main content and the overlays, with a seamless hand-off so the incoming
+//! screen becomes ordinary main-tree content once the animation settles. So a
+//! screen transition is a *generalization* of the overlay compositor to two
+//! trees and two transform roles — it reuses [`OverlayTransition`]'s
+//! interpolation math, [`Spring1D`], and the same per-element transform
+//! application ([`LayerTransform`](super::LayerTransform)).
+//!
+//! # Lifecycle
+//!
+//! 1. Build the two screen [`ViewTree`]s and call
+//!    [`ViewTree::begin_screen_transition`].
+//! 2. Tick [`ViewTree::update_screen_transition`] each frame; it advances the
+//!    shared spring and flips [`state`](ScreenTransition::state) to
+//!    [`Completed`](TransitionState::Completed) once settled.
+//! 3. The renderer composites both screens from the live progress.
+//! 4. When the state is `Completed`, the consumer commits the destination as
+//!    live main-tree content and calls
+//!    [`ViewTree::clear_screen_transition`]. Because the incoming screen is at
+//!    identity when `progress == 1`, the swap is pixel-seamless.
+//!
+//! Both `ViewTree`s exist only for the ~250 ms of the animation and are dropped
+//! at `clear` — there is no perpetual offscreen cost.
+
+use crate::api::Transition;
+use crate::math::Spring1D;
+
+use super::overlay::OverlayTransition;
+use super::types::Rect;
+use super::view_tree::ViewTree;
+
+/// Z-depth band base for screen transitions.
+///
+/// Screen transitions composite **above** main content (whose z budget is
+/// ~`0..100`, like any tree) and **below** the overlay band
+/// (`OVERLAY_Z_OFFSET = 1000.0` in the renderer), so a modal opened during a
+/// transition still composites on top of the sliding screens.
+pub const SCREEN_TRANSITION_Z: f32 = 500.0;
+
+/// Z-span allocated to each of the two screens within the band.
+///
+/// The on-top screen's base z is `SCREEN_TRANSITION_Z +
+/// SCREEN_TRANSITION_LAYER_SPAN`, so its entire content composites above the
+/// beneath screen's — the two screens overlap spatially during a slide, and the
+/// front one must win everywhere. A screen's own z budget is ~`0..100` (it is
+/// itself a main-tree-shaped tree), so a `200` span leaves comfortable headroom
+/// while keeping the front screen (`500 + 200 + ~100 = ~800`) below the overlay
+/// band at `1000`.
+pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 200.0;
+
+/// Which screen a tree represents in a transition.
+///
+/// The role drives both the screen's transform curve (via
+/// [`ScreenTransitionStyle::away_state`]) and its progress sense (via
+/// [`ScreenTransition::role_progress`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenRole {
+    /// The screen being navigated *to* — it ends as the live content.
+    Incoming,
+    /// The screen being navigated *from* — it is dropped (push) or retained in
+    /// history (pop) once the animation settles.
+    Outgoing,
+}
+
+/// Direction of the navigation that triggered the transition.
+///
+/// Decides which screen renders on top and which screen gets the slide vs the
+/// parallax curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavDirection {
+    /// A→B: B slides in on top, A parallaxes out beneath.
+    Push,
+    /// B→A: B slides out on top, A parallaxes back in beneath (the time-reverse
+    /// of a push).
+    Pop,
+}
+
+/// How the two screens animate.
+///
+/// Each variant maps `(role, direction, region width, trailing_sign)` to the
+/// "away state" [`OverlayTransition`] for that screen — the state at the screen's
+/// own progress `0`, which [`OverlayTransition::interpolate`] then animates to
+/// identity at progress `1`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScreenTransitionStyle {
+    /// iOS-style: the on-top screen slides along the trailing edge; the screen
+    /// beneath parallaxes by `parallax` of the region width toward the leading
+    /// edge and dims by `dim`.
+    Slide {
+        /// Fraction of the region width the beneath screen shifts (0.30 ≈ iOS).
+        parallax: f32,
+        /// Opacity drop applied to the beneath screen (0.08 ≈ iOS).
+        dim: f32,
+    },
+    /// Direction-agnostic cross-dissolve.
+    Fade,
+    /// Instant swap (reduced-motion / `NavTransition::None`): the transition
+    /// begins already [`Completed`](TransitionState::Completed), so the next
+    /// frame commits with no animation.
+    None,
+    /// Caller-supplied away-states per role — the escape hatch for fully custom
+    /// slide/scale/fade curves. Each away-state reuses the same interpolation
+    /// path as the built-in styles. (This is why the enum is `Clone`, not
+    /// `Copy`: [`OverlayTransition`] is `Clone`.)
+    Custom {
+        /// Away-state for the incoming screen (animates away → identity).
+        incoming: OverlayTransition,
+        /// Away-state for the outgoing screen (animates identity → away).
+        outgoing: OverlayTransition,
+    },
+}
+
+impl Default for ScreenTransitionStyle {
+    fn default() -> Self {
+        Self::slide()
+    }
+}
+
+impl ScreenTransitionStyle {
+    /// The default iOS-style slide: 30% parallax, 8% dim on the beneath screen.
+    pub fn slide() -> Self {
+        Self::Slide {
+            parallax: 0.30,
+            dim: 0.08,
+        }
+    }
+
+    /// Returns the away-state [`OverlayTransition`] for `role`.
+    ///
+    /// The away-state is the transform at the screen's *own* progress `0`;
+    /// `interpolate(role_progress)` animates it toward identity at progress `1`.
+    /// `vw` is the region width (full viewport unless region-scoped);
+    /// `trailing_sign` is `+1.0` in LTR, `-1.0` in RTL.
+    ///
+    /// For a push the incoming screen is on top and gets the slide-from-trailing
+    /// curve while the outgoing screen beneath gets parallax + dim; a pop is the
+    /// time-reverse with the roles' curves swapped. The progress *sense* (which
+    /// way each screen travels over the shared timeline) lives in
+    /// [`ScreenTransition::role_progress`], so this returns end-states only.
+    pub fn away_state(
+        &self,
+        role: ScreenRole,
+        dir: NavDirection,
+        vw: f32,
+        trailing_sign: f32,
+    ) -> OverlayTransition {
+        use NavDirection::{Pop, Push};
+        use ScreenRole::{Incoming, Outgoing};
+
+        match (self, dir, role) {
+            // The on-top screen slides along the trailing edge.
+            (ScreenTransitionStyle::Slide { .. }, Push, Incoming)
+            | (ScreenTransitionStyle::Slide { .. }, Pop, Outgoing) => {
+                OverlayTransition::offset(trailing_sign * vw, 0.0)
+            }
+            // The beneath screen parallaxes toward the leading edge and dims.
+            (ScreenTransitionStyle::Slide { parallax, dim }, Push, Outgoing)
+            | (ScreenTransitionStyle::Slide { parallax, dim }, Pop, Incoming) => OverlayTransition {
+                opacity: 1.0 - dim,
+                scale: 1.0,
+                scale_anchor: [0.5, 0.5],
+                offset: [-trailing_sign * vw * parallax, 0.0],
+            },
+            (ScreenTransitionStyle::Fade, _, _) => OverlayTransition::fade(),
+            // Identity: instant swap, no transform.
+            (ScreenTransitionStyle::None, _, _) => OverlayTransition {
+                opacity: 1.0,
+                scale: 1.0,
+                scale_anchor: [0.5, 0.5],
+                offset: [0.0, 0.0],
+            },
+            (ScreenTransitionStyle::Custom { incoming, .. }, _, Incoming) => incoming.clone(),
+            (ScreenTransitionStyle::Custom { outgoing, .. }, _, Outgoing) => outgoing.clone(),
+        }
+    }
+}
+
+/// Whether a transition is still running or has settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionState {
+    /// The shared spring is still advancing toward `progress = 1`.
+    Running,
+    /// The spring has settled; the consumer should commit the destination and
+    /// clear the transition.
+    Completed,
+}
+
+/// A transient cross-animation between two whole screens.
+///
+/// Lives in a single optional slot on [`ViewTree`]. Created via
+/// [`ViewTree::begin_screen_transition`], ticked by
+/// [`ViewTree::update_screen_transition`], composited above the main tree but
+/// below overlays, and cleared by the consumer once
+/// [`state`](Self::state) is [`Completed`](TransitionState::Completed).
+pub struct ScreenTransition {
+    /// The screen being navigated away from.
+    pub outgoing: ViewTree,
+    /// The screen being navigated to (becomes live content on commit).
+    pub incoming: ViewTree,
+    /// How the two screens animate.
+    pub style: ScreenTransitionStyle,
+    /// The navigation direction.
+    pub direction: NavDirection,
+    /// `None` = full viewport. `Some(rect)` clips the transition to a sub-region
+    /// (a navigation stack nested inside a pane) and measures the slide distance
+    /// from the region width. Region clipping is handled by the clipped render
+    /// path; the flat path renders full-viewport transitions only.
+    pub region: Option<Rect>,
+    /// `+1.0` in LTR, `-1.0` in RTL. Supplied by the caller — lumina has no
+    /// tree-wide layout direction yet.
+    pub trailing_sign: f32,
+    /// The shared progress spring, targeting `1.0`.
+    spring: Spring1D,
+    /// Mirror of `spring.current` for the renderer to read without touching the
+    /// spring. Always in `[0, 1]` for the built-in styles.
+    pub progress: f32,
+    /// Whether the transition is still running or has settled.
+    pub state: TransitionState,
+}
+
+impl std::fmt::Debug for ScreenTransition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenTransition")
+            .field("style", &self.style)
+            .field("direction", &self.direction)
+            .field("region", &self.region)
+            .field("trailing_sign", &self.trailing_sign)
+            .field("progress", &self.progress)
+            .field("state", &self.state)
+            .field("outgoing", &"<ViewTree>")
+            .field("incoming", &"<ViewTree>")
+            .finish()
+    }
+}
+
+impl ScreenTransition {
+    /// Creates a screen transition between two already-laid-out screen trees.
+    ///
+    /// The shared spring is configured from `transition` and targets `1.0`. For
+    /// [`ScreenTransitionStyle::None`] the transition begins already
+    /// [`Completed`](TransitionState::Completed) at `progress = 1`, so the next
+    /// frame commits with no animation.
+    ///
+    /// Defaults: full-viewport (`region = None`) and LTR (`trailing_sign =
+    /// +1.0`). Use [`region`](Self::region) / [`trailing_sign`](Self::trailing_sign)
+    /// to override.
+    pub fn new(
+        outgoing: ViewTree,
+        incoming: ViewTree,
+        style: ScreenTransitionStyle,
+        direction: NavDirection,
+        transition: Transition,
+    ) -> Self {
+        let mut spring = Spring1D::new(0.0).configure(transition.stiffness, transition.damping);
+        spring.set_target(1.0);
+
+        let instant = matches!(style, ScreenTransitionStyle::None);
+        if instant {
+            spring.snap_to_target();
+        }
+
+        Self {
+            outgoing,
+            incoming,
+            style,
+            direction,
+            region: None,
+            trailing_sign: 1.0,
+            progress: if instant { 1.0 } else { 0.0 },
+            state: if instant {
+                TransitionState::Completed
+            } else {
+                TransitionState::Running
+            },
+            spring,
+        }
+    }
+
+    /// Clips the transition to a sub-region (builder).
+    pub fn region(mut self, region: Rect) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// Sets the trailing-edge sign: `+1.0` for LTR (default), `-1.0` for RTL
+    /// (builder).
+    pub fn trailing_sign(mut self, sign: f32) -> Self {
+        self.trailing_sign = sign;
+        self
+    }
+
+    /// The screen's own progress for `role`.
+    ///
+    /// The incoming screen travels away → identity as the shared progress goes
+    /// `0 → 1` (so it uses `progress` directly); the outgoing screen travels
+    /// identity → away (so it uses `1 - progress`). This holds for both push and
+    /// pop — the direction only changes *which* away-state each role gets, not
+    /// the sense in which it travels.
+    pub fn role_progress(&self, role: ScreenRole) -> f32 {
+        match role {
+            ScreenRole::Incoming => self.progress,
+            ScreenRole::Outgoing => 1.0 - self.progress,
+        }
+    }
+
+    /// The screen tree for `role`.
+    pub fn tree_for(&self, role: ScreenRole) -> &ViewTree {
+        match role {
+            ScreenRole::Incoming => &self.incoming,
+            ScreenRole::Outgoing => &self.outgoing,
+        }
+    }
+
+    /// The two screens in back-to-front draw order, each paired with its base z
+    /// within the screen-transition band.
+    ///
+    /// Push puts the incoming screen on top; pop puts the outgoing screen on
+    /// top. The front screen's base z is offset by
+    /// [`SCREEN_TRANSITION_LAYER_SPAN`] so its whole content composites above the
+    /// screen beneath it.
+    pub fn draw_order(&self) -> [(ScreenRole, f32); 2] {
+        let (back, front) = match self.direction {
+            NavDirection::Push => (ScreenRole::Outgoing, ScreenRole::Incoming),
+            NavDirection::Pop => (ScreenRole::Incoming, ScreenRole::Outgoing),
+        };
+        [
+            (back, SCREEN_TRANSITION_Z),
+            (front, SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN),
+        ]
+    }
+
+    /// The region width used to size the slide, or the viewport width when
+    /// full-viewport.
+    pub fn slide_width(&self, viewport: (f32, f32)) -> f32 {
+        self.region.map(|r| r.width).unwrap_or(viewport.0)
+    }
+
+    /// Whether the transition has settled and is awaiting commit + clear.
+    pub fn is_completed(&self) -> bool {
+        self.state == TransitionState::Completed
+    }
+
+    /// Advances the shared spring by `dt`, mirroring it into `progress` and
+    /// flipping `state` to [`Completed`](TransitionState::Completed) once
+    /// settled. Returns `true` while still animating.
+    ///
+    /// Called by [`ViewTree::update_screen_transition`]; not public on its own
+    /// because the slot lives on the tree.
+    pub(super) fn tick(&mut self, dt: f32) -> bool {
+        if self.state == TransitionState::Completed {
+            return false;
+        }
+        let animating = self.spring.update(dt);
+        self.progress = self.spring.current;
+        if !animating {
+            self.state = TransitionState::Completed;
+        }
+        animating
+    }
+}
+
+/// How an [`OverlayResolver`](super::OverlayResolver) wants the in-flight screen
+/// transition advanced this frame.
+///
+/// Returned from
+/// [`resolve_screen_transition`](super::OverlayResolver::resolve_screen_transition),
+/// which is called once per layout. The default resolver returns
+/// [`Clear`](Self::Clear), so existing resolvers opt out for free.
+pub enum ScreenTransitionResolution {
+    /// Install a new transition (replacing any in-flight one — see
+    /// [`ViewTree::begin_screen_transition`]). Boxed because a transition owns
+    /// two whole `ViewTree`s.
+    Begin(Box<ScreenTransition>),
+    /// Leave the in-flight transition untouched (spring and trees preserved); no
+    /// per-frame rebuild of both screens.
+    Keep,
+    /// Remove the transition slot (the default — no transitions).
+    Clear,
+}
+
+impl std::fmt::Debug for ScreenTransitionResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Begin(t) => f.debug_tuple("Begin").field(t).finish(),
+            Self::Keep => f.write_str("Keep"),
+            Self::Clear => f.write_str("Clear"),
+        }
+    }
+}
+
+/// Collects the composited render data for both screens of a transition.
+///
+/// Generates each screen's quads and text, applies that screen's
+/// [`LayerTransform`](super::LayerTransform) (derived from the away-state and
+/// role progress), and returns the combined, depth-banded data in back-to-front
+/// order. Both the live renderer and the headless mirror call this one function,
+/// so they composite transitions identically.
+///
+/// `animated` selects animated vs static render data for the screen trees,
+/// mirroring the overlay paths' `animated` flag.
+#[cfg(feature = "text")]
+pub fn collect_screen_transition_render_data(
+    transition: &ScreenTransition,
+    state: &super::InteractionContext,
+    viewport: (f32, f32),
+    animated: bool,
+) -> (Vec<crate::api::Quad>, Vec<super::types::PositionedText>) {
+    use super::layer_transform::LayerTransform;
+
+    let vw = transition.slide_width(viewport);
+    let mut quads = Vec::new();
+    let mut text = Vec::new();
+
+    for (role, base_z) in transition.draw_order() {
+        let role_progress = transition.role_progress(role);
+        let away = transition
+            .style
+            .away_state(role, transition.direction, vw, transition.trailing_sign);
+        let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
+
+        // Fully transparent screen contributes nothing.
+        if opacity < 0.001 {
+            continue;
+        }
+
+        let screen = transition.tree_for(role);
+        let (screen_quads, screen_text) = if animated {
+            screen.generate_animated_render_data(state)
+        } else {
+            screen.generate_render_data()
+        };
+
+        let bounds = screen
+            .cached_bounds()
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
+        let xform = LayerTransform {
+            scale,
+            anchor: [
+                bounds.x + bounds.width * away.scale_anchor[0],
+                bounds.y + bounds.height * away.scale_anchor[1],
+            ],
+            offset: [offset_x, offset_y],
+            opacity,
+            z_offset: base_z,
+        };
+
+        for mut quad in screen_quads {
+            xform.apply_quad(&mut quad);
+            quads.push(quad);
+        }
+        for mut t in screen_text {
+            xform.apply_text(&mut t);
+            text.push(t);
+        }
+    }
+
+    (quads, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::View;
+
+    const VW: f32 = 800.0;
+
+    fn screen() -> ViewTree {
+        ViewTree::new(View::new()).expect("tree")
+    }
+
+    fn slide() -> ScreenTransitionStyle {
+        ScreenTransitionStyle::slide()
+    }
+
+    // ---- away_state geometry -------------------------------------------------
+
+    #[test]
+    fn push_incoming_slides_from_trailing_to_identity() {
+        let away = slide().away_state(ScreenRole::Incoming, NavDirection::Push, VW, 1.0);
+        // away-state at the screen's own progress 0: offset by +full width.
+        assert_eq!(away.interpolate(0.0), (1.0, 1.0, VW, 0.0));
+        // identity at progress 1.
+        assert_eq!(away.interpolate(1.0), (1.0, 1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn push_outgoing_parallaxes_and_dims() {
+        let away = slide().away_state(ScreenRole::Outgoing, NavDirection::Push, VW, 1.0);
+        // Away-state (own progress 0): shifted toward the leading edge, dimmed.
+        let (op0, sc0, ox0, _) = away.interpolate(0.0);
+        assert!((op0 - 0.92).abs() < 1e-6, "dim 0.08 → opacity 0.92, got {op0}");
+        assert_eq!(sc0, 1.0);
+        assert!((ox0 - (-0.30 * VW)).abs() < 1e-4, "parallax 30%, got {ox0}");
+        // Identity at own progress 1.
+        assert_eq!(away.interpolate(1.0), (1.0, 1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn pop_swaps_which_screen_slides() {
+        // On pop the *outgoing* screen gets the slide curve, the *incoming* the
+        // parallax curve — the mirror image of push.
+        let out = slide().away_state(ScreenRole::Outgoing, NavDirection::Pop, VW, 1.0);
+        assert_eq!(out.interpolate(0.0), (1.0, 1.0, VW, 0.0));
+
+        let inc = slide().away_state(ScreenRole::Incoming, NavDirection::Pop, VW, 1.0);
+        let (op, _, ox, _) = inc.interpolate(0.0);
+        assert!((op - 0.92).abs() < 1e-6);
+        assert!((ox - (-0.30 * VW)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rtl_flips_the_slide_sign() {
+        let ltr = slide().away_state(ScreenRole::Incoming, NavDirection::Push, VW, 1.0);
+        let rtl = slide().away_state(ScreenRole::Incoming, NavDirection::Push, VW, -1.0);
+        assert_eq!(ltr.offset[0], VW);
+        assert_eq!(rtl.offset[0], -VW);
+        // Beneath-screen parallax also flips.
+        let out_ltr = slide().away_state(ScreenRole::Outgoing, NavDirection::Push, VW, 1.0);
+        let out_rtl = slide().away_state(ScreenRole::Outgoing, NavDirection::Push, VW, -1.0);
+        assert_eq!(out_ltr.offset[0], -0.30 * VW);
+        assert_eq!(out_rtl.offset[0], 0.30 * VW);
+    }
+
+    #[test]
+    fn fade_is_opacity_only() {
+        for (role, dir) in [
+            (ScreenRole::Incoming, NavDirection::Push),
+            (ScreenRole::Outgoing, NavDirection::Pop),
+        ] {
+            let away = ScreenTransitionStyle::Fade.away_state(role, dir, VW, 1.0);
+            assert_eq!(away.offset, [0.0, 0.0]);
+            assert_eq!(away.scale, 1.0);
+            assert_eq!(away.opacity, 0.0);
+        }
+    }
+
+    #[test]
+    fn none_is_identity() {
+        let away = ScreenTransitionStyle::None.away_state(ScreenRole::Incoming, NavDirection::Push, VW, 1.0);
+        assert!(away.is_identity());
+    }
+
+    #[test]
+    fn custom_passes_through_per_role() {
+        let inc = OverlayTransition::scale_and_fade(0.8);
+        let out = OverlayTransition::offset(10.0, 20.0);
+        let style = ScreenTransitionStyle::Custom {
+            incoming: inc.clone(),
+            outgoing: out.clone(),
+        };
+        assert_eq!(
+            style.away_state(ScreenRole::Incoming, NavDirection::Push, VW, 1.0),
+            inc
+        );
+        assert_eq!(
+            style.away_state(ScreenRole::Outgoing, NavDirection::Push, VW, 1.0),
+            out
+        );
+    }
+
+    // ---- role_progress -------------------------------------------------------
+
+    #[test]
+    fn role_progress_is_role_based() {
+        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        // At rest (progress 0): incoming hasn't entered, outgoing fully present.
+        assert_eq!(t.role_progress(ScreenRole::Incoming), 0.0);
+        assert_eq!(t.role_progress(ScreenRole::Outgoing), 1.0);
+    }
+
+    #[test]
+    fn role_progress_at_midpoint() {
+        let mut t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Pop, Transition::SMOOTH);
+        t.progress = 0.5;
+        assert_eq!(t.role_progress(ScreenRole::Incoming), 0.5);
+        assert_eq!(t.role_progress(ScreenRole::Outgoing), 0.5);
+    }
+
+    #[test]
+    fn incoming_lands_at_identity_when_complete() {
+        // The seamless-commit invariant: at progress 1 the incoming screen is at
+        // identity, so swapping it for live content is pixel-seamless.
+        let mut t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        t.progress = 1.0;
+        let away = t
+            .style
+            .away_state(ScreenRole::Incoming, t.direction, VW, t.trailing_sign);
+        let p = t.role_progress(ScreenRole::Incoming);
+        assert_eq!(away.interpolate(p), (1.0, 1.0, 0.0, 0.0));
+    }
+
+    // ---- draw order / z-band -------------------------------------------------
+
+    #[test]
+    fn push_draws_incoming_on_top() {
+        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        let [(back, back_z), (front, front_z)] = t.draw_order();
+        assert_eq!(back, ScreenRole::Outgoing);
+        assert_eq!(front, ScreenRole::Incoming);
+        assert_eq!(back_z, SCREEN_TRANSITION_Z);
+        assert_eq!(front_z, SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN);
+        assert!(front_z > back_z);
+    }
+
+    #[test]
+    fn pop_draws_outgoing_on_top() {
+        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Pop, Transition::SMOOTH);
+        let [(back, _), (front, _)] = t.draw_order();
+        assert_eq!(back, ScreenRole::Incoming);
+        assert_eq!(front, ScreenRole::Outgoing);
+    }
+
+    #[test]
+    fn band_stays_below_overlays_above_main() {
+        // Front screen's whole content (~+100 internal z) must stay below the
+        // overlay band (1000) and above main content (~100).
+        let front_max = SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN + 100.0;
+        assert!(front_max < 1000.0, "front screen must stay below overlays");
+        let back_max = SCREEN_TRANSITION_Z + 100.0;
+        assert!(
+            back_max < SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN,
+            "back screen must stay below front screen's base"
+        );
+    }
+
+    // ---- spring lifecycle ----------------------------------------------------
+
+    #[test]
+    fn tick_advances_progress_and_completes() {
+        let mut t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SNAPPY);
+        assert_eq!(t.state, TransitionState::Running);
+        assert_eq!(t.progress, 0.0);
+
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 600 {
+            animating = t.tick(1.0 / 60.0);
+            assert!(t.progress >= 0.0 && t.progress <= 1.0 + 1e-3);
+            frames += 1;
+        }
+        assert!(!animating, "spring should settle");
+        assert_eq!(t.state, TransitionState::Completed);
+        assert!((t.progress - 1.0).abs() < 1e-3);
+        // Further ticks are inert.
+        assert!(!t.tick(1.0 / 60.0));
+    }
+
+    #[test]
+    fn none_style_begins_completed() {
+        let t = ScreenTransition::new(screen(), screen(), ScreenTransitionStyle::None, NavDirection::Push, Transition::SMOOTH);
+        assert_eq!(t.state, TransitionState::Completed);
+        assert_eq!(t.progress, 1.0);
+    }
+
+    #[test]
+    fn builders_set_region_and_sign() {
+        let r = Rect::new(10.0, 20.0, 300.0, 400.0);
+        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH)
+            .region(r)
+            .trailing_sign(-1.0);
+        assert_eq!(t.region, Some(r));
+        assert_eq!(t.trailing_sign, -1.0);
+        assert_eq!(t.slide_width((VW, 600.0)), 300.0, "region width drives the slide");
+    }
+
+    #[test]
+    fn full_viewport_slide_width_is_viewport() {
+        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        assert_eq!(t.slide_width((VW, 600.0)), VW);
+    }
+}

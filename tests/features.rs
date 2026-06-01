@@ -54,3 +54,6 @@ mod stencil_nonstencil_interleave;
 
 #[path = "features/edit_decorations.rs"]
 mod edit_decorations;
+
+#[path = "features/screen_transition.rs"]
+mod screen_transition;

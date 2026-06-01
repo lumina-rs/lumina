@@ -35,8 +35,10 @@ mod animation;
 mod drag;
 mod focus;
 mod interaction_state;
+mod layer_transform;
 pub(crate) mod lis;
 mod overlay;
+mod screen_transition;
 pub(crate) mod scene_cache;
 mod scroll;
 pub(crate) mod style_convert;
@@ -57,7 +59,14 @@ mod view_tree_winit;
 pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use interaction_state::InteractionContext;
+pub use layer_transform::LayerTransform;
 pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
+pub use screen_transition::{
+    NavDirection, ScreenRole, ScreenTransition, ScreenTransitionResolution, ScreenTransitionStyle,
+    TransitionState, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z,
+};
+#[cfg(feature = "text")]
+pub use screen_transition::collect_screen_transition_render_data;
 pub use scroll::{
     OverscrollMode, Scroller, DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD,
     MAX_MOMENTUM_VELOCITY, RUBBER_BAND_COEFFICIENT, VELOCITY_THRESHOLD, VELOCITY_WINDOW,

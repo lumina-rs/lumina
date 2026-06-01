@@ -1077,7 +1077,7 @@ impl HeadlessContext {
     ) -> Result<Vec<u8>, HeadlessError> {
         use crate::Color;
         use crate::api::{Quad, Style};
-        use crate::layout::ClippedQuadGroup;
+        use crate::layout::{ClippedQuadGroup, LayerTransform};
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
@@ -1165,76 +1165,20 @@ impl HeadlessContext {
             let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
 
             let z_offset = base_z + 1.0;
-            let has_scale = (scale - 1.0).abs() > 0.001;
+            let xform = LayerTransform {
+                scale,
+                anchor: [anchor_x, anchor_y],
+                offset: [offset_x, offset_y],
+                opacity,
+                z_offset,
+            };
 
             // 3c. Push each clipped group with overlay transforms applied
             for mut group in content_groups {
                 for quad in &mut group.quads {
-                    if has_scale {
-                        let dx = quad.position[0] - anchor_x;
-                        let dy = quad.position[1] - anchor_y;
-                        quad.position[0] = anchor_x + dx * scale;
-                        quad.position[1] = anchor_y + dy * scale;
-                        quad.size[0] *= scale;
-                        quad.size[1] *= scale;
-                    }
-                    quad.position[0] += offset_x;
-                    quad.position[1] += offset_y;
-                    quad.style.background.a *= opacity;
-                    for (_, c) in [
-                        &mut quad.style.border_top,
-                        &mut quad.style.border_right,
-                        &mut quad.style.border_bottom,
-                        &mut quad.style.border_left,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        c.a *= opacity;
-                    }
-                    quad.position[2] += z_offset;
+                    xform.apply_quad(quad);
                 }
-
-                // Transform clip regions to match quad transforms
-                if has_scale || offset_x != 0.0 || offset_y != 0.0 {
-                    if let Some(ref mut clip) = group.clip_rect {
-                        if has_scale {
-                            let dx = clip[0] - anchor_x;
-                            let dy = clip[1] - anchor_y;
-                            clip[0] = anchor_x + dx * scale;
-                            clip[1] = anchor_y + dy * scale;
-                            clip[2] *= scale;
-                            clip[3] *= scale;
-                        }
-                        clip[0] += offset_x;
-                        clip[1] += offset_y;
-                    }
-                    for shape in &mut group.clip_shapes {
-                        if has_scale {
-                            let dx = shape.bounds[0] - anchor_x;
-                            let dy = shape.bounds[1] - anchor_y;
-                            shape.bounds[0] = anchor_x + dx * scale;
-                            shape.bounds[1] = anchor_y + dy * scale;
-                            shape.bounds[2] *= scale;
-                            shape.bounds[3] *= scale;
-                        }
-                        shape.bounds[0] += offset_x;
-                        shape.bounds[1] += offset_y;
-                    }
-                    if let Some(ref mut mask) = group.alpha_mask {
-                        if has_scale {
-                            let dx = mask.bounds[0] - anchor_x;
-                            let dy = mask.bounds[1] - anchor_y;
-                            mask.bounds[0] = anchor_x + dx * scale;
-                            mask.bounds[1] = anchor_y + dy * scale;
-                            mask.bounds[2] *= scale;
-                            mask.bounds[3] *= scale;
-                        }
-                        mask.bounds[0] += offset_x;
-                        mask.bounds[1] += offset_y;
-                    }
-                }
-
+                xform.apply_clip(&mut group);
                 group.overlay_index = Some(i);
                 groups.push(group);
             }
@@ -1243,30 +1187,7 @@ impl HeadlessContext {
             let offset_text: Vec<_> = content_text
                 .into_iter()
                 .map(|mut t| {
-                    if has_scale {
-                        let dx = t.x - anchor_x;
-                        let dy = t.y - anchor_y;
-                        t.x = anchor_x + dx * scale;
-                        t.y = anchor_y + dy * scale;
-                        t.font_size *= scale;
-                        t.line_height *= scale;
-                    }
-                    t.x += offset_x;
-                    t.y += offset_y;
-                    t.color[3] *= opacity;
-                    t.z_index += z_offset;
-                    if let Some(ref mut cb) = t.clip_bounds {
-                        if has_scale {
-                            let dx = cb[0] - anchor_x;
-                            let dy = cb[1] - anchor_y;
-                            cb[0] = anchor_x + dx * scale;
-                            cb[1] = anchor_y + dy * scale;
-                            cb[2] *= scale;
-                            cb[3] *= scale;
-                        }
-                        cb[0] += offset_x;
-                        cb[1] += offset_y;
-                    }
+                    xform.apply_text(&mut t);
                     t
                 })
                 .collect();
@@ -1284,6 +1205,76 @@ impl HeadlessContext {
             0,   // headless: no caching (rebuild_counter always 0 = always miss)
             &[], // headless: no scroll container caching
         )?;
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.read_pixels()
+    }
+
+    /// Renders a [`ViewTree`](crate::layout::ViewTree) plus its in-flight screen
+    /// transition through the non-clipped, z-interleaving pipeline.
+    ///
+    /// Mirrors the renderer's flat path
+    /// ([`Frame::animated_view_tree`](crate::backend::Renderer)): the main tree
+    /// renders directly, then both screens of the transition are composited via
+    /// the shared
+    /// [`collect_screen_transition_render_data`](crate::layout::collect_screen_transition_render_data)
+    /// — the same function the live renderer uses, so the two stay in lockstep.
+    /// The per-screen z-banding makes the non-clipped path occlude the screens
+    /// correctly without explicit phasing.
+    ///
+    /// Use this in golden tests that verify a mid-transition frame.
+    #[cfg(feature = "text")]
+    pub fn render_view_tree_with_screen_transition(
+        &mut self,
+        tree: &ViewTree,
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, HeadlessError> {
+        use crate::Color;
+
+        let clear = Some(Color::linear(
+            clear_color.r as f32,
+            clear_color.g as f32,
+            clear_color.b as f32,
+            clear_color.a as f32,
+        ));
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Headless ScreenTransition Render Encoder"),
+            });
+
+        let mut all_quads: Vec<QuadInstance> = Vec::new();
+        let mut rtt_composites: Vec<RttComposite> = Vec::new();
+
+        // Main tree (handles RTT + direct, queues main text).
+        self.process_tree_for_render(tree, &mut encoder, &mut all_quads, &mut rtt_composites);
+
+        // Screen transition: append both screens' composited render data.
+        if let Some(st) = tree.screen_transition() {
+            let (st_quads, st_text) = crate::layout::collect_screen_transition_render_data(
+                st,
+                &self.interaction_state,
+                (self.width as f32, self.height as f32),
+                true,
+            );
+            self.compositor.queue_positioned_text(&st_text);
+            for quad in &st_quads {
+                all_quads.push(quad.to_instance(&mut self.compositor));
+            }
+        }
+
+        if let Err(e) = self.compositor.render_to_view_with_rtt(
+            &mut encoder,
+            &self.render_target.view,
+            &all_quads,
+            &rtt_composites,
+            clear,
+            0.0,
+            Some(&self.textures),
+        ) {
+            tracing::error!(error = %e, "Headless screen-transition render failed");
+        }
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.read_pixels()

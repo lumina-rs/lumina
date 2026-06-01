@@ -13,6 +13,7 @@ use glam::Vec2;
 use taffy::prelude::*;
 
 use super::overlay::{OverlayLayer, OverlayResolver};
+use super::screen_transition::{ScreenTransition, ScreenTransitionResolution};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
@@ -299,6 +300,21 @@ pub struct ViewTree {
     pub(super) overlay_resolver: Option<Box<dyn OverlayResolver>>,
     /// Keys of overlays managed by the resolver (so cleanup doesn't remove manual overlays).
     resolver_overlay_keys: HashSet<String>,
+
+    // === Screen Transition ===
+    /// The in-flight screen transition, if any.
+    ///
+    /// A transient two-tree cross-animation (push/pop/fade between whole
+    /// screens) composited above the main tree but below overlays. Installed via
+    /// [`begin_screen_transition`](Self::begin_screen_transition), advanced by
+    /// [`update_screen_transition`](Self::update_screen_transition), and cleared
+    /// once the consumer commits the destination.
+    ///
+    /// Boxed to break the type cycle: a `ScreenTransition` owns two `ViewTree`s,
+    /// so storing it inline would make `ViewTree` recursively infinite. Boxing
+    /// also keeps the common (no-transition) `ViewTree` small — the heap
+    /// allocation only exists for the ~250 ms a transition is in flight.
+    pub(super) screen_transition: Option<Box<ScreenTransition>>,
 }
 
 impl ViewTree {
@@ -364,6 +380,8 @@ impl ViewTree {
             overlays: Vec::new(),
             overlay_resolver: None,
             resolver_overlay_keys: HashSet::new(),
+            // Screen transition
+            screen_transition: None,
         };
         tree.build_layout_tree()?;
         Ok(tree)
@@ -1151,8 +1169,24 @@ impl ViewTree {
             // Call resolver with shared reference to self
             let layers = resolver.resolve(self, text_measurer, (width, height));
 
+            // Discover/advance a screen transition through the same shared
+            // reference, before any slot mutation so it sees the live state.
+            let screen_resolution =
+                resolver.resolve_screen_transition(self, text_measurer, (width, height));
+
             // Put resolver back
             self.overlay_resolver = Some(resolver);
+
+            // Apply the screen-transition resolution.
+            match screen_resolution {
+                ScreenTransitionResolution::Begin(transition) => {
+                    self.begin_screen_transition(*transition);
+                }
+                ScreenTransitionResolution::Keep => {}
+                ScreenTransitionResolution::Clear => {
+                    self.screen_transition = None;
+                }
+            }
 
             // Track which overlays are still active from the resolver
             let active_keys: HashSet<String> = layers.iter().map(|l| l.key.clone()).collect();
@@ -2957,6 +2991,60 @@ impl ViewTree {
     /// Removes all overlay layers.
     pub fn clear_overlays(&mut self) {
         self.overlays.clear();
+    }
+
+    // ==========================================================================
+    // Screen Transitions
+    // ==========================================================================
+
+    /// Installs a screen transition, replacing any in-flight one.
+    ///
+    /// # Interruption policy
+    ///
+    /// If a transition is already running (e.g. a pop during a push, or rapid
+    /// back-button mashing), the in-flight one is dropped and the new one starts
+    /// from rest. The consumer is expected to have already committed the prior
+    /// destination (a navigation stack mutates its own route stack before
+    /// emitting the next transition), so the dropped transition's incoming
+    /// screen is now represented by the new transition's `outgoing`. This
+    /// coalesces bursts into clean steps and bounds the number of live offscreen
+    /// trees to one transition at a time.
+    pub fn begin_screen_transition(&mut self, transition: ScreenTransition) {
+        self.screen_transition = Some(Box::new(transition));
+    }
+
+    /// Returns the in-flight screen transition, if any.
+    ///
+    /// Read by the renderer (to composite the two screens) and by a resolver's
+    /// [`resolve_screen_transition`](super::OverlayResolver::resolve_screen_transition)
+    /// (to detect completion before committing).
+    pub fn screen_transition(&self) -> Option<&ScreenTransition> {
+        self.screen_transition.as_deref()
+    }
+
+    /// Advances the in-flight screen transition's shared spring by `dt`.
+    ///
+    /// Call once per frame, beside
+    /// [`update_overlay_animations`](Self::update_overlay_animations). Sets the
+    /// transition's state to [`Completed`](super::TransitionState::Completed)
+    /// once the spring settles. Returns `true` while a transition is animating
+    /// (so the caller keeps redraws flowing), mirroring
+    /// `update_overlay_animations`' contract. Returns `false` when there is no
+    /// transition or it has already settled.
+    pub fn update_screen_transition(&mut self, dt: f32) -> bool {
+        match self.screen_transition.as_mut() {
+            Some(transition) => transition.tick(dt),
+            None => false,
+        }
+    }
+
+    /// Removes and returns the screen transition slot.
+    ///
+    /// The consumer calls this after observing
+    /// [`TransitionState::Completed`](super::TransitionState::Completed) and
+    /// committing the destination as live main-tree content.
+    pub fn clear_screen_transition(&mut self) -> Option<ScreenTransition> {
+        self.screen_transition.take().map(|boxed| *boxed)
     }
 }
 

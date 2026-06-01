@@ -2475,9 +2475,25 @@ impl<'r, 'window> Frame<'r, 'window> {
         animated: bool,
     ) {
         use crate::api::Style;
+        use crate::layout::LayerTransform;
 
         // Z-offset between overlay layers (1000 provides room for complex UIs)
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
+
+        // Screen transition: two whole screens cross-animating in a band above
+        // the main content and below the overlays. The non-clipped path
+        // interleaves quads and text by z-index, so the per-screen z-banding
+        // (back screen below front screen) yields correct occlusion for free.
+        if let Some(st) = tree.screen_transition() {
+            let (st_quads, st_text) = crate::layout::collect_screen_transition_render_data(
+                st,
+                &self.renderer.interaction_state,
+                (viewport_w, viewport_h),
+                animated,
+            );
+            quads.extend(st_quads);
+            self.renderer.compositor.queue_positioned_text(&st_text);
+        }
 
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
@@ -2541,40 +2557,17 @@ impl<'r, 'window> Frame<'r, 'window> {
 
             // Offset z-indices for overlay content (+1 to be above backdrop)
             let z_offset = base_z + 1.0;
+            let xform = LayerTransform {
+                scale,
+                anchor: [anchor_x, anchor_y],
+                offset: [offset_x, offset_y],
+                opacity,
+                z_offset,
+            };
 
             // Apply transforms to quads
             for mut quad in overlay_quads {
-                // Apply scale around anchor point
-                if (scale - 1.0).abs() > 0.001 {
-                    let dx = quad.position[0] - anchor_x;
-                    let dy = quad.position[1] - anchor_y;
-                    quad.position[0] = anchor_x + dx * scale;
-                    quad.position[1] = anchor_y + dy * scale;
-                    quad.size[0] *= scale;
-                    quad.size[1] *= scale;
-                }
-
-                // Apply offset
-                quad.position[0] += offset_x;
-                quad.position[1] += offset_y;
-
-                // Apply opacity to colors
-                quad.style.background.a *= opacity;
-                for (_, c) in [
-                    &mut quad.style.border_top,
-                    &mut quad.style.border_right,
-                    &mut quad.style.border_bottom,
-                    &mut quad.style.border_left,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    c.a *= opacity;
-                }
-
-                // Apply z-offset
-                quad.position[2] += z_offset;
-
+                xform.apply_quad(&mut quad);
                 quads.push(quad);
             }
 
@@ -2582,26 +2575,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             let offset_text: Vec<_> = overlay_text
                 .into_iter()
                 .map(|mut t| {
-                    // Apply scale around anchor point
-                    if (scale - 1.0).abs() > 0.001 {
-                        let dx = t.x - anchor_x;
-                        let dy = t.y - anchor_y;
-                        t.x = anchor_x + dx * scale;
-                        t.y = anchor_y + dy * scale;
-                        t.font_size *= scale;
-                        t.line_height *= scale;
-                    }
-
-                    // Apply offset
-                    t.x += offset_x;
-                    t.y += offset_y;
-
-                    // Apply opacity to text color
-                    t.color[3] *= opacity;
-
-                    // Apply z-offset
-                    t.z_index += z_offset;
-
+                    xform.apply_text(&mut t);
                     t
                 })
                 .collect();
@@ -2630,6 +2604,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         viewport_h: f32,
     ) {
         use crate::api::Style;
+        use crate::layout::LayerTransform;
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
@@ -2696,78 +2671,21 @@ impl<'r, 'window> Frame<'r, 'window> {
             let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
 
             let z_offset = base_z + 1.0;
-            let has_scale = (scale - 1.0).abs() > 0.001;
+            let xform = LayerTransform {
+                scale,
+                anchor: [anchor_x, anchor_y],
+                offset: [offset_x, offset_y],
+                opacity,
+                z_offset,
+            };
 
             // 3. Push each clipped group with overlay transforms applied
             if let Some(ref mut groups) = self.clipped_groups {
                 for mut group in content_groups {
-                    // Transform quads
                     for quad in &mut group.quads {
-                        if has_scale {
-                            let dx = quad.position[0] - anchor_x;
-                            let dy = quad.position[1] - anchor_y;
-                            quad.position[0] = anchor_x + dx * scale;
-                            quad.position[1] = anchor_y + dy * scale;
-                            quad.size[0] *= scale;
-                            quad.size[1] *= scale;
-                        }
-                        quad.position[0] += offset_x;
-                        quad.position[1] += offset_y;
-                        quad.style.background.a *= opacity;
-                        for (_, c) in [
-                            &mut quad.style.border_top,
-                            &mut quad.style.border_right,
-                            &mut quad.style.border_bottom,
-                            &mut quad.style.border_left,
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            c.a *= opacity;
-                        }
-                        quad.position[2] += z_offset;
+                        xform.apply_quad(quad);
                     }
-
-                    // Transform clip regions to match quad transforms
-                    if has_scale || offset_x != 0.0 || offset_y != 0.0 {
-                        if let Some(ref mut clip) = group.clip_rect {
-                            if has_scale {
-                                let dx = clip[0] - anchor_x;
-                                let dy = clip[1] - anchor_y;
-                                clip[0] = anchor_x + dx * scale;
-                                clip[1] = anchor_y + dy * scale;
-                                clip[2] *= scale;
-                                clip[3] *= scale;
-                            }
-                            clip[0] += offset_x;
-                            clip[1] += offset_y;
-                        }
-                        for shape in &mut group.clip_shapes {
-                            if has_scale {
-                                let dx = shape.bounds[0] - anchor_x;
-                                let dy = shape.bounds[1] - anchor_y;
-                                shape.bounds[0] = anchor_x + dx * scale;
-                                shape.bounds[1] = anchor_y + dy * scale;
-                                shape.bounds[2] *= scale;
-                                shape.bounds[3] *= scale;
-                            }
-                            shape.bounds[0] += offset_x;
-                            shape.bounds[1] += offset_y;
-                        }
-                        if let Some(ref mut mask) = group.alpha_mask {
-                            if has_scale {
-                                let dx = mask.bounds[0] - anchor_x;
-                                let dy = mask.bounds[1] - anchor_y;
-                                mask.bounds[0] = anchor_x + dx * scale;
-                                mask.bounds[1] = anchor_y + dy * scale;
-                                mask.bounds[2] *= scale;
-                                mask.bounds[3] *= scale;
-                            }
-                            mask.bounds[0] += offset_x;
-                            mask.bounds[1] += offset_y;
-                        }
-                    }
-
+                    xform.apply_clip(&mut group);
                     group.overlay_index = Some(i);
                     groups.push(group);
                 }
@@ -2777,31 +2695,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             let offset_text: Vec<_> = content_text
                 .into_iter()
                 .map(|mut t| {
-                    if has_scale {
-                        let dx = t.x - anchor_x;
-                        let dy = t.y - anchor_y;
-                        t.x = anchor_x + dx * scale;
-                        t.y = anchor_y + dy * scale;
-                        t.font_size *= scale;
-                        t.line_height *= scale;
-                    }
-                    t.x += offset_x;
-                    t.y += offset_y;
-                    t.color[3] *= opacity;
-                    t.z_index += z_offset;
-                    // Transform text clip bounds to match
-                    if let Some(ref mut cb) = t.clip_bounds {
-                        if has_scale {
-                            let dx = cb[0] - anchor_x;
-                            let dy = cb[1] - anchor_y;
-                            cb[0] = anchor_x + dx * scale;
-                            cb[1] = anchor_y + dy * scale;
-                            cb[2] *= scale;
-                            cb[3] *= scale;
-                        }
-                        cb[0] += offset_x;
-                        cb[1] += offset_y;
-                    }
+                    xform.apply_text(&mut t);
                     t
                 })
                 .collect();
