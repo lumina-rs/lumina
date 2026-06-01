@@ -70,6 +70,33 @@ fn empty_main() -> ViewTree {
     ViewTree::new(view).expect("main tree")
 }
 
+/// A screen filled with `color` whose white text carries a large `z_index`
+/// (accumulating past the per-layer z-band span). Without the producer's z-clamp
+/// this text would escape its layer and bleed over the other screen; with it, the
+/// text stays pinned to its own layer.
+fn high_z_texty_screen(color: Color) -> ViewTree {
+    let mut rows = Vec::new();
+    for row in 0..8 {
+        rows.push(
+            View::new()
+                .text(format!("HIGH-Z TEXT ROW {row}"))
+                .font_size(20.0)
+                .text_color(Color::WHITE)
+                .with_style(|s| s.padding(6.0).z_index(300.0)),
+        );
+    }
+    let view = View::new()
+        .with_style(|s| {
+            s.background(color)
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .gap(4.0)
+        })
+        .children(rows);
+    ViewTree::new(view).expect("high-z screen tree")
+}
+
 /// Lays out the main tree and both screen trees at the viewport size.
 fn layout_all(ctx: &mut HeadlessContext, main: &mut ViewTree, screens: &mut [&mut ViewTree]) {
     let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
@@ -358,4 +385,55 @@ fn clipped_pop_midpoint_outgoing_on_top() {
     assert!(g > 120 && g > r && g > b, "left should be incoming green, got ({r},{g},{b})");
     let (r, g, b) = px(&pixels, 300, 150);
     assert!(r > 120 && r > g && r > b, "overlap should be outgoing red (on top), got ({r},{g},{b})");
+}
+
+// =============================================================================
+// Regression: a screen's high internal z-index must not lift its content out of
+// its layer (clamped into the layer's z-band by the collectors). Before the
+// clamp, back-screen text at z_index 300 escaped into the front screen's phase
+// (clipped path) or sorted over the front screen (flat path), bleeding through.
+// =============================================================================
+
+fn assert_no_back_text_bleed(pixels: &[u8]) {
+    // The incoming (green) screen covers x>=200 at progress 0.5; no white text
+    // from the beneath (red) screen may show there.
+    let mut white = 0;
+    for y in 0..H {
+        for x in 220..330 {
+            let (r, g, b) = px(pixels, x, y);
+            if r > 200 && g > 200 && b > 200 {
+                white += 1;
+            }
+        }
+    }
+    assert_eq!(white, 0, "high-z back-screen text bled over the front screen ({white} white px)");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn high_z_back_text_stays_in_layer_both_paths() {
+    let mut ctx = ctx();
+
+    for clipped in [false, true] {
+        let mut main = empty_main();
+        let mut outgoing = high_z_texty_screen(red());
+        let mut incoming = solid_screen(green());
+        layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+        let mut st = ScreenTransition::new(
+            outgoing,
+            incoming,
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        st.progress = 0.5;
+        main.begin_screen_transition(st);
+
+        let pixels = if clipped {
+            ctx.render_clipped_view_tree(&main, BG).expect("render")
+        } else {
+            ctx.render_view_tree_with_screen_transition(&main, BG).expect("render")
+        };
+        assert_no_back_text_bleed(&pixels);
+    }
 }

@@ -54,11 +54,23 @@ pub const SCREEN_TRANSITION_Z: f32 = 500.0;
 /// The on-top screen's base z is `SCREEN_TRANSITION_Z +
 /// SCREEN_TRANSITION_LAYER_SPAN`, so its entire content composites above the
 /// beneath screen's — the two screens overlap spatially during a slide, and the
-/// front one must win everywhere. A screen's own z budget is ~`0..100` (it is
-/// itself a main-tree-shaped tree), so a `200` span leaves comfortable headroom
-/// while keeping the front screen (`500 + 200 + ~100 = ~800`) below the overlay
-/// band at `1000`.
-pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 200.0;
+/// front one must win everywhere.
+///
+/// This doubles as each screen's **internal z-index budget**: the two collectors
+/// clamp every screen quad/text into `[base_z, base_z + SCREEN_TRANSITION_LAYER_SPAN)`
+/// so a screen's content can never escape its own layer (which would tear it from
+/// its layer's quads in the clipped path, or sort it over the other screen in the
+/// flat path). A screen's own z budget is ~`0..100` (it is itself a main-tree-shaped
+/// tree), so a screen would need cumulative `z_index` past this span — multiple
+/// deeply-stacked elements — before clamping merges their relative order. With
+/// two layers this is the full `[SCREEN_TRANSITION_Z, 1000)` band split in half,
+/// keeping the front screen below the overlay band at `1000`.
+pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 250.0;
+
+/// Epsilon below a layer's upper z bound that screen content is clamped to, so a
+/// clamped value stays strictly inside `[base_z, base_z + SCREEN_TRANSITION_LAYER_SPAN)`
+/// (and out of the next layer's / the overlay band).
+const SCREEN_LAYER_Z_EPSILON: f32 = 0.01;
 
 /// Which screen a tree represents in a transition.
 ///
@@ -224,7 +236,11 @@ pub struct ScreenTransition {
     /// The shared progress spring, targeting `1.0`.
     spring: Spring1D,
     /// Mirror of `spring.current` for the renderer to read without touching the
-    /// spring. Always in `[0, 1]` for the built-in styles.
+    /// spring. In `[0, 1]` for a critically-damped `Transition` (SMOOTH/SNAPPY/…);
+    /// an under-damped one (e.g. `Transition::BOUNCY`, damping `0.7`) may overshoot
+    /// past `1.0` transiently, which simply carries the on-top screen a touch past
+    /// identity before settling — the seamless-commit invariant still holds because
+    /// `tick` only flips to `Completed` once the spring is at rest exactly at `1.0`.
     pub progress: f32,
     /// Whether the transition is still running or has settled.
     pub state: TransitionState,
@@ -456,12 +472,18 @@ pub fn collect_screen_transition_render_data(
             z_offset: base_z,
         };
 
+        // Clamp content into this layer's z-band so a screen's own z-index can
+        // never lift it over the other screen (the flat path sorts by z; the
+        // clipped path routes text by z-band).
+        let z_ceiling = base_z + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
         for mut quad in screen_quads {
             xform.apply_quad(&mut quad);
+            quad.position[2] = quad.position[2].min(z_ceiling);
             quads.push(quad);
         }
         for mut t in screen_text {
             xform.apply_text(&mut t);
+            t.z_index = t.z_index.min(z_ceiling);
             text.push(t);
         }
     }
@@ -525,9 +547,15 @@ pub fn collect_screen_transition_clipped(
             z_offset: base_z,
         };
 
+        // Clamp content into this layer's z-band (see the flat collector and
+        // SCREEN_TRANSITION_LAYER_SPAN): keeps screen text inside the z-band the
+        // compositor partitions it by, so text never lands in the wrong screen's
+        // phase regardless of the screen's internal z-index.
+        let z_ceiling = base_z + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
         for mut group in content_groups {
             for quad in &mut group.quads {
                 xform.apply_quad(quad);
+                quad.position[2] = quad.position[2].min(z_ceiling);
             }
             xform.apply_clip(&mut group);
             group.screen_layer = Some(layer_idx as u8);
@@ -538,6 +566,7 @@ pub fn collect_screen_transition_clipped(
         }
         for mut t in content_text {
             xform.apply_text(&mut t);
+            t.z_index = t.z_index.min(z_ceiling);
             text.push(t);
         }
     }
@@ -699,16 +728,23 @@ mod tests {
     }
 
     #[test]
-    fn band_stays_below_overlays_above_main() {
-        // Front screen's whole content (~+100 internal z) must stay below the
-        // overlay band (1000) and above main content (~100).
-        let front_max = SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN + 100.0;
-        assert!(front_max < 1000.0, "front screen must stay below overlays");
-        let back_max = SCREEN_TRANSITION_Z + 100.0;
-        assert!(
-            back_max < SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN,
-            "back screen must stay below front screen's base"
+    fn clamp_bands_are_contiguous_and_below_overlays() {
+        // Each screen's content is clamped into [base, base + SPAN). The two
+        // bands must be contiguous (back's top == front's base, so the front
+        // screen's whole band sits above the back's) and the front band's top
+        // must stay below the overlay band at 1000 — guaranteeing correct
+        // layering regardless of a screen's internal z-index.
+        const OVERLAY_Z: f32 = 1000.0;
+        let back_base = SCREEN_TRANSITION_Z;
+        let front_base = SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN;
+        let front_top = front_base + SCREEN_TRANSITION_LAYER_SPAN;
+        assert!(back_base > 100.0, "band must sit above typical main-tree z");
+        assert_eq!(
+            back_base + SCREEN_TRANSITION_LAYER_SPAN,
+            front_base,
+            "back band top must meet front band base (contiguous, non-overlapping)"
         );
+        assert!(front_top <= OVERLAY_Z, "front band must stay below the overlay band");
     }
 
     // ---- spring lifecycle ----------------------------------------------------
