@@ -1,6 +1,9 @@
 # Screen Transition Primitive (NavigationStack SlidePush)
 
-> **Status:** PROPOSED
+> **Status:** **IMPLEMENTED** — Phases 1 & 2 shipped in lumina (both the flat and
+> clipped render paths). Phases 3 (lumina-ui wiring) and 4 (refinements) pending.
+> See [Implementation status](#implementation-status) for what shipped and how it
+> diverged from this plan.
 >
 > **Problem:** lumina-ui is adding `NavigationStack<R>` (see lumina-ui
 > `docs/NAVIGATION_PLAN.md`). Its default `NavTransition::SlidePush` — the
@@ -19,6 +22,60 @@
 > interpolation math, `Spring1D`, and the per-frame animation tick — it is a
 > *generalization* of the overlay compositor to two trees and two transform
 > roles, not a parallel system.
+
+---
+
+## Implementation status
+
+Phases 1 (primitive) and 2 (resolver hook) are implemented in lumina and tested
+on **both** render paths. The design below is accurate; this section records what
+shipped and where reality diverged from the original plan.
+
+### What shipped
+
+| Area | Where |
+|------|-------|
+| `ScreenTransition`, `ScreenRole`, `NavDirection`, `ScreenTransitionStyle`, `TransitionState`, `away_state`/`role_progress`/`draw_order`/spring lifecycle, the two `collect_*` render-data functions | `src/layout/screen_transition.rs` |
+| `LayerTransform` (the per-element transform helper — the plan's `push_transformed_*`); the three overlay render sites refactored onto it | `src/layout/layer_transform.rs` |
+| `ViewTree` slot + `begin_screen_transition` / `screen_transition` / `update_screen_transition` / `clear_screen_transition` | `src/layout/view_tree.rs` |
+| `OverlayResolver::resolve_screen_transition` (default `Clear`) + `ScreenTransitionResolution`, wired into `compute_layout_with_text` | `src/layout/overlay.rs`, `view_tree.rs` |
+| Flat-path compositing + headless mirror | `renderer.rs::render_overlays`, `headless.rs::render_view_tree_with_screen_transition` |
+| Clipped-path compositing (see delta below) | `renderer.rs::render_overlay_groups`, `headless.rs::render_clipped_view_tree`, `compositor.rs::render_clipped_quads` |
+
+Verification: 30 unit tests (geometry, `role_progress`, draw-order/z-band, spring
+lifecycle, ViewTree slot, resolver Begin/Keep/Clear) + 11 GPU goldens across both
+paths (push/pop midpoints, endpoint seamlessness, incoming-occludes-outgoing-text
+on each path, and a high-z-index regression). Full lib suite green, no regressions.
+
+### Deltas from this plan
+
+- **The clipped path needed compositor phasing, not just z-sort.** This plan's
+  render pseudocode points at `render_overlays` (the flat, non-clipped path),
+  which interleaves quads and text by z-index — so per-screen z-banding gives
+  correct occlusion there for free. But the modern `animated_clipped_view_tree`
+  path renders in *explicit phases with no depth buffer*; two overlapping screens
+  in one phase would let the beneath screen's text bleed over the on-top screen.
+  So `ClippedQuadGroup` gained a `screen_layer: Option<u8>` marker and
+  `render_clipped_quads` now renders dedicated screen-transition phases *between*
+  the main phase and the overlay phases (gated on an active transition, so the
+  no-transition case is byte-for-byte unchanged).
+- **`role_progress` is purely role-based.** `Incoming → progress`,
+  `Outgoing → 1 - progress`, for **both** push and pop. The plan's "Note on Pop"
+  only mentioned the outgoing-on-pop sign; in fact direction only changes which
+  away-state each role gets and the z-order, not the progress sense.
+- **`None`-style `away_state` is a true identity.** The plan wrote
+  `OverlayTransition::default()` for `None`, but that has `opacity = 0` (fade-in),
+  not identity — the implementation returns an explicit identity transition.
+- **Per-screen internal-z budget + clamp.** The plan's "+1.0 z nudge" between the
+  two screens is insufficient: two whole trees each carry an internal z range, so
+  each screen gets a full z-band (`SCREEN_TRANSITION_LAYER_SPAN`, now `250`, the
+  full `[500, 1000)` band split in two). Screen content is clamped into its band
+  so a screen's own (ancestor-accumulated) `z_index` can never lift content across
+  screens — found and fixed in adversarial review.
+- **Flat overlay path consistency fix.** Extracting `LayerTransform` and routing
+  the flat overlay path through `apply_text` means flat-path overlay text now
+  transforms its `clip_bounds` (the clipped paths always did); a latent
+  inconsistency, fixed in passing.
 
 ---
 
@@ -219,17 +276,25 @@ impl ScreenTransitionStyle {
 
 ### Z-order
 
-A dedicated band between main content and overlays:
+A dedicated band between main content and overlays, split into one full-width
+sub-band per screen:
 
 ```rust
 const SCREEN_TRANSITION_Z: f32 = 500.0;            // main tree is ~0..100
+const SCREEN_TRANSITION_LAYER_SPAN: f32 = 250.0;   // per-screen z budget
 // renderer.rs OVERLAY_Z_OFFSET = 1000.0 stays above, so a modal opened
-// during a transition still composites on top.
+// during a transition still composites on top. Two layers × 250 fills the
+// whole [500, 1000) band.
 ```
 
 Within the band, the two screens are ordered by direction: **Push → incoming
-above outgoing; Pop → outgoing above incoming.** A `+1.0` z nudge separates them,
-exactly as the overlay path separates backdrop from content (`renderer.rs:2543`).
+above outgoing; Pop → outgoing above incoming.** Each screen gets a full
+`SCREEN_TRANSITION_LAYER_SPAN` sub-band (back at `SCREEN_TRANSITION_Z`, front at
+`SCREEN_TRANSITION_Z + SPAN`), not a `+1.0` nudge — a screen carries a whole
+internal z range, so the on-top screen's *entire* content must clear the beneath
+screen's. Content is clamped into its sub-band so a screen's internal `z_index`
+can't lift it across the boundary. (As-built; this plan originally proposed a
+`+1.0` nudge — see [Implementation status](#implementation-status).)
 
 ### ViewTree integration
 
@@ -290,6 +355,18 @@ The transform application is *literally the existing overlay code* refactored
 into a `push_transformed_*` helper and called twice. This is the bulk of the
 reuse and keeps renderer/headless parity automatic (one helper, two call sites
 in each backend).
+
+> **As-built.** The helper shipped as `LayerTransform`
+> (`src/layout/layer_transform.rs`) with `apply_quad`/`apply_text`/`apply_clip`,
+> and the per-role collection lives in
+> `collect_screen_transition_render_data` (flat) and
+> `collect_screen_transition_clipped` (clipped) rather than inline in the render
+> methods. The pseudocode above is the **flat** path; the **clipped** path
+> additionally tags each screen's groups with a `screen_layer` marker and the
+> compositor renders them in dedicated phases (it has no depth buffer to
+> z-interleave) — see [Implementation status](#implementation-status). Region
+> *spatial* clipping is deferred to Phase 4; today both paths render
+> full-viewport and `region` only sizes the slide.
 
 During a transition, NavigationStack renders an empty placeholder in the main
 tree for its region (full-viewport nav → an empty root child), so the screens
@@ -446,18 +523,21 @@ way it emits modals today.
 
 ## Phasing
 
-- **Phase 1 — primitive (lumina only, independently testable).**
+- **Phase 1 — primitive (lumina only, independently testable). ✅ Done.**
   `screen_transition.rs` type + `ViewTree` slot/tick/accessors + renderer &
   headless compositing (full-viewport) + the `away_state`/`role_progress`/spring
-  unit tests + a mid-transition golden. Drive it from a hand-written test that
-  calls `begin_screen_transition` directly — no lumina-ui needed to validate.
-- **Phase 2 — resolver hook.** Add `resolve_screen_transition` (default `Clear`)
-  + `ScreenTransitionResolution` + the completion read path. Still no lumina-ui
-  dependency; testable with a stub resolver.
-- **Phase 3 — lumina-ui wiring.** NavigationStack emits the registration and
-  commits on completion. Lives in the lumina-ui plan; this doc's Boundary section
-  is the contract.
-- **Phase 4 — refinements.** Region-scoped transitions, retarget-based reversible
+  unit tests + mid-transition goldens. Driven from hand-written tests that call
+  `begin_screen_transition` directly — no lumina-ui needed to validate. Shipped on
+  **both** the flat and clipped render paths (the latter required compositor
+  phasing — see [Implementation status](#implementation-status)).
+- **Phase 2 — resolver hook. ✅ Done.** `resolve_screen_transition` (default
+  `Clear`) + `ScreenTransitionResolution` + the completion read path, wired into
+  `compute_layout_with_text`; covered by stub-resolver tests.
+- **Phase 3 — lumina-ui wiring. ⏳ Pending.** NavigationStack emits the
+  registration and commits on completion. Lives in the lumina-ui plan; this doc's
+  Boundary section is the contract.
+- **Phase 4 — refinements. ⏳ Pending.** Region-scoped *spatial* clipping (today
+  `region` only drives the slide distance, not a clip), retarget-based reversible
   interruption, and interactive back-gesture (drive the shared spring from a drag
   — the same gesture→spring coupling the Presentation swipe-to-dismiss needs, so
   the two can share one input primitive).
