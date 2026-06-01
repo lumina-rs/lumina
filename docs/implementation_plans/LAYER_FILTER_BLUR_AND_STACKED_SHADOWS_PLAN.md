@@ -1,0 +1,401 @@
+# Layer Filter Pipeline & Stacked Box-Shadows
+
+**Status:** Proposed — design of record. Not started.
+**Date:** 2026-06-01
+**Repos touched:** `lumina` (engine — both primitives), `lumina-ui` (consumer — gains `box_shadow` + `filter` on its widgets)
+
+> Two missing visual primitives, surfaced by reverse-engineering a Mac OS X "Aqua"
+> gel button as a **capabilities probe**. The bar is not "render this one button" —
+> it is *CSS visual-feature parity*, so framework and app authors building on Lumina
+> never hit a wall that forces a hack. The gel exercises two gaps:
+>
+> 1. **`filter: blur()` on a layer's own painted content** — a true content blur of
+>    arbitrary rendered output (gradients, text, images, nested subtrees), not the
+>    backdrop blur we already have.
+> 2. **`box-shadow` comma-lists** — multiple stacked shadows (outer + inset, with
+>    spread), where the material today carries exactly one.
+>
+> Neither is solved by an approximation. `box-shadow` is a **geometric** effect with
+> an exact closed form; `filter: blur()` is a **content** effect that genuinely needs
+> render-to-texture. This doc designs both as general primitives and validates them
+> against the gel.
+
+---
+
+## 1. Why this, and why now
+
+The gel button (CSS reference in the appendix) is a single widget that, decomposed,
+demands: a multi-stop body gradient, per-corner radii, a glossy top shine and a soft
+bottom glow (both *blurred* gradient lozenges clipped to the pill), deep inset
+shading under the top edge, and two stacked outer shadows lifting it off the surface —
+plus a focus-ring shadow on `:focus`.
+
+Everything except **content blur** and **stacked shadows** is already expressible
+(verified in §3). Those two are the parity gaps. If a web developer can write
+`filter: blur(3px)` on any element and `box-shadow: a, b, inset c, d`, Lumina must do
+the same, properly, on anything — or those developers build elsewhere.
+
+This plan deliberately separates the two CSS shadow concepts that are easy to conflate:
+
+| CSS feature | What it shadows | Cost model | This doc |
+|---|---|---|---|
+| `box-shadow` | the **border box** geometry (rounded rect) | cheap, **closed-form exact**, in-shader | Primitive 1 (§4) |
+| `filter: drop-shadow()` | the **rendered content's alpha** (follows text/transparency) | render-to-texture | Primitive 2 op (§5) |
+
+The gel uses `box-shadow`. `drop-shadow()` rides the same pipeline as `filter: blur()`.
+
+## 2. Relationship to existing plans (read these first)
+
+This work composes with — and corrects — material already in `docs/implementation_plans/`:
+
+- **`POST_PROCESSING_FILTERS_PLAN.md`** (NOT STARTED) defines the public `Filter`
+  enum, `FilterChain`, `ColorMatrix`, and a `FilterPipeline` for the **color-matrix**
+  family (`brightness/contrast/saturate/grayscale/sepia/hue-rotate/invert`). **We
+  extend that enum** with `Blur` and `DropShadow` rather than inventing a parallel
+  type. Two claims in that plan are **wrong for our parity bar and are corrected
+  here**: it lists `blur()` as "Already implemented" (it means *backdrop* blur, which
+  blurs what is *behind* an element — not the element's own content) and
+  `drop-shadow()` as "Already implemented (SDF)" (that is the single, geometric SDF
+  shadow — `box-shadow`-like, not a content drop-shadow). Its Phase 2 "per-element
+  filters" (~340 lines, a thin `filter_cache.rs`) is **superseded** by the real
+  render-layer pipeline in §5. Its color-matrix ops become cheap *stages inside* that
+  pipeline (§5.2).
+- **`AUTOMATIC_SCENE_CACHING_AND_GRANULAR_REBUILD_PLAN.md`** (Phases 1–3 complete)
+  gives every view a **stable path-based auto-key** and visual-hash dirty tracking
+  with ancestor propagation. The filter-layer RTT cache (§5.4) keys on that identity
+  and invalidates on that dirty signal — we do **not** build damage tracking anew.
+- **`cache_scroll_content`** (`Style`, `style.rs:1284`) already caches a scroll
+  container's children to an offscreen texture via `ViewTreeTargetPool`. That is the
+  direct precedent and lifecycle model for filter-layer RTTs.
+- **Backdrop blur infra** (`backdrop_subpass.rs`, `region_blur_pool.rs`,
+  `pipelines/{blur,kawase,dual_filter}.rs`, `math/blur.rs`) already implements
+  separable Gaussian, Kawase, and a DualFilter pyramid, plus blit→blur→composite with
+  `ExpandedRect` bounds math. The filter pipeline points this machinery at a layer's
+  *own* RTT instead of the scene behind it.
+
+## 3. Verified current state (source of truth)
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Multi-stop linear gradient + per-corner radii on one quad | ✅ works | `inline_gradient: Option<Box<GradientDefinition>>` (`style.rs:290`), `corner_radii: [f32;4]` (`style.rs:137`); `gradient_evaluate` (`sdf.wgsl:1218`) |
+| Rounded-rect clipping of children (`overflow: hidden` + radius) | ✅ works | auto-promotes to antialiased `AlphaMaskRegion` (`view_tree_render.rs:625`) |
+| Storage-buffer-indexed per-element data pattern | ✅ established | `materials`/`gradients`/`polygons`/`styles` at `@group(1) @binding(0..3)` (`sdf.wgsl:221–288`); **binding 4 free** |
+| Subtree → offscreen texture | ✅ exists | `render_quads_and_text_to_texture` (`compositor.rs:7725`), `ViewTreeTargetPool` |
+| Stable per-view identity + dirty tracking | ✅ exists | scene cache auto-keys; `DamageTracker` (`engine/damage.rs:226`) |
+| **Drop/box shadow** | ⚠️ **one, baked, approximate** | single `shadow_softness/color/offset` on `QuadMaterial` (`materials.rs:230–240`); quad **expanded** in VS by `softness+|offset|` (`sdf.wgsl:349`); painted as `1 - smoothstep(-softness, softness*0.5, d)` (`sdf.wgsl:1692`) — a linear ramp, **not** a Gaussian; no spread; no stacking |
+| `inset` material effect | ⚠️ **wrong tool** | `calculate_inset` (`sdf.wgsl:1337`) is a **directional light bevel** (depends on light dir) for Liquid Glass — *not* a CSS offset+blur+spread inset shadow |
+| **Content blur** (`filter: blur`) | ❌ **missing** | only *backdrop* blur exists; all three blur pipelines read the accumulated scene behind an element, never a layer's own output |
+| **Stacked / inset / spread shadows** | ❌ **missing** | material carries one shadow, outer-only, no spread |
+
+## 4. Primitive 1 — Stacked box-shadows (geometric, exact)
+
+### 4.1 The unifying observation
+
+A `box-shadow` is the Gaussian blur of the border-box silhouette. For a (rounded)
+rectangle that blur has a **closed form** — it is not approximated, it is *evaluated*.
+And the same machine generalizes to a fact the renderer already half-uses:
+**antialiasing is a Gaussian edge at σ ≈ ½ px.** The single primitive:
+
+```wgsl
+// Coverage in [0,1] of a Gaussian-blurred half-plane at signed distance `d`.
+// Exact for a straight edge; excellent wherever curvature radius >> sigma.
+// erfc has no WGSL builtin — use the A&S 7.1.26 polynomial (≤1.5e-7 error).
+fn gaussian_coverage(d: f32, sigma: f32) -> f32 {
+    return 0.5 * erfc(d / (sigma * 1.4142136));
+}
+```
+
+`gaussian_coverage(d, 0.5·aa)` reproduces today's AA; raise σ and the *same function*
+is a soft shadow or a soft fill edge. For a rounded rect where σ approaches the corner
+radius (tight corners + large blur), the half-plane assumption errs at the corner, so
+the **RoundedRect path uses the exact closed form** (Evan Wallace's "Fast Rounded
+Rectangle Shadows": exact `erf` in x, 4-sample Simpson integration in y across the
+corner band). `gaussian_coverage(sdf, σ)` is the **general fallback** for
+ellipse/polygon/arbitrary shapes, where no closed form exists and the only exact
+alternative is RTT (i.e. a content `drop-shadow`, §5).
+
+Both `erf`/`erfc` and the closed form are **pure math, mirrored in `math/sdf.rs`** with
+unit tests (the "testable math in `math/`" rule).
+
+### 4.2 Public API
+
+```rust
+/// One CSS-style box shadow. `blur` is the CSS blur radius (σ = blur/2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub offset: [f32; 2],
+    pub blur: f32,     // CSS blur radius, px (>= 0)
+    pub spread: f32,   // grows (outer) / shrinks (inset) the box before blur, px
+    pub color: Color,
+    pub inset: bool,
+}
+
+impl Style {
+    /// CSS `box-shadow` comma-list. Unbounded; outer + inset stack in order.
+    pub fn box_shadow(self, shadows: impl Into<Vec<Shadow>>) -> Self { /* ... */ }
+}
+```
+
+- **Unbounded count** matches CSS — no cap to log or apologize for (§4.3 explains how).
+- **Pre-1.0 break:** the flat `shadow_softness/shadow_color/shadow_offset` on `Style`
+  and `QuadMaterial`, and `Material::shadow(softness, color, offset)`, are **removed**.
+  `Material::shadow(...)` becomes sugar that pushes a one-element list. No compat shim
+  (per project policy). The light-bevel `inset_*` effect stays — but is **renamed
+  `bevel`** so it is never mistaken for an inset shadow (§8).
+- **σ mapping** (documented on the type): CSS `box-shadow` blur `B` → σ = B/2 (browser
+  convention); CSS `filter: blur(r)` → σ = r (§5). Stated once, applied everywhere.
+
+### 4.3 GPU representation — `ShadowBuffer` (follows the house pattern)
+
+Variable-length per-element data already has one idiom here: index into a storage
+buffer (`material_id → materials`, `gradient_id → gradients`, `polygon_id → polygons`).
+Shadows take the next free slot:
+
+```wgsl
+// @group(1) @binding(4) — new, beside materials/gradients/polygons/styles.
+struct ShadowInstance {          // 48 bytes; individual f32 only (WGSL-align rule)
+    offset_x: f32, offset_y: f32,
+    sigma: f32,                  // = blur/2, precomputed on CPU
+    spread: f32,
+    color: vec4<f32>,
+    inset: u32,
+    _pad0: u32, _pad1: u32, _pad2: u32,
+}
+@group(1) @binding(4) var<storage, read> shadows: array<ShadowInstance>;
+```
+
+Each element carries a `(shadow_offset: u32, shadow_count: u32)` **range** alongside
+its existing appearance index. Two buttons with identical styles share one range (the
+material/appearance is deduplicated as today). The only "cap" is the buffer's total
+size across the frame — large, and it grows like the others. **No per-element cap.**
+
+> *Placement (resolved):* the range lives on **`QuadMaterial`**, mirroring `gradient_id`.
+> The live SDF path is `CompactInstance.style_id → InstanceStyle.material_id →
+> QuadMaterial` (`sdf.wgsl:343–347`); shadow appearance is read from `QuadMaterial` in
+> both the vertex (expansion) and fragment stages, and `InstanceStyle` carries only
+> `material_id`. So `shadow_offset`/`shadow_count` replace the flat `shadow_*` fields on
+> `QuadMaterial`.
+
+### 4.4 Shader changes (`sdf.wgsl`, mirrored in `math/sdf.rs`)
+
+- **Vertex** — replace the single `softness+|offset|` expansion with a loop over the
+  element's shadow range computing the max **outer** extent
+  `max_i(|offset_i| + 3·σ_i + max(spread_i, 0))`; inset shadows do not expand the quad.
+  (The VS already reads `@group(1)` for shadow expansion, so `shadows` is in reach;
+  the bind-group layout must grant binding 4 `VERTEX | FRAGMENT` visibility.)
+- **Fragment** — loop the range. For each shadow, evaluate coverage of the box
+  displaced by `offset` and resized by `±spread` (radii adjusted with spread), using
+  the exact rounded-rect form or `gaussian_coverage(sdf, σ)` fallback:
+  - **outer** (`inset == 0`): accumulate **behind** the fill, masked to the outside
+    (`× (1 - inside)`), composited in list order;
+  - **inset** (`inset == 1`): composite **over** the fill, masked to the **inside**
+    (`× inside`) — automatically clipped to the exact SDF shape, antialiased, free.
+- **Interior-fill elision** (`sdf.wgsl:1649`) — its guard `shadow_softness <= 0`
+  becomes `shadow_count == 0u`.
+- **WebGPU** — the loop contains no `textureSample`, so it stays in uniform control
+  flow (no non-uniform-flow trap); mind the `<`/`>` template-parse rule in any new
+  comparisons. Pure-math `erf`/`erfc` compile unchanged on `wasm32`.
+
+### 4.5 Tests
+
+- **Unit (`math/sdf.rs`):** `erf`/`erfc` vs a high-precision reference table;
+  `gaussian_coverage(d, ½)` matches the existing AA ramp within tolerance; closed-form
+  rounded-rect vs brute-force numerical 2-D Gaussian convolution within ε across σ and
+  radius sweeps; spread geometry (outer grows, inset shrinks, radius clamps).
+- **Behavioral:** stacked-shadow alpha equals sequential `source-over` of the list;
+  inset shadow is zero outside the shape; VS expansion bounds cover the largest outer
+  shadow (no clipped halo).
+- **Golden (`tests/golden/`):** the gel's 4-shadow stack (2 outer + 2 inset); a
+  focus-ring add; inset-with-spread; multi-shadow on a non-rect (ellipse) to exercise
+  the fallback. Visually inspected.
+
+## 5. Primitive 2 — Layer filter pipeline (content, true blur)
+
+The proper answer to `filter: blur()` is not a shape trick: render an element's
+subtree to its own offscreen texture, run an ordered post-process chain over that
+texture, composite the result back. That gives true blur on **any** content and is the
+substrate for the whole CSS `filter` family.
+
+### 5.1 Public API — extend the existing `Filter` enum
+
+```rust
+// In src/api/filter.rs (from POST_PROCESSING_FILTERS_PLAN) — ADD two variants:
+pub enum Filter {
+    // ... existing color-matrix ops: Brightness/Contrast/Saturate/Grayscale/
+    //     Sepia/HueRotate/Invert/ColorMatrix ...
+    Blur(f32),                                   // σ in px (CSS blur radius)
+    DropShadow { offset: [f32; 2], blur: f32, color: Color },
+}
+
+impl Style {
+    /// CSS `filter`: an ordered, per-element post-process chain.
+    pub fn filter(self, chain: impl Into<Vec<Filter>>) -> Self { /* ... */ }
+}
+```
+
+**Parity-complete on paper; `Blur` + `DropShadow` implemented first.** The color-matrix
+ops are specified by `POST_PROCESSING_FILTERS_PLAN` and land as chain stages here (§5.2);
+`backdrop-filter`, `mix-blend-mode`, and convolution remain that plan's Phase 3 and the
+parity audit's domain.
+
+### 5.2 Chain semantics — color runs collapse, spatial ops are passes
+
+A chain mixes two kinds of op: **color-matrix** ops are per-pixel and *fold together*
+(N consecutive ones → one 5×4 matrix → one pass, exactly as the existing plan does);
+**spatial** ops (`Blur`, `DropShadow`) sample neighbours and must be their own pass.
+The executor walks the ordered list, collapsing maximal runs of color ops into a single
+matrix pass and emitting one pass per spatial op:
+
+```
+filter: brightness(1.1) contrast(1.2) blur(3px) grayscale(1)
+   →  [matrix(bright·contrast)]  →  [blur σ=3]  →  [matrix(grayscale)]
+```
+
+Order is preserved (CSS is left-to-right); bounds expand at each spatial op (§5.3).
+
+### 5.3 Pipeline stages
+
+1. **Layer detection.** A non-empty `filter` marks the element a render layer
+   (establishes a stacking context; its subtree is the filter input).
+2. **Bounds expansion.** Walk the chain to compute padded bounds: `Blur` grows every
+   side by ~3σ; `DropShadow` grows by `offset` + 3·(blur/2). The RTT is allocated at
+   these bounds so nothing is clipped by its own edge.
+3. **Render subtree → RTT.** Clear to transparent; render in RTT-local coords
+   (extend `render_quads_and_text_to_texture`); **premultiplied alpha, linear light**,
+   sampler clamped to transparent border.
+4. **Run the chain**, ping-ponging two RTTs: `Blur` = separable Gaussian
+   (`blur.wgsl`, weights from `math/blur.rs`), or the DualFilter pyramid for large σ;
+   `DropShadow` = blur the **alpha** → offset → tint with `color` → composite the
+   original *over* it; color runs = one matrix pass (§5.2). All in premultiplied linear.
+5. **Composite** the final RTT into the parent at the padded position, honouring the
+   parent's clip — so `overflow: hidden` on the pill clips the *already-blurred* gloss
+   (correct CSS order: filter first, ancestor clip second).
+
+### 5.4 Caching — required for v1
+
+A pipeline that re-renders and re-blurs every filtered element every frame is not
+parity; browsers cache filter results. v1 ships caching by **reusing existing infra**:
+
+- **Key** each layer RTT by the element's stable scene-cache auto-key / `ViewId`.
+- **Invalidate** on the scene cache's existing dirty signal for that subtree (visual /
+  interaction hash change), plus size, DPI, transform-that-changes-raster, or filter-
+  param change. No new damage system — hook `DamageTracker` + the auto-key dirty map.
+- **Pool**: a `LayerFilterPool` modelled on `ViewTreeTargetPool` + `cache_scroll_content`
+  (size-bucketed, LRU eviction under a memory budget); nested filter layers use a depth
+  stack and cache independently of their parent.
+
+A static filtered card costs one render + blur once, then a textured-quad composite per
+frame until it changes — the same shape as `cache_scroll_content` today.
+
+A `filter` on the root view is just an element-sized layer where the element is the
+window: it uses the same pool path with a full-screen RTT. v1 validates per-element;
+the pool must budget for one window-sized target when a root/full-screen filter is set.
+
+### 5.5 Correctness details that are the actual feature
+
+- **Blur in premultiplied alpha**, or transparent edges bleed dark/light halos. Non-negotiable.
+- **Blur in linear light** (Lumina already renders linear/HDR; `tonemap`, `hdr.rs`) —
+  consistent and more correct than legacy gamma-space browser blur.
+- **Color ops in linearRGB** — the CSS Filter Effects default
+  (`color-interpolation-filters: linearRGB`) and consistent with the linear pipeline.
+  Expose a per-op `color-interpolation-filters`-style override (`linearRGB | sRGB`) so
+  authors who need to match a specific legacy-browser look can opt into gamma-space ops.
+- **Clamp-to-transparent** at the padded RTT edge so the Gaussian fades to nothing.
+- **Physical-pixel RTT** (HiDPI), with premultiply/unpremultiply discipline at boundaries.
+- **Nesting** composes via the bounds walk + depth stack.
+- **Interaction with backdrop blur:** an element's backdrop effect resolves into its
+  backdrop first; the element + content (including that result) is the `filter` input.
+  Define and test this ordering explicitly.
+
+### 5.6 Reuse map
+
+| Need | Reuse | New |
+|---|---|---|
+| Subtree → texture | `render_quads_and_text_to_texture`, `ViewTreeTargetPool` | extend for padded bounds + transparent/premult clear |
+| Gaussian / large-σ blur | `pipelines/{blur,kawase,dual_filter}.rs`, `math/blur.rs` | point at the layer RTT, not the scene |
+| Blit / composite / bounds | `backdrop_subpass.rs`, `ExpandedRect` | composite-with-parent-clip path |
+| Color-matrix passes | `POST_PROCESSING_FILTERS_PLAN` `FilterPipeline` | invoke as chain stages |
+| Stable id + dirty | scene-cache auto-keys, `DamageTracker` | `LayerFilterPool` keyed by id |
+| Public API | existing `Filter`/`FilterChain` | `Blur`, `DropShadow`, `Style::filter` |
+
+### 5.7 Tests
+
+- **Unit:** bounds-expansion per op; σ mapping; chain segmentation (color runs collapse,
+  spatial ops split); premultiplied invariants (blur of a uniform opaque field is
+  unchanged; blur across an alpha edge yields no dark halo).
+- **Behavioral:** cache hit when subtree unchanged, miss on visual-hash change / resize /
+  param change; nested filter layers; `overflow:hidden` clips a blurred child (gel).
+- **Golden:** `filter: blur` over text, over an image, over a gradient (gel gloss/glow);
+  `drop-shadow` following glyph alpha; the full gel. WASM: RTT formats, async init,
+  no `event_loop.exit`, `--release` size.
+
+## 6. The gel, reassembled (end-to-end parity proof)
+
+| CSS | Lumina primitive | Status after this plan |
+|---|---|---|
+| body `linear-gradient` 3-stop | `inline_gradient` | exists |
+| `border-radius: 1000px` (pill) | `corner_radii` | exists |
+| `box-shadow:` 2 outer + 2 inset (+ spread) | `Style::box_shadow(vec![…])` | **§4** |
+| `:focus` adds a 5th shadow | push one more `Shadow` | **§4** |
+| `overflow: hidden` clips pseudo-elements | `overflow(Hidden)` + radius → alpha mask | exists |
+| `:before` top shine: gradient + `filter: blur(1px)` | child quad, `inline_gradient` + `Style::filter([Blur(1.0)])` | **§5** |
+| `:after` bottom glow: gradient + `filter: blur(3px)` | child quad, `inline_gradient` + `Style::filter([Blur(3.0)])` | **§5** |
+| `2em 2em .5em .5em` asymmetric radii on shine | `corner_radii` per-corner | exists |
+| `text-shadow` on the label | text shadow path (audit — may exist) | track in audit |
+
+Every layer is an instanced quad or one cached filter RTT; nothing requires a hack.
+
+## 7. Phasing
+
+| Phase | Scope | Depends on | Unblocks |
+|---|---|---|---|
+| **A** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
+| **B** | Filter layer pipeline core: layer detection, bounds, subtree→RTT, composite-with-clip, **caching**, `Blur` op | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **C** | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
+| — | color-matrix ops as chain stages | B + `POST_PROCESSING_FILTERS_PLAN` Phase 1 | full `filter` color family |
+
+A is independent of B/C and ships first. Caching is **inside B's definition of done**,
+though the executor may be built blur-first-then-cache to derisk.
+
+## 8. Breaking changes (pre-1.0, no shims)
+
+- Remove `shadow_softness/shadow_color/shadow_offset` from `Style` and `QuadMaterial`;
+  remove/replace `Material::shadow(softness, color, offset)` with the list form.
+- Rename the directional `inset_*` bevel (`materials.rs`, `sdf.wgsl:1337`) to **`bevel`**
+  so "inset" unambiguously means the CSS inset *shadow*.
+- Add `Blur`/`DropShadow` to `Filter`; add `Style::box_shadow` and `Style::filter`.
+
+## 9. Resolved decisions
+
+1. **Shadow range placement** → on **`QuadMaterial`**, mirroring `gradient_id`. The live
+   SDF path reads shadow appearance from `QuadMaterial` in both stages
+   (`sdf.wgsl:343–347`); `InstanceStyle` carries only `material_id`. `shadow_offset`/
+   `shadow_count` replace the flat `shadow_*` fields there. (§4.3)
+2. **Bevel rename** → the directional `inset_*` light effect becomes **`bevel`**; `inset`
+   is reserved for the CSS inset *shadow*. (§4.2, §8)
+3. **Color-op color space** → **linearRGB** default (Filter Effects spec default + the
+   engine's linear pipeline), with a `color-interpolation-filters`-style per-op override
+   (`linearRGB | sRGB`) for exact legacy-browser matching. (§5.5)
+4. **`filter` on root/window** → allowed by construction (the root is an element); v1
+   validates per-element, window-sized targets reuse the `LayerFilterPool` with a
+   full-screen-RTT memory-budget note. (§5.4)
+5. **Public naming** → `Style::box_shadow(impl Into<Vec<Shadow>>)` (CSS name);
+   `Shadow.blur` stores the CSS blur radius — devs write what they'd write in CSS — and
+   the engine converts to σ = blur/2 at upload. (§4.2)
+
+## Appendix — gel CSS reference
+
+```css
+button.primary {
+  background: linear-gradient(rgba(0,65,184,.625), rgba(45,115,199,.625), rgba(33,160,196,.625));
+  box-shadow: 0 .375em .5em rgba(0,0,0,.3),
+              0 .125em .125em rgba(0,78,187,.5),
+              inset 0 .25em .5em rgba(0,17,49,.8),
+              inset 0 .375em .5em .25em rgba(0,78,187,.75);
+}
+button.primary:focus { box-shadow: /* …above… */, 0 0 .5em rgba(52,106,227,.5); }
+button:before { /* top shine */  background: linear-gradient(rgba(255,255,255,.9), rgba(255,255,255,.3));
+                border-radius: 2em 2em .5em .5em; filter: blur(1px); }
+button:after  { /* bottom glow */ background: linear-gradient(rgba(255,255,255,.2), rgba(255,255,255,.5));
+                border-radius: .75em; filter: blur(3px); }
+```
