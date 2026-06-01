@@ -796,15 +796,34 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: KeyEvent,
     ) -> bool {
-        // Route to overlay with focus trap (front to back)
+        let is_escape_down = matches!(event, KeyEvent::Down { key: Key::Escape, .. });
+
+        // Route to the topmost focus-trapping overlay (front to back). Its own
+        // ViewTree — the focused view and any overlay nested within it — gets
+        // first crack at the event; only if that declines does Escape fall back
+        // to dismissing the overlay itself.
         for i in (0..self.overlays.len()).rev() {
             if self.overlays[i].traps_focus {
                 // Overlays share the external InteractionContext
-                return self.overlays[i].tree.handle_key_event(state, event);
+                if self.overlays[i].tree.handle_key_event(state, event) {
+                    return true;
+                }
+                // The trapped overlay's subtree didn't consume the event. Escape
+                // dismisses this tree's topmost dismissible overlay; any other key
+                // is swallowed, because focus is trapped and must not leak to the
+                // main tree below.
+                return is_escape_down && self.try_escape_dismiss();
             }
         }
 
-        self.handle_key_event_internal(state, event)
+        if self.handle_key_event_internal(state, event) {
+            return true;
+        }
+
+        // No focus-trapping overlay consumed the event. Escape can still dismiss a
+        // non-trapping blocker (e.g. a context menu) once the focused view has had
+        // its chance and declined.
+        is_escape_down && self.try_escape_dismiss()
     }
 
     fn handle_key_event_internal(
@@ -944,6 +963,47 @@ impl ViewTree {
             }
         }
         false
+    }
+
+    /// Dismiss the topmost dismissible overlay in response to Escape.
+    ///
+    /// "Dismissible" means an overlay that blocks pointer events or traps focus
+    /// and is not already animating closed. `self.overlays` is kept sorted
+    /// ascending by `(z_index, insertion order)`, so reverse iteration finds the
+    /// topmost — the same front-to-back convention used by pointer and key
+    /// routing.
+    ///
+    /// Returns `true` if the Escape was consumed: either the overlay's resolver
+    /// dismissed it (mirroring [`handle_backdrop_click`](super::overlay::OverlayResolver::handle_backdrop_click),
+    /// the overlay is removed immediately), or the overlay blocks pointer and
+    /// declined — a blocking layer swallows Escape so it cannot reach a lower
+    /// overlay or an app-level shortcut. A non-blocking overlay that declines
+    /// returns `false`, letting Escape propagate.
+    fn try_escape_dismiss(&mut self) -> bool {
+        let Some(idx) = (0..self.overlays.len()).rev().find(|&i| {
+            let overlay = &self.overlays[i];
+            (overlay.blocks_pointer || overlay.traps_focus) && !overlay.is_closing
+        }) else {
+            return false;
+        };
+
+        let key = self.overlays[idx].key.clone();
+        let blocks_pointer = self.overlays[idx].blocks_pointer;
+
+        // Take the resolver out so it can be handed a shared borrow of the tree,
+        // then put it back — the same borrow dance as the backdrop-click path.
+        let Some(resolver) = self.overlay_resolver.take() else {
+            return false;
+        };
+        let dismissed = resolver.handle_escape(self, &key);
+        self.overlay_resolver = Some(resolver);
+
+        if dismissed {
+            self.remove_overlay(&key);
+            true
+        } else {
+            blocks_pointer
+        }
     }
 
     /// Tab navigation using external focus state.
@@ -3794,5 +3854,282 @@ mod tests {
         };
         tree.handle_scroll_event(&mut state, plain_scroll);
         assert!(scrolled.load(Ordering::SeqCst));
+    }
+
+    // ======================================================================
+    // Escape-to-dismiss overlay dispatch (try_escape_dismiss)
+    // ======================================================================
+    mod escape_dismiss {
+        use super::*;
+        use crate::layout::{OverlayLayer, OverlayResolver, TextMeasurer};
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        /// Test resolver that records every `handle_escape` call (in order) and
+        /// dismisses only the overlay keys it was configured with.
+        struct StubResolver {
+            dismissible: HashSet<String>,
+            calls: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl StubResolver {
+            fn new(dismissible: &[&str], calls: Arc<Mutex<Vec<String>>>) -> Self {
+                Self {
+                    dismissible: dismissible.iter().map(|s| (*s).to_string()).collect(),
+                    calls,
+                }
+            }
+        }
+
+        impl OverlayResolver for StubResolver {
+            fn resolve(
+                &self,
+                _tree: &ViewTree,
+                _measurer: &mut dyn TextMeasurer,
+                _viewport: (f32, f32),
+            ) -> Vec<OverlayLayer> {
+                Vec::new()
+            }
+
+            fn handle_escape(&self, _tree: &ViewTree, overlay_key: &str) -> bool {
+                self.calls.lock().unwrap().push(overlay_key.to_string());
+                self.dismissible.contains(overlay_key)
+            }
+        }
+
+        fn main_tree() -> ViewTree {
+            let root = View::new().style(Style::new().width(400.0).height(300.0));
+            let mut tree = ViewTree::new(root).expect("main tree");
+            tree.compute_layout(400.0, 300.0).expect("main layout");
+            tree
+        }
+
+        /// A bare overlay layer with the given blocking/focus-trap behavior.
+        fn overlay(key: &str, blocks_pointer: bool, traps_focus: bool) -> OverlayLayer {
+            let content = View::new().style(Style::new().width(80.0).height(80.0));
+            let mut tree = ViewTree::new(content).expect("overlay tree");
+            tree.compute_layout(80.0, 80.0).expect("overlay layout");
+            OverlayLayer::new(key, tree)
+                .blocks_pointer(blocks_pointer)
+                .traps_focus(traps_focus)
+        }
+
+        fn calls() -> Arc<Mutex<Vec<String>>> {
+            Arc::new(Mutex::new(Vec::new()))
+        }
+
+        fn escape() -> KeyEvent {
+            KeyEvent::down(Key::Escape, Modifiers::default())
+        }
+
+        #[test]
+        fn escape_dismisses_blocking_overlay() {
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("modal", true, true));
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["modal"], calls.clone()))));
+            let mut state = InteractionContext::new();
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert!(consumed, "Escape on a dismissible overlay is consumed");
+            assert_eq!(*calls.lock().unwrap(), vec!["modal".to_string()]);
+            assert_eq!(tree.overlay_count(), 0, "the overlay is removed");
+        }
+
+        #[test]
+        fn escape_without_overlay_falls_through_to_focused_view() {
+            let fired = Arc::new(AtomicBool::new(false));
+            let flag = fired.clone();
+            let btn = View::new()
+                .key("btn")
+                .style(Style::new().width(100.0).height(50.0))
+                .on_key_down(move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                    EventResult::Propagate
+                });
+            let root = View::new()
+                .style(Style::new().width(400.0).height(300.0))
+                .child(btn);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 300.0).unwrap();
+            let mut state = InteractionContext::new();
+            state.set_focused(Some("btn"));
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert!(fired.load(Ordering::SeqCst), "the focused view receives Escape");
+            assert!(!consumed, "with no overlay and a Propagate handler, Escape is not consumed");
+        }
+
+        #[test]
+        fn focused_view_consuming_escape_preempts_overlay() {
+            // The focused view lives inside the overlay's own subtree. When it
+            // consumes Escape, the overlay must NOT be dismissed.
+            let fired = Arc::new(AtomicBool::new(false));
+            let flag = fired.clone();
+            let inner = View::new()
+                .key("inner")
+                .style(Style::new().width(40.0).height(20.0))
+                .on_key_down(move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                    EventResult::Consume
+                });
+            let content = View::new()
+                .style(Style::new().width(80.0).height(80.0))
+                .child(inner);
+            let mut overlay_tree = ViewTree::new(content).expect("overlay tree");
+            overlay_tree.compute_layout(80.0, 80.0).unwrap();
+            let layer = OverlayLayer::new("modal", overlay_tree)
+                .blocks_pointer(true)
+                .traps_focus(true);
+
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(layer);
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["modal"], calls.clone()))));
+            let mut state = InteractionContext::new();
+            state.set_focused(Some("inner"));
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert!(fired.load(Ordering::SeqCst), "the inner view receives Escape first");
+            assert!(consumed, "the inner view consumed it");
+            assert!(calls.lock().unwrap().is_empty(), "handle_escape is never reached");
+            assert_eq!(tree.overlay_count(), 1, "the overlay survives");
+        }
+
+        #[test]
+        fn closing_overlay_is_skipped() {
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("modal", true, true));
+            tree.close_overlay("modal"); // marks is_closing
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["modal"], calls.clone()))));
+            let mut state = InteractionContext::new();
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert!(calls.lock().unwrap().is_empty(), "a closing overlay is not a candidate");
+            assert!(!consumed, "nothing to dismiss → Escape falls through");
+            assert_eq!(tree.overlay_count(), 1, "the closing overlay is untouched");
+        }
+
+        #[test]
+        fn stacked_overlays_dismiss_one_level_per_press() {
+            // The engine-level form of "a dropdown inside a modal closes on the
+            // first Escape, the modal on the second": each press peels exactly the
+            // topmost overlay, in order.
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("low", true, true));
+            tree.set_overlay(overlay("high", true, true)); // inserted later → topmost
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(
+                &["low", "high"],
+                calls.clone(),
+            ))));
+            let mut state = InteractionContext::new();
+
+            let first = tree.handle_key_event(&mut state, escape());
+            assert!(first);
+            assert_eq!(
+                *calls.lock().unwrap(),
+                vec!["high".to_string()],
+                "first press dismisses only the topmost overlay"
+            );
+            assert!(tree.overlay("high").is_none(), "topmost removed");
+            assert!(tree.overlay("low").is_some(), "lower overlay survives the first press");
+
+            let second = tree.handle_key_event(&mut state, escape());
+            assert!(second);
+            assert_eq!(
+                *calls.lock().unwrap(),
+                vec!["high".to_string(), "low".to_string()],
+                "second press dismisses the next overlay down"
+            );
+            assert_eq!(tree.overlay_count(), 0, "both overlays now closed");
+        }
+
+        #[test]
+        fn blocking_overlay_declining_swallows_escape() {
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("cover", true, true));
+            // Resolver declines (empty dismissible set).
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&[], calls.clone()))));
+            let mut state = InteractionContext::new();
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert_eq!(*calls.lock().unwrap(), vec!["cover".to_string()]);
+            assert!(consumed, "a blocking overlay swallows Escape even when it declines");
+            assert_eq!(tree.overlay_count(), 1, "but it is not removed");
+        }
+
+        #[test]
+        fn non_blocking_overlay_declining_falls_through() {
+            let calls = calls();
+            let mut tree = main_tree();
+            // Traps focus (so it is a candidate and the router delegates to it) but
+            // does not block pointer.
+            tree.set_overlay(overlay("popover", false, true));
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&[], calls.clone()))));
+            let mut state = InteractionContext::new();
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert_eq!(*calls.lock().unwrap(), vec!["popover".to_string()]);
+            assert!(!consumed, "a non-blocking overlay that declines lets Escape propagate");
+            assert_eq!(tree.overlay_count(), 1);
+        }
+
+        #[test]
+        fn non_focus_trapping_blocker_is_dismissed() {
+            // A context-menu-style overlay: blocks pointer but does not trap focus.
+            // Reached via the no-focus-trap fall-through path, not delegation.
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("ctxmenu", true, false));
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(
+                &["ctxmenu"],
+                calls.clone(),
+            ))));
+            let mut state = InteractionContext::new();
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert!(consumed);
+            assert_eq!(*calls.lock().unwrap(), vec!["ctxmenu".to_string()]);
+            assert_eq!(tree.overlay_count(), 0);
+        }
+
+        #[test]
+        fn non_escape_key_never_triggers_dismiss() {
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("modal", true, true));
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["modal"], calls.clone()))));
+            let mut state = InteractionContext::new();
+
+            let consumed =
+                tree.handle_key_event(&mut state, KeyEvent::down(Key::A, Modifiers::default()));
+
+            assert!(calls.lock().unwrap().is_empty(), "only Escape triggers dismissal");
+            assert!(!consumed);
+            assert_eq!(tree.overlay_count(), 1);
+        }
+
+        #[test]
+        fn escape_without_resolver_is_not_consumed() {
+            // No resolver wired ⇒ the feature is inert, even with a blocking overlay.
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("modal", true, true));
+            let mut state = InteractionContext::new();
+
+            let consumed = tree.handle_key_event(&mut state, escape());
+
+            assert!(!consumed, "without a resolver Escape behaves as before");
+            assert_eq!(tree.overlay_count(), 1);
+        }
     }
 }

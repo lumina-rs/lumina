@@ -734,6 +734,32 @@ pub trait OverlayResolver {
         false
     }
 
+    /// Called when Escape is pressed and `overlay_key` is the topmost overlay
+    /// eligible for keyboard dismissal.
+    ///
+    /// This is the keyboard analog of [`handle_backdrop_click`](Self::handle_backdrop_click):
+    /// it lets an overlay dismiss itself when the user presses Escape, without
+    /// every app hand-wiring an Escape shortcut. The engine calls this for the
+    /// single topmost overlay that blocks pointer or traps focus (skipping any
+    /// already animating closed), and removes that overlay if this returns `true`.
+    ///
+    /// # Arguments
+    ///
+    /// * `tree` - The main ViewTree (for finding the registration)
+    /// * `overlay_key` - The key of the overlay the user is trying to dismiss
+    ///
+    /// # Returns
+    ///
+    /// `true` if the overlay should be removed (which consumes the Escape).
+    ///
+    /// # Default Implementation
+    ///
+    /// Returns `false` (don't dismiss). With no resolver wired, Escape behaves
+    /// exactly as before.
+    fn handle_escape(&self, _tree: &ViewTree, _overlay_key: &str) -> bool {
+        false
+    }
+
     /// Updates the currently hovered view for tooltip tracking.
     fn set_hovered(&self, _view_id: Option<crate::api::ViewId>) {}
 
