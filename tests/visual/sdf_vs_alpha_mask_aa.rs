@@ -31,6 +31,7 @@ fn direct_sdf_group() -> ClippedQuadGroup {
                 .corner_radii([RADIUS; 4]),
         ],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }
 }
@@ -56,6 +57,7 @@ fn alpha_mask_group() -> ClippedQuadGroup {
                 .color(Color::srgb(0.3, 0.5, 0.9)),
         ],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }
 }
@@ -117,6 +119,7 @@ fn corner_pixels_match_between_paths() {
                 .corner_radii([RADIUS; 4]),
         ],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     };
     let bg = wgpu::Color {
@@ -147,6 +150,7 @@ fn corner_pixels_match_between_paths() {
                 .color(Color::srgb(0.3, 0.5, 0.9)),
         ],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     };
 

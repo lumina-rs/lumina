@@ -1106,6 +1106,19 @@ impl HeadlessContext {
         let viewport_w = self.width as f32;
         let viewport_h = self.height as f32;
 
+        // Screen transition (clipped path), tagged with `screen_layer` for the
+        // compositor's dedicated screen-transition phases — mirrors
+        // render_overlay_groups in renderer.rs.
+        if let Some(st) = tree.screen_transition() {
+            let (st_groups, st_text) = crate::layout::collect_screen_transition_clipped(
+                st,
+                &self.interaction_state,
+                (viewport_w, viewport_h),
+            );
+            groups.extend(st_groups);
+            self.compositor.queue_positioned_text(&st_text);
+        }
+
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
@@ -1144,6 +1157,7 @@ impl HeadlessContext {
                         alpha_mask: None,
                         quads: vec![backdrop_quad],
                         overlay_index: Some(i),
+                        screen_layer: None,
                         scroll_container_key: None,
                     });
                 }

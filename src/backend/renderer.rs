@@ -2608,6 +2608,22 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
+        // Screen transition: composite both screens as their own clipped groups,
+        // tagged with `screen_layer` so the compositor renders them in dedicated
+        // phases between the main content and the overlays (correct two-screen
+        // occlusion without a depth buffer).
+        if let Some(st) = tree.screen_transition() {
+            let (st_groups, st_text) = crate::layout::collect_screen_transition_clipped(
+                st,
+                &self.renderer.interaction_state,
+                (viewport_w, viewport_h),
+            );
+            if let Some(ref mut groups) = self.clipped_groups {
+                groups.extend(st_groups);
+            }
+            self.renderer.compositor.queue_positioned_text(&st_text);
+        }
+
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
@@ -2648,6 +2664,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                         alpha_mask: None,
                         quads: vec![backdrop_quad],
                         overlay_index: Some(i),
+                        screen_layer: None,
                         scroll_container_key: None,
                     });
                 }

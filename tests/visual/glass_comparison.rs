@@ -409,6 +409,7 @@ fn glass_parity_auto_vs_clipped() {
         alpha_mask: None,
         quads,
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }];
     let clipped_pixels = harness

@@ -213,10 +213,10 @@ pub struct ScreenTransition {
     pub style: ScreenTransitionStyle,
     /// The navigation direction.
     pub direction: NavDirection,
-    /// `None` = full viewport. `Some(rect)` clips the transition to a sub-region
-    /// (a navigation stack nested inside a pane) and measures the slide distance
-    /// from the region width. Region clipping is handled by the clipped render
-    /// path; the flat path renders full-viewport transitions only.
+    /// `None` = full viewport. `Some(rect)` measures the slide distance from the
+    /// region width (a navigation stack nested inside a pane). Spatially clipping
+    /// the two screens to the region is Phase 4; today both render paths composite
+    /// full-viewport and only the slide distance honours the region.
     pub region: Option<Rect>,
     /// `+1.0` in LTR, `-1.0` in RTL. Supplied by the caller — lumina has no
     /// tree-wide layout direction yet.
@@ -467,6 +467,82 @@ pub fn collect_screen_transition_render_data(
     }
 
     (quads, text)
+}
+
+/// Collects the composited render data for both screens as clipped quad groups.
+///
+/// The clipped-path analog of [`collect_screen_transition_render_data`]: it
+/// generates each screen's *clipped* groups (preserving overflow clipping within
+/// a screen), applies the screen's [`LayerTransform`](super::LayerTransform), and
+/// tags each group with its [`screen_layer`](super::ClippedQuadGroup::screen_layer)
+/// (back = 0, front = 1) so the compositor renders the two screens in dedicated
+/// phases between the main phase and the overlays. Both the renderer and the
+/// headless mirror call this, keeping the clipped paths in lockstep.
+///
+/// Returns the groups in back-to-front order plus the composited text (z-banded
+/// so the compositor routes each screen's text into its own phase).
+#[cfg(feature = "text")]
+pub fn collect_screen_transition_clipped(
+    transition: &ScreenTransition,
+    state: &super::InteractionContext,
+    viewport: (f32, f32),
+) -> (
+    Vec<super::types::ClippedQuadGroup>,
+    Vec<super::types::PositionedText>,
+) {
+    use super::layer_transform::LayerTransform;
+
+    let vw = transition.slide_width(viewport);
+    let mut groups = Vec::new();
+    let mut text = Vec::new();
+
+    for (layer_idx, (role, base_z)) in transition.draw_order().into_iter().enumerate() {
+        let role_progress = transition.role_progress(role);
+        let away = transition
+            .style
+            .away_state(role, transition.direction, vw, transition.trailing_sign);
+        let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
+
+        if opacity < 0.001 {
+            continue;
+        }
+
+        let screen = transition.tree_for(role);
+        let content_groups = screen.generate_animated_clipped_quads(state, 1.0);
+        let content_text = screen.generate_clipped_positioned_text(Some(state), 1.0);
+
+        let bounds = screen
+            .cached_bounds()
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
+        let xform = LayerTransform {
+            scale,
+            anchor: [
+                bounds.x + bounds.width * away.scale_anchor[0],
+                bounds.y + bounds.height * away.scale_anchor[1],
+            ],
+            offset: [offset_x, offset_y],
+            opacity,
+            z_offset: base_z,
+        };
+
+        for mut group in content_groups {
+            for quad in &mut group.quads {
+                xform.apply_quad(quad);
+            }
+            xform.apply_clip(&mut group);
+            group.screen_layer = Some(layer_idx as u8);
+            // Screen trees are transient — never route them through scroll
+            // content-layer caching (which is keyed on persistent containers).
+            group.scroll_container_key = None;
+            groups.push(group);
+        }
+        for mut t in content_text {
+            xform.apply_text(&mut t);
+            text.push(t);
+        }
+    }
+
+    (groups, text)
 }
 
 #[cfg(test)]

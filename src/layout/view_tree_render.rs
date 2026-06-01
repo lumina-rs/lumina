@@ -1345,6 +1345,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         alpha_mask,
         quads: vec![quad],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key,
     });
 }
@@ -1956,6 +1957,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1969,6 +1971,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
         ];
@@ -1990,6 +1993,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -2003,6 +2007,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
         ];
@@ -2027,6 +2032,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -2040,6 +2046,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -2053,6 +2060,7 @@ mod tests {
                     render_layer: Default::default(),
                 }],
                 overlay_index: None,
+                screen_layer: None,
                 scroll_container_key: None,
             },
         ];

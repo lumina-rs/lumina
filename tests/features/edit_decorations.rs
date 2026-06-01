@@ -223,6 +223,7 @@ fn caret_renders_in_clipped_path() {
             render_layer: Default::default(),
         }],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }];
 
@@ -258,6 +259,7 @@ fn selection_renders_in_clipped_path() {
             render_layer: Default::default(),
         }],
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }];
 

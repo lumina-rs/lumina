@@ -351,6 +351,7 @@ mod tests {
             }),
             quads: Vec::new(),
             overlay_index: None,
+            screen_layer: None,
             scroll_container_key: None,
         };
         t.apply_clip(&mut group);

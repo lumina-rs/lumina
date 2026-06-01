@@ -165,6 +165,9 @@ struct ClippedGroupRange {
     /// backdrop). The final stratum's `backdrop_regions` is always empty.
     strata: Vec<Stratum>,
     overlay_index: Option<usize>,
+    /// Screen-transition layer (`Some(0)` beneath, `Some(1)` on-top), for the
+    /// dedicated screen-transition phases between main and overlays.
+    screen_layer: Option<u8>,
     /// Key of the scroll container this group belongs to, for RTT routing.
     scroll_container_key: Option<String>,
 }
@@ -3917,6 +3920,7 @@ impl Compositor {
             Vec<crate::layout::ClipRegion>,
             Option<crate::layout::AlphaMaskRegion>,
             Option<usize>,
+            Option<u8>,
             Vec<crate::backend::buffers::QuadInstance>,
             Option<String>,
         )> = Vec::with_capacity(groups.len());
@@ -3950,6 +3954,7 @@ impl Compositor {
                 group.clip_shapes.clone(),
                 group.alpha_mask.clone(),
                 group.overlay_index,
+                group.screen_layer,
                 instances,
                 group.scroll_container_key.clone(),
             ));
@@ -4126,7 +4131,7 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, instances, _)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, _, _, instances, _)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
 
         // Store global max_z so text rendering normalizes z-values against the same
@@ -4142,7 +4147,7 @@ impl Compositor {
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
-        for (clip_rect, clip_shapes, alpha_mask, overlay_index, instances, scroll_key) in
+        for (clip_rect, clip_shapes, alpha_mask, overlay_index, screen_layer, instances, scroll_key) in
             &converted_groups
         {
             if instances.is_empty() {
@@ -4270,6 +4275,7 @@ impl Compositor {
                 stencil_count,
                 strata,
                 overlay_index: *overlay_index,
+                screen_layer: *screen_layer,
                 scroll_container_key: scroll_key.clone(),
             });
         }
@@ -4516,13 +4522,41 @@ impl Compositor {
             .max()
             .unwrap_or(0);
 
+        // Determine screen-transition layer count from group metadata. Screen
+        // transitions composite two whole screens in a band between the main
+        // content and the overlays, each screen in its own phase so the on-top
+        // screen occludes the beneath screen's text.
+        let num_screen_layers = group_ranges
+            .iter()
+            .filter_map(|g| g.screen_layer)
+            .map(|l| l as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let screen_z = crate::layout::SCREEN_TRANSITION_Z;
+        let screen_span = crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
+        // Top of the screen-transition band (exclusive). Text at or above this
+        // (but below the overlay band) stays main-tree text.
+        let screen_band_hi = screen_z + (num_screen_layers as f32) * screen_span;
+
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
-        let (main_text_all, overlay_text): (Vec<_>, Vec<_>) = all_text
+        let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
             .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
+
+        // Carve the screen-transition band out of the below-overlay text, but
+        // only when a transition is live — otherwise everything below the
+        // overlay band is main-tree text exactly as before (no behavior change
+        // for the common, no-transition case).
+        let (screen_text, main_text_all): (Vec<_>, Vec<_>) = if num_screen_layers > 0 {
+            below_overlay
+                .into_iter()
+                .partition(|t| t.z_index >= screen_z && t.z_index < screen_band_hi)
+        } else {
+            (Vec::new(), below_overlay)
+        };
 
         // Further partition main text: scroll container text vs non-scroll text
         let (scroll_text, main_text): (Vec<_>, Vec<_>) = main_text_all
@@ -4538,7 +4572,8 @@ impl Compositor {
         // Per-phase text data: Vec of (clip_bounds, instance_start, instance_count)
         type ClipGroups = Vec<(Option<[f32; 4]>, u32, u32)>;
         type VibrantGroups = Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)>;
-        let num_phases = 1 + num_overlays;
+        // Phases, in render order: main (0), screen layers (1..=S), overlays.
+        let num_phases = 1 + num_screen_layers + num_overlays;
         let mut phase_plain_groups: Vec<ClipGroups> = Vec::with_capacity(num_phases);
         let mut phase_styled_groups: Vec<ClipGroups> = Vec::with_capacity(num_phases);
         let mut phase_vibrant_groups: Vec<VibrantGroups> = Vec::with_capacity(num_phases);
@@ -4701,7 +4736,33 @@ impl Compositor {
             }
         }
 
-        // Phases 1..N: per-overlay text
+        // Screen-transition phases (1..=num_screen_layers): per-layer text,
+        // partitioned by the z-band each screen was placed in. Pushed before the
+        // overlay phases so the phase vectors read [main, screen.., overlay..].
+        let mut remaining_screen_text = screen_text;
+        for layer in 0..num_screen_layers {
+            let z_lo = screen_z + layer as f32 * screen_span;
+            let z_hi = z_lo + screen_span;
+            let (this_text, rest): (Vec<_>, Vec<_>) = remaining_screen_text
+                .into_iter()
+                .partition(|t| t.z_index >= z_lo && t.z_index < z_hi);
+            remaining_screen_text = rest;
+
+            let (pg, sg, vg) = accumulate_phase(
+                &this_text,
+                &mut self.state,
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?,
+                &queue_arc,
+                scale,
+            )?;
+            phase_plain_groups.push(pg);
+            phase_styled_groups.push(sg);
+            phase_vibrant_groups.push(vg);
+        }
+
+        // Phases after screen layers: per-overlay text
         let mut remaining_overlay_text = overlay_text;
         for overlay_idx in 0..num_overlays {
             let z_lo = OVERLAY_Z_OFFSET * (overlay_idx + 1) as f32;
@@ -4920,7 +4981,11 @@ impl Compositor {
             time,
             textures,
             needs_stencil,
-            |gr| gr.overlay_index.is_none() && gr.scroll_container_key.is_none(),
+            |gr| {
+                gr.overlay_index.is_none()
+                    && gr.screen_layer.is_none()
+                    && gr.scroll_container_key.is_none()
+            },
         )?;
 
         // Phase 0b: Render each fresh scroll container into its own RTT.
@@ -5290,7 +5355,39 @@ impl Compositor {
             );
         }
 
-        // Phases 1..N: Per-overlay quads, then overlay text
+        // Screen-transition phases: each screen's quads (back to front), then
+        // that screen's text. These render after the main phase and before the
+        // overlay phases, so the on-top screen occludes the beneath screen's
+        // text and both sit beneath any overlay opened during the transition.
+        for layer in 0..num_screen_layers {
+            let layer_marker = layer as u8;
+            self.render_clipped_quad_groups(
+                encoder,
+                &scene_view,
+                &group_ranges,
+                wgpu::LoadOp::Load,
+                frame_uniforms_offset,
+                width,
+                height,
+                scale,
+                time,
+                textures,
+                needs_stencil,
+                |gr| gr.screen_layer == Some(layer_marker),
+            )?;
+            self.draw_clipped_text_phase(
+                &device,
+                encoder,
+                &scene_view,
+                &phase_plain_groups[1 + layer],
+                &phase_styled_groups[1 + layer],
+                &phase_vibrant_groups[1 + layer],
+                width,
+                height,
+            )?;
+        }
+
+        // Phases after screen layers: Per-overlay quads, then overlay text
         for overlay_idx in 0..num_overlays {
             self.render_clipped_quad_groups(
                 encoder,
@@ -5310,9 +5407,9 @@ impl Compositor {
                 &device,
                 encoder,
                 &scene_view,
-                &phase_plain_groups[1 + overlay_idx],
-                &phase_styled_groups[1 + overlay_idx],
-                &phase_vibrant_groups[1 + overlay_idx],
+                &phase_plain_groups[1 + num_screen_layers + overlay_idx],
+                &phase_styled_groups[1 + num_screen_layers + overlay_idx],
+                &phase_vibrant_groups[1 + num_screen_layers + overlay_idx],
                 width,
                 height,
             )?;

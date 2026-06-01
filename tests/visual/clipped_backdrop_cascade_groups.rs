@@ -92,6 +92,7 @@ fn clipped_backdrop_cascade_two_groups() {
             alpha_mask: None,
             quads: background_quads,
             overlay_index: None,
+            screen_layer: None,
             scroll_container_key: None,
         },
         // Left glass panel — own group, backdrop composites independently
@@ -101,6 +102,7 @@ fn clipped_backdrop_cascade_two_groups() {
             alpha_mask: None,
             quads: left_glass,
             overlay_index: None,
+            screen_layer: None,
             scroll_container_key: None,
         },
         // Right glass panel — own group, backdrop composites independently
@@ -110,6 +112,7 @@ fn clipped_backdrop_cascade_two_groups() {
             alpha_mask: None,
             quads: right_glass,
             overlay_index: None,
+            screen_layer: None,
             scroll_container_key: None,
         },
     ];

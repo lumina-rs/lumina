@@ -77,6 +77,7 @@ fn clipped_backdrop_single_panel() {
         alpha_mask: None,
         quads,
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }];
 

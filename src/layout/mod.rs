@@ -66,7 +66,9 @@ pub use screen_transition::{
     TransitionState, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z,
 };
 #[cfg(feature = "text")]
-pub use screen_transition::collect_screen_transition_render_data;
+pub use screen_transition::{
+    collect_screen_transition_clipped, collect_screen_transition_render_data,
+};
 pub use scroll::{
     OverscrollMode, Scroller, DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD,
     MAX_MOMENTUM_VELOCITY, RUBBER_BAND_COEFFICIENT, VELOCITY_THRESHOLD, VELOCITY_WINDOW,

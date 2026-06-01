@@ -80,6 +80,7 @@ fn clipped_backdrop_scroll_single_panel() {
             alpha_mask: None,
             quads: background_quads,
             overlay_index: None,
+            screen_layer: None,
             scroll_container_key: None,
         },
         // Scroll container group — glass panel with backdrop blur
@@ -89,6 +90,7 @@ fn clipped_backdrop_scroll_single_panel() {
             alpha_mask: None,
             quads: glass_quads,
             overlay_index: None,
+            screen_layer: None,
             scroll_container_key: Some(scroll_key.clone()),
         },
     ];

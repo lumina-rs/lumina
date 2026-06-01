@@ -108,6 +108,14 @@ pub struct ClippedQuadGroup {
     /// `Some(i)` = overlay layer `i`. Overlays are rendered in separate phases
     /// so that overlay backgrounds occlude main-tree text.
     pub overlay_index: Option<usize>,
+    /// Screen-transition layer for phased rendering. `None` = not part of a
+    /// screen transition; `Some(0)` = the beneath screen, `Some(1)` = the
+    /// on-top screen. Like [`overlay_index`](Self::overlay_index), this places
+    /// the group in a dedicated compositor phase — screen-transition phases
+    /// render after the main phase and before overlays — so each screen's quads
+    /// occlude the text of the screen beneath it (the clipped path has no depth
+    /// buffer, so cross-tree occlusion is achieved by phase order, not z).
+    pub screen_layer: Option<u8>,
     /// Key of the scroll container this group belongs to, if any.
     /// When set, the compositor can route this group through content layer
     /// caching (render to offscreen texture, blit with scroll offset).

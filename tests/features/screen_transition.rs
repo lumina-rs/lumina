@@ -255,3 +255,107 @@ fn pop_midpoint_outgoing_on_top() {
     let (r, g, b) = px(&pixels, 300, 150);
     assert!(r > 120 && r > g && r > b, "overlap should be outgoing red (on top), got ({r},{g},{b})");
 }
+
+// =============================================================================
+// Clipped render path: the same scenarios through render_clipped_view_tree,
+// which routes screen-transition groups into the compositor's dedicated
+// screen-transition phases (between the main phase and overlays). These prove
+// the phasing occludes correctly with no depth buffer.
+// =============================================================================
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_push_midpoint_composites_both_screens() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = solid_screen(red());
+    let mut incoming = solid_screen(green());
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+
+    let (r, g, b) = px(&pixels, 40, 150);
+    assert!(r > 120 && r > g && r > b, "left should be outgoing red, got ({r},{g},{b})");
+    let (r, g, b) = px(&pixels, 300, 150);
+    assert!(
+        g > 120 && g > r && g > b,
+        "overlap should be incoming green (occludes outgoing), got ({r},{g},{b})"
+    );
+    let (r, g, b) = px(&pixels, 370, 150);
+    assert!(g > 120 && g > r && g > b, "right should be incoming green, got ({r},{g},{b})");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_push_incoming_occludes_outgoing_text() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = texty_screen(red());
+    let mut incoming = solid_screen(green());
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+
+    // The dedicated screen phases must make the incoming screen's background
+    // occlude the outgoing screen's white text where they overlap.
+    let mut white = 0;
+    for y in 0..H {
+        for x in 220..330 {
+            let (r, g, b) = px(&pixels, x, y);
+            if r > 200 && g > 200 && b > 200 {
+                white += 1;
+            }
+        }
+    }
+    assert_eq!(
+        white, 0,
+        "outgoing text bled through incoming screen in the clipped path ({white} white px)"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_pop_midpoint_outgoing_on_top() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = solid_screen(red());
+    let mut incoming = solid_screen(green());
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Pop,
+        Transition::SMOOTH,
+    );
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+
+    let (r, g, b) = px(&pixels, 40, 150);
+    assert!(g > 120 && g > r && g > b, "left should be incoming green, got ({r},{g},{b})");
+    let (r, g, b) = px(&pixels, 300, 150);
+    assert!(r > 120 && r > g && r > b, "overlap should be outgoing red (on top), got ({r},{g},{b})");
+}

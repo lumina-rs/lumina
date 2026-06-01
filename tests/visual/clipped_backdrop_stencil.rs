@@ -71,6 +71,7 @@ fn clipped_backdrop_stencil_ellipse() {
         alpha_mask: None,
         quads,
         overlay_index: None,
+        screen_layer: None,
         scroll_container_key: None,
     }];
 
