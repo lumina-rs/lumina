@@ -366,7 +366,11 @@ impl ViewTree {
                     let should_dismiss = resolver.handle_backdrop_click(self, &key);
                     self.overlay_resolver = Some(resolver);
                     if should_dismiss {
-                        self.remove_overlay(&key);
+                        // Close-animate rather than removing instantly, so the
+                        // exit transition plays (a sheet slides back down, a
+                        // drawer slides out). `update_overlay_animations` drops it
+                        // once the spring settles.
+                        self.close_overlay(&key);
                     }
                 }
             }
@@ -975,7 +979,7 @@ impl ViewTree {
     ///
     /// Returns `true` if the Escape was consumed: either the overlay's resolver
     /// dismissed it (mirroring [`handle_backdrop_click`](super::overlay::OverlayResolver::handle_backdrop_click),
-    /// the overlay is removed immediately), or the overlay blocks pointer and
+    /// the overlay begins its close animation), or the overlay blocks pointer and
     /// declined — a blocking layer swallows Escape so it cannot reach a lower
     /// overlay or an app-level shortcut. A non-blocking overlay that declines
     /// returns `false`, letting Escape propagate.
@@ -999,7 +1003,9 @@ impl ViewTree {
         self.overlay_resolver = Some(resolver);
 
         if dismissed {
-            self.remove_overlay(&key);
+            // Close-animate (not instant removal) so the exit transition plays;
+            // settled overlays are dropped by `update_overlay_animations`.
+            self.close_overlay(&key);
             true
         } else {
             blocks_pointer
@@ -3895,6 +3901,11 @@ mod tests {
                 self.calls.lock().unwrap().push(overlay_key.to_string());
                 self.dismissible.contains(overlay_key)
             }
+
+            fn handle_backdrop_click(&self, _tree: &ViewTree, overlay_key: &str) -> bool {
+                self.calls.lock().unwrap().push(overlay_key.to_string());
+                self.dismissible.contains(overlay_key)
+            }
         }
 
         fn main_tree() -> ViewTree {
@@ -3934,7 +3945,37 @@ mod tests {
 
             assert!(consumed, "Escape on a dismissible overlay is consumed");
             assert_eq!(*calls.lock().unwrap(), vec!["modal".to_string()]);
-            assert_eq!(tree.overlay_count(), 0, "the overlay is removed");
+            assert!(
+                tree.overlay("modal").is_some_and(|o| o.is_closing),
+                "the overlay begins its close animation (removed once it settles)"
+            );
+        }
+
+        #[test]
+        fn backdrop_click_begins_close_animation() {
+            // The reported bug: clicking the scrim removed the overlay instantly,
+            // skipping its exit transition. It must begin a close animation
+            // instead — `update_overlay_animations` drops it once the spring
+            // settles, the same as every other dismissal.
+            let calls = calls();
+            let mut tree = main_tree();
+            tree.set_overlay(overlay("modal", true, true)); // 80x80 content at the origin
+            tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["modal"], calls.clone()))));
+            let mut state = InteractionContext::new();
+
+            // Click well outside the 80x80 content → on the backdrop.
+            let consumed = tree.handle_pointer_event(
+                &mut state,
+                PointerEvent::new(200.0, 150.0),
+                PointerEventKind::Up,
+            );
+
+            assert!(consumed, "a blocking overlay consumes the backdrop click");
+            assert_eq!(*calls.lock().unwrap(), vec!["modal".to_string()]);
+            assert!(
+                tree.overlay("modal").is_some_and(|o| o.is_closing),
+                "backdrop click begins the close animation, not an instant removal"
+            );
         }
 
         #[test]
@@ -4037,8 +4078,14 @@ mod tests {
                 vec!["high".to_string()],
                 "first press dismisses only the topmost overlay"
             );
-            assert!(tree.overlay("high").is_none(), "topmost removed");
-            assert!(tree.overlay("low").is_some(), "lower overlay survives the first press");
+            assert!(
+                tree.overlay("high").is_some_and(|o| o.is_closing),
+                "first press begins closing the topmost overlay"
+            );
+            assert!(
+                tree.overlay("low").is_some_and(|o| !o.is_closing),
+                "lower overlay is untouched by the first press"
+            );
 
             let second = tree.handle_key_event(&mut state, escape());
             assert!(second);
@@ -4047,7 +4094,10 @@ mod tests {
                 vec!["high".to_string(), "low".to_string()],
                 "second press dismisses the next overlay down"
             );
-            assert_eq!(tree.overlay_count(), 0, "both overlays now closed");
+            assert!(
+                tree.overlay("low").is_some_and(|o| o.is_closing),
+                "second press begins closing the next overlay down (both now closing)"
+            );
         }
 
         #[test]
@@ -4100,7 +4150,10 @@ mod tests {
 
             assert!(consumed);
             assert_eq!(*calls.lock().unwrap(), vec!["ctxmenu".to_string()]);
-            assert_eq!(tree.overlay_count(), 0);
+            assert!(
+                tree.overlay("ctxmenu").is_some_and(|o| o.is_closing),
+                "the context menu begins its close animation"
+            );
         }
 
         #[test]
