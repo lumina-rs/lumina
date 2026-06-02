@@ -1188,18 +1188,38 @@ impl ViewTree {
                 }
             }
 
-            // Track which overlays are still active from the resolver
+            // Track which overlays the resolver still declares this frame.
             let active_keys: HashSet<String> = layers.iter().map(|l| l.key.clone()).collect();
 
-            // Remove stale resolver-managed overlays (preserve manually-set ones)
+            // Reconcile the closing set. A resolver-owned overlay that just went
+            // undeclared begins its exit animation — kept, with its last-built
+            // tree frozen (its content closure can't re-run once undeclared) —
+            // instead of being dropped the same frame. One that re-appears
+            // mid-exit cancels its close and springs back open from its current
+            // progress. Disjoint field borrows: `was_resolver` borrows
+            // `resolver_overlay_keys`, the loop borrows `overlays`.
+            let was_resolver = &self.resolver_overlay_keys;
+            for o in self.overlays.iter_mut() {
+                let declared = active_keys.contains(&o.key);
+                if was_resolver.contains(&o.key) && !declared && !o.is_closing {
+                    o.is_closing = true; // undeclared → exit-animate
+                } else if o.is_closing && declared {
+                    o.is_closing = false; // re-shown mid-exit → reverse to open
+                }
+            }
+
+            // Keep declared overlays, in-flight exits, and manually-managed
+            // overlays. Settled exits are removed by `update_overlay_animations`
+            // once `is_closing && animation_progress < 0.01`.
             self.overlays.retain(|o| {
-                active_keys.contains(&o.key) || !self.resolver_overlay_keys.contains(&o.key)
+                active_keys.contains(&o.key) || o.is_closing || !was_resolver.contains(&o.key)
             });
 
-            // Update the set of resolver-managed keys
+            // Update the set of resolver-managed keys.
             self.resolver_overlay_keys = active_keys;
 
-            // Add/update active overlays
+            // Add/update active overlays (set_overlay migrates spring / progress /
+            // is_closing across the rebuild).
             for layer in layers {
                 self.set_overlay(layer);
             }

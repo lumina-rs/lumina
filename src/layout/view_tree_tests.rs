@@ -3368,6 +3368,185 @@ fn has_pending_overlay_animation_reports_freshly_inserted_overlay() {
     );
 }
 
+// === Resolver overlay exit animation ===
+
+/// Test resolver that declares a mutable set of overlay keys, so a test can add
+/// or remove declarations between layouts and observe the exit-animation
+/// reconciliation. Each `resolve` rebuilds a fresh layer per declared key — the
+/// real resolvers (sheets/drawers/modals) rebuild every frame too.
+struct ToggleResolver {
+    declared: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+}
+impl crate::layout::OverlayResolver for ToggleResolver {
+    fn resolve(
+        &self,
+        _tree: &ViewTree,
+        _measurer: &mut dyn TextMeasurer,
+        _viewport: (f32, f32),
+    ) -> Vec<crate::layout::OverlayLayer> {
+        self.declared
+            .borrow()
+            .iter()
+            .map(|k| crate::layout::OverlayLayer::new(*k, ViewTree::new(View::new()).unwrap()))
+            .collect()
+    }
+}
+
+#[test]
+fn resolver_overlay_exit_animates_then_removes() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let declared = Rc::new(RefCell::new(vec!["sheet"]));
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(ToggleResolver {
+        declared: declared.clone(),
+    })));
+    let mut measurer = MockMeasurer;
+
+    // Declared: present and open.
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert!(tree.overlays().any(|o| o.key == "sheet" && !o.is_closing));
+
+    // Settle the entry so the exit has a real 1 -> 0 to animate.
+    for _ in 0..300 {
+        tree.update_overlay_animations(0.016);
+    }
+    assert!(
+        tree.overlays()
+            .find(|o| o.key == "sheet")
+            .unwrap()
+            .animation_progress
+            > 0.99
+    );
+
+    // Undeclare: the next layout marks it closing and KEEPS it (with its frozen
+    // tree), rather than dropping it the same frame.
+    declared.borrow_mut().clear();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    {
+        let o = tree
+            .overlays()
+            .find(|o| o.key == "sheet")
+            .expect("undeclared resolver overlay is retained for its exit");
+        assert!(o.is_closing, "marked closing, not dropped");
+        assert!(
+            o.animation_progress > 0.5,
+            "exit starts from rest, not a jump to 0"
+        );
+    }
+
+    // It survives further layouts while still undeclared (its key has left
+    // resolver_overlay_keys, so the retain must keep it via is_closing).
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert!(tree.overlays().any(|o| o.key == "sheet" && o.is_closing));
+
+    // Ticking the exit to rest removes it.
+    for _ in 0..300 {
+        tree.update_overlay_animations(0.016);
+    }
+    assert!(
+        tree.overlays().all(|o| o.key != "sheet"),
+        "settled exit removes the overlay"
+    );
+}
+
+#[test]
+fn resolver_overlay_reshow_mid_exit_cancels_close() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let declared = Rc::new(RefCell::new(vec!["sheet"]));
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(ToggleResolver {
+        declared: declared.clone(),
+    })));
+    let mut measurer = MockMeasurer;
+
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    for _ in 0..300 {
+        tree.update_overlay_animations(0.016);
+    }
+
+    // Begin the exit, then advance it partway.
+    declared.borrow_mut().clear();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    for _ in 0..3 {
+        tree.update_overlay_animations(0.016);
+    }
+    let mid = tree
+        .overlays()
+        .find(|o| o.key == "sheet")
+        .expect("still mid-exit")
+        .animation_progress;
+    assert!(mid < 1.0, "exit is underway (progress {mid})");
+
+    // Re-declare mid-exit: the next layout cancels the close.
+    declared.borrow_mut().push("sheet");
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert!(
+        tree.overlays().any(|o| o.key == "sheet" && !o.is_closing),
+        "re-declared overlay cancels its close"
+    );
+
+    // And springs back to fully open from the mid-exit position.
+    for _ in 0..300 {
+        tree.update_overlay_animations(0.016);
+    }
+    assert!(
+        tree.overlays()
+            .find(|o| o.key == "sheet")
+            .unwrap()
+            .animation_progress
+            > 0.99
+    );
+}
+
+#[test]
+fn resolver_overlays_exit_independently() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let declared = Rc::new(RefCell::new(vec!["sheet", "modal"]));
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(ToggleResolver {
+        declared: declared.clone(),
+    })));
+    let mut measurer = MockMeasurer;
+
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    for _ in 0..300 {
+        tree.update_overlay_animations(0.016);
+    }
+
+    // Dismiss only "sheet"; "modal" stays declared.
+    declared.borrow_mut().retain(|k| *k == "modal");
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert!(
+        tree.overlays().any(|o| o.key == "sheet" && o.is_closing),
+        "dismissed overlay closes"
+    );
+    assert!(
+        tree.overlays().any(|o| o.key == "modal" && !o.is_closing),
+        "the other overlay is untouched"
+    );
+
+    // Only the dismissed one is removed when its exit settles.
+    for _ in 0..300 {
+        tree.update_overlay_animations(0.016);
+    }
+    let keys: Vec<_> = tree.overlays().map(|o| o.key.clone()).collect();
+    assert_eq!(keys, vec!["modal".to_string()]);
+}
+
 // === Alpha Mask Tests ===
 
 #[test]
