@@ -275,6 +275,13 @@ on the very first frame before the first `update`.
   lumina-ui concern, fired when the dismiss is triggered (backdrop tap, Escape,
   programmatic `visible.set(false)`), *before* the engine plays the exit. The
   engine change does not touch it.
+- **All dismiss triggers animate.** A signal-driven dismiss (`visible.set(false)`)
+  exit-animates via the reconciliation above. The engine's two *direct* dismiss
+  paths — a backdrop (scrim) click and Escape — previously removed the overlay
+  instantly (`remove_overlay`); they now call `close_overlay` so they play the
+  exit too (`view_tree_events.rs`, the `handle_backdrop_click` and
+  `try_escape_dismiss` sites). Without this, a scrim tap made a sheet vanish
+  while the same sheet dismissed by a button slid out.
 - **Focus returns to the trigger when the layer is finally removed** (exit
   settled) — the same behavior as today, deferred by the exit duration, and
   instant under reduced motion. This is correct (iOS returns focus after the sheet
