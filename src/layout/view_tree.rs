@@ -1225,11 +1225,16 @@ impl ViewTree {
             }
         }
 
-        // 3. Layout all overlay trees (ensures manually-set overlays get text measurement)
+        // 3. Layout all overlay trees (ensures manually-set overlays get text
+        // measurement). Each lays out at its own box — an edge-anchored drawer is
+        // `size`-wide, a sheet is `detent`-tall — so width/height-percent content
+        // fills that box rather than stretching to the whole window. Manual
+        // overlays without a declared box default to the viewport.
         for overlay in &mut self.overlays {
+            let (ow, oh) = overlay.layout_size.unwrap_or((width, height));
             overlay
                 .tree
-                .compute_layout_with_text_internal(width, height, text_measurer)?;
+                .compute_layout_with_text_internal(ow, oh, text_measurer)?;
         }
 
         Ok(())
