@@ -1,9 +1,11 @@
 # Screen Transition Primitive (NavigationStack SlidePush)
 
-> **Status:** **IMPLEMENTED** — Phases 1 & 2 shipped in lumina (both the flat and
-> clipped render paths). Phases 3 (lumina-ui wiring) and 4 (refinements) pending.
-> See [Implementation status](#implementation-status) for what shipped and how it
-> diverged from this plan.
+> **Status:** **IMPLEMENTED** — Phases 1 & 2 (engine primitive + resolver hook,
+> both render paths) shipped in lumina; Phase 3 (lumina-ui wiring) shipped in
+> lumina-ui (see its `docs/NAVIGATION_PLAN.md` → "Animated transitions (as
+> built)"). Phase 4 (refinements: spatial region clip, reversible interruption,
+> interactive swipe) pending. See [Implementation status](#implementation-status)
+> for what shipped and how it diverged from this plan.
 >
 > **Problem:** lumina-ui is adding `NavigationStack<R>` (see lumina-ui
 > `docs/NAVIGATION_PLAN.md`). Its default `NavTransition::SlidePush` — the
@@ -533,9 +535,17 @@ way it emits modals today.
 - **Phase 2 — resolver hook. ✅ Done.** `resolve_screen_transition` (default
   `Clear`) + `ScreenTransitionResolution` + the completion read path, wired into
   `compute_layout_with_text`; covered by stub-resolver tests.
-- **Phase 3 — lumina-ui wiring. ⏳ Pending.** NavigationStack emits the
-  registration and commits on completion. Lives in the lumina-ui plan; this doc's
-  Boundary section is the contract.
+- **Phase 3 — lumina-ui wiring. ✅ Done (in lumina-ui).** `NavigationStack`
+  attaches a `NavTransitionRegistration` and
+  `StandardResolver::resolve_screen_transition` drives the begin/keep/clear
+  handshake against `screen_transition()`. lumina-ui chose to keep the live
+  screen rendered throughout (its "Model B") rather than a placeholder — an
+  opaque slide always covers the viewport, so commit fires immediately and the
+  settle hand-off needs no placeholder. App-runner wiring: a
+  `update_screen_transition(dt)` tick beside the overlay tick, plus a force-frame
+  after begin (the screen analog of the pending-overlay check). Details in
+  lumina-ui `docs/NAVIGATION_PLAN.md`; this doc's Boundary section was the
+  contract.
 - **Phase 4 — refinements. ⏳ Pending.** Region-scoped *spatial* clipping (today
   `region` only drives the slide distance, not a clip), retarget-based reversible
   interruption, and interactive back-gesture (drive the shared spring from a drag
