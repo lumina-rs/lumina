@@ -550,4 +550,8 @@ way it emits modals today.
   `region` only drives the slide distance, not a clip), retarget-based reversible
   interruption, and interactive back-gesture (drive the shared spring from a drag
   — the same gesture→spring coupling the Presentation swipe-to-dismiss needs, so
-  the two can share one input primitive).
+  the two can share one input primitive). The interactive back-gesture is specced
+  in [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
+  (interactive spring mode + pan recognizer + tentative commit); the exit
+  animation its overlay sibling depends on is in
+  [`OVERLAY_EXIT_ANIMATION_PLAN.md`](OVERLAY_EXIT_ANIMATION_PLAN.md).

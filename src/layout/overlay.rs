@@ -376,6 +376,16 @@ pub struct OverlayLayer {
     /// This ViewTree is laid out and rendered independently of the main tree.
     pub tree: ViewTree,
 
+    /// The available size to lay [`tree`](Self::tree) out within — the overlay's
+    /// own layout box, not the window's.
+    ///
+    /// `None` lays the tree out at the full window viewport (the default for
+    /// manually-managed overlays). Resolver-managed overlays set their anchored
+    /// box — a leading drawer is `size`-wide and full-height; a sheet is
+    /// full-width and `detent`-tall — so width/height-percent content fills that
+    /// box instead of stretching to the whole window on every relayout.
+    pub layout_size: Option<(f32, f32)>,
+
     /// Backdrop effect rendered behind this overlay.
     ///
     /// `None` means no backdrop (overlay floats above content).
@@ -450,6 +460,7 @@ impl std::fmt::Debug for OverlayLayer {
             .field("blocks_pointer", &self.blocks_pointer)
             .field("traps_focus", &self.traps_focus)
             .field("z_index", &self.z_index)
+            .field("layout_size", &self.layout_size)
             .field("animation_progress", &self.animation_progress)
             .field("is_closing", &self.is_closing)
             .finish()
@@ -475,6 +486,7 @@ impl OverlayLayer {
         Self {
             key: key.into(),
             tree,
+            layout_size: None,
             backdrop: None,
             blocks_pointer: false,
             traps_focus: false,
@@ -500,6 +512,17 @@ impl OverlayLayer {
     /// Sets the backdrop effect.
     pub fn backdrop(mut self, backdrop: Backdrop) -> Self {
         self.backdrop = Some(backdrop);
+        self
+    }
+
+    /// Sets the available size to lay this overlay's [`tree`](Self::tree) out
+    /// within (its own layout box), instead of the full window viewport.
+    ///
+    /// Resolver-managed overlays use this to keep an edge-anchored panel at its
+    /// intended size — a leading drawer stays `width`-wide rather than stretching
+    /// to fill the window when its content sizes with width-percent.
+    pub fn layout_size(mut self, width: f32, height: f32) -> Self {
+        self.layout_size = Some((width, height));
         self
     }
 
