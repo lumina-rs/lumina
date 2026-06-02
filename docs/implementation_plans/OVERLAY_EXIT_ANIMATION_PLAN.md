@@ -1,24 +1,14 @@
 # Overlay Exit Animation (resolver-driven overlays)
 
-> **Status:** **Proposed** (engine-owned). Companion to
-> [`SCREEN_TRANSITION_PLAN.md`](SCREEN_TRANSITION_PLAN.md) and lumina-ui
-> `docs/NAVIGATION_PLAN.md` (→ "Deferred — Presentation exit animation"). This is
-> the smaller, self-contained half of the remaining navigation/presentation
-> runtime work; the larger half is
+> **Status:** **IMPLEMENTED.** The engine reconciliation (lumina
+> `src/layout/view_tree.rs` — mark-closing on undeclare, cancel-close on
+> re-declare, retain closing overlays) and the lumina-ui reduced-motion INSTANT
+> spring (`resolve_presentation`) shipped, with engine unit tests (closing-set
+> reconciliation, re-show-cancels, stacked-independent exit) and a lumina-ui
+> behavioral test (reduced-motion exit removes within one tick). Companion to
+> [`SCREEN_TRANSITION_PLAN.md`](SCREEN_TRANSITION_PLAN.md); the larger remaining
+> half is
 > [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](INTERACTIVE_GESTURE_TRANSITION_PLAN.md).
->
-> **Problem:** resolver-driven overlays (sheets, drawers, modals, dropdowns,
-> context menus, tooltips) animate on *entry* but vanish *instantly* on dismiss.
-> The exit-animation machinery already exists — it is only wired to the *manual*
-> `close_overlay` path, not to the resolver's declare/undeclare lifecycle.
->
-> **Solution:** generalize the existing `is_closing` exit lifecycle to
-> resolver-managed overlays. When a resolver-owned overlay goes undeclared,
-> mark it closing and retain it (with its last-built tree) so its
-> `exit_transition` plays, then remove it when the spring settles — instead of
-> dropping it the same frame. One reconciliation change in the engine fixes
-> *every* resolver overlay uniformly; lumina-ui contributes only a reduced-motion
-> refinement and a parity-doc flip.
 
 ---
 
