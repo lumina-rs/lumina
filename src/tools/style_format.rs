@@ -400,14 +400,34 @@ impl StyleDef {
                 *c = color;
             }
         }
-        if let Some(ss) = self.shadow_softness {
-            style.shadow_softness = ss;
-        }
-        if let Some(sc) = &self.shadow_color {
-            style.shadow_color = resolve_color(sc, palette);
-        }
-        if let Some(so) = self.shadow_offset {
-            style.shadow_offset = so;
+        // Merge any parsed shadow fields into a single box-shadow, keeping the
+        // existing first shadow's values for fields not specified.
+        if self.shadow_softness.is_some()
+            || self.shadow_color.is_some()
+            || self.shadow_offset.is_some()
+        {
+            let existing = style.box_shadows.first().copied();
+            let blur = self
+                .shadow_softness
+                .or(existing.map(|s| s.blur))
+                .unwrap_or(0.0);
+            let color = self
+                .shadow_color
+                .as_ref()
+                .map(|c| resolve_color(c, palette))
+                .or(existing.map(|s| s.color))
+                .unwrap_or(crate::api::Color::BLACK);
+            let offset = self
+                .shadow_offset
+                .or(existing.map(|s| s.offset))
+                .unwrap_or([0.0, 0.0]);
+            style.box_shadows = vec![crate::backend::materials::Shadow {
+                offset,
+                blur,
+                spread: 0.0,
+                color,
+                inset: false,
+            }];
         }
         if let Some(p) = self.padding {
             style.padding = [p; 4];
@@ -949,9 +969,11 @@ mod tests {
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert!((style.shadow_softness - 16.0).abs() < 0.01);
-        assert!((style.shadow_color.a - 0.5).abs() < 0.02);
-        assert_eq!(style.shadow_offset, [4.0, 8.0]);
+        assert_eq!(style.box_shadows.len(), 1);
+        let shadow = style.box_shadows[0];
+        assert!((shadow.blur - 16.0).abs() < 0.01);
+        assert!((shadow.color.a - 0.5).abs() < 0.02);
+        assert_eq!(shadow.offset, [4.0, 8.0]);
     }
 
     #[test]

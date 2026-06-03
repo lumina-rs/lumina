@@ -227,17 +227,15 @@ pub struct QuadMaterial {
     /// Border color [r, g, b, a].
     pub border_color: [f32; 4],
 
-    // === Shadow (zero softness = disabled) ===
-    /// Shadow blur radius in pixels. 0 = no shadow.
-    pub shadow_softness: f32,
-    /// Padding for GPU alignment.
-    pub _pad1: [f32; 3],
-    /// Shadow color [r, g, b, a].
-    pub shadow_color: [f32; 4],
-    /// Shadow offset [x, y] in pixels.
-    pub shadow_offset: [f32; 2],
-    /// Padding for GPU alignment.
-    pub _pad2: [f32; 2],
+    // === Shadows (zero count = disabled) ===
+    /// Index of this material's first [`ShadowInstance`] in the shadow buffer.
+    /// Only meaningful when `shadow_count > 0`.
+    pub shadow_offset: u32,
+    /// Number of stacked shadows (0 = none). Outer + inset shadows are stored
+    /// contiguously in list order starting at `shadow_offset`.
+    pub shadow_count: u32,
+    /// Padding for GPU alignment (completes the 16-byte row).
+    pub _pad1: [u32; 2],
 
     // === Gradient (zero alpha on both colors = disabled) ===
     /// Simple gradient start color [r, g, b, a].
@@ -339,12 +337,14 @@ pub struct QuadMaterial {
     /// Default speeds: Shimmer=2.0, Pulse=1.5, Ripple=1.0.
     pub surface_effect_speed: f32,
 
-    /// Inset shadow intensity (0.0 = disabled).
-    /// Creates edge darkening for depth. Typical: 0.2-0.5.
-    pub inset_intensity: f32,
-    /// Inset shadow spread (how far from edge the darkening extends, in pixels).
+    /// Bevel intensity (0.0 = disabled). A directional, light-driven edge
+    /// shading (highlight on the lit edge, shadow on the away edge) that fakes
+    /// a 3-D bevelled rim — it does not change geometry. Typical: 0.2-0.5.
+    /// (Not to be confused with a CSS inset *shadow* — see `Shadow`.)
+    pub bevel_intensity: f32,
+    /// Bevel spread: how far from the edge the shading extends, in pixels.
     /// Typical: 8.0-32.0.
-    pub inset_spread: f32,
+    pub bevel_spread: f32,
     /// Fresnel rim intensity (0.0 = default 0.3 weight, >0 = explicit weight).
     ///
     /// Controls the Fresnel reflection component of specular highlights.
@@ -352,9 +352,9 @@ pub struct QuadMaterial {
     /// - 0.1-1.0 = explicit Fresnel weight (higher = more edge glow)
     pub fresnel_intensity: f32,
     /// Padding for GPU alignment.
-    pub _pad_inset_b: f32,
-    /// Inset shadow color [r, g, b, a].
-    pub inset_color: [f32; 4],
+    pub _pad_bevel_b: f32,
+    /// Bevel shading colour [r, g, b, a] (the shadow side; the lit side is white).
+    pub bevel_color: [f32; 4],
 
     /// Dynamic lighting mode:
     /// 0 = static, 1 = cursor-relative, 2 = time-animated.
@@ -481,15 +481,17 @@ impl Default for QuadMaterial {
 
 /// Expected size of QuadMaterial in WGSL (in bytes).
 /// This value is computed by counting the struct fields in sdf.wgsl.
-/// 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple)
-/// + 32 (reveal) + 16 (blur dispatch: algorithm/downsample + pad) = 496
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 496;
+/// 336 (base, after collapsing the old 48-byte shadow block to a 16-byte
+/// (offset, count) range) + 16 (ripple_count) + 16 (ripple_color) + 48
+/// (3×ripple) + 32 (reveal) + 16 (blur dispatch: algorithm/downsample + pad)
+/// = 464
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 464;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
     assert!(
         std::mem::size_of::<QuadMaterial>() == QUAD_MATERIAL_WGSL_SIZE,
-        "QuadMaterial size mismatch: Rust struct does not match WGSL layout (expected 480 bytes)"
+        "QuadMaterial size mismatch: Rust struct does not match WGSL layout"
     );
 
     // Verify 16-byte alignment for GPU storage buffer compatibility
@@ -505,6 +507,91 @@ const _QUAD_MATERIAL_SIZE_CHECK: () = {
     );
 };
 
+/// One CSS-style box shadow.
+///
+/// Mirrors the CSS `box-shadow` long-hand: an offset, a blur radius, a spread
+/// that grows (outer) or shrinks (inset) the box before blurring, a colour, and
+/// an `inset` flag. Outer and inset shadows stack in list order via
+/// [`Style::box_shadow`](crate::Style::box_shadow).
+///
+/// `blur` is the CSS blur *radius*; the engine converts it to a Gaussian
+/// standard deviation σ = `blur` / 2 at upload (the browser convention), so you
+/// write the same number you would in CSS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// Shadow offset `[x, y]` in pixels.
+    pub offset: [f32; 2],
+    /// CSS blur radius in pixels (`>= 0`). σ = `blur` / 2.
+    pub blur: f32,
+    /// Spread in pixels: grows the box (outer) or shrinks it (inset) before blur.
+    pub spread: f32,
+    /// Shadow colour.
+    pub color: Color,
+    /// `true` = inset shadow (painted inside the shape), `false` = outer.
+    pub inset: bool,
+}
+
+impl Shadow {
+    /// Lowers this shadow to its GPU representation, converting the CSS blur
+    /// radius to a Gaussian σ (`blur` / 2).
+    pub fn to_instance(&self) -> ShadowInstance {
+        ShadowInstance {
+            offset_x: self.offset[0],
+            offset_y: self.offset[1],
+            sigma: self.blur * 0.5,
+            spread: self.spread,
+            color: self.color.into(),
+            inset: u32::from(self.inset),
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        }
+    }
+}
+
+/// GPU representation of one [`Shadow`], indexed by a `(shadow_offset,
+/// shadow_count)` range stored on [`QuadMaterial`].
+///
+/// 48 bytes. Like [`QuadMaterial`], it uses only `f32`/`u32`/`vec4` so the Rust
+/// and WGSL layouts are byte-identical (the `color` vec4 sits at the 16-aligned
+/// offset 16). Mirrors `ShadowInstance` in `sdf.wgsl` (`@group(1) @binding(4)`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct ShadowInstance {
+    /// Offset x in pixels.
+    pub offset_x: f32,
+    /// Offset y in pixels.
+    pub offset_y: f32,
+    /// Gaussian standard deviation in pixels (= CSS blur / 2).
+    pub sigma: f32,
+    /// Spread in pixels (grows outer, shrinks inset).
+    pub spread: f32,
+    /// Shadow colour `[r, g, b, a]`.
+    pub color: [f32; 4],
+    /// `1` = inset, `0` = outer.
+    pub inset: u32,
+    /// Padding for GPU alignment.
+    pub _pad0: u32,
+    /// Padding for GPU alignment.
+    pub _pad1: u32,
+    /// Padding for GPU alignment.
+    pub _pad2: u32,
+}
+
+/// Expected size of `ShadowInstance` in WGSL (bytes).
+pub const SHADOW_INSTANCE_WGSL_SIZE: usize = 48;
+
+const _SHADOW_INSTANCE_SIZE_CHECK: () = {
+    assert!(
+        std::mem::size_of::<ShadowInstance>() == SHADOW_INSTANCE_WGSL_SIZE,
+        "ShadowInstance size mismatch: Rust struct does not match WGSL layout"
+    );
+    assert!(
+        std::mem::size_of::<ShadowInstance>().is_multiple_of(16),
+        "ShadowInstance size must be a multiple of 16 for GPU storage buffer alignment"
+    );
+};
+
 impl QuadMaterial {
     /// Default material with all effects disabled.
     ///
@@ -514,11 +601,9 @@ impl QuadMaterial {
         border_width: 0.0,
         _pad0: [0.0; 3],
         border_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_softness: 0.0,
-        _pad1: [0.0; 3],
-        shadow_color: [0.0, 0.0, 0.0, 0.0],
-        shadow_offset: [0.0, 0.0],
-        _pad2: [0.0; 2],
+        shadow_offset: 0,
+        shadow_count: 0,
+        _pad1: [0; 2],
         gradient_start: [0.0, 0.0, 0.0, 0.0],
         gradient_end: [0.0, 0.0, 0.0, 0.0],
         gradient_angle: 0.0,
@@ -551,11 +636,11 @@ impl QuadMaterial {
         surface_effect_chromatic: 1.5, // Glass-like when enabled
         surface_effect: 0,             // Static
         surface_effect_speed: 1.0,     // Normal speed
-        inset_intensity: 0.0,
-        inset_spread: 16.0, // Reasonable default when enabled
+        bevel_intensity: 0.0,
+        bevel_spread: 16.0, // Reasonable default when enabled
         fresnel_intensity: 0.0,
-        _pad_inset_b: 0.0,
-        inset_color: [0.0, 0.0, 0.0, 1.0], // Black shadow
+        _pad_bevel_b: 0.0,
+        bevel_color: [0.0, 0.0, 0.0, 1.0], // Black shadow
         lighting_mode: 0,                  // Static
         lighting_strength: 0.0,
         _pad_lighting: [0.0; 2],
@@ -594,7 +679,7 @@ impl QuadMaterial {
     /// Returns true if this material has no effects (equivalent to DEFAULT).
     pub fn is_empty(&self) -> bool {
         self.border_width == 0.0
-            && self.shadow_softness == 0.0
+            && self.shadow_count == 0
             && self.gradient_start[3] == 0.0
             && self.gradient_end[3] == 0.0
             && self.gradient_id == 0
@@ -604,7 +689,7 @@ impl QuadMaterial {
             && self.distortion == 0.0
             && self.specular_intensity == 0.0
             && self.surface_effect_intensity == 0.0
-            && self.inset_intensity == 0.0
+            && self.bevel_intensity == 0.0
             && self.corner_smoothing == 0.0
             && self.displacement_shape == 0
             && self.ripple_count == 0
@@ -621,13 +706,11 @@ impl QuadMaterial {
         for c in &self.border_color {
             c.to_bits().hash(&mut hasher);
         }
-        self.shadow_softness.to_bits().hash(&mut hasher);
-        for c in &self.shadow_color {
-            c.to_bits().hash(&mut hasher);
-        }
-        for v in &self.shadow_offset {
-            v.to_bits().hash(&mut hasher);
-        }
+        // Shadow appearance is fully captured by the (offset, count) range:
+        // identical shadow lists intern to the same range (see MaterialCache),
+        // so equal ranges imply equal shadows.
+        self.shadow_offset.hash(&mut hasher);
+        self.shadow_count.hash(&mut hasher);
         for c in &self.gradient_start {
             c.to_bits().hash(&mut hasher);
         }
@@ -665,10 +748,10 @@ impl QuadMaterial {
         self.surface_effect_chromatic.to_bits().hash(&mut hasher);
         self.surface_effect.hash(&mut hasher);
         self.surface_effect_speed.to_bits().hash(&mut hasher);
-        self.inset_intensity.to_bits().hash(&mut hasher);
-        self.inset_spread.to_bits().hash(&mut hasher);
+        self.bevel_intensity.to_bits().hash(&mut hasher);
+        self.bevel_spread.to_bits().hash(&mut hasher);
         self.fresnel_intensity.to_bits().hash(&mut hasher);
-        for c in &self.inset_color {
+        for c in &self.bevel_color {
             c.to_bits().hash(&mut hasher);
         }
         self.lighting_mode.hash(&mut hasher);
@@ -739,6 +822,10 @@ impl QuadMaterial {
 #[derive(Debug, Clone)]
 pub struct Material {
     inner: QuadMaterial,
+    /// Box-shadow list. Interned into the shadow buffer (and the resulting
+    /// `(offset, count)` range written onto `inner`) when the material is
+    /// added to a [`MaterialCache`]. Empty = no shadows.
+    shadows: Vec<Shadow>,
 }
 
 impl Default for Material {
@@ -747,11 +834,24 @@ impl Default for Material {
     }
 }
 
+impl From<QuadMaterial> for Material {
+    /// A pre-built [`QuadMaterial`] is a shadowless `Material` (its baked-in
+    /// `shadow_offset`/`shadow_count` range is preserved as-is). Lets callers
+    /// intern raw materials and builder materials through the same path.
+    fn from(inner: QuadMaterial) -> Self {
+        Self {
+            inner,
+            shadows: Vec::new(),
+        }
+    }
+}
+
 impl Material {
     /// Creates a new material builder with all effects disabled.
     pub fn new() -> Self {
         Self {
             inner: QuadMaterial::DEFAULT,
+            shadows: Vec::new(),
         }
     }
 
@@ -766,17 +866,36 @@ impl Material {
         self
     }
 
-    /// Sets the drop shadow properties.
+    /// Sets a single drop shadow, replacing any existing shadow list.
+    ///
+    /// Sugar for a one-element [`box_shadow`](Self::box_shadow) with no spread,
+    /// outer. `softness` is the CSS blur radius (σ = softness / 2).
     ///
     /// # Arguments
     /// * `softness` - Shadow blur radius in pixels
     /// * `color` - Shadow color (typically semi-transparent black)
     /// * `offset` - Shadow offset [x, y] in pixels
     pub fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
-        self.inner.shadow_softness = softness;
-        self.inner.shadow_color = color.into();
-        self.inner.shadow_offset = offset;
+        self.shadows = vec![Shadow {
+            offset,
+            blur: softness,
+            spread: 0.0,
+            color,
+            inset: false,
+        }];
         self
+    }
+
+    /// Sets the CSS `box-shadow` list: any number of stacked outer and inset
+    /// shadows, composited in order. Replaces any existing shadows.
+    pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
+        self.shadows = shadows.into();
+        self
+    }
+
+    /// The box-shadow list set on this builder (before interning).
+    pub fn shadows(&self) -> &[Shadow] {
+        &self.shadows
     }
 
     /// Sets a simple linear gradient fill.
@@ -1117,42 +1236,44 @@ impl Material {
         self
     }
 
-    /// Enables inset effect (edge darkening for depth).
+    /// Enables the bevel effect: directional, light-driven edge shading.
     ///
-    /// Creates subtle darkening at edges that gives the surface a sense
-    /// of physical thickness, like it's recessed into the surrounding area.
+    /// Lights the edges facing the light and shadows the edges facing away,
+    /// confined to a band near the rim — faking a bevelled 3-D edge without
+    /// changing geometry. This is *not* a CSS inset shadow (see
+    /// [`box_shadow`](Self::box_shadow) with `Shadow { inset: true, .. }`).
     ///
     /// # Arguments
-    /// * `intensity` - Shadow darkness (0.0-1.0, typical: 0.2-0.5)
-    /// * `spread` - How far shadow extends from edge in pixels (typical: 8.0-32.0)
+    /// * `intensity` - Shading strength (0.0-1.0, typical: 0.2-0.5)
+    /// * `spread` - How far the shading extends from the edge, in pixels (typical: 8.0-32.0)
     ///
     /// # Example
     /// ```ignore
     /// // Subtle glass depth
-    /// Material::new().inset(0.25, 24.0)
+    /// Material::new().bevel(0.25, 24.0)
     ///
     /// // Deep machined bevel
-    /// Material::new().inset(0.5, 8.0)
+    /// Material::new().bevel(0.5, 8.0)
     /// ```
-    pub fn inset(mut self, intensity: f32, spread: f32) -> Self {
-        self.inner.inset_intensity = intensity;
-        self.inner.inset_spread = spread;
-        // Use default black shadow color
-        self.inner.inset_color = [0.0, 0.0, 0.0, 1.0];
+    pub fn bevel(mut self, intensity: f32, spread: f32) -> Self {
+        self.inner.bevel_intensity = intensity;
+        self.inner.bevel_spread = spread;
+        // Default to a black shadow side.
+        self.inner.bevel_color = [0.0, 0.0, 0.0, 1.0];
         self
     }
 
-    /// Sets the inset shadow color (default: black).
+    /// Sets the bevel shading colour (default: black).
     ///
     /// # Example
     /// ```ignore
-    /// // Warm inset for wood panel
+    /// // Warm bevel for a wood panel
     /// Material::new()
-    ///     .inset(0.3, 16.0)
-    ///     .inset_color(Color::rgb(0.2, 0.1, 0.05))
+    ///     .bevel(0.3, 16.0)
+    ///     .bevel_color(Color::rgb(0.2, 0.1, 0.05))
     /// ```
-    pub fn inset_color(mut self, color: Color) -> Self {
-        self.inner.inset_color = color.into();
+    pub fn bevel_color(mut self, color: Color) -> Self {
+        self.inner.bevel_color = color.into();
         self
     }
 
@@ -1365,7 +1486,7 @@ impl Material {
             .fresnel(0.3)
             .light_position(0.5, -0.3)
             .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .inset(0.08, 20.0)
+            .bevel(0.08, 20.0)
             .shadow(20.0, Color::BLACK.with_alpha(0.25), [0.0, 4.0])
             .border(1.0, Color::WHITE.with_alpha(0.18))
     }
@@ -1397,7 +1518,7 @@ impl Material {
             .fresnel(0.3)
             .light_position(0.5, -0.3)
             .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .inset(0.08, 20.0)
+            .bevel(0.08, 20.0)
             .shadow(20.0, Color::BLACK.with_alpha(0.35), [0.0, 4.0])
             .border(1.0, Color::WHITE.with_alpha(0.12))
     }
@@ -1429,7 +1550,7 @@ impl Material {
             .fresnel(0.5)
             .light_position(0.5, -0.3)
             .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .inset(0.06, 20.0)
+            .bevel(0.06, 20.0)
             .shadow(16.0, Color::BLACK.with_alpha(0.25), [0.0, 3.0])
             .border(0.8, Color::WHITE.with_alpha(0.20))
     }
@@ -1474,7 +1595,7 @@ impl Material {
             .specular(0.4, 16.0)
             .light_position(0.5, 0.0)
             .dynamic_lighting(LightingMode::Cursor, 0.3)
-            .inset(0.1, 16.0)
+            .bevel(0.1, 16.0)
             .border(1.0, Color::WHITE.with_alpha(0.12))
     }
 
@@ -1485,14 +1606,14 @@ impl Material {
         use crate::compositor::BackdropConfig;
         Self::new()
             .backdrop_blur(BackdropConfig::frosted_glass())
-            .inset(0.1, 12.0)
+            .bevel(0.1, 12.0)
             .border(0.5, Color::WHITE.with_alpha(0.08))
     }
 
     /// Holographic projection effect.
     ///
     /// Subtle rim lighting with animated shimmer for sci-fi aesthetics.
-    /// No inset depth (holograms are projected light, not physical).
+    /// No bevel depth (holograms are projected light, not physical).
     ///
     /// Best for: Game HUDs, sci-fi interfaces, floating displays
     pub fn holographic() -> Self {
@@ -1523,7 +1644,7 @@ impl Material {
         Self::new()
             .specular(0.4, 12.0)
             .light_position(0.5, 0.5) // Center light
-            .inset(0.25, 16.0) // Edge glow via inset
+            .bevel(0.25, 16.0) // Edge glow via bevel
             .dynamic_lighting(LightingMode::Animated, 0.5)
             .surface_effect(SurfaceEffect::Pulse, 0.15) // Pulsing force field
             .surface_effect_chromatic(1.5)
@@ -1541,7 +1662,7 @@ impl Material {
         Self::new()
             .specular(0.25, 32.0) // Subtle, tight metallic highlight
             .light_position(0.3, 0.1) // Top-left light (studio lighting)
-            .inset(0.3, 6.0) // Subtle bevel
+            .bevel(0.3, 6.0) // Subtle bevel
             .dynamic_lighting(LightingMode::Cursor, 0.15)
     }
 
@@ -1555,8 +1676,8 @@ impl Material {
         Self::new()
             .specular(0.15, 24.0) // Very subtle glass reflection
             .light_position(0.5, 0.0)
-            .inset(0.4, 12.0) // Deep recess
-            .inset_color(Color::linear(0.0, 0.0, 0.0, 0.6))
+            .bevel(0.4, 12.0) // Deep recess
+            .bevel_color(Color::linear(0.0, 0.0, 0.0, 0.6))
             .border(1.5, Color::linear(0.25, 0.25, 0.25, 1.0))
     }
 
@@ -1570,18 +1691,18 @@ impl Material {
         Self::new()
             .specular(0.2, 20.0) // Subtle highlight
             .light_position(0.5, 0.0)
-            .inset(0.15, 10.0)
+            .bevel(0.15, 10.0)
             .dynamic_lighting(LightingMode::Cursor, 0.4)
     }
 
     /// Pressed/active state for touch surfaces.
     ///
-    /// Deeper inset and shifted lighting to indicate activation.
+    /// Deeper bevel and shifted lighting to indicate activation.
     pub fn touch_surface_pressed() -> Self {
         Self::new()
             .specular(0.15, 20.0)
             .light_position(0.5, 0.2) // Light moves down
-            .inset(0.25, 12.0) // Deeper press
+            .bevel(0.25, 12.0) // Deeper press
             .dynamic_lighting(LightingMode::Static, 0.0)
     }
 
@@ -1596,12 +1717,12 @@ impl Material {
             .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
             .specular(0.2, 28.0) // Subtle, tight highlight
             .light_position(0.5, 0.0)
-            .inset(0.08, 3.0)
+            .bevel(0.08, 3.0)
     }
 
     /// Modal dialog with depth separation.
     ///
-    /// Stronger backdrop blur and inset to visually separate from content.
+    /// Stronger backdrop blur and bevel to visually separate from content.
     ///
     /// Best for: Dialogs, alerts, security prompts
     pub fn modal_panel() -> Self {
@@ -1610,7 +1731,7 @@ impl Material {
             .backdrop_blur(BackdropConfig::default().blur_radius(40.0).brightness(-0.1))
             .specular(0.15, 24.0) // Very subtle top highlight
             .light_position(0.5, 0.0)
-            .inset(0.2, 16.0)
+            .bevel(0.2, 16.0)
             .border(1.0, Color::WHITE.with_alpha(0.1))
     }
 
@@ -1634,8 +1755,17 @@ impl Material {
         self.inner.displacement_shape != 0
     }
 
-    /// Converts the builder to the GPU representation.
+    /// Converts the builder to the bare GPU representation.
+    ///
+    /// Box-shadows are interned into a shadow buffer, which requires a
+    /// [`MaterialCache`]; add the `Material` via
+    /// [`get_or_insert`](MaterialCache::get_or_insert) when it carries shadows.
+    /// `build()` is for shadowless materials and the direct/dynamic buffer path.
     pub fn build(self) -> QuadMaterial {
+        debug_assert!(
+            self.shadows.is_empty(),
+            "Material::build() drops box-shadows; intern via MaterialCache::get_or_insert instead"
+        );
         self.inner
     }
 }
@@ -1852,6 +1982,99 @@ impl MaterialBuffer {
     }
 }
 
+/// GPU storage buffer of [`ShadowInstance`]s, bound at `@group(1) @binding(4)`.
+///
+/// Materials reference a contiguous `(offset, count)` slice of this buffer.
+/// Unlike [`MaterialBuffer`] it owns no bind group of its own — it is one
+/// binding of the shared SDF group — so it only manages the GPU buffer,
+/// growth, and upload. Mirrors the grow/sync lifecycle of `MaterialBuffer`.
+pub struct ShadowBuffer {
+    shadows: Vec<ShadowInstance>,
+    gpu_buffer: wgpu::Buffer,
+    dirty: bool,
+    capacity: usize,
+}
+
+impl ShadowBuffer {
+    const INITIAL_CAPACITY: usize = 64;
+
+    /// Creates an empty shadow buffer.
+    fn new(device: &wgpu::Device) -> Self {
+        let capacity = Self::INITIAL_CAPACITY;
+        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Shadow Storage Buffer"),
+            size: (capacity * std::mem::size_of::<ShadowInstance>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            // Empty: index 0 is the first real shadow. Materials with
+            // shadow_count == 0 never index the buffer.
+            shadows: Vec::new(),
+            gpu_buffer,
+            dirty: true,
+            capacity,
+        }
+    }
+
+    /// Appends shadow instances, returning nothing (caller tracks the range).
+    fn extend(&mut self, instances: &[ShadowInstance]) {
+        self.shadows.extend_from_slice(instances);
+        self.dirty = true;
+    }
+
+    /// Number of shadow instances currently buffered.
+    fn len(&self) -> usize {
+        self.shadows.len()
+    }
+
+    /// Uploads changes to the GPU, growing the buffer if needed.
+    fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<super::SyncResult, MaterialError> {
+        if !self.dirty {
+            return Ok(super::SyncResult::NoChanges);
+        }
+
+        let reallocated = if self.shadows.len() > self.capacity {
+            self.capacity = self.capacity.max(self.shadows.len()) * 2;
+            self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Shadow Storage Buffer"),
+                size: (self.capacity * std::mem::size_of::<ShadowInstance>())
+                    as wgpu::BufferAddress,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            true
+        } else {
+            false
+        };
+
+        // Empty Vec uploads nothing; the (capacity-sized) buffer still exists.
+        queue.write_buffer(&self.gpu_buffer, 0, bytemuck::cast_slice(&self.shadows));
+        self.dirty = false;
+
+        Ok(if reallocated {
+            super::SyncResult::Reallocated
+        } else {
+            super::SyncResult::Updated
+        })
+    }
+
+    /// The underlying GPU buffer, for binding into the shared SDF group.
+    fn gpu_buffer(&self) -> &wgpu::Buffer {
+        &self.gpu_buffer
+    }
+
+    /// Clears all shadows. Call at the start of a frame that rebuilds materials.
+    fn clear(&mut self) {
+        self.shadows.clear();
+        self.dirty = true;
+    }
+}
+
 /// Cache for deduplicating materials.
 ///
 /// Wraps a `MaterialBuffer` and provides hash-based lookup to avoid
@@ -1871,6 +2094,8 @@ impl MaterialBuffer {
 pub struct MaterialCache {
     buffer: MaterialBuffer,
     lookup: HashMap<u64, u32>, // content hash -> material_id
+    shadows: ShadowBuffer,
+    shadow_ranges: HashMap<u64, (u32, u32)>, // shadow-list hash -> (offset, count)
     hits: usize,
     misses: usize,
 }
@@ -1884,25 +2109,61 @@ impl MaterialCache {
         Ok(Self {
             buffer: MaterialBuffer::new(device)?,
             lookup: HashMap::new(),
+            shadows: ShadowBuffer::new(device),
+            shadow_ranges: HashMap::new(),
             hits: 0,
             misses: 0,
         })
     }
 
-    /// Returns existing material ID if identical material exists,
-    /// otherwise adds new material and returns its ID.
-    pub fn get_or_insert(&mut self, material: QuadMaterial) -> u32 {
-        let hash = material.content_hash();
+    /// Interns a material (and its box-shadow list) and returns its ID,
+    /// deduplicating both against everything inserted since the last
+    /// [`clear`](Self::clear).
+    ///
+    /// The shadow list is interned first: identical lists map to the same
+    /// `(offset, count)` range in the shadow buffer, so two elements with the
+    /// same style produce the same range — and therefore the same deduplicated
+    /// material.
+    pub fn get_or_insert(&mut self, material: impl Into<Material>) -> u32 {
+        let mut material = material.into();
+        let (offset, count) = self.intern_shadows(&material.shadows);
+        material.inner.shadow_offset = offset;
+        material.inner.shadow_count = count;
+        let quad = material.inner;
 
+        let hash = quad.content_hash();
         if let Some(&id) = self.lookup.get(&hash) {
             self.hits += 1;
             return id;
         }
 
         self.misses += 1;
-        let id = self.buffer.add(material);
+        let id = self.buffer.add(quad);
         self.lookup.insert(hash, id);
         id
+    }
+
+    /// Interns a box-shadow list into the shadow buffer, returning the
+    /// `(offset, count)` range. Identical lists share a range; an empty list
+    /// returns `(0, 0)` and allocates nothing.
+    fn intern_shadows(&mut self, shadows: &[Shadow]) -> (u32, u32) {
+        if shadows.is_empty() {
+            return (0, 0);
+        }
+        let instances: Vec<ShadowInstance> = shadows.iter().map(Shadow::to_instance).collect();
+        let hash = hash_shadow_instances(&instances);
+        if let Some(&range) = self.shadow_ranges.get(&hash) {
+            return range;
+        }
+        let range = (self.shadows.len() as u32, instances.len() as u32);
+        self.shadows.extend(&instances);
+        self.shadow_ranges.insert(hash, range);
+        range
+    }
+
+    /// The shadow GPU buffer, for binding at `@group(1) @binding(4)`.
+    pub fn shadow_gpu_buffer(&self) -> &wgpu::Buffer {
+        self.shadows.gpu_buffer()
     }
 
     /// Adds a material without deduplication.
@@ -1945,7 +2206,11 @@ impl MaterialCache {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<super::SyncResult, MaterialError> {
-        self.buffer.sync(device, queue)
+        // Both buffers share the SDF group's bind group, so a reallocation of
+        // either requires the same rebuild. Report the stronger result.
+        let mat = self.buffer.sync(device, queue)?;
+        let shadow = self.shadows.sync(device, queue)?;
+        Ok(combine_sync(mat, shadow))
     }
 
     /// Returns number of unique materials.
@@ -1969,7 +2234,29 @@ impl MaterialCache {
     pub fn clear(&mut self) {
         self.buffer.clear();
         self.lookup.clear();
+        self.shadows.clear();
+        self.shadow_ranges.clear();
         // Don't reset stats - they're cumulative for profiling
+    }
+}
+
+/// Hashes a shadow list by its raw GPU bytes. Padding in [`ShadowInstance`] is
+/// zeroed by [`Shadow::to_instance`], so the hash is deterministic.
+fn hash_shadow_instances(instances: &[ShadowInstance]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytemuck::cast_slice::<ShadowInstance, u8>(instances).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Combines two [`SyncResult`](super::SyncResult)s into the stronger one
+/// (`Reallocated` > `Updated` > `NoChanges`).
+fn combine_sync(a: super::SyncResult, b: super::SyncResult) -> super::SyncResult {
+    use super::SyncResult::*;
+    match (a, b) {
+        (Reallocated, _) | (_, Reallocated) => Reallocated,
+        (Updated, _) | (_, Updated) => Updated,
+        _ => NoChanges,
     }
 }
 
@@ -2007,13 +2294,31 @@ mod tests {
 
     #[test]
     fn test_material_builder_shadow() {
-        let mat = Material::new()
-            .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0])
-            .build();
+        let mat = Material::new().shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]);
 
-        assert_eq!(mat.shadow_softness, 10.0);
-        assert_eq!(mat.shadow_offset, [4.0, 4.0]);
-        assert!(!mat.is_empty());
+        assert_eq!(mat.shadows().len(), 1);
+        assert_eq!(mat.shadows()[0].blur, 10.0);
+        assert_eq!(mat.shadows()[0].offset, [4.0, 4.0]);
+        assert!(!mat.shadows()[0].inset);
+    }
+
+    #[test]
+    fn shadow_to_instance_maps_blur_to_sigma() {
+        let s = Shadow {
+            offset: [1.0, 2.0],
+            blur: 8.0,
+            spread: 3.0,
+            color: Color::BLACK,
+            inset: true,
+        };
+        let inst = s.to_instance();
+        assert_eq!(inst.sigma, 4.0); // σ = blur / 2 (browser convention)
+        assert_eq!(inst.spread, 3.0);
+        assert_eq!(inst.offset_x, 1.0);
+        assert_eq!(inst.offset_y, 2.0);
+        assert_eq!(inst.inset, 1);
+        // Padding is zeroed so a shadow list hashes deterministically.
+        assert_eq!([inst._pad0, inst._pad1, inst._pad2], [0, 0, 0]);
     }
 
     #[test]
@@ -2042,10 +2347,9 @@ mod tests {
 
     #[test]
     fn test_material_builder_composable() {
-        // All effects should be composable
+        // QuadMaterial-backed effects compose into one built material.
         let mat = Material::new()
             .border(1.0, Color::WHITE)
-            .shadow(10.0, Color::BLACK, [0.0, 4.0])
             .gradient(RED, BLUE, 45.0)
             .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.5))
             .skew(0.1, 0.0)
@@ -2053,10 +2357,17 @@ mod tests {
             .build();
 
         assert_eq!(mat.border_width, 1.0);
-        assert_eq!(mat.shadow_softness, 10.0);
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.skew, [0.1, 0.0]);
         assert_eq!(mat.distortion, 0.05);
+
+        // Shadows compose on the builder too (interned separately by the cache).
+        let shadowed =
+            Material::new()
+                .border(1.0, Color::WHITE)
+                .shadow(10.0, Color::BLACK, [0.0, 4.0]);
+        assert_eq!(shadowed.shadows().len(), 1);
+        assert_eq!(shadowed.shadows()[0].blur, 10.0);
     }
 
     #[test]
@@ -2086,9 +2397,10 @@ mod tests {
             0,
             "QuadMaterial size {size} is not 16-byte aligned"
         );
-        // 368 (base) + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple)
-        // + 32 (reveal) + 16 (blur dispatch: algorithm/downsample + pad) = 496
-        assert_eq!(size, 496, "QuadMaterial size changed unexpectedly");
+        // 336 (base; shadow block collapsed to a 16-byte range) + 16 (ripple_count)
+        // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
+        // + 16 (blur dispatch: algorithm/downsample + pad) = 464
+        assert_eq!(size, 464, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2111,128 +2423,124 @@ mod tests {
         // Row 1: border_color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, border_color), 16);
 
-        // Row 2: shadow_softness + _pad1 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, shadow_softness), 32);
-        assert_eq!(offset_of!(QuadMaterial, _pad1), 36);
+        // Row 2: shadow range — shadow_offset + shadow_count + _pad1 (16 bytes).
+        // (Collapsed from the old 48-byte softness/color/offset block; every
+        // field below shifts down 32 bytes accordingly.)
+        assert_eq!(offset_of!(QuadMaterial, shadow_offset), 32);
+        assert_eq!(offset_of!(QuadMaterial, shadow_count), 36);
+        assert_eq!(offset_of!(QuadMaterial, _pad1), 40);
 
-        // Row 3: shadow_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, shadow_color), 48);
+        // Row 3: gradient_start (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_start), 48);
 
-        // Row 4: shadow_offset + _pad2 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, shadow_offset), 64);
-        assert_eq!(offset_of!(QuadMaterial, _pad2), 72);
+        // Row 4: gradient_end (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_end), 64);
 
-        // Row 5: gradient_start (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_start), 80);
+        // Row 5: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 80);
+        assert_eq!(offset_of!(QuadMaterial, gradient_id), 84);
+        assert_eq!(offset_of!(QuadMaterial, gradient_type), 88);
+        assert_eq!(offset_of!(QuadMaterial, _pad3), 92);
 
-        // Row 6: gradient_end (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_end), 96);
+        // Row 6: skew + distortion + _pad4 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, skew), 96);
+        assert_eq!(offset_of!(QuadMaterial, distortion), 104);
+        assert_eq!(offset_of!(QuadMaterial, _pad4), 108);
 
-        // Row 7: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 112);
-        assert_eq!(offset_of!(QuadMaterial, gradient_id), 116);
-        assert_eq!(offset_of!(QuadMaterial, gradient_type), 120);
-        assert_eq!(offset_of!(QuadMaterial, _pad3), 124);
+        // Row 7: texture_id + texture_is_template + _pad5 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_id), 112);
+        assert_eq!(offset_of!(QuadMaterial, texture_is_template), 116);
+        assert_eq!(offset_of!(QuadMaterial, _pad5), 120);
 
-        // Row 8: skew + distortion + _pad4 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, skew), 128);
-        assert_eq!(offset_of!(QuadMaterial, distortion), 136);
-        assert_eq!(offset_of!(QuadMaterial, _pad4), 140);
+        // Row 8: texture_blend + texture_scale + _pad6 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_blend), 128);
+        assert_eq!(offset_of!(QuadMaterial, texture_scale), 132);
+        assert_eq!(offset_of!(QuadMaterial, _pad6), 140);
 
-        // Row 9: texture_id + texture_is_template + _pad5 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, texture_id), 144);
-        assert_eq!(offset_of!(QuadMaterial, texture_is_template), 148);
-        assert_eq!(offset_of!(QuadMaterial, _pad5), 152);
+        // Row 9: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 144);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 148);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 152);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 156);
 
-        // Row 10: texture_blend + texture_scale + _pad6 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, texture_blend), 160);
-        assert_eq!(offset_of!(QuadMaterial, texture_scale), 164);
-        assert_eq!(offset_of!(QuadMaterial, _pad6), 172);
+        // Row 10: backdrop_noise + _pad7 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 160);
+        assert_eq!(offset_of!(QuadMaterial, _pad7), 164);
 
-        // Row 11: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 176);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 180);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 184);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 188);
+        // Row 11: backdrop_tint (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 176);
 
-        // Row 12: backdrop_noise + _pad7 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 192);
-        assert_eq!(offset_of!(QuadMaterial, _pad7), 196);
+        // Row 12: specular_intensity/power + light_position_x/y (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 192);
+        assert_eq!(offset_of!(QuadMaterial, specular_power), 196);
+        assert_eq!(offset_of!(QuadMaterial, light_position_x), 200);
+        assert_eq!(offset_of!(QuadMaterial, light_position_y), 204);
 
-        // Row 13: backdrop_tint (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 208);
+        // Row 13: surface_effect fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 208);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 212);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect), 216);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 220);
 
-        // Row 14: specular_intensity/power + light_position_x/y (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 224);
-        assert_eq!(offset_of!(QuadMaterial, specular_power), 228);
-        assert_eq!(offset_of!(QuadMaterial, light_position_x), 232);
-        assert_eq!(offset_of!(QuadMaterial, light_position_y), 236);
+        // Row 14: bevel_intensity/spread + fresnel_intensity + pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, bevel_intensity), 224);
+        assert_eq!(offset_of!(QuadMaterial, bevel_spread), 228);
+        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 232);
+        assert_eq!(offset_of!(QuadMaterial, _pad_bevel_b), 236);
 
-        // Row 15: surface_effect fields (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 240);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 244);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect), 248);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 252);
+        // Row 15: bevel_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, bevel_color), 240);
 
-        // Row 16: inset_intensity/spread + fresnel_intensity + pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, inset_intensity), 256);
-        assert_eq!(offset_of!(QuadMaterial, inset_spread), 260);
-        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 264);
-        assert_eq!(offset_of!(QuadMaterial, _pad_inset_b), 268);
+        // Row 16: lighting_mode/strength + _pad_lighting (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 256);
+        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 260);
+        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 264);
 
-        // Row 17: inset_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, inset_color), 272);
+        // Row 17: corner_smoothing + _pad_corner (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 272);
+        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 276);
 
-        // Row 18: lighting_mode/strength + _pad_lighting (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 288);
-        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 292);
-        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 296);
+        // Row 18: displacement fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 288);
+        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 292);
+        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 296);
+        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 300);
 
-        // Row 19: corner_smoothing + _pad_corner (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 304);
-        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 308);
+        // Row 19: glass fill color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 304);
 
-        // Row 20: displacement fields (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 320);
-        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 324);
-        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 328);
-        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 332);
+        // Row 20: glass tint color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 320);
 
-        // Row 21: glass fill color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 336);
+        // Row 21: ripple_count + _pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_count), 336);
+        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 340);
 
-        // Row 22: glass tint color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 352);
+        // Row 22: ripple_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_color), 352);
 
-        // Row 23: ripple_count + _pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_count), 368);
-        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 372);
+        // Row 23: ripple_0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_0), 368);
 
-        // Row 24: ripple_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_color), 384);
+        // Row 24: ripple_1 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_1), 384);
 
-        // Row 25: ripple_0 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_0), 400);
+        // Row 25: ripple_2 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_2), 400);
 
-        // Row 26: ripple_1 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_1), 416);
+        // Row 26: reveal (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal), 416);
 
-        // Row 27: ripple_2 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_2), 432);
+        // Row 27: reveal_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal_color), 432);
 
-        // Row 28: reveal (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal), 448);
+        // Row 28: backdrop_algorithm + backdrop_downsample_factor + _pad_blur_dispatch (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 448);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 452);
+        assert_eq!(offset_of!(QuadMaterial, _pad_blur_dispatch), 456);
 
-        // Row 29: reveal_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal_color), 464);
-
-        // Row 30: backdrop_algorithm + backdrop_downsample_factor + _pad_blur_dispatch (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 480);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 484);
-        assert_eq!(offset_of!(QuadMaterial, _pad_blur_dispatch), 488);
-
-        // Final size check (31 rows × 16 bytes = 496 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 496);
+        // Final size check (29 rows × 16 bytes = 464 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 464);
     }
 
     #[test]
@@ -2256,8 +2564,10 @@ mod tests {
             // Simulate particles with dynamic shadow sizes
             for particle in 0..particles_per_frame {
                 let dynamic_size = 10.0 + (frame as f32 * 0.1) + (particle as f32 * 0.01);
+                // A per-particle dynamic material (varying border width gives a
+                // distinct QuadMaterial without routing through the shadow buffer).
                 let material = Material::new()
-                    .shadow(dynamic_size, Color::BLACK.with_alpha(0.5), [0.0, 0.0])
+                    .border(dynamic_size, Color::BLACK.with_alpha(0.5))
                     .build();
                 materials.push(material);
             }
@@ -2289,8 +2599,10 @@ mod tests {
             // NO clear() - materials accumulate
             for particle in 0..particles_per_frame {
                 let dynamic_size = 10.0 + (frame as f32 * 0.1) + (particle as f32 * 0.01);
+                // A per-particle dynamic material (varying border width gives a
+                // distinct QuadMaterial without routing through the shadow buffer).
                 let material = Material::new()
-                    .shadow(dynamic_size, Color::BLACK.with_alpha(0.5), [0.0, 0.0])
+                    .border(dynamic_size, Color::BLACK.with_alpha(0.5))
                     .build();
                 materials.push(material);
             }
@@ -2324,13 +2636,13 @@ mod tests {
     }
 
     #[test]
-    fn test_material_builder_inset() {
-        let mat = Material::new().inset(0.4, 16.0).inset_color(RED).build();
+    fn test_material_builder_bevel() {
+        let mat = Material::new().bevel(0.4, 16.0).bevel_color(RED).build();
 
-        assert_eq!(mat.inset_intensity, 0.4);
-        assert_eq!(mat.inset_spread, 16.0);
+        assert_eq!(mat.bevel_intensity, 0.4);
+        assert_eq!(mat.bevel_spread, 16.0);
         let expected_color: [f32; 4] = RED.into();
-        assert_eq!(mat.inset_color, expected_color);
+        assert_eq!(mat.bevel_color, expected_color);
         assert!(!mat.is_empty());
     }
 
@@ -2367,7 +2679,7 @@ mod tests {
             .light_position(0.5, 0.0)
             .surface_effect(SurfaceEffect::Static, 0.08)
             .surface_effect_chromatic(1.45)
-            .inset(0.25, 24.0)
+            .bevel(0.25, 24.0)
             .dynamic_lighting(LightingMode::Cursor, 0.3)
             .border(1.0, Color::WHITE.with_alpha(0.15))
             .build();
@@ -2376,7 +2688,7 @@ mod tests {
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.specular_intensity, 0.6);
         assert_eq!(mat.surface_effect_intensity, 0.08);
-        assert_eq!(mat.inset_intensity, 0.25);
+        assert_eq!(mat.bevel_intensity, 0.25);
         assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
         assert_eq!(mat.border_width, 1.0);
     }
@@ -2627,16 +2939,20 @@ mod tests {
         let mut reveal = RevealState::new(reveal_color);
         reveal.opacity = 0.5;
 
-        let mat = Material::new()
+        let builder = Material::new()
             .border(1.0, RED)
             .shadow(8.0, Color::BLACK.with_alpha(0.3), [0.0, 4.0])
             .interaction_ripples(&ripples, ripple_color)
-            .interaction_reveal(&reveal)
-            .build();
+            .interaction_reveal(&reveal);
 
-        // All effects should coexist
+        // The shadow lives on the builder (interned by the cache).
+        assert_eq!(builder.shadows().len(), 1);
+        assert_eq!(builder.shadows()[0].blur, 8.0);
+
+        let mat = builder.box_shadow(Vec::new()).build();
+
+        // The QuadMaterial-backed effects coexist.
         assert_eq!(mat.border_width, 1.0);
-        assert_eq!(mat.shadow_softness, 8.0);
         assert_eq!(mat.ripple_count, 1);
         assert_eq!(mat.reveal[2], 0.5);
     }

@@ -707,6 +707,7 @@ impl Compositor {
                     gradients.gpu_buffer(),
                     polygons.gpu_buffer(),
                     styles.gpu_buffer(),
+                    materials.shadow_gpu_buffer(),
                 );
 
             Some(CompositorResources {
@@ -882,6 +883,7 @@ impl Compositor {
                     gradients.gpu_buffer(),
                     polygons.gpu_buffer(),
                     styles.gpu_buffer(),
+                    materials.shadow_gpu_buffer(),
                 );
 
             self.resources = Some(CompositorResources {
@@ -1193,6 +1195,7 @@ impl Compositor {
             gradients.gpu_buffer(),
             polygons.gpu_buffer(),
             styles.gpu_buffer(),
+            materials.shadow_gpu_buffer(),
         );
 
         let resources = CompositorResources {
@@ -1667,6 +1670,7 @@ impl Compositor {
             gradients.gpu_buffer(),
             polygons.gpu_buffer(),
             styles.gpu_buffer(),
+            materials.shadow_gpu_buffer(),
         );
 
         // Material pipeline is always created here, so the region blur
@@ -2306,6 +2310,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
 
@@ -2448,6 +2453,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }
@@ -3070,6 +3076,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }
@@ -4018,6 +4025,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
 
@@ -4147,8 +4155,15 @@ impl Compositor {
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
-        for (clip_rect, clip_shapes, alpha_mask, overlay_index, screen_layer, instances, scroll_key) in
-            &converted_groups
+        for (
+            clip_rect,
+            clip_shapes,
+            alpha_mask,
+            overlay_index,
+            screen_layer,
+            instances,
+            scroll_key,
+        ) in &converted_groups
         {
             if instances.is_empty() {
                 continue;
@@ -4385,6 +4400,7 @@ impl Compositor {
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
                         resources.styles.gpu_buffer(),
+                        resources.materials.shadow_gpu_buffer(),
                     );
             }
         }
@@ -5707,6 +5723,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }
@@ -5773,6 +5790,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }
@@ -7978,6 +7996,7 @@ impl Compositor {
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
                         resources.styles.gpu_buffer(),
+                        resources.materials.shadow_gpu_buffer(),
                     );
             }
         }

@@ -187,7 +187,7 @@ impl ButtonSettings {
             .backdrop_blur(backdrop_config)
             .border(1.5, Color::WHITE.with_alpha(0.25))
             .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 8.0])
-            .inset(0.15, 20.0);
+            .bevel(0.15, 20.0);
 
         if self.specular_enabled {
             material = material

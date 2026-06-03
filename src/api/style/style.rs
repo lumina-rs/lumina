@@ -4,7 +4,7 @@ use crate::api::Color;
 use crate::api::cursor::CursorStyle;
 use crate::api::rotation3d::Rotation3D;
 use crate::api::shape::{DeferredShape, Shape, StrokePattern};
-use crate::backend::materials::Material;
+use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
     AlignItems, Dimension, FlexDirection, ImageFit, JustifyContent, Overflow, Position, TextureId,
@@ -143,12 +143,9 @@ pub struct Style {
     pub border_bottom: Option<(f32, Color)>,
     /// Per-edge border: left edge `(width, color)`.
     pub border_left: Option<(f32, Color)>,
-    /// Shadow softness (blur radius)
-    pub shadow_softness: f32,
-    /// Shadow color
-    pub shadow_color: Color,
-    /// Shadow offset [x, y]
-    pub shadow_offset: [f32; 2],
+    /// CSS `box-shadow` list: stacked outer and inset shadows, in paint order.
+    /// Empty = no shadow.
+    pub box_shadows: Vec<Shadow>,
 
     /// Opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque).
     ///
@@ -482,9 +479,7 @@ impl Style {
             border_right: None,
             border_bottom: None,
             border_left: None,
-            shadow_softness: 0.0,
-            shadow_color: Color::TRANSPARENT,
-            shadow_offset: [0.0, 0.0],
+            box_shadows: Vec::new(),
             opacity: 1.0,
             padding: [0.0; 4],
             overflow: Overflow::Visible,
@@ -1185,12 +1180,27 @@ impl Style {
         matches!(edge, Some((w, c)) if w > 0.0 && c.a > 0.0)
     }
 
-    /// Sets the drop shadow.
+    /// Sets a single drop shadow, replacing any existing shadow list.
+    ///
+    /// Sugar for a one-element [`box_shadow`](Self::box_shadow): outer, no
+    /// spread. `softness` is the CSS blur radius.
     #[inline]
-    pub const fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
-        self.shadow_softness = softness;
-        self.shadow_color = color;
-        self.shadow_offset = offset;
+    pub fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
+        self.box_shadows = vec![Shadow {
+            offset,
+            blur: softness,
+            spread: 0.0,
+            color,
+            inset: false,
+        }];
+        self
+    }
+
+    /// Sets the CSS `box-shadow` list: any number of stacked outer and inset
+    /// shadows, composited in order. Replaces any existing shadows.
+    #[inline]
+    pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
+        self.box_shadows = shadows.into();
         self
     }
 
@@ -2186,14 +2196,8 @@ impl Style {
                 *edge = Some((w, c.lerp(bc, t)));
             }
         }
-        if let Some(ss) = override_style.shadow_softness {
-            result.shadow_softness = lerp_f32(result.shadow_softness, ss, t);
-        }
-        if let Some(sc) = override_style.shadow_color {
-            result.shadow_color = result.shadow_color.lerp(sc, t);
-        }
-        if let Some(so) = override_style.shadow_offset {
-            result.shadow_offset = lerp_array(result.shadow_offset, so, t);
+        if let Some(ref target) = override_style.box_shadows {
+            result.box_shadows = lerp_shadows(&result.box_shadows, target, t);
         }
         if let Some(cr) = override_style.corner_radii {
             result.corner_radii = lerp_array(result.corner_radii, cr, t);
@@ -2394,10 +2398,10 @@ impl Style {
         hash_opt_border(&self.border_right, &mut hasher);
         hash_opt_border(&self.border_bottom, &mut hasher);
         hash_opt_border(&self.border_left, &mut hasher);
-        self.shadow_softness.to_bits().hash(&mut hasher);
-        hash_color(&self.shadow_color, &mut hasher);
-        self.shadow_offset[0].to_bits().hash(&mut hasher);
-        self.shadow_offset[1].to_bits().hash(&mut hasher);
+        self.box_shadows.len().hash(&mut hasher);
+        for s in &self.box_shadows {
+            hash_shadow(s, &mut hasher);
+        }
         self.opacity.to_bits().hash(&mut hasher);
         self.backdrop.hash(&mut hasher);
         self.backdrop_blur.to_bits().hash(&mut hasher);
@@ -2574,6 +2578,36 @@ fn hash_color(c: &Color, hasher: &mut impl std::hash::Hasher) {
     c.g.to_bits().hash(hasher);
     c.b.to_bits().hash(hasher);
     c.a.to_bits().hash(hasher);
+}
+
+fn hash_shadow(s: &Shadow, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    s.offset[0].to_bits().hash(hasher);
+    s.offset[1].to_bits().hash(hasher);
+    s.blur.to_bits().hash(hasher);
+    s.spread.to_bits().hash(hasher);
+    hash_color(&s.color, hasher);
+    s.inset.hash(hasher);
+}
+
+/// Interpolates two box-shadow lists. Element-wise (smooth) when the counts
+/// match; a discrete swap at the midpoint when they differ, since there is no
+/// meaningful interpolation between a different number of shadows.
+pub(crate) fn lerp_shadows(from: &[Shadow], to: &[Shadow], t: f32) -> Vec<Shadow> {
+    if from.len() != to.len() {
+        return if t < 0.5 { from.to_vec() } else { to.to_vec() };
+    }
+    from.iter()
+        .zip(to)
+        .map(|(a, b)| Shadow {
+            offset: lerp_array(a.offset, b.offset, t),
+            blur: lerp_f32(a.blur, b.blur, t),
+            spread: lerp_f32(a.spread, b.spread, t),
+            color: a.color.lerp(b.color, t),
+            // `inset` is discrete; snap at the midpoint.
+            inset: if t < 0.5 { a.inset } else { b.inset },
+        })
+        .collect()
 }
 
 fn hash_opt_border(b: &Option<(f32, Color)>, hasher: &mut impl std::hash::Hasher) {

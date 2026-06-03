@@ -78,8 +78,11 @@ impl GradientTestHarness {
             .get_or_insert(Material::new().advanced_gradient(gradient_id).build())
     }
 
-    /// Add an arbitrary material (for optical effects testing, etc.)
-    pub fn add_custom_material(&mut self, material: lumina::QuadMaterial) -> u32 {
+    /// Add an arbitrary material (for optical effects testing, etc.).
+    ///
+    /// Accepts a raw [`QuadMaterial`](lumina::QuadMaterial) or a
+    /// [`Material`] builder (including one carrying box-shadows).
+    pub fn add_custom_material(&mut self, material: impl Into<Material>) -> u32 {
         self.context
             .compositor_mut()
             .materials_mut()

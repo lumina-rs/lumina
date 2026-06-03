@@ -36,6 +36,9 @@ mod common;
 #[path = "visual/simple.rs"]
 mod simple;
 
+#[path = "visual/box_shadow.rs"]
+mod box_shadow;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 

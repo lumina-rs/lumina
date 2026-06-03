@@ -313,6 +313,8 @@ pub struct SdfPipeline {
     default_polygons_buffer: wgpu::Buffer,
     /// Default styles buffer with single default style (for creating combined bind groups)
     default_styles_buffer: wgpu::Buffer,
+    /// Default (empty) shadow buffer for creating combined bind groups
+    default_shadows_buffer: wgpu::Buffer,
     /// Default bind group with single default material, empty gradient, and empty polygon
     default_materials_gradients_bind_group: wgpu::BindGroup,
     /// Frame uniforms buffer (Group 2) with multiple slots for dynamic offsets
@@ -409,6 +411,19 @@ impl SdfPipeline {
                     // Binding 3: Styles storage buffer (Phase 15: style-indexed instancing)
                     wgpu::BindGroupLayoutEntry {
                         binding: 3,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    // Binding 4: Shadow instances storage buffer.
+                    // Read in the vertex stage (quad expansion) and fragment
+                    // stage (shadow compositing), so VERTEX_FRAGMENT.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -648,10 +663,21 @@ impl SdfPipeline {
             bytemuck::bytes_of(&default_style),
         );
 
-        // Create combined materials + gradients + polygons + styles bind group
+        // Empty default shadow buffer (one slot; never indexed when no material
+        // has shadows, but storage buffers must be non-zero-sized).
+        let default_shadows_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Default Shadows Buffer"),
+            size: std::mem::size_of::<crate::backend::materials::ShadowInstance>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Create combined materials + gradients + polygons + styles + shadows bind group
         let default_materials_gradients_bind_group =
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("SDF Default Materials, Gradients, Polygons & Styles Bind Group"),
+                label: Some(
+                    "SDF Default Materials, Gradients, Polygons, Styles & Shadows Bind Group",
+                ),
                 layout: &materials_gradients_bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -670,6 +696,10 @@ impl SdfPipeline {
                         binding: 3,
                         resource: default_styles_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: default_shadows_buffer.as_entire_binding(),
+                    },
                 ],
             });
 
@@ -685,6 +715,7 @@ impl SdfPipeline {
             default_gradients_buffer,
             default_polygons_buffer,
             default_styles_buffer,
+            default_shadows_buffer,
             default_materials_gradients_bind_group,
             frame_uniforms_buffer,
             frame_uniforms_bind_group,
@@ -806,9 +837,10 @@ impl SdfPipeline {
         gradients_buffer: &wgpu::Buffer,
         polygons_buffer: &wgpu::Buffer,
         styles_buffer: &wgpu::Buffer,
+        shadows_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Materials, Gradients, Polygons & Styles Bind Group"),
+            label: Some("Materials, Gradients, Polygons, Styles & Shadows Bind Group"),
             layout: &self.materials_gradients_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -826,6 +858,10 @@ impl SdfPipeline {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: styles_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: shadows_buffer.as_entire_binding(),
                 },
             ],
         })
@@ -857,6 +893,7 @@ impl SdfPipeline {
             &self.default_gradients_buffer,
             &self.default_polygons_buffer,
             &self.default_styles_buffer,
+            &self.default_shadows_buffer,
         )
     }
 
@@ -886,6 +923,7 @@ impl SdfPipeline {
             gradients_buffer,
             &self.default_polygons_buffer,
             &self.default_styles_buffer,
+            &self.default_shadows_buffer,
         )
     }
 

@@ -410,6 +410,122 @@ pub fn sd_polygon_rounded(p: [f32; 2], v: &[[f32; 2]], r: &[f32], n: usize) -> f
     base_dist
 }
 
+// ============================================================================
+// Gaussian-blurred coverage (box-shadow math)
+// ============================================================================
+//
+// A `box-shadow` is the Gaussian blur of the (rounded) border-box silhouette.
+// For a straight edge that blur has a closed form — the error function — and
+// the same machine generalises: antialiasing is just a Gaussian edge at
+// σ ≈ ½ px. The functions below are mirrored in `sdf.wgsl` (where `erf` has no
+// builtin and uses the same A&S 7.1.26 polynomial) and exercised against a
+// brute-force 2-D convolution in the tests.
+
+/// Error function, Abramowitz & Stegun 7.1.26 polynomial approximation.
+///
+/// Maximum absolute error ≤ 1.5e-7 over all `x`. `erf` is odd, so negative
+/// inputs reflect the non-negative branch. Mirror of `erf` in `sdf.wgsl`.
+pub fn erf(x: f32) -> f32 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+
+    const P: f32 = 0.327_591_1;
+    const A1: f32 = 0.254_829_592;
+    const A2: f32 = -0.284_496_736;
+    const A3: f32 = 1.421_413_741;
+    const A4: f32 = -1.453_152_027;
+    const A5: f32 = 1.061_405_429;
+
+    let t = 1.0 / (1.0 + P * x);
+    // Horner form of (a1·t + a2·t² + a3·t³ + a4·t⁴ + a5·t⁵).
+    let poly = ((((A5 * t + A4) * t + A3) * t + A2) * t + A1) * t;
+    sign * (1.0 - poly * (-x * x).exp())
+}
+
+/// Complementary error function `1 − erf(x)`. Mirror of `erfc` in `sdf.wgsl`.
+pub fn erfc(x: f32) -> f32 {
+    1.0 - erf(x)
+}
+
+/// Coverage in `[0, 1]` of a Gaussian-blurred half-plane at signed distance `d`
+/// (negative inside the covered half-plane, positive outside), blurred with
+/// standard deviation `sigma`.
+///
+/// Exact for a straight edge; excellent wherever the local curvature radius is
+/// large relative to `sigma`. `gaussian_coverage(d, 0.5)` reproduces a ½-pixel
+/// antialiased edge; raising `sigma` turns the *same* function into a soft
+/// shadow edge. This is the general fallback for ellipse / polygon / arbitrary
+/// shapes, where no closed form exists. Mirror of `gaussian_coverage` in
+/// `sdf.wgsl`.
+pub fn gaussian_coverage(d: f32, sigma: f32) -> f32 {
+    if sigma <= 0.0 {
+        // Degenerate blur collapses to a hard step at the boundary.
+        return if d <= 0.0 { 1.0 } else { 0.0 };
+    }
+    0.5 * erfc(d / (sigma * std::f32::consts::SQRT_2))
+}
+
+/// 1-D Gaussian probability density at `x` with standard deviation `sigma`.
+fn gaussian_pdf(x: f32, sigma: f32) -> f32 {
+    let g = (-(x * x) / (2.0 * sigma * sigma)).exp();
+    g / (TAU.sqrt() * sigma)
+}
+
+/// Coverage in `[0, 1]` of a Gaussian-blurred *rounded* rectangle at `point`
+/// (relative to the box centre), using Evan Wallace's "Fast Rounded Rectangle
+/// Shadows": exact `erf` in x, 4-sample Simpson integration in y across the
+/// corner band.
+///
+/// `half_size` is half the box extent; `corner` is a single, uniform corner
+/// radius. This is the exact path the renderer uses for rounded rects, where
+/// the half-plane assumption of [`gaussian_coverage`] errs near tight corners.
+/// For *per-corner* radii or non-rect shapes, fall back to
+/// `gaussian_coverage(sd_rounded_box(..), sigma)`. Mirror of
+/// `rounded_box_shadow` in `sdf.wgsl`.
+pub fn rounded_box_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corner: f32) -> f32 {
+    if sigma <= 0.0 {
+        return if sd_rounded_box(point, half_size, [corner; 4]) <= 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+    }
+
+    // Integrate the x-extent of the rounded box, weighted by the y-Gaussian,
+    // over the ±3σ band intersected with the box's vertical span.
+    let low = point[1] - half_size[1];
+    let high = point[1] + half_size[1];
+    let start = (-3.0 * sigma).clamp(low, high);
+    let end = (3.0 * sigma).clamp(low, high);
+    let step = (end - start) / 4.0;
+    if step <= 0.0 {
+        return 0.0;
+    }
+
+    let mut y = start + step * 0.5;
+    let mut value = 0.0;
+    for _ in 0..4 {
+        value += rounded_box_shadow_x(point[0], point[1] - y, sigma, corner, half_size)
+            * gaussian_pdf(y, sigma)
+            * step;
+        y += step;
+    }
+    value
+}
+
+/// Exact (erf-closed-form) x-extent coverage of one horizontal slice of the
+/// rounded box at vertical offset `y`, blurred in x by `sigma`. Helper for
+/// [`rounded_box_shadow`]; mirror of `rounded_box_shadow_x` in `sdf.wgsl`.
+fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: [f32; 2]) -> f32 {
+    // Inside the corner band, the half-width tapers along the corner arc.
+    let delta = (half_size[1] - corner - y.abs()).min(0.0);
+    let curved = half_size[0] - corner + (corner * corner - delta * delta).max(0.0).sqrt();
+    let inv = std::f32::consts::FRAC_1_SQRT_2 / sigma; // √0.5 / σ
+    let lo = 0.5 + 0.5 * erf((-curved + x) * inv);
+    let hi = 0.5 + 0.5 * erf((curved + x) * inv);
+    hi - lo
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1717,6 +1833,140 @@ mod proptests {
             let p = [far_r * angle.cos(), far_r * angle.sin()];
             let d = sd_polygon_general(p, &verts, n);
             prop_assert!(d > 0.0, "point at 3x radius should be outside {n}-gon, got {d:.4}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod shadow_math_tests {
+    use super::*;
+
+    /// erf against a high-precision reference table (values from `erf` to 7 dp).
+    #[test]
+    fn erf_matches_reference() {
+        let cases = [
+            (0.0_f32, 0.0_f32),
+            (0.25, 0.276_326_4),
+            (0.5, 0.520_499_9),
+            (1.0, 0.842_700_8),
+            (1.5, 0.966_105_1),
+            (2.0, 0.995_322_3),
+            (3.0, 0.999_977_9),
+        ];
+        for (x, want) in cases {
+            assert!(
+                (erf(x) - want).abs() < 1.5e-6,
+                "erf({x}) = {} want {want}",
+                erf(x)
+            );
+            // Oddness.
+            assert!((erf(-x) + want).abs() < 1.5e-6, "erf({}) sign", -x);
+        }
+    }
+
+    #[test]
+    fn erfc_is_one_minus_erf() {
+        for &x in &[-2.0_f32, -0.5, 0.0, 0.3, 1.7] {
+            assert!((erfc(x) - (1.0 - erf(x))).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn coverage_is_half_at_edge_and_symmetric() {
+        for &sigma in &[0.5_f32, 1.0, 4.0, 20.0] {
+            assert!((gaussian_coverage(0.0, sigma) - 0.5).abs() < 1e-6);
+            for &d in &[0.1_f32, 1.0, 3.3, 12.0] {
+                // Coverage of opposite signs partitions unity.
+                let sum = gaussian_coverage(d, sigma) + gaussian_coverage(-d, sigma);
+                assert!((sum - 1.0).abs() < 1e-6, "σ={sigma} d={d} sum={sum}");
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_is_monotonic_and_saturates() {
+        let sigma = 3.0;
+        // Deep inside → fully covered; far outside → uncovered.
+        assert!(gaussian_coverage(-10.0 * sigma, sigma) > 0.999_999);
+        assert!(gaussian_coverage(10.0 * sigma, sigma) < 1e-6);
+        let mut prev = gaussian_coverage(-30.0, sigma);
+        let mut d = -29.0;
+        while d <= 30.0 {
+            let c = gaussian_coverage(d, sigma);
+            assert!(c <= prev + 1e-7, "coverage must be non-increasing in d");
+            prev = c;
+            d += 1.0;
+        }
+    }
+
+    #[test]
+    fn coverage_degenerate_sigma_is_hard_step() {
+        assert_eq!(gaussian_coverage(-0.01, 0.0), 1.0);
+        assert_eq!(gaussian_coverage(0.0, 0.0), 1.0);
+        assert_eq!(gaussian_coverage(0.01, 0.0), 0.0);
+    }
+
+    /// Brute-force coverage: numerically convolve the (rounded) box indicator
+    /// with a separable 2-D Gaussian. Normalised by the sampled weight so the
+    /// finite ±window doesn't bias the result.
+    fn brute_force_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corner: f32) -> f32 {
+        let r = 4.0 * sigma;
+        let n = 160usize;
+        let step = (2.0 * r) / n as f32;
+        let mut acc = 0.0;
+        let mut wsum = 0.0;
+        for i in 0..n {
+            let dx = -r + (i as f32 + 0.5) * step;
+            for j in 0..n {
+                let dy = -r + (j as f32 + 0.5) * step;
+                let w = gaussian_pdf(dx, sigma) * gaussian_pdf(dy, sigma);
+                let sample = [point[0] - dx, point[1] - dy];
+                let inside = if sd_rounded_box(sample, half_size, [corner; 4]) <= 0.0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                acc += w * inside;
+                wsum += w;
+            }
+        }
+        acc / wsum
+    }
+
+    #[test]
+    fn rounded_box_shadow_center_and_far() {
+        // Box large relative to σ, so the centre is essentially fully covered
+        // (Wallace truncates the y-integral at ±3σ, capping the interior at
+        // ~0.997) and a point far past the edge has no shadow.
+        let hs = [80.0, 60.0];
+        assert!(rounded_box_shadow(hs, [0.0, 0.0], 5.0, 12.0) > 0.99);
+        assert!(rounded_box_shadow(hs, [400.0, 0.0], 5.0, 12.0) < 1e-4);
+    }
+
+    #[test]
+    fn rounded_box_shadow_matches_brute_force() {
+        // Sweep σ, corner radius, and sample points spanning interior, edge,
+        // corner band, and exterior.
+        let hs = [50.0, 30.0];
+        for &sigma in &[3.0_f32, 8.0, 16.0] {
+            for &corner in &[0.0_f32, 10.0, 25.0] {
+                for &point in &[
+                    [0.0, 0.0],
+                    [50.0, 0.0],
+                    [0.0, 30.0],
+                    [50.0, 30.0],   // corner
+                    [62.0, 38.0],   // just outside the corner
+                    [-44.0, -26.0], // interior near opposite corner
+                    [70.0, 0.0],    // outside on the long axis
+                ] {
+                    let got = rounded_box_shadow(hs, point, sigma, corner);
+                    let want = brute_force_shadow(hs, point, sigma, corner);
+                    assert!(
+                        (got - want).abs() < 0.02,
+                        "σ={sigma} corner={corner} p={point:?}: closed-form {got:.4} vs brute {want:.4}"
+                    );
+                }
+            }
         }
     }
 }

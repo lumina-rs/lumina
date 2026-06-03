@@ -462,7 +462,7 @@ impl Quad {
     /// Returns true if this quad has any effects that require a material.
     #[inline]
     pub fn has_effects(&self) -> bool {
-        self.style.shadow_softness > 0.0
+        !self.style.box_shadows.is_empty()
             || self.style.uniform_border().is_some_and(|(w, _)| w > 0.0)
             || self.style.skew_x != 0.0
             || self.style.distortion != 0.0
@@ -500,19 +500,15 @@ impl Quad {
     /// This creates a Material that mirrors the effect settings from Style
     /// (shadow, border, skew, distortion, gradient). Returns the default
     /// material (id 0) if no effects are enabled.
-    pub fn to_material(&self) -> crate::backend::materials::QuadMaterial {
+    pub fn to_material(&self) -> crate::Material {
         use crate::Material;
 
         // Start with default material
         let mut mat = Material::new();
 
-        // Add shadow if enabled
-        if self.style.shadow_softness > 0.0 {
-            mat = mat.shadow(
-                self.style.shadow_softness,
-                self.style.shadow_color,
-                self.style.shadow_offset,
-            );
+        // Add box-shadows if any (interned into the shadow buffer by the cache).
+        if !self.style.box_shadows.is_empty() {
+            mat = mat.box_shadow(self.style.box_shadows.clone());
         }
 
         // Add border if uniform (per-edge borders are rendered as separate quads)
@@ -566,7 +562,7 @@ impl Quad {
                 mat.backdrop_blur(BackdropConfig::default().blur_radius(self.style.backdrop_blur));
         }
 
-        mat.build()
+        mat
     }
 
     /// Converts this Quad to a QuadInstance for GPU rendering.
@@ -619,7 +615,7 @@ impl Quad {
                 built = built.advanced_gradient(resolved_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(built.build())
+                cache.get_or_insert(built)
             } else {
                 0
             }
@@ -630,7 +626,7 @@ impl Quad {
             // Auto-register material from effects, injecting resolved gradient_id
             let mut mat = self.to_material();
             if resolved_gradient_id > 0 {
-                mat.gradient_id = resolved_gradient_id;
+                mat = mat.advanced_gradient(resolved_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
                 cache.get_or_insert(mat)
@@ -846,7 +842,7 @@ mod tests {
         assert_eq!(quad.position, [100.0, 200.0, 0.0]);
         assert_eq!(quad.size, [300.0, 150.0]);
         assert_eq!(quad.style.corner_radii, [12.0; 4]);
-        assert!(quad.style.shadow_softness > 0.0);
+        assert!(!quad.style.box_shadows.is_empty());
         assert!(quad.style.has_visible_border());
         assert!(quad.has_effects());
     }
@@ -1209,23 +1205,24 @@ mod tests {
         let quad = Quad::new().color(Color::WHITE);
         let material = quad.to_material();
         // Default material should have zero shadow, border, etc.
-        assert!((material.shadow_softness - 0.0).abs() < 0.001);
-        assert!((material.border_width - 0.0).abs() < 0.001);
+        assert!(material.shadows().is_empty());
+        assert!((material.build().border_width - 0.0).abs() < 0.001);
     }
 
     #[test]
     fn test_quad_to_material_with_shadow() {
         let quad = Quad::new().shadow(15.0, Color::BLACK, [2.0, 4.0]);
         let material = quad.to_material();
-        assert!((material.shadow_softness - 15.0).abs() < 0.001);
-        assert_eq!(material.shadow_offset, [2.0, 4.0]);
+        assert_eq!(material.shadows().len(), 1);
+        assert!((material.shadows()[0].blur - 15.0).abs() < 0.001);
+        assert_eq!(material.shadows()[0].offset, [2.0, 4.0]);
     }
 
     #[test]
     fn test_quad_to_material_with_border() {
         let quad = Quad::new().border(3.0, Color::WHITE);
         let material = quad.to_material();
-        assert!((material.border_width - 3.0).abs() < 0.001);
+        assert!((material.build().border_width - 3.0).abs() < 0.001);
     }
 
     #[test]
@@ -1233,13 +1230,13 @@ mod tests {
         let quad = Quad::new().skew(0.3);
         let material = quad.to_material();
         // skew is a [f32; 2] array - skew_x goes in first element
-        assert!((material.skew[0] - 0.3).abs() < 0.001);
+        assert!((material.build().skew[0] - 0.3).abs() < 0.001);
     }
 
     #[test]
     fn test_quad_to_material_with_distortion() {
         let quad = Quad::new().distortion(0.05);
         let material = quad.to_material();
-        assert!((material.distortion - 0.05).abs() < 0.001);
+        assert!((material.build().distortion - 0.05).abs() < 0.001);
     }
 }

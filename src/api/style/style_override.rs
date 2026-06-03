@@ -1,6 +1,7 @@
 //! Partial style overrides for interactive states.
 
 use crate::api::Color;
+use crate::backend::materials::Shadow;
 
 /// Partial style that only overrides specific properties.
 ///
@@ -37,12 +38,9 @@ pub struct StyleOverride {
     pub border_width: Option<f32>,
     /// Border color override.
     pub border_color: Option<Color>,
-    /// Shadow blur radius override.
-    pub shadow_softness: Option<f32>,
-    /// Shadow color override.
-    pub shadow_color: Option<Color>,
-    /// Shadow offset override [x, y].
-    pub shadow_offset: Option<[f32; 2]>,
+    /// Box-shadow list override (whole list; animates element-wise when the
+    /// count matches the base, otherwise swaps at the midpoint).
+    pub box_shadows: Option<Vec<Shadow>>,
     /// Corner radii override [top-left, top-right, bottom-right, bottom-left].
     pub corner_radii: Option<[f32; 4]>,
 
@@ -109,9 +107,7 @@ impl StyleOverride {
             background: None,
             border_width: None,
             border_color: None,
-            shadow_softness: None,
-            shadow_color: None,
-            shadow_offset: None,
+            box_shadows: None,
             corner_radii: None,
             scale_3d: None,
             rotation: None,
@@ -159,33 +155,23 @@ impl StyleOverride {
         self
     }
 
-    /// Sets the shadow override.
+    /// Sets a single drop-shadow override, replacing any existing list.
     #[inline]
-    pub const fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
-        self.shadow_softness = Some(softness);
-        self.shadow_color = Some(color);
-        self.shadow_offset = Some(offset);
+    pub fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
+        self.box_shadows = Some(vec![Shadow {
+            offset,
+            blur: softness,
+            spread: 0.0,
+            color,
+            inset: false,
+        }]);
         self
     }
 
-    /// Sets the shadow softness override.
+    /// Sets the CSS `box-shadow` list override.
     #[inline]
-    pub const fn shadow_softness(mut self, softness: f32) -> Self {
-        self.shadow_softness = Some(softness);
-        self
-    }
-
-    /// Sets the shadow color override.
-    #[inline]
-    pub const fn shadow_color(mut self, color: Color) -> Self {
-        self.shadow_color = Some(color);
-        self
-    }
-
-    /// Sets the shadow offset override.
-    #[inline]
-    pub const fn shadow_offset(mut self, offset: [f32; 2]) -> Self {
-        self.shadow_offset = Some(offset);
+    pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
+        self.box_shadows = Some(shadows.into());
         self
     }
 
@@ -388,9 +374,7 @@ impl StyleOverride {
         self.background.is_none()
             && self.border_width.is_none()
             && self.border_color.is_none()
-            && self.shadow_softness.is_none()
-            && self.shadow_color.is_none()
-            && self.shadow_offset.is_none()
+            && self.box_shadows.is_none()
             && self.corner_radii.is_none()
             && self.scale_3d.is_none()
             && self.rotation.is_none()
@@ -506,27 +490,37 @@ mod tests {
     }
 
     #[test]
-    fn shadow_softness_alone() {
-        let so = StyleOverride::new().shadow_softness(8.0);
-        assert_eq!(so.shadow_softness, Some(8.0));
-        assert!(so.shadow_color.is_none());
-        assert!(so.shadow_offset.is_none());
+    fn single_shadow_override() {
+        let so = StyleOverride::new().shadow(8.0, Color::BLACK, [4.0, 4.0]);
+        let shadows = so.box_shadows.as_ref().expect("shadow set");
+        assert_eq!(shadows.len(), 1);
+        assert_eq!(shadows[0].blur, 8.0);
+        assert_eq!(shadows[0].offset, [4.0, 4.0]);
+        assert!(!shadows[0].inset);
         assert!(!so.is_empty());
     }
 
     #[test]
-    fn shadow_color_alone() {
-        let so = StyleOverride::new().shadow_color(Color::BLACK);
-        assert_eq!(so.shadow_color, Some(Color::BLACK));
-        assert!(so.shadow_softness.is_none());
-        assert!(!so.is_empty());
-    }
-
-    #[test]
-    fn shadow_offset_alone() {
-        let so = StyleOverride::new().shadow_offset([4.0, 4.0]);
-        assert_eq!(so.shadow_offset, Some([4.0, 4.0]));
-        assert!(so.shadow_softness.is_none());
+    fn box_shadow_list_override() {
+        let so = StyleOverride::new().box_shadow(vec![
+            Shadow {
+                offset: [0.0, 2.0],
+                blur: 4.0,
+                spread: 0.0,
+                color: Color::BLACK,
+                inset: false,
+            },
+            Shadow {
+                offset: [0.0, 0.0],
+                blur: 6.0,
+                spread: 1.0,
+                color: Color::BLACK,
+                inset: true,
+            },
+        ]);
+        let shadows = so.box_shadows.as_ref().expect("shadows set");
+        assert_eq!(shadows.len(), 2);
+        assert!(shadows[1].inset);
         assert!(!so.is_empty());
     }
 
@@ -589,9 +583,11 @@ mod tests {
         assert!(!StyleOverride::new().background(Color::RED).is_empty());
         assert!(!StyleOverride::new().border_width(1.0).is_empty());
         assert!(!StyleOverride::new().border_color(Color::RED).is_empty());
-        assert!(!StyleOverride::new().shadow_softness(1.0).is_empty());
-        assert!(!StyleOverride::new().shadow_color(Color::RED).is_empty());
-        assert!(!StyleOverride::new().shadow_offset([1.0, 1.0]).is_empty());
+        assert!(
+            !StyleOverride::new()
+                .shadow(1.0, Color::RED, [1.0, 1.0])
+                .is_empty()
+        );
         assert!(!StyleOverride::new().corner_radius(1.0).is_empty());
         assert!(!StyleOverride::new().scale(1.0).is_empty());
         assert!(!StyleOverride::new().rotation(1.0).is_empty());
@@ -719,16 +715,24 @@ mod tests {
     }
 
     #[test]
-    fn apply_override_shadow_individual_properties() {
+    fn apply_override_shadow_fully_applied_at_t1() {
         let base = Style::new();
-        let so = StyleOverride::new()
-            .shadow_softness(12.0)
-            .shadow_color(Color::RED)
-            .shadow_offset([5.0, 5.0]);
+        let so = StyleOverride::new().shadow(12.0, Color::RED, [5.0, 5.0]);
         let result = base.apply_override(&so, 1.0);
-        assert!((result.shadow_softness - 12.0).abs() < 0.001);
-        assert!((result.shadow_offset[0] - 5.0).abs() < 0.001);
-        assert!((result.shadow_offset[1] - 5.0).abs() < 0.001);
+        assert_eq!(result.box_shadows.len(), 1);
+        assert!((result.box_shadows[0].blur - 12.0).abs() < 0.001);
+        assert_eq!(result.box_shadows[0].offset, [5.0, 5.0]);
+    }
+
+    #[test]
+    fn apply_override_shadow_interpolates_when_counts_match() {
+        // Base has one shadow; override animates it — element-wise lerp.
+        let base = Style::new().shadow(4.0, Color::BLACK, [0.0, 0.0]);
+        let so = StyleOverride::new().shadow(12.0, Color::BLACK, [0.0, 8.0]);
+        let mid = base.apply_override(&so, 0.5);
+        assert_eq!(mid.box_shadows.len(), 1);
+        assert!((mid.box_shadows[0].blur - 8.0).abs() < 0.001);
+        assert!((mid.box_shadows[0].offset[1] - 4.0).abs() < 0.001);
     }
 
     #[test]

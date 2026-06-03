@@ -59,10 +59,10 @@ fn interior_fill_opaque_card() {
     assert_eq!(center[3], 255, "Interior pixel should be fully opaque");
 }
 
-/// Verify that a large card with shadow still renders correctly.
-///
-/// The elision fires for opaque fills even when shadow_softness > 0 because
-/// shadow is behind the shape and an opaque fill covers it completely.
+/// Verify that a large opaque card with a shadow still renders its interior
+/// correctly. The interior elision no longer fires when a material has shadows
+/// (the guard is `shadow_count == 0`), but the deep interior of an opaque card
+/// is the fill colour either way — the outer shadow lives outside the shape.
 #[test]
 #[ignore = "requires GPU backend"]
 fn interior_fill_opaque_card_with_shadow() {
@@ -72,9 +72,8 @@ fn interior_fill_opaque_card_with_shadow() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(width, height)).expect("Failed to create");
 
-    let material = Material::new()
-        .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [4.0, 4.0])
-        .build();
+    // Material carries a shadow, so it is interned (not built) via the cache.
+    let material = Material::new().shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]);
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync");
@@ -101,28 +100,25 @@ fn interior_fill_opaque_card_with_shadow() {
     );
 }
 
-/// Verify that semi-transparent fills with shadow are NOT elided.
-///
-/// For semi-transparent shapes with shadow, the shadow bleeds through.
-/// The elision correctly skips this case, so the output includes shadow
-/// composited behind the semi-transparent fill.
+/// Verify that an outer shadow is clipped to *outside* the shape (CSS
+/// `box-shadow` semantics): it darkens the surface just beyond the edge but
+/// does NOT bleed through a semi-transparent fill's interior.
 #[test]
 #[ignore = "requires GPU backend"]
-fn interior_fill_transparent_with_shadow_not_elided() {
+fn interior_fill_transparent_shadow_is_outside_only() {
     let width = 500u32;
     let height = 400u32;
 
     let mut harness =
         pollster::block_on(GradientTestHarness::new(width, height)).expect("Failed to create");
 
-    let material = Material::new()
-        .shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.8), [0.0, 0.0])
-        .build();
+    // Centered shadow (no offset) so it rings the shape symmetrically.
+    let material = Material::new().shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.8), [0.0, 0.0]);
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync");
 
-    // Semi-transparent blue over white background with black shadow
+    // Semi-transparent blue over a white background. Card spans (80,80)–(380,280).
     let fill = Color::srgba(0.0, 0.4, 0.9, 0.5);
     let quads = [QuadInstance::new()
         .at(80.0, 80.0)
@@ -134,21 +130,24 @@ fn interior_fill_transparent_with_shadow_not_elided() {
     harness.context.render(&quads, wgpu::Color::WHITE);
     let pixels = harness.context.read_pixels().expect("read_pixels");
 
-    // Center pixel: semi-transparent fill over shadow over white background.
-    // If elision incorrectly fires, we'd get just the fill over white (no shadow).
-    // The shadow contribution should darken the result noticeably.
-    let center = pixel_at(&pixels, 230, 180, width).expect("center pixel");
+    let far = pixel_at(&pixels, 15, 15, width).expect("far pixel"); // bare background
+    let center = pixel_at(&pixels, 230, 180, width).expect("center pixel"); // deep interior
+    let outside = pixel_at(&pixels, 76, 180, width).expect("outside pixel"); // ~4px past edge
 
-    // The black shadow (alpha 0.8) behind the 50% transparent fill makes
-    // the result significantly darker than fill-over-white alone. Verify
-    // the green channel is below what a no-shadow composite would produce.
-    // Without shadow: ~0.4 sRGB green at 50% over white ≈ green ~179.
-    // With shadow: much darker because shadow sits between fill and white.
+    // The outer shadow darkens the surface just outside the edge, below the
+    // bare white background.
     assert!(
-        center[1] < 170,
-        "Interior pixel should include shadow contribution (darker). \
-         Got G={}, expected < 170 (fill-only would be ~179)",
-        center[1]
+        outside[0] + 10 < far[0],
+        "Outer shadow should darken just outside the edge (outside R={}, background R={})",
+        outside[0],
+        far[0]
+    );
+    // It does NOT bleed into the interior: the semi-transparent blue fill keeps
+    // its colour (high blue channel) rather than being blackened by the shadow.
+    assert!(
+        center[2] > 200,
+        "Outer shadow must not bleed through the fill interior (interior B={})",
+        center[2]
     );
 }
 
