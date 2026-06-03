@@ -2132,15 +2132,26 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
         mat.corner_smoothing
     );
 
-    // Feather width encoded in the quad's color alpha channel.
-    // 0.0 = hard edge (equivalent to binary stencil), >0 = soft edge.
-    let feather = max(in.color.a, 0.5); // minimum 0.5px for anti-aliasing
-
-    // Smooth falloff: 1.0 inside shape, 0.0 outside, gradual at edge.
-    // Feather extends INWARD from dist=0 (shape boundary): fully opaque at
-    // dist <= -feather, fully transparent at dist >= 0. This ensures the
-    // visible feathered area stays within the quad bounds.
-    let alpha = 1.0 - smoothstep(-feather, 0.0, dist);
+    // Feather (extra soft-edge width) encoded in the quad's color alpha channel.
+    // 0.0 = crisp AA edge, >0 = additionally softened edge.
+    //
+    // A crisp mask (no feather) must put 50% coverage exactly on the shape
+    // boundary (dist = 0), like the direct SDF path (fs_main,
+    // `smoothstep(-aa, aa)`). The old edge ran `smoothstep(-feather, 0)` with a
+    // 0.5px floor, putting 50% coverage at dist = -0.25 — so a mask-clipped
+    // corner rendered ~0.25px tighter than an SDF-drawn one, and a rounded
+    // border wrapping clipped content showed mismatched corner radii (visible at
+    // HiDPI).
+    //
+    // The AA half-width `aa` is centred on the boundary; an intentional feather
+    // pulls the *upper* edge back to 0 and extends the *lower* edge inward, so
+    // wide feathers keep the original inward-only falloff (staying within the
+    // mask's render-target bounds). For any feather ≥ aa this is identical to
+    // the old `smoothstep(-feather, 0)`; only the crisp case moves.
+    let aa = max(fwidth(dist), 0.5);
+    let lo = -max(in.color.a, aa);     // inward extent (feather, ≥ aa floor)
+    let hi = max(aa - in.color.a, 0.0); // +aa when crisp → centred AA; 0 once feathered
+    let alpha = 1.0 - smoothstep(lo, hi, dist);
 
     return vec4<f32>(alpha, 0.0, 0.0, 1.0);
 }
