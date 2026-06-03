@@ -82,7 +82,7 @@ pub use gradients::{
 pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 pub use materials::{
     DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
-    QuadMaterial, SurfaceEffect,
+    QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use readback::{ReadbackError, TextureReadback};

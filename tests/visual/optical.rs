@@ -99,7 +99,7 @@ fn golden_inset_shadow() {
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Inset shadow for recessed appearance
-    let material = Material::new().inset(0.6, 8.0).build();
+    let material = Material::new().bevel(0.6, 8.0).build();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -125,14 +125,14 @@ fn golden_inset_shadow() {
 /// Test colored inset shadows
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_inset_colored() {
+fn golden_bevel_colored() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Colored inset for stylized depth
     let material = Material::new()
-        .inset(0.5, 12.0)
-        .inset_color(Color::srgba(0.1, 0.2, 0.4, 0.8))
+        .bevel(0.5, 12.0)
+        .bevel_color(Color::srgba(0.1, 0.2, 0.4, 0.8))
         .build();
 
     let mat_id = harness.add_custom_material(material);
@@ -146,7 +146,7 @@ fn golden_inset_colored() {
         .corner_radii([16.0; 4])];
 
     let result = harness
-        .render_and_compare("optical/inset_colored", &quads, wgpu::Color::WHITE)
+        .render_and_compare("optical/bevel_colored", &quads, wgpu::Color::WHITE)
         .expect("Render failed");
 
     assert!(
@@ -171,7 +171,7 @@ fn golden_specular_and_inset() {
     let material = Material::new()
         .specular(0.6, 48.0)
         .light_position(0.4, 0.25)
-        .inset(0.3, 6.0)
+        .bevel(0.3, 6.0)
         .build();
 
     let mat_id = harness.add_custom_material(material);
@@ -215,7 +215,7 @@ fn golden_preset_liquid_glass() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::liquid_glass().build();
+    let material = Material::liquid_glass();
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
 
@@ -292,7 +292,7 @@ fn golden_preset_machined_metal() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::machined_metal().build();
+    let material = Material::machined_metal();
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
 
@@ -321,7 +321,7 @@ fn golden_preset_touch_surface() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::touch_surface().build();
+    let material = Material::touch_surface();
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
 
@@ -359,7 +359,7 @@ fn golden_preset_chrome_bar() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::chrome_bar().build();
+    let material = Material::chrome_bar();
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
 
@@ -903,10 +903,10 @@ fn golden_optical_material_gallery() {
         pollster::block_on(GradientTestHarness::new(600, 400)).expect("Failed to create harness");
 
     // Create all preset materials
-    let liquid_glass_id = harness.add_custom_material(Material::liquid_glass().build());
-    let machined_metal_id = harness.add_custom_material(Material::machined_metal().build());
-    let touch_surface_id = harness.add_custom_material(Material::touch_surface().build());
-    let chrome_bar_id = harness.add_custom_material(Material::chrome_bar().build());
+    let liquid_glass_id = harness.add_custom_material(Material::liquid_glass());
+    let machined_metal_id = harness.add_custom_material(Material::machined_metal());
+    let touch_surface_id = harness.add_custom_material(Material::touch_surface());
+    let chrome_bar_id = harness.add_custom_material(Material::chrome_bar());
     harness.sync().expect("sync failed");
 
     let quads = [

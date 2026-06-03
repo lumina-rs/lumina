@@ -208,7 +208,7 @@ impl App {
                 GlassVariant::Regular | GlassVariant::RegularDark => (0.08, 20.0),
                 GlassVariant::Clear => (0.06, 20.0),
             };
-            mat = mat.inset(ii, is);
+            mat = mat.bevel(ii, is);
         }
 
         if self.enable_shadow {

@@ -211,7 +211,7 @@ fn golden_text_with_backdrop() {
         .expect("Failed to create compositor");
 
     // Get liquid_glass material ID
-    let liquid_glass = Material::liquid_glass().build();
+    let liquid_glass = Material::liquid_glass();
     let _material_id = compositor
         .materials_mut()
         .expect("compositor initialized")

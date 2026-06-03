@@ -545,9 +545,10 @@ fn style_border_no_border() {
 fn style_shadow() {
     let color = Color::linear(0.0, 0.0, 0.0, 0.5);
     let style = Style::new().shadow(10.0, color, [4.0, 4.0]);
-    assert_eq!(style.shadow_softness, 10.0);
-    assert_eq!(style.shadow_color, color);
-    assert_eq!(style.shadow_offset, [4.0, 4.0]);
+    assert_eq!(style.box_shadows.len(), 1);
+    assert_eq!(style.box_shadows[0].blur, 10.0);
+    assert_eq!(style.box_shadows[0].color, color);
+    assert_eq!(style.box_shadows[0].offset, [4.0, 4.0]);
 }
 
 #[test]
@@ -835,7 +836,7 @@ fn style_override_builder_methods() {
     assert!(!so.is_empty());
     assert!(so.background.is_some());
     assert!(so.border_width.is_some());
-    assert!(so.shadow_softness.is_some());
+    assert!(so.box_shadows.is_some());
     assert!(so.scale_3d.is_some());
     assert!(so.rotation.is_some());
     assert!(so.opacity.is_some());

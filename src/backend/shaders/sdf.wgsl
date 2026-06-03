@@ -28,13 +28,11 @@ struct QuadMaterial {
     _pad0a: f32, _pad0b: f32, _pad0c: f32,
     border_color: vec4<f32>,
 
-    // Shadow (zero softness = disabled)
-    shadow_softness: f32,
-    _pad1a: f32, _pad1b: f32, _pad1c: f32,
-    shadow_color: vec4<f32>,
-    shadow_offset_x: f32,
-    shadow_offset_y: f32,
-    _pad2a: f32, _pad2b: f32,
+    // Shadows (zero count = disabled): [shadow_offset, shadow_offset+count)
+    // is this material's slice of the `shadows` storage buffer (binding 4).
+    shadow_offset: u32,
+    shadow_count: u32,
+    _pad1a: u32, _pad1b: u32,
 
     // Gradient (zero alpha on both colors = disabled, or use gradient_id for advanced)
     gradient_start: vec4<f32>,
@@ -82,11 +80,11 @@ struct QuadMaterial {
     surface_effect: u32,            // 0=static, 1=shimmer, 2=pulse, 3=ripple
     surface_effect_speed: f32,      // animation speed multiplier
 
-    // Inset shadow (edge darkening)
-    inset_intensity: f32,     // 0.0 = disabled
-    inset_spread: f32,        // pixels from edge
-    fresnel_intensity: f32, _pad_inset_b: f32,
-    inset_color: vec4<f32>,   // shadow color
+    // Bevel: directional light-driven edge shading (NOT a CSS inset shadow)
+    bevel_intensity: f32,     // 0.0 = disabled
+    bevel_spread: f32,        // pixels from edge
+    fresnel_intensity: f32, _pad_bevel_b: f32,
+    bevel_color: vec4<f32>,   // shadow-side colour
 
     // Dynamic lighting
     lighting_mode: u32,       // 0=static, 1=cursor, 2=animated
@@ -287,6 +285,23 @@ var<storage, read> polygons: array<PolygonData>;
 @group(1) @binding(3)
 var<storage, read> styles: array<InstanceStyle>;
 
+// One CSS box-shadow. 48 bytes; matches Rust ShadowInstance exactly (only
+// f32/u32/vec4, color vec4 at the 16-aligned offset 16).
+struct ShadowInstance {
+    offset_x: f32,
+    offset_y: f32,
+    sigma: f32,           // Gaussian σ = CSS blur / 2
+    spread: f32,          // grows (outer) / shrinks (inset) the box before blur
+    color: vec4<f32>,
+    inset: u32,           // 1 = inset, 0 = outer
+    _pad0: u32, _pad1: u32, _pad2: u32,
+}
+
+// Shadow storage buffer - indexed by the (shadow_offset, shadow_count) range
+// on QuadMaterial. Read in both the vertex (quad expansion) and fragment stages.
+@group(1) @binding(4)
+var<storage, read> shadows: array<ShadowInstance>;
+
 // Gradient type constants (matches Rust GradientType enum)
 const GRADIENT_LINEAR: u32 = 0u;
 const GRADIENT_RADIAL: u32 = 1u;
@@ -346,9 +361,18 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let material_id = style.material_id;
     let mat = materials[material_id];
 
-    // Calculate shadow expansion (need to expand quad to render shadow beyond shape bounds)
-    let shadow_offset = vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
-    let shadow_expand = mat.shadow_softness + length(shadow_offset);
+    // Calculate shadow expansion: the quad must grow to contain the farthest
+    // outer shadow. For each outer shadow the reach is |offset| + 3σ + spread;
+    // inset shadows live inside the shape and never expand the quad.
+    var shadow_expand = 0.0;
+    for (var i = 0u; i < mat.shadow_count; i = i + 1u) {
+        let s = shadows[mat.shadow_offset + i];
+        if (s.inset == 0u) {
+            let reach = length(vec2<f32>(s.offset_x, s.offset_y))
+                + 3.0 * s.sigma + max(s.spread, 0.0);
+            shadow_expand = max(shadow_expand, reach);
+        }
+    }
     let expanded_size = instance.quad_size + vec2<f32>(shadow_expand * 2.0);
     let expanded_pos = instance.quad_pos.xy - vec2<f32>(shadow_expand);
 
@@ -553,6 +577,76 @@ fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
 fn sd_box_2d(p: vec2<f32>, b: vec2<f32>) -> f32 {
     let d = abs(p) - b;
     return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
+}
+
+// --- Gaussian-blurred coverage (box-shadow math) ---------------------------
+// Mirrored in math/sdf.rs (unit-tested there against a brute-force 2-D
+// convolution). WGSL has no erf builtin, so we use the A&S 7.1.26 polynomial.
+
+// Error function, Abramowitz & Stegun 7.1.26 (max abs error ≤ 1.5e-7).
+fn erf(x: f32) -> f32 {
+    let s = sign(x);
+    let ax = abs(x);
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    // Horner form of (a1·t + a2·t² + a3·t³ + a4·t⁴ + a5·t⁵).
+    let poly = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+        - 0.284496736) * t + 0.254829592) * t;
+    return s * (1.0 - poly * exp(-ax * ax));
+}
+
+fn erfc(x: f32) -> f32 {
+    return 1.0 - erf(x);
+}
+
+// Coverage in [0,1] of a Gaussian-blurred half-plane at signed distance `d`
+// (negative inside). General fallback for non-rounded-rect shapes.
+fn gaussian_coverage(d: f32, sigma: f32) -> f32 {
+    if (sigma <= 0.0) {
+        return select(0.0, 1.0, d <= 0.0);
+    }
+    return 0.5 * erfc(d / (sigma * 1.4142136));
+}
+
+// 1-D Gaussian pdf at x.
+fn gaussian_pdf(x: f32, sigma: f32) -> f32 {
+    let g = exp(-(x * x) / (2.0 * sigma * sigma));
+    return g / (2.5066283 * sigma); // sqrt(2π) ≈ 2.5066283
+}
+
+// Exact x-extent coverage of one horizontal slice of the rounded box at
+// vertical offset `y`, blurred in x by `sigma` (Evan Wallace).
+fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: vec2<f32>) -> f32 {
+    let delta = min(half_size.y - corner - abs(y), 0.0);
+    let curved = half_size.x - corner + sqrt(max(corner * corner - delta * delta, 0.0));
+    let inv = 0.70710678 / sigma; // √0.5 / σ
+    let lo = 0.5 + 0.5 * erf((-curved + x) * inv);
+    let hi = 0.5 + 0.5 * erf((curved + x) * inv);
+    return hi - lo;
+}
+
+// Coverage in [0,1] of a Gaussian-blurred rounded rect (uniform corner radius)
+// at `point` relative to the box centre. 4-sample Simpson integration in y.
+fn rounded_box_shadow(half_size: vec2<f32>, point: vec2<f32>, sigma: f32, corner: f32) -> f32 {
+    if (sigma <= 0.0) {
+        return select(0.0, 1.0, sd_rounded_box(point, half_size, vec4<f32>(corner)) <= 0.0);
+    }
+    let low = point.y - half_size.y;
+    let high = point.y + half_size.y;
+    let start = clamp(-3.0 * sigma, low, high);
+    let end = clamp(3.0 * sigma, low, high);
+    let step = (end - start) / 4.0;
+    if (step <= 0.0) {
+        return 0.0;
+    }
+    var value = 0.0;
+    var y = start + step * 0.5;
+    for (var i = 0; i < 4; i = i + 1) {
+        value = value
+            + rounded_box_shadow_x(point.x, point.y - y, sigma, corner, half_size)
+            * gaussian_pdf(y, sigma) * step;
+        y = y + step;
+    }
+    return value;
 }
 
 // Signed distance to a line segment (used for line shapes)
@@ -1334,18 +1428,19 @@ fn get_effective_light_position(
     }
 }
 
-// Calculate directional inset shadow + inner glow for glass-like depth.
+// Calculate the directional bevel: edge shading + inner glow for glass-like depth.
+// (This is the light-driven fake-3D rim — NOT a CSS inset box-shadow.)
 //
 // Models the inner edge bevel of a glass pane:
-// - Shadow-facing edges get dark inset (shadow_color)
-// - Light-facing edges get white inner glow
+// - Shadow-facing edges get a dark band (shadow_color)
+// - Light-facing edges get a white inner glow
 // - The effect is confined to a narrow band near the edge (the bevel),
 //   NOT spread across the flat interior surface
 //
 // `wall_dir` is the direction from shape center to this fragment (normalized).
 // Using position (not SDF gradient) gives smooth angular variation — the SDF
 // gradient is piecewise-constant on rectangles and produces hard facets.
-fn calculate_inset(
+fn calculate_bevel(
     dist: f32,
     spread: f32,
     intensity: f32,
@@ -1533,10 +1628,11 @@ fn calculate_surface_effect(
 // ============================================================================
 //
 // Effect rendering order:
-// 1. Shadow (if shadow_softness > 0) - rendered behind shape
+// 1. Outer box-shadows (if shadow_count > 0) - rendered behind shape
 // 2. Base color with optional gradient overlay
-// 3. Inset shadow (if inset_intensity > 0) - edge darkening
+// 3. Bevel edge light (if bevel_intensity > 0) - directional edge shading
 // 4. Border (if border_width > 0) - rendered at shape edge
+// 4b. Inset box-shadows (if any) - painted over the fill, clipped inside
 // 5. Specular highlight (if specular_intensity > 0) - glossy surface
 // 6. Displacement overlay (if displacement_strength > 0) - animated distortion
 
@@ -1639,15 +1735,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // evaluation.
     //
     // The threshold accounts for border_width (border extends inward from
-    // the edge) and inset_spread so neither border nor inset contributions
-    // near their inner edges are incorrectly elided. The opaque-fill check
-    // ensures shadow behind semi-transparent fills is not lost.
+    // the edge) and bevel_spread so neither border nor bevel contributions
+    // near their inner edges are incorrectly elided.
     // =====================================================================
-    let inset_reach = mat.inset_spread * step(0.001, mat.inset_intensity);
-    let interior_threshold = -(aa_width * 2.0 + inset_reach + mat.border_width);
+    let bevel_reach = mat.bevel_spread * step(0.001, mat.bevel_intensity);
+    let interior_threshold = -(aa_width * 2.0 + bevel_reach + mat.border_width);
 
     if dist < interior_threshold
-        && (fill_color.a > 0.999 || mat.shadow_softness <= 0.0)
+        && mat.shadow_count == 0u
         && mat.ripple_count == 0u
         && mat.reveal.z <= 0.001
         && mat.surface_effect_intensity <= 0.0
@@ -1667,37 +1762,45 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Shadow (rendered first, behind everything)
+    // 1. Outer box-shadows (rendered first, behind everything).
+    //
+    // Coverage is the Gaussian blur of the (spread-grown) silhouette: the exact
+    // closed form for rounded rects, the gaussian-coverage half-plane fallback
+    // for other shapes. Outer shadows are clipped to outside the border box.
+    // CSS paints the first-listed shadow on top, so the range is walked in
+    // reverse. The loop contains no textureSample, so control flow stays uniform.
     // -------------------------------------------------------------------------
     var result = vec4<f32>(0.0);
 
-    if mat.shadow_softness > 0.0 {
-        var shadow_pos = in.local_pos - vec2<f32>(mat.shadow_offset_x, mat.shadow_offset_y);
-        if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+    // Coverage of the actual shape at this fragment (1 inside, 0 outside).
+    let inside_shape = 1.0 - smoothstep(-aa_width, aa_width, dist);
+
+    for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
+        let s = shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)];
+        if (s.inset != 0u) {
+            continue;
+        }
+        var shadow_pos = in.local_pos - vec2<f32>(s.offset_x, s.offset_y);
+        if (mat.skew_x != 0.0 || mat.skew_y != 0.0) {
             shadow_pos = vec2<f32>(
                 shadow_pos.x - mat.skew_x * shadow_pos.y,
                 shadow_pos.y - mat.skew_y * shadow_pos.x
             );
         }
-        let shadow_dist = calculate_shape_sdf(
-            shadow_pos,
-            half_size,
-            radii,
-            in.shape_type,
-            in.polygon_id,
-            in.vertex_count,
-            mat.corner_smoothing
-        );
-
-        var shadow_alpha = 1.0 - smoothstep(-mat.shadow_softness, mat.shadow_softness * 0.5, shadow_dist);
-
-        if mat.backdrop_blur_enabled != 0u {
-            let inside = 1.0 - smoothstep(-aa_width, aa_width, dist);
-            shadow_alpha *= (1.0 - inside);
+        // Outer spread grows the silhouette before blurring.
+        let hs = half_size + vec2<f32>(s.spread);
+        var cov: f32;
+        if (in.shape_type == SHAPE_ROUNDED_RECT) {
+            cov = rounded_box_shadow(hs, shadow_pos, s.sigma, max(radii.x + s.spread, 0.0));
+        } else {
+            let sd = calculate_shape_sdf(
+                shadow_pos, hs, max(radii + vec4<f32>(s.spread), vec4<f32>(0.0)),
+                in.shape_type, in.polygon_id, in.vertex_count, mat.corner_smoothing
+            );
+            cov = gaussian_coverage(sd, s.sigma);
         }
-
-        let shadow_color = vec4<f32>(mat.shadow_color.rgb, mat.shadow_color.a * shadow_alpha);
-        result = shadow_color;
+        let src = vec4<f32>(s.color.rgb, s.color.a * cov * (1.0 - inside_shape));
+        result = blend_over(result, src);
     }
 
     // -------------------------------------------------------------------------
@@ -1706,7 +1809,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // -------------------------------------------------------------------------
     var effective_light_pos = vec2<f32>(0.5, 0.0);
 
-    if mat.inset_intensity > 0.0 || mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
+    if mat.bevel_intensity > 0.0 || mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
         effective_light_pos = get_effective_light_position(
             vec2<f32>(mat.light_position_x, mat.light_position_y),
             mat.lighting_mode,
@@ -1715,9 +1818,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Inset Effect (directional edge shadow + inner glow)
+    // 3. Bevel effect (directional edge shading + inner glow)
     // -------------------------------------------------------------------------
-    if mat.inset_intensity > 0.0 {
+    if mat.bevel_intensity > 0.0 {
         // Wall direction: from shape center toward this fragment.
         // Smooth angular variation (no SDF faceting artifacts).
         let wall_dir = normalize(in.local_pos + vec2<f32>(0.001, 0.001));
@@ -1726,15 +1829,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let norm_pos = (in.local_pos / in.size) + vec2<f32>(0.5);
         let light_dir = normalize(effective_light_pos - norm_pos);
 
-        let inset = calculate_inset(
+        let bevel = calculate_bevel(
             dist,
-            mat.inset_spread,
-            mat.inset_intensity,
-            mat.inset_color,
+            mat.bevel_spread,
+            mat.bevel_intensity,
+            mat.bevel_color,
             wall_dir,
             light_dir
         );
-        fill_color = blend_over(fill_color, inset);
+        fill_color = blend_over(fill_color, bevel);
     }
 
     // Shape alpha for the main fill
@@ -1763,6 +1866,41 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Composite final color over shadow
     result = blend_over(result, final_color);
+
+    // -------------------------------------------------------------------------
+    // 4b. Inset box-shadows: painted over the fill, clipped to inside the shape.
+    //
+    // The shadow shows wherever the (spread-shrunk, offset, blurred) inner
+    // silhouette does NOT cover — i.e. (1 - inner_coverage) masked to inside the
+    // shape. First-listed paints on top, so the range is walked in reverse.
+    // -------------------------------------------------------------------------
+    for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
+        let s = shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)];
+        if (s.inset == 0u) {
+            continue;
+        }
+        var shadow_pos = in.local_pos - vec2<f32>(s.offset_x, s.offset_y);
+        if (mat.skew_x != 0.0 || mat.skew_y != 0.0) {
+            shadow_pos = vec2<f32>(
+                shadow_pos.x - mat.skew_x * shadow_pos.y,
+                shadow_pos.y - mat.skew_y * shadow_pos.x
+            );
+        }
+        // Inset spread shrinks the silhouette before blurring.
+        let hs = max(half_size - vec2<f32>(s.spread), vec2<f32>(0.0));
+        var inner_cov: f32;
+        if (in.shape_type == SHAPE_ROUNDED_RECT) {
+            inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, max(radii.x - s.spread, 0.0));
+        } else {
+            let sd = calculate_shape_sdf(
+                shadow_pos, hs, max(radii - vec4<f32>(s.spread), vec4<f32>(0.0)),
+                in.shape_type, in.polygon_id, in.vertex_count, mat.corner_smoothing
+            );
+            inner_cov = gaussian_coverage(sd, s.sigma);
+        }
+        let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * inside_shape);
+        result = blend_over(result, src);
+    }
 
     // -------------------------------------------------------------------------
     // 5. Specular Highlight (top layer, rendered on shape surface)

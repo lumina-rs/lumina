@@ -208,20 +208,18 @@ fn dual_filter_diverges_from_kawase() {
     let background = create_backdrop_background();
     let foreground: Vec<QuadInstance> = vec![];
     let region = |algorithm| {
-        [
-            BackdropRegion::new(
-                100.0,
-                75.0,
-                200.0,
-                150.0,
-                BackdropConfig {
-                    blur_radius: 25.0,
-                    algorithm,
-                    ..BackdropConfig::default()
-                },
-            )
-            .with_corner_radius(16.0),
-        ]
+        [BackdropRegion::new(
+            100.0,
+            75.0,
+            200.0,
+            150.0,
+            BackdropConfig {
+                blur_radius: 25.0,
+                algorithm,
+                ..BackdropConfig::default()
+            },
+        )
+        .with_corner_radius(16.0)]
     };
 
     let kawase = harness
@@ -1025,7 +1023,7 @@ fn golden_displacement_edge_clipping() {
         pollster::block_on(CompositorTestHarness::new(500, 400)).expect("Failed to create harness");
 
     // Register liquid_glass material (has corner_smoothing=0.6 and backdrop blur)
-    let liquid_glass = Material::liquid_glass().build();
+    let liquid_glass = Material::liquid_glass();
     let material_id = harness
         .compositor_mut()
         .materials_mut()
@@ -1227,7 +1225,7 @@ fn golden_liquid_glass_preset() {
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Use exact liquid_glass preset
-    let material = Material::liquid_glass().build();
+    let material = Material::liquid_glass();
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1349,7 +1347,7 @@ fn golden_glass_regular() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_regular().build();
+    let material = Material::glass_regular();
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1405,7 +1403,7 @@ fn golden_glass_clear() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_clear().build();
+    let material = Material::glass_clear();
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1461,9 +1459,7 @@ fn golden_glass_regular_tinted() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_regular()
-        .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25))
-        .build();
+    let material = Material::glass_regular().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25));
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1524,9 +1520,7 @@ fn golden_glass_clear_tinted() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_clear()
-        .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25))
-        .build();
+    let material = Material::glass_clear().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25));
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1698,7 +1692,7 @@ fn golden_glass_clear_rotated() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_clear().build();
+    let material = Material::glass_clear();
     let mat_id = harness
         .materials_mut()
         .expect("materials")

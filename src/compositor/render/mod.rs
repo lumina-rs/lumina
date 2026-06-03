@@ -102,6 +102,7 @@ impl Compositor {
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
                         resources.styles.gpu_buffer(),
+                        resources.materials.shadow_gpu_buffer(),
                     );
             }
 
@@ -255,6 +256,7 @@ impl Compositor {
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
                         resources.styles.gpu_buffer(),
+                        resources.materials.shadow_gpu_buffer(),
                     );
             }
         }
@@ -725,6 +727,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }
@@ -1213,6 +1216,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }
@@ -1818,6 +1822,7 @@ impl Compositor {
                         resources.gradients.gpu_buffer(),
                         resources.polygons.gpu_buffer(),
                         resources.styles.gpu_buffer(),
+                        resources.materials.shadow_gpu_buffer(),
                     );
             }
         }
@@ -2182,6 +2187,7 @@ impl Compositor {
                             resources.gradients.gpu_buffer(),
                             resources.polygons.gpu_buffer(),
                             resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
                         );
                 }
             }

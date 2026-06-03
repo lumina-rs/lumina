@@ -249,9 +249,13 @@ fn create_panel_view_tree(
                     s.border_right = Some((1.0, bc));
                     s.border_bottom = Some((1.0, bc));
                     s.border_left = Some((1.0, bc));
-                    s.shadow_softness = 16.0;
-                    s.shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.4);
-                    s.shadow_offset = [0.0, 8.0];
+                    s.box_shadows = vec![lumina::Shadow {
+                        offset: [0.0, 8.0],
+                        blur: 16.0,
+                        spread: 0.0,
+                        color: Color::srgba(0.0, 0.0, 0.0, 0.4),
+                        inset: false,
+                    }];
                     s.flex_direction = FlexDirection::Column;
                     s.padding = [70.0, 20.0, 20.0, 20.0]; // Extra top padding for label space
                     s.gap = 10.0;
@@ -283,9 +287,13 @@ fn create_panel_view_tree(
         s.border_right = Some((2.0, bc));
         s.border_bottom = Some((2.0, bc));
         s.border_left = Some((2.0, bc));
-        s.shadow_softness = 24.0;
-        s.shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.5);
-        s.shadow_offset = [0.0, 12.0];
+        s.box_shadows = vec![lumina::Shadow {
+            offset: [0.0, 12.0],
+            blur: 24.0,
+            spread: 0.0,
+            color: Color::srgba(0.0, 0.0, 0.0, 0.5),
+            inset: false,
+        }];
         // Enable backdrop blur for info panel too
         s.backdrop = true;
         s.backdrop_blur = blur_radius;

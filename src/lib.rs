@@ -214,7 +214,7 @@ pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagi
 // Backend re-exports - material system
 pub use backend::{
     DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
-    QuadMaterial, SurfaceEffect,
+    QuadMaterial, Shadow, SurfaceEffect,
 };
 // Backend re-exports - polygon buffer
 pub use backend::{PolygonBuffer, PolygonData, PolygonError};
@@ -277,13 +277,14 @@ pub use engine::{
 
 // Layout re-exports (always available)
 pub use layout::{
-    AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, FocusDirection, FocusState,
-    ForeignViewport, InteractionContext, LayerTransform, Layout, LayoutError, NavDirection,
-    OverlayLayer, OverlayResolver, OverscrollMode, PositionedText, Rect, RenderTransform,
-    ScreenRole, ScreenTransition, ScreenTransitionResolution, ScreenTransitionStyle, Scroller,
-    TextMeasurer, TimerHandle, TransitionState, ViewAnimationState, ViewTree, DECELERATION_FAST,
-    DECELERATION_NORMAL, INPUT_GRACE_PERIOD, MAX_MOMENTUM_VELOCITY, RUBBER_BAND_COEFFICIENT,
-    SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, VELOCITY_THRESHOLD, VELOCITY_WINDOW,
+    AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
+    DECELERATION_NORMAL, FocusDirection, FocusState, ForeignViewport, INPUT_GRACE_PERIOD,
+    InteractionContext, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
+    OverlayLayer, OverlayResolver, OverscrollMode, PositionedText, RUBBER_BAND_COEFFICIENT, Rect,
+    RenderTransform, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole,
+    ScreenTransition, ScreenTransitionResolution, ScreenTransitionStyle, Scroller, TextMeasurer,
+    TimerHandle, TransitionState, VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState,
+    ViewTree,
 };
 
 // Ripple re-exports (always available)

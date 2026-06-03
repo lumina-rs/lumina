@@ -267,23 +267,13 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         style.border_left,
     ];
 
-    let shadow_softness = if style.shadow_softness > 0.0 {
-        Some(style.shadow_softness)
-    } else {
-        None
-    };
-
-    let shadow_color = if style.shadow_color.a > 0.0 && style.shadow_softness > 0.0 {
-        Some(style.shadow_color)
-    } else {
-        None
-    };
-
-    let shadow_offset = if style.shadow_offset[0] != 0.0 || style.shadow_offset[1] != 0.0 {
-        Some(style.shadow_offset)
-    } else {
-        None
-    };
+    // The inspector surfaces the first box-shadow's blur/colour/offset.
+    let first_shadow = style.box_shadows.first();
+    let shadow_softness = first_shadow.map(|s| s.blur);
+    let shadow_color = first_shadow.filter(|s| s.color.a > 0.0).map(|s| s.color);
+    let shadow_offset = first_shadow
+        .filter(|s| s.offset != [0.0, 0.0])
+        .map(|s| s.offset);
 
     let rotation = if style.rotation != 0.0 {
         Some(style.rotation)

@@ -1534,12 +1534,8 @@ pub(super) fn inject_interaction_effects(
     } else {
         let mut m = crate::Material::new();
         // Mirror style effects so they aren't lost (same logic as Quad::to_material)
-        if style.shadow_softness > 0.0 {
-            m = m.shadow(
-                style.shadow_softness,
-                style.shadow_color,
-                style.shadow_offset,
-            );
+        if !style.box_shadows.is_empty() {
+            m = m.box_shadow(style.box_shadows.clone());
         }
         if let Some((width, color)) = style.uniform_border()
             && width > 0.0
@@ -1673,11 +1669,15 @@ mod tests {
         state.add_ripple("btn", [0.5, 0.5], color);
 
         inject_interaction_effects(&mut style, &view, &state);
-        let mat = style.inline_material.unwrap().build();
+        let builder = style.inline_material.unwrap();
 
-        // Both ripple and shadow should be present
+        // The existing shadow is preserved on the builder...
+        assert_eq!(builder.shadows().len(), 1);
+        assert_eq!(builder.shadows()[0].blur, 10.0);
+
+        // ...alongside the injected ripple in the QuadMaterial.
+        let mat = builder.box_shadow(Vec::new()).build();
         assert_eq!(mat.ripple_count, 1);
-        assert_eq!(mat.shadow_softness, 10.0);
     }
 
     #[test]
