@@ -357,6 +357,32 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 A is independent of B/C and ships first. Caching is **inside B's definition of done**,
 though the executor may be built blur-first-then-cache to derisk.
 
+### 7.1 Cross-plan landing order (this plan + `POST_PROCESSING_FILTERS_PLAN`)
+
+The two docs are not peers: this one is the design of record and amends the other (§2).
+The full sequence across both:
+
+1. **Phase A — stacked box-shadows (§4).** Lands first. Self-contained; depends on
+   neither filter track. Carries the pre-1.0 breaks (remove flat `shadow_*`; rename
+   `inset_*` → `bevel`) — cheapest to land *before* more code binds the old shadow API.
+2. **`POST_PROCESSING_FILTERS_PLAN` Phase 1 — `Filter` enum + `ColorMatrix` +
+   color-matrix `FilterPipeline`.** The shared type the §5.1 extension builds on. Scope =
+   the API/math + the color-matrix pass. **Skip that plan's Phase 2 entirely** (superseded
+   by §5); strike its "blur/drop-shadow already implemented" rows (§2).
+3. **Phase B — filter-layer pipeline core + `Blur` + caching (§5).** Depends on the
+   scene-cache auto-keys + blur pipelines (both done) and the enum from step 2.
+4. **Color-matrix ops as chain stages** — fold step 2's pass into B's executor (§5.2).
+5. **Phase C — `DropShadow` op (§5).** Depends on B.
+6. **`POST_PROCESSING_FILTERS_PLAN` Phase 3 — blend modes + convolution.** Independent,
+   lowest priority.
+
+**Fork at step 2.** `POST_PROCESSING_FILTERS_PLAN` Phase 1 as written also wires the
+color matrix as a *whole-output* pass (`RenderRequest.filter`). B only needs the math +
+color pass, with B as the real per-element consumer. Either (a) build the whole-output
+integration too (~50 lines) to exercise the color pass end-to-end with a golden *before*
+B consumes it — recommended derisk — or (b) build enum+math+pass only and let B be its
+first caller.
+
 ## 8. Breaking changes (pre-1.0, no shims)
 
 - Remove `shadow_softness/shadow_color/shadow_offset` from `Style` and `QuadMaterial`;
@@ -372,7 +398,12 @@ though the executor may be built blur-first-then-cache to derisk.
    (`sdf.wgsl:343–347`); `InstanceStyle` carries only `material_id`. `shadow_offset`/
    `shadow_count` replace the flat `shadow_*` fields there. (§4.3)
 2. **Bevel rename** → the directional `inset_*` light effect becomes **`bevel`**; `inset`
-   is reserved for the CSS inset *shadow*. (§4.2, §8)
+   is reserved for the CSS inset *shadow*. (§4.2, §8) The word is split-brained — in
+   3D/CAD it means a chamfered *edge geometry*, in raster tools (Photoshop "Bevel &
+   Emboss") it means *exactly this* light-driven fake-3D edge shading with no geometry
+   change. `calculate_inset` is the latter (it reads `light_dir`, lights facing walls,
+   shadows away walls). The geometric reading was weighed; `bevel` kept for designer
+   recognizability. The literal alternative `edge_light` was the runner-up.
 3. **Color-op color space** → **linearRGB** default (Filter Effects spec default + the
    engine's linear pipeline), with a `color-interpolation-filters`-style per-op override
    (`linearRGB | sRGB`) for exact legacy-browser matching. (§5.5)
