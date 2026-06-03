@@ -4,7 +4,9 @@
 //! hot-reloaded at runtime. Themes are written in TOML and support:
 //!
 //! - Named color palettes with `$palette` references
-//! - Full 1:1 coverage of all [`Style`](crate::api::Style) properties
+//! - The common visual, layout, shape, shadow, and transform
+//!   [`Style`](crate::api::Style) properties
+//! - CSS-style `box_shadow` lists (stacked outer + inset shadows)
 //! - Multiple named styles per theme file
 //!
 //! # Example Theme File
@@ -31,6 +33,8 @@
 //! background = "$primary"
 //! corner_radius = 8.0
 //! padding_trbl = [12.0, 24.0, 12.0, 24.0]
+//! # Stacked: a soft drop shadow plus an inset top highlight.
+//! box_shadow = "0 6px 8px #0000004d, inset 0 4px 8px #ffffff40"
 //! ```
 
 use std::collections::HashMap;
@@ -38,6 +42,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, TextureId};
+use crate::backend::materials::Shadow;
 
 /// A complete theme definition containing colors and named styles.
 ///
@@ -192,8 +197,9 @@ impl ColorPalette {
 
 /// A style definition in TOML format.
 ///
-/// This provides full 1:1 coverage of all [`Style`](crate::api::Style) properties.
-/// All fields are optional - unspecified fields use the default from [`Style::new()`].
+/// Covers the common visual, layout, shape, shadow, and transform
+/// [`Style`](crate::api::Style) properties. All fields are optional —
+/// unspecified fields use the default from [`Style::new()`].
 ///
 /// # Color References
 ///
@@ -268,13 +274,19 @@ pub struct StyleDef {
     /// Border color (hex or `$palette` reference).
     pub border_color: Option<String>,
 
-    /// Shadow blur radius (softness).
+    /// CSS-style `box-shadow` list: one or more comma-separated shadows, each
+    /// `[inset] <x> <y> [blur] [spread] <color>` (lengths in px, color hex or
+    /// `$palette`). Example: `"0 6px 8px #0000004d, inset 0 4px 8px 4px $shade"`.
+    /// Takes precedence over the single `shadow_*` fields when present.
+    pub box_shadow: Option<String>,
+
+    /// Single-shadow shorthand: blur radius (softness). Prefer `box_shadow`.
     pub shadow_softness: Option<f32>,
 
-    /// Shadow color (hex or `$palette` reference).
+    /// Single-shadow shorthand: colour (hex or `$palette` reference).
     pub shadow_color: Option<String>,
 
-    /// Shadow offset [x, y].
+    /// Single-shadow shorthand: offset [x, y].
     pub shadow_offset: Option<[f32; 2]>,
 
     /// Uniform padding on all sides.
@@ -318,6 +330,20 @@ impl StyleDef {
     /// Creates a new empty style definition.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the `box_shadow` field from a list of shadows (typically a
+    /// [`Style`](crate::api::Style)'s `box_shadows`), serializing them to the
+    /// CSS-style string form for a shareable theme file. The inverse of how
+    /// [`to_style`](Self::to_style) reads them; the round-trip is lossless. An
+    /// empty list clears the field.
+    pub fn with_box_shadows(mut self, shadows: &[Shadow]) -> Self {
+        self.box_shadow = if shadows.is_empty() {
+            None
+        } else {
+            Some(format_box_shadow_list(shadows))
+        };
+        self
     }
 
     /// Converts this definition to a Lumina [`Style`], resolving color references.
@@ -400,9 +426,11 @@ impl StyleDef {
                 *c = color;
             }
         }
-        // Merge any parsed shadow fields into a single box-shadow, keeping the
-        // existing first shadow's values for fields not specified.
-        if self.shadow_softness.is_some()
+        // Shadows: the `box_shadow` list (full, stacked) wins; otherwise fall
+        // back to the single-shadow `shadow_*` shorthand.
+        if let Some(spec) = &self.box_shadow {
+            style.box_shadows = parse_box_shadow_list(spec, palette);
+        } else if self.shadow_softness.is_some()
             || self.shadow_color.is_some()
             || self.shadow_offset.is_some()
         {
@@ -416,12 +444,12 @@ impl StyleDef {
                 .as_ref()
                 .map(|c| resolve_color(c, palette))
                 .or(existing.map(|s| s.color))
-                .unwrap_or(crate::api::Color::BLACK);
+                .unwrap_or(Color::BLACK);
             let offset = self
                 .shadow_offset
                 .or(existing.map(|s| s.offset))
                 .unwrap_or([0.0, 0.0]);
-            style.box_shadows = vec![crate::backend::materials::Shadow {
+            style.box_shadows = vec![Shadow {
                 offset,
                 blur,
                 spread: 0.0,
@@ -485,6 +513,103 @@ impl StyleDef {
 pub fn resolve_color(s: &str, palette: &ColorPalette) -> Color {
     let hex = palette.resolve(s);
     parse_hex_color(hex)
+}
+
+/// Parses a CSS-style `box-shadow` comma-list into a list of [`Shadow`]s.
+/// Malformed entries (missing the required x/y offsets) are skipped so a single
+/// typo in a shared theme degrades gracefully rather than dropping the rest.
+fn parse_box_shadow_list(spec: &str, palette: &ColorPalette) -> Vec<Shadow> {
+    spec.split(',')
+        .filter_map(|part| parse_one_shadow(part, palette))
+        .collect()
+}
+
+/// Parses one shadow: `[inset] <x> <y> [blur] [spread] <color>`. Lengths are in
+/// pixels (a bare number or `Npx`); the colour is a hex literal or `$palette`
+/// reference and may appear first or last. Returns `None` if x/y are missing.
+fn parse_one_shadow(spec: &str, palette: &ColorPalette) -> Option<Shadow> {
+    let mut inset = false;
+    let mut color: Option<Color> = None;
+    let mut lengths: Vec<f32> = Vec::new();
+
+    for tok in spec.split_whitespace() {
+        if tok.eq_ignore_ascii_case("inset") {
+            inset = true;
+        } else if tok.starts_with('#') || tok.starts_with('$') {
+            color = Some(resolve_color(tok, palette));
+        } else if let Some(px) = parse_px(tok) {
+            lengths.push(px);
+        }
+        // Unrecognised tokens are ignored (forward-compatible).
+    }
+
+    if lengths.len() < 2 {
+        return None; // x and y offsets are required
+    }
+    Some(Shadow {
+        offset: [lengths[0], lengths[1]],
+        blur: lengths.get(2).copied().unwrap_or(0.0),
+        spread: lengths.get(3).copied().unwrap_or(0.0),
+        color: color.unwrap_or(Color::BLACK),
+        inset,
+    })
+}
+
+/// Parses a pixel length: a bare number or one with a `px` suffix (`"6"`, `"6px"`).
+fn parse_px(tok: &str) -> Option<f32> {
+    tok.strip_suffix("px").unwrap_or(tok).parse::<f32>().ok()
+}
+
+/// Serializes a shadow list to a CSS-style `box_shadow` string — the inverse of
+/// [`parse_box_shadow_list`]. Round-trips: parsing the output reproduces the
+/// input. Exposed publicly via [`StyleDef::with_box_shadows`].
+fn format_box_shadow_list(shadows: &[Shadow]) -> String {
+    shadows
+        .iter()
+        .map(format_one_shadow)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Formats one shadow as `[inset] <x> <y> [blur] [spread] <#color>`. `blur` is
+/// emitted whenever `spread` is non-zero (it's positional), and both are omitted
+/// when zero, matching the parser's defaults.
+fn format_one_shadow(s: &Shadow) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if s.inset {
+        parts.push("inset".to_string());
+    }
+    parts.push(format_px(s.offset[0]));
+    parts.push(format_px(s.offset[1]));
+    if s.spread != 0.0 {
+        parts.push(format_px(s.blur));
+        parts.push(format_px(s.spread));
+    } else if s.blur != 0.0 {
+        parts.push(format_px(s.blur));
+    }
+    parts.push(color_to_hex(s.color));
+    parts.join(" ")
+}
+
+/// Formats a pixel length minimally: whole numbers without a decimal point.
+fn format_px(v: f32) -> String {
+    if v.fract() == 0.0 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Formats a [`Color`] as `#RRGGBB` (opaque) or `#RRGGBBAA`. Inverse of
+/// [`parse_hex_color`].
+fn color_to_hex(c: Color) -> String {
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (r, g, b, a) = (to_u8(c.r), to_u8(c.g), to_u8(c.b), to_u8(c.a));
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
 }
 
 /// Parses a hex color string to a [`Color`].
@@ -974,6 +1099,112 @@ mod tests {
         assert!((shadow.blur - 16.0).abs() < 0.01);
         assert!((shadow.color.a - 0.5).abs() < 0.02);
         assert_eq!(shadow.offset, [4.0, 8.0]);
+    }
+
+    #[test]
+    fn test_box_shadow_list_stacked_outer_and_inset() {
+        let def = StyleDef {
+            box_shadow: Some("0 6px 8px #0000004d, inset 0 4px 8px 4px #001131cc".to_string()),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+
+        assert_eq!(style.box_shadows.len(), 2);
+
+        let outer = style.box_shadows[0];
+        assert!(!outer.inset);
+        assert_eq!(outer.offset, [0.0, 6.0]);
+        assert!((outer.blur - 8.0).abs() < 0.01);
+        assert_eq!(outer.spread, 0.0);
+        assert!((outer.color.a - 0.3).abs() < 0.02); // 0x4d ≈ 0.30
+
+        let inset = style.box_shadows[1];
+        assert!(inset.inset);
+        assert_eq!(inset.offset, [0.0, 4.0]);
+        assert!((inset.blur - 8.0).abs() < 0.01);
+        assert!((inset.spread - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_box_shadow_resolves_palette_and_px_suffix() {
+        // `px` suffixes and a `$palette` colour reference both resolve.
+        let def = StyleDef {
+            box_shadow: Some("0px 8px 12px $error".to_string()),
+            ..Default::default()
+        };
+        let palette = ColorPalette {
+            error: "#ff0000ff".to_string(),
+            ..Default::default()
+        };
+        let style = def.to_style(&palette);
+        assert_eq!(style.box_shadows.len(), 1);
+        let s = style.box_shadows[0];
+        assert_eq!(s.offset, [0.0, 8.0]);
+        assert!((s.blur - 12.0).abs() < 0.01);
+        assert!((s.color.r - 1.0).abs() < 0.01 && s.color.g < 0.01); // $error → red
+    }
+
+    #[test]
+    fn test_box_shadow_takes_precedence_over_single_shadow() {
+        let def = StyleDef {
+            box_shadow: Some("0 2px 4px #000000ff".to_string()),
+            shadow_softness: Some(99.0),
+            shadow_offset: Some([50.0, 50.0]),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+        // The list wins; the single-shadow shorthand is ignored.
+        assert_eq!(style.box_shadows.len(), 1);
+        assert_eq!(style.box_shadows[0].offset, [0.0, 2.0]);
+        assert!((style.box_shadows[0].blur - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_box_shadow_skips_malformed_entries() {
+        // First entry lacks the required two offsets; it is skipped, the rest kept.
+        let def = StyleDef {
+            box_shadow: Some("garbage, 0 4px #000000ff".to_string()),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+        assert_eq!(style.box_shadows.len(), 1);
+        assert_eq!(style.box_shadows[0].offset, [0.0, 4.0]);
+    }
+
+    #[test]
+    fn test_box_shadow_round_trips() {
+        // Load -> save -> load is lossless, through the public surface.
+        let palette = ColorPalette::default();
+        let original = "inset 0 4px 8px 4px #001131cc, 0 6px 8px #0000004d";
+        let parsed = parse_box_shadow_list(original, &palette);
+
+        // Save direction: shadows -> StyleDef.box_shadow string.
+        let def = StyleDef::new().with_box_shadows(&parsed);
+        assert_eq!(
+            def.box_shadow.as_deref(),
+            Some("inset 0 4 8 4 #001131cc, 0 6 8 #0000004d")
+        );
+
+        // Load it back: identical shadows.
+        assert_eq!(def.to_style(&palette).box_shadows, parsed);
+    }
+
+    #[test]
+    fn test_with_box_shadows_empty_clears() {
+        assert!(StyleDef::new().with_box_shadows(&[]).box_shadow.is_none());
+    }
+
+    #[test]
+    fn test_format_box_shadow_omits_zero_blur_and_spread() {
+        let shadows = vec![Shadow {
+            offset: [0.0, 4.0],
+            blur: 0.0,
+            spread: 0.0,
+            color: parse_hex_color("#000000ff"),
+            inset: false,
+        }];
+        // Opaque colour drops its alpha; zero blur/spread are omitted.
+        assert_eq!(format_box_shadow_list(&shadows), "0 4 #000000");
     }
 
     #[test]
