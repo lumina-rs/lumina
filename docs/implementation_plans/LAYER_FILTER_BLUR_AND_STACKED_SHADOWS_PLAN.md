@@ -1,7 +1,9 @@
 # Layer Filter Pipeline & Stacked Box-Shadows
 
-**Status:** Proposed — design of record. Not started.
-**Date:** 2026-06-01
+**Status:** Phase A (stacked box-shadows) **implemented and merged to `lumina` main**
+(2026-06-03). Phases B/C (the filter-layer pipeline + content blur / drop-shadow)
+not started.
+**Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed)
 **Repos touched:** `lumina` (engine — both primitives), `lumina-ui` (consumer — gains `box_shadow` + `filter` on its widgets)
 
 > Two missing visual primitives, surfaced by reverse-engineering a Mac OS X "Aqua"
@@ -347,15 +349,46 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 
 ## 7. Phasing
 
-| Phase | Scope | Depends on | Unblocks |
-|---|---|---|---|
-| **A** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | Filter layer pipeline core: layer detection, bounds, subtree→RTT, composite-with-clip, **caching**, `Blur` op | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
-| **C** | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
-| — | color-matrix ops as chain stages | B + `POST_PROCESSING_FILTERS_PLAN` Phase 1 | full `filter` color family |
+| Phase | Status | Scope | Depends on | Unblocks |
+|---|---|---|---|---|
+| **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
+| **B** | ⬜ not started | Filter layer pipeline core: layer detection, bounds, subtree→RTT, composite-with-clip, **caching**, `Blur` op | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
+| — | ⬜ not started | color-matrix ops as chain stages | B + `POST_PROCESSING_FILTERS_PLAN` Phase 1 | full `filter` color family |
 
-A is independent of B/C and ships first. Caching is **inside B's definition of done**,
+A is independent of B/C and shipped first. Caching is **inside B's definition of done**,
 though the executor may be built blur-first-then-cache to derisk.
+
+### 7.0 Phase A as-built (2026-06-03)
+
+What shipped, including a few things the original §4 design didn't anticipate:
+
+- **Stacked outer + inset shadows, spread, σ = blur/2.** Rounded rects use the exact
+  Wallace closed form; other shapes use the `gaussian_coverage(sdf)` fallback. Math in
+  `math/sdf.rs` (unit-tested vs brute-force 2-D convolution), mirrored in `sdf.wgsl`.
+- **`ShadowInstance` buffer at `@group(1) @binding(4)`.** `QuadMaterial` shrank 496→464 B
+  (flat `shadow_*` → a `(shadow_offset, shadow_count)` u32 range). The shadow buffer +
+  range-dedup fold into `MaterialCache::get_or_insert(impl Into<Material>)`: identical
+  shadow lists share a range, so identical materials still dedup. `Material::build()`
+  `debug_assert!`s shadows are empty (it can't intern — that's the cache's job; this is
+  a low-level escape hatch, not on the `Style`/`Quad`/`View` path a normal dev uses).
+- **`Style.box_shadows: Vec<Shadow>`**, `StyleOverride` lerps element-wise.
+- **CSS-correct clip (deviation from old behavior):** outer shadows are clipped strictly
+  *outside* the border box and no longer bleed through semi-transparent fills. The
+  interior-elision guard became `shadow_count == 0u`.
+- **Bevel rename:** the directional light effect `inset_*` → `bevel_*` (`Material::bevel`,
+  `calculate_bevel`). "inset" now means only the CSS inset *shadow*. (§8, §9)
+- **Shareable themes:** the TOML theme format (`src/tools/style_format.rs`) gained a
+  CSS-style `box_shadow` string in both directions (`StyleDef::to_style` /
+  `with_box_shadows`), so stacked shadows survive plaintext theme round-trips.
+- **Tests:** lib green (3249 default / 3467 `dev-tools`); GPU visual suite 179/180 (the
+  one failure, `sdf_vs_alpha_mask_aa::corner_pixels_match`, pre-exists on the base
+  commit). 4 box-shadow goldens + a dedup test.
+- **`lumina-ui` impact:** breaking — removed flat `Style`/`StyleOverride` shadow fields
+  and the `Material::inset` builder. Consumers updated to `.shadow(...)`/`.bevel(...)`.
+
+Commits: `lumina` `0ab8816` (merge of `031b3bb` engine + `372683c` TOML themes);
+plan/doc `d9baee6`.
 
 ### 7.1 Cross-plan landing order (this plan + `POST_PROCESSING_FILTERS_PLAN`)
 
