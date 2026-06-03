@@ -904,6 +904,27 @@ impl ViewTree {
             }
         }
 
+        // 11b. Heal transient pointer state. Step 6 invalidated every ViewId
+        //      in the replaced subtree; captured_view / pointer_down_view / an
+        //      active drag may still reference one. A reactive widget that
+        //      rebuilds mid-gesture (e.g. a color picker patching its keyless
+        //      drag-capture layer as you drag) would otherwise strand capture
+        //      on a dead view — and every subsequent pointer move dispatches
+        //      to it and is silently dropped, so the drag freezes. set_root
+        //      preserves these ids across full rebuilds; do the same here.
+        self.captured_view = self.captured_view.and_then(|id| {
+            Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
+        });
+        self.pointer_down_view = self.pointer_down_view.and_then(|id| {
+            Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
+        });
+        if let Some(mut drag) = self.drag_interaction.take() {
+            drag.remap_view_ids(|id| {
+                Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
+            });
+            self.drag_interaction = Some(drag);
+        }
+
         // 12. Update scene cache for the patched subtree
         let stale_keys: Vec<Cow<'static, str>> = old_subtree_key_set
             .iter()
@@ -958,6 +979,36 @@ impl ViewTree {
             .iter()
             .find(|(_, v)| **v == id)
             .map(|(k, _)| k.clone())
+    }
+
+    /// Re-resolves a transient pointer-state ViewId after a subtree patch.
+    ///
+    /// A patch invalidates every ViewId that lived in the replaced subtree
+    /// (see [`patch_subtree`](Self::patch_subtree) step 6). `captured_view`,
+    /// `pointer_down_view`, and the active drag may still point at one. This
+    /// maps such an id forward:
+    ///
+    /// - Still in `view_paths` → it lived outside the patched subtree (or is
+    ///   the patch target, whose id is reused), so it stays valid as-is.
+    /// - Otherwise it pointed into the old subtree. If the view persisted
+    ///   under a stable key, return its new id; if not (e.g. a keyless
+    ///   capture layer), return `None` so pointer dispatch falls back to
+    ///   hit-testing the live tree.
+    ///
+    /// Mirrors how `set_root` preserves these ids by key across full rebuilds.
+    fn remap_patched_id(
+        id: ViewId,
+        view_paths: &HashMap<ViewId, Vec<usize>>,
+        old_subtree_keys: &[(Cow<'static, str>, ViewId)],
+        key_to_id: &HashMap<Cow<'static, str>, ViewId>,
+    ) -> Option<ViewId> {
+        if view_paths.contains_key(&id) {
+            return Some(id);
+        }
+        old_subtree_keys
+            .iter()
+            .find(|(_, old_id)| *old_id == id)
+            .and_then(|(k, _)| key_to_id.get(k).copied())
     }
 
     /// Debug-only integrity check for the `view_paths` index.

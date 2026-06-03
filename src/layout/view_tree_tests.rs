@@ -8826,6 +8826,122 @@ fn patch_subtree_key_not_found() {
     assert!(result.is_err());
 }
 
+/// Builds a `PointerEvent` at the given position/button state. Fields the
+/// dispatcher recomputes (`local_*`, `view_*`) start at zero.
+fn pointer_event_at(x: f32, y: f32, buttons_down: u8) -> PointerEvent {
+    PointerEvent {
+        x,
+        y,
+        local_x: 0.0,
+        local_y: 0.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Mouse,
+        modifiers: Modifiers::default(),
+        buttons_down,
+        view_width: 0.0,
+        view_height: 0.0,
+        parent_width: 0.0,
+        parent_height: 0.0,
+    }
+}
+
+#[test]
+fn patch_subtree_keeps_drag_capture_alive() {
+    // Regression: a reactive widget that patches its own subtree mid-drag —
+    // e.g. a color picker whose keyless pointer-capture layer rebuilds as the
+    // hue/value signal updates — must not strand pointer capture on the
+    // now-dead ViewId. Before the fix, patch_subtree left `captured_view`
+    // dangling, so every subsequent move dispatched to a removed view and was
+    // silently dropped: the drag froze after the first frame.
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let moves = Rc::new(Cell::new(0u32));
+    let moves_for_panel = moves.clone();
+
+    // A panel holding a keyless capture layer that counts button-held moves —
+    // the same shape as the color picker's saturation/value area.
+    let make_panel = move || -> View {
+        let counter = moves_for_panel.clone();
+        let capture_layer = View::new()
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_move(move |e: &PointerEvent| {
+                if e.buttons_down & 1 != 0 {
+                    counter.set(counter.get() + 1);
+                }
+                EventResult::Propagate
+            })
+            .style(Style::new().width(100.0).height(100.0));
+        View::new()
+            .key("panel")
+            .style(Style::new().width(100.0).height(100.0))
+            .child(capture_layer)
+    };
+
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(make_panel());
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(100.0, 100.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Press: the capture layer takes pointer capture.
+    tree.handle_pointer_event(&mut state, pointer_event_at(50.0, 50.0, 1), PointerEventKind::Down);
+    assert!(tree.captured_view.is_some(), "pointer down should capture");
+
+    // The signal-driven rebuild lands as a subtree patch mid-gesture, then the
+    // render loop lays the new subtree out before the next pointer event — the
+    // same order the engine drives every frame.
+    tree.patch_subtree("panel", make_panel()).unwrap();
+    tree.compute_layout(100.0, 100.0).unwrap();
+
+    // The move must still reach a live handler — whether capture was remapped
+    // to the rebuilt layer or cleared so dispatch falls back to hit testing.
+    tree.handle_pointer_event(&mut state, pointer_event_at(60.0, 60.0, 1), PointerEventKind::Move);
+    assert_eq!(
+        moves.get(),
+        1,
+        "pointer move after a mid-gesture patch must reach the rebuilt capture layer",
+    );
+}
+
+#[test]
+fn patch_subtree_clears_stranded_capture() {
+    // When the captured view has no counterpart in the patched subtree, the
+    // capture must be cleared — not left pointing at a freed ViewId — so the
+    // next pointer event re-resolves the target via hit testing.
+    let capture_layer = View::new()
+        .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+        .style(Style::new().width(100.0).height(100.0));
+    let panel = View::new()
+        .key("panel")
+        .style(Style::new().width(100.0).height(100.0))
+        .child(capture_layer);
+    let root = View::new()
+        .style(Style::new().width(100.0).height(100.0))
+        .child(panel);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(100.0, 100.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    tree.handle_pointer_event(&mut state, pointer_event_at(50.0, 50.0, 1), PointerEventKind::Down);
+    let captured = tree.captured_view.expect("pointer down should capture");
+
+    // Patch the panel down to nothing — the capturing child is gone.
+    tree.patch_subtree("panel", View::new().key("panel").style(Style::new().width(100.0).height(100.0)))
+        .unwrap();
+
+    assert!(
+        tree.captured_view.is_none(),
+        "capture on a removed view must be cleared, not stranded",
+    );
+    assert!(
+        !tree.view_paths.contains_key(&captured),
+        "the captured ViewId should no longer be live after the patch",
+    );
+}
+
 #[test]
 fn patch_subtree_preserves_sibling_keys() {
     let a = View::new()
