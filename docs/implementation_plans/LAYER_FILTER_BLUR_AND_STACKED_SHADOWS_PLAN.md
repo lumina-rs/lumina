@@ -383,12 +383,15 @@ them exactly and is HDR-correct — it matches the `hdr`-feature compositor form
 subtree pipelines already compile for it. The layer RTT format follows the compositor
 format, as Phase 1 followed `surface_format`.
 
-**The new shader** (`blur_premultiplied.wgsl`) differs from `blur.wgsl`'s `_linear`
-variants in three load-bearing ways: it filters all four channels and preserves α (never
-forces `1.0`); does no sRGB round-trip (the buffers are already linear float); and samples
-at integer texel centres (premultiplied data is closed under the weighted sum → exact; the
-half-texel "linear-sampling" optimisation is valid only mid-chain). The uniform-bounded
-`textureSample` loop is WebGPU-legal — `blur.wgsl` already ships the pattern.
+**The blur reuses `BlurPipeline` as-is — no new shader.** *(B1 finding, verified by
+`tests/visual/premultiplied_blur.rs`.)* The premult-by-construction insight means the data,
+not the shader, was the problem: `blur.wgsl`'s default `fs_main` (NOT the `_linear`
+variants) is already a pure 4-channel weighted average — no sRGB round-trip, integer
+texel-centre sampling — i.e. a premult-safe blur. Feed it premultiplied `Rgba16Float` and it
+produces a correct premult blur. `BlurPipeline::new(device, format)` is format-parameterised
+with a `ClampToEdge`/Filtering sampler and `blend:None`, so the only change is constructing
+it for the float layer target. (The `_linear` variants in `kawase.wgsl`/`dual_filter.wgsl`
+stay unusable — they force α=1.)
 
 **Composite** with a new `PREMULTIPLIED_ALPHA_BLENDING` variant (color = `OVER`); layer
 opacity and the inherited rounded-clip AA mask are scalar multiplies across all four
@@ -414,11 +417,13 @@ unpremultiplies (`rgb / max(a, ε)`) → applies the matrix → re-premultiplies
 (the seven named ops keep the α row identity, so this is exact). The whole-frame Phase-1
 colour pass stays straight and is untouched.
 
-**New artifacts (~330 lines, isolated):** `blur_premultiplied.wgsl`; `LayerBlurPipeline`
-(mirrors `BlurPipeline`, `Rgba16Float`/`blend:None`); a premult composite variant; one
-sampler. **Reused unchanged:** subtree render (extend `render_clipped_quad_groups_to_target`
-/ `render_text_groups_to_target` for padding/origin only), rounded-clip mask (`blit.wgsl`),
-Gaussian weights (`math/blur.rs`), `ExpandedRect` 3σ math.
+**New artifacts (smaller than first scoped — the blur is reuse):** a premult composite
+variant (`PREMULTIPLIED_ALPHA_BLENDING` + a 4-channel mask multiply, ~60 lines) and the
+`Rgba16Float` premult RTT / ping-pong targets. **Reused unchanged:** the blur itself
+(`BlurPipeline` constructed for the float target — H/V passes), subtree render (extend
+`render_clipped_quad_groups_to_target` / `render_text_groups_to_target` for padding/origin
+only), rounded-clip mask (`blit.wgsl`), Gaussian weights (`math/blur.rs`), `ExpandedRect`
+3σ math.
 
 **Build-time checkpoints:** (1) the subtree pass clears `(0,0,0,0)` and writes the alpha
 attachment (both existing RTT paths do); (2) `Rgba16Float` is renderable + filterable on

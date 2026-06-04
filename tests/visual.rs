@@ -42,6 +42,9 @@ mod box_shadow;
 #[path = "visual/output_filter.rs"]
 mod output_filter;
 
+#[path = "visual/premultiplied_blur.rs"]
+mod premultiplied_blur;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
