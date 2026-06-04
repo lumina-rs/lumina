@@ -39,6 +39,9 @@ mod simple;
 #[path = "visual/box_shadow.rs"]
 mod box_shadow;
 
+#[path = "visual/output_filter.rs"]
+mod output_filter;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 

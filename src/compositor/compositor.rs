@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::api::Color;
+use crate::api::{Color, ColorMatrix, FilterChain};
 use crate::backend::buffers::QuadInstance;
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
@@ -24,9 +24,9 @@ use crate::backend::materials::MaterialCache;
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
-    MaterialPipeline, Pipeline, PipelineSet, SdfFrameUniforms, SdfPipeline, StyledTextPipeline,
-    TextPipeline, TextUniforms, VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline, DualFilterPipeline,
+    FeedbackPipeline, KawasePipeline, MaterialPipeline, Pipeline, PipelineSet, SdfFrameUniforms,
+    SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
@@ -767,6 +767,10 @@ impl Compositor {
                 feedback_texture_b,
                 feedback_view_a,
                 feedback_view_b,
+                color_matrix_pipeline: set
+                    .contains(Pipeline::ColorMatrix)
+                    .then(|| ColorMatrixPipeline::new(&device, surface_format)),
+                output_filter_target: None,
                 view_tree_targets: ViewTreeTargetPool::new(surface_format),
             })
         } else {
@@ -946,6 +950,8 @@ impl Compositor {
                 feedback_texture_b: None,
                 feedback_view_a: None,
                 feedback_view_b: None,
+                color_matrix_pipeline: None,
+                output_filter_target: None,
                 view_tree_targets: ViewTreeTargetPool::new(format),
             });
         }
@@ -1048,6 +1054,12 @@ impl Compositor {
                             Some(texture_b.create_view(&wgpu::TextureViewDescriptor::default()));
                         resources.feedback_texture_a = Some(texture_a);
                         resources.feedback_texture_b = Some(texture_b);
+                    }
+                }
+                Pipeline::ColorMatrix => {
+                    if resources.color_matrix_pipeline.is_none() {
+                        resources.color_matrix_pipeline =
+                            Some(ColorMatrixPipeline::new(device, format));
                     }
                 }
                 #[cfg(feature = "text-sdf")]
@@ -1259,6 +1271,8 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            color_matrix_pipeline: None,
+            output_filter_target: None,
             view_tree_targets: ViewTreeTargetPool::new(format),
         };
 
@@ -1752,6 +1766,8 @@ impl Compositor {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            color_matrix_pipeline: None,
+            output_filter_target: None,
             view_tree_targets: ViewTreeTargetPool::new(surface_format),
         });
 
@@ -1813,6 +1829,153 @@ impl Compositor {
     /// Returns whether backdrop blur effects are enabled.
     pub fn backdrop_enabled(&self) -> bool {
         self.state.backdrop_enabled
+    }
+
+    /// Sets a whole-frame output filter — a CSS `filter`-style colour grade
+    /// (grayscale, sepia, brightness, hue-rotate, …) applied as a final
+    /// post-process over the entire composited frame.
+    ///
+    /// The frame is composited to an offscreen target and a single colour-matrix
+    /// pass writes the graded result to the output. Pre-warm
+    /// [`Pipeline::ColorMatrix`](crate::backend::pipelines::Pipeline::ColorMatrix)
+    /// to avoid a one-time shader compile on the first filtered frame. Accepts a
+    /// single [`Filter`](crate::Filter) or a [`FilterChain`]; use
+    /// [`clear_output_filter`](Self::clear_output_filter) to remove it.
+    pub fn set_output_filter(&mut self, filter: impl Into<FilterChain>) {
+        self.state.output_filter = Some(filter.into());
+    }
+
+    /// Removes the whole-frame output filter, if any.
+    pub fn clear_output_filter(&mut self) {
+        self.state.output_filter = None;
+    }
+
+    /// Returns the active whole-frame output filter, if set.
+    pub fn output_filter(&self) -> Option<&FilterChain> {
+        self.state.output_filter.as_ref()
+    }
+
+    /// The folded colour matrix for the active output filter, or `None` when no
+    /// filter is set or it folds to a no-op. `None` means "render straight to the
+    /// target"; `Some` means a colour-matrix finalize pass is required.
+    pub(crate) fn active_output_filter_matrix(&self) -> Option<ColorMatrix> {
+        let chain = self.state.output_filter.as_ref()?;
+        if chain.is_empty() {
+            return None;
+        }
+        let matrix = chain.to_color_matrix();
+        (!matrix.is_identity()).then_some(matrix)
+    }
+
+    /// Ensures the offscreen scene target for the output filter exists at the
+    /// given size and the surface format, recreating it on change. Returns a
+    /// clone of its view (cheap, `Arc`-backed) for use as a render target.
+    pub(crate) fn ensure_output_filter_target(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<wgpu::TextureView, CompositorError> {
+        let format = self
+            .state
+            .surface_format
+            .ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?;
+        let needs_recreate = match &resources.output_filter_target {
+            Some(rt) => rt.width != width || rt.height != height || rt.format != format,
+            None => true,
+        };
+        if needs_recreate {
+            resources.output_filter_target =
+                Some(crate::backend::render_targets::RenderTarget::new(
+                    device,
+                    width,
+                    height,
+                    format,
+                    Some("Output Filter Scene Target"),
+                ));
+        }
+        Ok(resources
+            .output_filter_target
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .view
+            .clone())
+    }
+
+    /// Writes a fully-composed offscreen scene to the real output `target`.
+    ///
+    /// When a whole-frame output filter is active this is the single
+    /// colour-matrix pass that applies it; otherwise it is a verbatim opaque copy
+    /// (identical to the clipped path's finalize). `source_view` must be a
+    /// sampleable, exact-size copy of the frame — partially-transparent edges are
+    /// preserved by the opaque (non-blending) copy.
+    pub(crate) fn finalize_scene_to_target(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source_view: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        let matrix = self.active_output_filter_matrix();
+        let format = self
+            .state
+            .surface_format
+            .ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?;
+        match matrix {
+            Some(matrix) => {
+                // Lazily compile the colour-matrix pipeline if it wasn't
+                // pre-warmed, so setting a filter always takes effect (the cost
+                // is a one-time shader compile on the first filtered frame).
+                if resources.color_matrix_pipeline.is_none() {
+                    resources.color_matrix_pipeline =
+                        Some(ColorMatrixPipeline::new(device, format));
+                }
+                let pipeline = resources
+                    .color_matrix_pipeline
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                pipeline.encode(
+                    encoder,
+                    device,
+                    &ColorMatrixParams {
+                        source: source_view,
+                        target,
+                        matrix: &matrix,
+                        clear: false,
+                    },
+                );
+            }
+            None => {
+                resources.blit_pipeline.encode_copy_opaque_isolated(
+                    encoder,
+                    queue,
+                    device,
+                    &crate::backend::pipelines::BlitCopyParams {
+                        source: source_view,
+                        target,
+                        source_rect: None,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        scissor_rect: None,
+                        corner_radii: [0.0; 4],
+                        clear: false,
+                        viewport_width: width,
+                        viewport_height: height,
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Sets the backdrop blur effect configuration.
@@ -5445,33 +5608,23 @@ impl Compositor {
         // it isn't, in non-HDR mode). Now that vibrant text is rendered against
         // `scene_view` directly, the `blit_output_to_scene` call inside
         // `draw_clipped_text_phase` becomes a scene-to-scene no-op.
-        {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            // Opaque copy: scene_view holds the fully-composed frame including
-            // any partially-transparent edges from the masked-blit and material
-            // composite paths. The alpha-blended copy path would re-blend those
-            // pixels against the (uninitialized or stale) destination, darkening
-            // antialiased edges. We want a verbatim copy.
-            resources.blit_pipeline.encode_copy_opaque_isolated(
-                encoder,
-                &queue_arc,
-                &device,
-                &crate::backend::pipelines::BlitCopyParams {
-                    source: &scene_view,
-                    target,
-                    source_rect: None,
-                    tint: [1.0, 1.0, 1.0, 1.0],
-                    scissor_rect: None,
-                    corner_radii: [0.0; 4],
-                    clear: false,
-                    viewport_width: width,
-                    viewport_height: height,
-                },
-            );
-        }
+        // Finalize the composed scene to the real output. The clipped path holds
+        // the finished frame in `scene_view` (the swapchain / HDR intermediate is
+        // not sampleable). When a whole-frame output filter is active this applies
+        // it as a single colour-matrix pass; otherwise it is the same verbatim
+        // opaque copy as before — partially-transparent edges from the masked-blit
+        // and material-composite paths are preserved by the non-blending copy
+        // (an alpha-blended copy would re-blend them against the stale destination
+        // and darken antialiased edges).
+        self.finalize_scene_to_target(
+            encoder,
+            &device,
+            &queue_arc,
+            &scene_view,
+            target,
+            width,
+            height,
+        )?;
 
         // =========================================================================
         // Alpha mask + content layer pool cleanup

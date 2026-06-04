@@ -88,6 +88,7 @@ pub use api::{
     // Text content types
     CaretInfo,
     Color,
+    ColorMatrix,
     Computed,
     ContinuousAnimation,
     CursorStyle,
@@ -113,6 +114,8 @@ pub use api::{
     EventResult,
     FileDropHandler,
     FileDropState,
+    Filter,
+    FilterChain,
     FilterResult,
     FlexDirection,
     FontFeature,

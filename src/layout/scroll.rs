@@ -529,9 +529,7 @@ impl AxisState {
                             spring_step(self.offset, self.velocity, display_target, 300.0, 1.0, dt);
 
                         // Settle when close enough
-                        if (self.offset - display_target).abs() < 0.5
-                            && self.velocity.abs() < 0.5
-                        {
+                        if (self.offset - display_target).abs() < 0.5 && self.velocity.abs() < 0.5 {
                             self.offset = display_target;
                             self.raw_offset = display_target;
                             self.velocity = 0.0;
@@ -569,14 +567,12 @@ impl AxisState {
                     if overscroll_mode == OverscrollMode::Glow {
                         if self.raw_offset <= 0.0 && self.velocity < -VELOCITY_THRESHOLD {
                             self.glow_start = (self.glow_start
-                                + self.velocity.abs() * dt * GLOW_SENSITIVITY
-                                    / viewport_size)
+                                + self.velocity.abs() * dt * GLOW_SENSITIVITY / viewport_size)
                                 .min(1.0);
                         }
                         if self.raw_offset >= max_scroll && self.velocity > VELOCITY_THRESHOLD {
                             self.glow_end = (self.glow_end
-                                + self.velocity.abs() * dt * GLOW_SENSITIVITY
-                                    / viewport_size)
+                                + self.velocity.abs() * dt * GLOW_SENSITIVITY / viewport_size)
                                 .min(1.0);
                         }
                     }
@@ -942,7 +938,13 @@ impl Scroller {
     }
 
     /// Applies raw horizontal and vertical scroll deltas (programmatic callers).
-    pub fn apply_delta_xy(&mut self, delta_x: f32, delta_y: f32, precise: bool, phase: ScrollPhase) {
+    pub fn apply_delta_xy(
+        &mut self,
+        delta_x: f32,
+        delta_y: f32,
+        precise: bool,
+        phase: ScrollPhase,
+    ) {
         self.apply_delta_x(delta_x, precise, phase);
         self.apply_delta(delta_y, precise, phase);
     }
@@ -1159,7 +1161,10 @@ mod tests {
         // Scroll past top edge — should create top glow
         scroll.apply_delta(-60.0, false, ScrollPhase::Unknown);
         let (top, _) = scroll.glow_vertical();
-        assert!(top > 0.0, "Scrolling past top should create glow, got {top}");
+        assert!(
+            top > 0.0,
+            "Scrolling past top should create glow, got {top}"
+        );
         // Offset should be clamped to 0
         assert!(
             scroll.offset().abs() < 0.01,
@@ -1217,7 +1222,10 @@ mod tests {
     #[test]
     fn rubber_band_zero_overscroll_returns_zero() {
         let result = AxisState::rubber_band_position(0.0, 600.0);
-        assert!(result.abs() < 0.001, "Zero overscroll should give zero display: {result}");
+        assert!(
+            result.abs() < 0.001,
+            "Zero overscroll should give zero display: {result}"
+        );
     }
 
     #[test]
@@ -1245,8 +1253,14 @@ mod tests {
     fn rubber_band_preserves_sign() {
         let pos = AxisState::rubber_band_position(100.0, 600.0);
         let neg = AxisState::rubber_band_position(-100.0, 600.0);
-        assert!(pos > 0.0, "Positive overscroll should give positive display");
-        assert!(neg < 0.0, "Negative overscroll should give negative display");
+        assert!(
+            pos > 0.0,
+            "Positive overscroll should give positive display"
+        );
+        assert!(
+            neg < 0.0,
+            "Negative overscroll should give negative display"
+        );
         assert!(
             (pos + neg).abs() < 0.001,
             "Symmetric overscroll should give symmetric display: {pos} vs {neg}"
@@ -1569,7 +1583,10 @@ mod tests {
         scroll.set_vertical_bounds(1000.0, 300.0);
         scroll.scroll_to(400.0, true);
         // Offset should NOT have moved yet — target is set for tick() to animate
-        assert!(scroll.offset().abs() < 0.1, "offset should still be 0 before tick");
+        assert!(
+            scroll.offset().abs() < 0.1,
+            "offset should still be 0 before tick"
+        );
         assert!(scroll.vertical.scroll_target.is_some());
         assert!((scroll.vertical.scroll_target.unwrap() - 400.0).abs() < 0.1);
     }
@@ -1680,4 +1697,3 @@ mod tests {
         drag(scroll_up, phase).with_momentum(true)
     }
 }
-

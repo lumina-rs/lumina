@@ -800,7 +800,13 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: KeyEvent,
     ) -> bool {
-        let is_escape_down = matches!(event, KeyEvent::Down { key: Key::Escape, .. });
+        let is_escape_down = matches!(
+            event,
+            KeyEvent::Down {
+                key: Key::Escape,
+                ..
+            }
+        );
 
         // Route to the topmost focus-trapping overlay (front to back). Its own
         // ViewTree — the focused view and any overlay nested within it — gets
@@ -3999,8 +4005,14 @@ mod tests {
 
             let consumed = tree.handle_key_event(&mut state, escape());
 
-            assert!(fired.load(Ordering::SeqCst), "the focused view receives Escape");
-            assert!(!consumed, "with no overlay and a Propagate handler, Escape is not consumed");
+            assert!(
+                fired.load(Ordering::SeqCst),
+                "the focused view receives Escape"
+            );
+            assert!(
+                !consumed,
+                "with no overlay and a Propagate handler, Escape is not consumed"
+            );
         }
 
         #[test]
@@ -4034,9 +4046,15 @@ mod tests {
 
             let consumed = tree.handle_key_event(&mut state, escape());
 
-            assert!(fired.load(Ordering::SeqCst), "the inner view receives Escape first");
+            assert!(
+                fired.load(Ordering::SeqCst),
+                "the inner view receives Escape first"
+            );
             assert!(consumed, "the inner view consumed it");
-            assert!(calls.lock().unwrap().is_empty(), "handle_escape is never reached");
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "handle_escape is never reached"
+            );
             assert_eq!(tree.overlay_count(), 1, "the overlay survives");
         }
 
@@ -4051,7 +4069,10 @@ mod tests {
 
             let consumed = tree.handle_key_event(&mut state, escape());
 
-            assert!(calls.lock().unwrap().is_empty(), "a closing overlay is not a candidate");
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "a closing overlay is not a candidate"
+            );
             assert!(!consumed, "nothing to dismiss → Escape falls through");
             assert_eq!(tree.overlay_count(), 1, "the closing overlay is untouched");
         }
@@ -4112,7 +4133,10 @@ mod tests {
             let consumed = tree.handle_key_event(&mut state, escape());
 
             assert_eq!(*calls.lock().unwrap(), vec!["cover".to_string()]);
-            assert!(consumed, "a blocking overlay swallows Escape even when it declines");
+            assert!(
+                consumed,
+                "a blocking overlay swallows Escape even when it declines"
+            );
             assert_eq!(tree.overlay_count(), 1, "but it is not removed");
         }
 
@@ -4129,7 +4153,10 @@ mod tests {
             let consumed = tree.handle_key_event(&mut state, escape());
 
             assert_eq!(*calls.lock().unwrap(), vec!["popover".to_string()]);
-            assert!(!consumed, "a non-blocking overlay that declines lets Escape propagate");
+            assert!(
+                !consumed,
+                "a non-blocking overlay that declines lets Escape propagate"
+            );
             assert_eq!(tree.overlay_count(), 1);
         }
 
@@ -4167,7 +4194,10 @@ mod tests {
             let consumed =
                 tree.handle_key_event(&mut state, KeyEvent::down(Key::A, Modifiers::default()));
 
-            assert!(calls.lock().unwrap().is_empty(), "only Escape triggers dismissal");
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "only Escape triggers dismissal"
+            );
             assert!(!consumed);
             assert_eq!(tree.overlay_count(), 1);
         }

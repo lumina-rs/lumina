@@ -443,9 +443,9 @@ impl AlphaMaskTargetPool {
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
-    MaskedBlitPipeline, MaterialPipeline, Pipeline, SdfMaskWritePipeline, SdfPipeline,
-    SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, ColorMatrixPipeline, DualFilterPipeline, FeedbackPipeline,
+    KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline, SdfMaskWritePipeline,
+    SdfPipeline, SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
@@ -765,8 +765,7 @@ impl InstanceBuffer {
 
         let count = instances.len();
         if count > 0 {
-            self.buffer
-                .write(queue, 0, bytemuck::cast_slice(instances));
+            self.buffer.write(queue, 0, bytemuck::cast_slice(instances));
         }
 
         self.len = count;
@@ -1261,6 +1260,19 @@ pub struct CompositorResources {
     /// View for feedback texture B.
     pub feedback_view_b: Option<wgpu::TextureView>,
 
+    // === Post-processing filter resources ===
+    /// Colour-matrix filter pipeline for whole-output / per-element colour
+    /// filters (brightness, grayscale, sepia, hue-rotate, …). `None` until a
+    /// [`PipelineSet`] containing [`Pipeline::ColorMatrix`] is pre-warmed.
+    pub color_matrix_pipeline: Option<ColorMatrixPipeline>,
+
+    /// Offscreen scene target for the whole-frame output filter. The frame is
+    /// composited here (exact viewport size, surface format), then one
+    /// colour-matrix pass writes the filtered result to the real output. `None`
+    /// until a frame renders with an active output filter; recreated on
+    /// size/format change, mirroring `clipped_scene_target`.
+    pub output_filter_target: Option<crate::backend::render_targets::RenderTarget>,
+
     // === Render-to-Texture resources ===
     /// Pool of offscreen render targets for RTT ViewTrees.
     ///
@@ -1305,6 +1317,7 @@ impl CompositorResources {
             Pipeline::StyledText => self.styled_text_pipeline.is_some(),
             Pipeline::VibrantText => self.vibrant_text_pipeline.is_some(),
             Pipeline::Feedback => self.feedback_pipeline.is_some(),
+            Pipeline::ColorMatrix => self.color_matrix_pipeline.is_some(),
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText => self.sdf_text_pipeline.is_some(),
         }

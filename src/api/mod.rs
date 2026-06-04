@@ -20,6 +20,7 @@ mod display;
 pub mod drag;
 pub mod events;
 pub mod file_drop;
+mod filter;
 mod foreign_texture;
 pub mod ime;
 pub mod platform_keys;
@@ -52,6 +53,7 @@ pub use events::{
     PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
 };
 pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
+pub use filter::{ColorMatrix, Filter, FilterChain};
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
 pub use ime::{ImeEvent, ImeState, PreeditStyle};

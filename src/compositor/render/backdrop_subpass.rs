@@ -616,7 +616,15 @@ fn dual_filter_blur(
     if let Some(ref dual_filter) = resources.dual_filter_pipeline {
         let levels = DualFilterPipeline::radius_to_levels(radius);
         if dual_filter.encode_blur_isolated(
-            encoder, device, region_slot, blur_a, blur_b, blur_w, blur_h, levels, linear_space,
+            encoder,
+            device,
+            region_slot,
+            blur_a,
+            blur_b,
+            blur_w,
+            blur_h,
+            levels,
+            linear_space,
         ) {
             return false; // result written to blur_b
         }

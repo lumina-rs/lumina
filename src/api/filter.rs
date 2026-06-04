@@ -1,0 +1,597 @@
+//! Post-processing colour filters — the CSS `filter` colour-operation family.
+//!
+//! A [`Filter`] is one CSS-style colour operation (`brightness`, `contrast`,
+//! `saturate`, `grayscale`, `sepia`, `hue-rotate`, `invert`) or an explicit
+//! [`ColorMatrix`]. Every one of these is a per-pixel **affine** transform of the
+//! `[R, G, B, A]` vector, so an entire chain of them folds into a single 4×4
+//! matrix + bias and runs in **one** GPU pass — that is what
+//! [`FilterChain::to_color_matrix`] computes.
+//!
+//! Spatial filters (`blur`, `drop-shadow`) are deliberately *not* here: they
+//! sample neighbouring pixels and need their own render-to-texture passes. The
+//! layer-filter pipeline adds those variants to [`Filter`] and segments a chain
+//! into colour-matrix runs and spatial passes. This module owns only the
+//! colour-matrix half, which that pipeline reuses as a chain stage.
+//!
+//! # Order
+//!
+//! Filters apply left-to-right, exactly like CSS. `filter: brightness(2)
+//! invert(1)` brightens *then* inverts; [`Filter::then`] and
+//! [`FilterChain::to_color_matrix`] compose in that order.
+//!
+//! # Colour space and clamping
+//!
+//! Per the CSS Filter Effects spec the operations are defined in linearRGB.
+//! Lumina already renders in linear light, so the matrix is applied there
+//! directly. The GPU pass clamps the final result to `[0, 1]`; intermediate
+//! values are intentionally left **unclamped** by [`ColorMatrix::apply`] so that
+//! a folded chain matches sequential per-filter application.
+//!
+//! The luminance basis for `saturate`/`grayscale`/`hue-rotate` is the Rec.601
+//! `(0.213, 0.715, 0.072)` weighting — the constants used by the SVG
+//! `feColorMatrix` `saturate`/`hueRotate` primitives — applied consistently so
+//! `grayscale(a) == saturate(1 - a)` holds exactly.
+
+/// A single post-processing colour filter.
+///
+/// Each variant is one CSS `filter` colour operation. Combine them with
+/// [`Filter::then`] into a [`FilterChain`], which folds the whole list into one
+/// [`ColorMatrix`] for a single-pass GPU apply.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Filter {
+    /// Brightness. `1.0` unchanged, `0.0` black, `2.0` double. CSS `brightness()`.
+    Brightness(f32),
+    /// Contrast about mid-grey. `1.0` unchanged, `0.0` flat grey. CSS `contrast()`.
+    Contrast(f32),
+    /// Saturation. `1.0` unchanged, `0.0` greyscale, `>1` vivid. CSS `saturate()`.
+    Saturate(f32),
+    /// Greyscale amount. `0.0` original, `1.0` fully grey. CSS `grayscale()`.
+    Grayscale(f32),
+    /// Sepia amount. `0.0` original, `1.0` full sepia. CSS `sepia()`.
+    Sepia(f32),
+    /// Hue rotation, in degrees. CSS `hue-rotate()`.
+    HueRotate(f32),
+    /// Inversion amount. `0.0` original, `1.0` fully inverted. CSS `invert()`.
+    Invert(f32),
+    /// An explicit colour matrix, for effects the named operations don't cover.
+    ColorMatrix(ColorMatrix),
+}
+
+impl Filter {
+    /// The [`ColorMatrix`] this single filter represents.
+    pub fn to_color_matrix(self) -> ColorMatrix {
+        match self {
+            Filter::Brightness(v) => ColorMatrix::brightness(v),
+            Filter::Contrast(v) => ColorMatrix::contrast(v),
+            Filter::Saturate(v) => ColorMatrix::saturate(v),
+            Filter::Grayscale(v) => ColorMatrix::grayscale(v),
+            Filter::Sepia(v) => ColorMatrix::sepia(v),
+            Filter::HueRotate(deg) => ColorMatrix::hue_rotate(deg),
+            Filter::Invert(v) => ColorMatrix::invert(v),
+            Filter::ColorMatrix(m) => m,
+        }
+    }
+
+    /// Begin a chain: apply `self`, then `next`.
+    pub fn then(self, next: Filter) -> FilterChain {
+        FilterChain::new(self).then(next)
+    }
+
+    /// Greyed-and-dimmed look for disabled UI: `grayscale(0.8) brightness(0.7)`.
+    pub fn disabled() -> FilterChain {
+        Filter::Grayscale(0.8).then(Filter::Brightness(0.7))
+    }
+
+    /// Warm, slightly-crushed cinematic grade.
+    pub fn cinematic() -> FilterChain {
+        Filter::Contrast(1.15)
+            .then(Filter::Saturate(1.2))
+            .then(Filter::Sepia(0.1))
+    }
+
+    /// Accessibility high-contrast boost.
+    pub fn high_contrast() -> FilterChain {
+        Filter::Contrast(1.5).then(Filter::Saturate(1.3))
+    }
+}
+
+/// An ordered list of [`Filter`]s, applied left-to-right (CSS order).
+///
+/// Construct it with [`Filter::then`], [`FilterChain::new`], or
+/// `From<Filter>` / `From<Vec<Filter>>`. The whole chain folds into one
+/// [`ColorMatrix`] via [`FilterChain::to_color_matrix`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FilterChain {
+    filters: Vec<Filter>,
+}
+
+impl FilterChain {
+    /// A chain with a single filter.
+    pub fn new(first: Filter) -> Self {
+        Self {
+            filters: vec![first],
+        }
+    }
+
+    /// An empty chain — a no-op that folds to [`ColorMatrix::identity`].
+    pub fn empty() -> Self {
+        Self {
+            filters: Vec::new(),
+        }
+    }
+
+    /// Append `next`, applied after everything already in the chain.
+    #[must_use]
+    pub fn then(mut self, next: Filter) -> Self {
+        self.filters.push(next);
+        self
+    }
+
+    /// The filters, in apply order.
+    pub fn filters(&self) -> &[Filter] {
+        &self.filters
+    }
+
+    /// True when the chain holds no filters.
+    pub fn is_empty(&self) -> bool {
+        self.filters.is_empty()
+    }
+
+    /// Fold the whole chain into one [`ColorMatrix`] for a single-pass apply.
+    ///
+    /// Composes left-to-right: the first filter is applied first. An empty chain
+    /// folds to [`ColorMatrix::identity`].
+    pub fn to_color_matrix(&self) -> ColorMatrix {
+        self.filters.iter().fold(ColorMatrix::identity(), |acc, f| {
+            acc.then(&f.to_color_matrix())
+        })
+    }
+}
+
+impl From<Filter> for FilterChain {
+    fn from(f: Filter) -> Self {
+        FilterChain::new(f)
+    }
+}
+
+impl From<Vec<Filter>> for FilterChain {
+    fn from(filters: Vec<Filter>) -> Self {
+        Self { filters }
+    }
+}
+
+/// A 4×4 colour transform plus a bias, acting on a linear `[R, G, B, A]` vector.
+///
+/// `out = matrix · in + offset`, **unclamped** (the GPU pass clamps to `[0, 1]`).
+/// Row-major: `matrix[i]` holds the weights producing output channel `i`, so
+/// `matrix[i][j]` is the contribution of input channel `j` to output channel `i`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorMatrix {
+    /// Row-major 4×4 coefficients; `matrix[i][j]` weights input `j` into output `i`.
+    pub matrix: [[f32; 4]; 4],
+    /// Bias added after the matrix multiply, per output channel.
+    pub offset: [f32; 4],
+}
+
+/// Rec.601 luminance weights — the SVG `feColorMatrix` `saturate`/`hueRotate`
+/// constants, used consistently so `grayscale(a) == saturate(1 - a)`.
+const LUMA: [f32; 3] = [0.213, 0.715, 0.072];
+
+impl ColorMatrix {
+    /// The identity transform (no change).
+    pub fn identity() -> Self {
+        Self {
+            matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [0.0; 4],
+        }
+    }
+
+    /// CSS `brightness(amount)` — scales RGB by `amount`, leaves alpha.
+    pub fn brightness(amount: f32) -> Self {
+        Self {
+            matrix: [
+                [amount, 0.0, 0.0, 0.0],
+                [0.0, amount, 0.0, 0.0],
+                [0.0, 0.0, amount, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [0.0; 4],
+        }
+    }
+
+    /// CSS `contrast(amount)` — scales RGB about mid-grey (`0.5`).
+    pub fn contrast(amount: f32) -> Self {
+        let bias = (1.0 - amount) * 0.5;
+        Self {
+            matrix: [
+                [amount, 0.0, 0.0, 0.0],
+                [0.0, amount, 0.0, 0.0],
+                [0.0, 0.0, amount, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [bias, bias, bias, 0.0],
+        }
+    }
+
+    /// CSS `saturate(amount)` — `0.0` greyscale, `1.0` unchanged, `>1` vivid.
+    pub fn saturate(amount: f32) -> Self {
+        Self::saturation(LUMA, amount)
+    }
+
+    /// CSS `grayscale(amount)` — `0.0` original, `1.0` fully grey.
+    ///
+    /// Equivalent to `saturate(1 - amount)`; shares the same luminance basis.
+    pub fn grayscale(amount: f32) -> Self {
+        Self::saturation(LUMA, 1.0 - amount)
+    }
+
+    /// Shared saturate/greyscale matrix for a luminance basis and saturation `s`.
+    ///
+    /// `s = 1` is identity; `s = 0` projects every channel onto the luminance of
+    /// the input (full greyscale).
+    fn saturation(luma: [f32; 3], s: f32) -> Self {
+        let [lr, lg, lb] = luma;
+        let is = 1.0 - s;
+        Self {
+            matrix: [
+                [lr * is + s, lg * is, lb * is, 0.0],
+                [lr * is, lg * is + s, lb * is, 0.0],
+                [lr * is, lg * is, lb * is + s, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [0.0; 4],
+        }
+    }
+
+    /// CSS `sepia(amount)` — `0.0` original, `1.0` full sepia tone.
+    pub fn sepia(amount: f32) -> Self {
+        let s = amount;
+        let is = 1.0 - s;
+        Self {
+            matrix: [
+                [is + s * 0.393, s * 0.769, s * 0.189, 0.0],
+                [s * 0.349, is + s * 0.686, s * 0.168, 0.0],
+                [s * 0.272, s * 0.534, is + s * 0.131, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [0.0; 4],
+        }
+    }
+
+    /// CSS `hue-rotate(degrees)` — rotates hue about the luminance axis.
+    pub fn hue_rotate(degrees: f32) -> Self {
+        let rad = degrees.to_radians();
+        let (sin, cos) = rad.sin_cos();
+        let [lr, lg, lb] = LUMA;
+        Self {
+            matrix: [
+                [
+                    lr + cos * (1.0 - lr) - sin * lr,
+                    lg - cos * lg - sin * lg,
+                    lb - cos * lb + sin * (1.0 - lb),
+                    0.0,
+                ],
+                [
+                    lr - cos * lr + sin * 0.143,
+                    lg + cos * (1.0 - lg) + sin * 0.140,
+                    lb - cos * lb - sin * 0.283,
+                    0.0,
+                ],
+                [
+                    lr - cos * lr - sin * (1.0 - lr),
+                    lg - cos * lg + sin * lg,
+                    lb + cos * (1.0 - lb) + sin * lb,
+                    0.0,
+                ],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [0.0; 4],
+        }
+    }
+
+    /// CSS `invert(amount)` — `0.0` original, `1.0` fully inverted.
+    pub fn invert(amount: f32) -> Self {
+        let s = 1.0 - 2.0 * amount;
+        Self {
+            matrix: [
+                [s, 0.0, 0.0, 0.0],
+                [0.0, s, 0.0, 0.0],
+                [0.0, 0.0, s, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            offset: [amount, amount, amount, 0.0],
+        }
+    }
+
+    /// Compose two transforms: the result applies `self` first, then `next`.
+    ///
+    /// `self.then(&next).apply(c) == next.apply(self.apply(c))` for all `c`.
+    #[must_use]
+    pub fn then(&self, next: &ColorMatrix) -> ColorMatrix {
+        // next ∘ self:  m = next.m · self.m,  b = next.m · self.b + next.b.
+        let matrix = mat_mul(&next.matrix, &self.matrix);
+        let shifted = mat_vec(&next.matrix, &self.offset);
+        ColorMatrix {
+            matrix,
+            offset: [
+                shifted[0] + next.offset[0],
+                shifted[1] + next.offset[1],
+                shifted[2] + next.offset[2],
+                shifted[3] + next.offset[3],
+            ],
+        }
+    }
+
+    /// Apply this transform to a linear RGBA colour, **unclamped**.
+    ///
+    /// The GPU pass clamps to `[0, 1]`; this returns the raw affine result so a
+    /// folded chain matches sequential application exactly.
+    #[must_use]
+    pub fn apply(&self, rgba: [f32; 4]) -> [f32; 4] {
+        let m = mat_vec(&self.matrix, &rgba);
+        [
+            m[0] + self.offset[0],
+            m[1] + self.offset[1],
+            m[2] + self.offset[2],
+            m[3] + self.offset[3],
+        ]
+    }
+
+    /// True iff this is **exactly** the identity transform.
+    ///
+    /// A cheap guard for skipping a no-op GPU pass when a caller passes a literal
+    /// neutral filter (`brightness(1.0)`, `saturate(1.0)`, `invert(0.0)`, …),
+    /// each of which constructs identity exactly. It is not a test for
+    /// *mathematical* no-ops: a folded chain that cancels only to within float
+    /// error is not recognised, which is harmless — the pass simply runs.
+    pub fn is_identity(&self) -> bool {
+        *self == Self::identity()
+    }
+}
+
+impl Default for ColorMatrix {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+/// 4×4 · 4×4 row-major matrix product.
+#[inline]
+fn mat_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            for k in 0..4 {
+                sum += a[i][k] * b[k][j];
+            }
+            *cell = sum;
+        }
+    }
+    out
+}
+
+/// 4×4 · 4-vector row-major product.
+#[inline]
+fn mat_vec(a: &[[f32; 4]; 4], v: &[f32; 4]) -> [f32; 4] {
+    let mut out = [0.0f32; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for k in 0..4 {
+            sum += a[i][k] * v[k];
+        }
+        *slot = sum;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EPS: f32 = 1e-5;
+
+    fn approx(a: [f32; 4], b: [f32; 4]) -> bool {
+        (0..4).all(|i| (a[i] - b[i]).abs() <= EPS)
+    }
+
+    fn approx_matrix(a: &ColorMatrix, b: &ColorMatrix) -> bool {
+        let m = (0..4).all(|i| (0..4).all(|j| (a.matrix[i][j] - b.matrix[i][j]).abs() <= EPS));
+        let o = (0..4).all(|i| (a.offset[i] - b.offset[i]).abs() <= EPS);
+        m && o
+    }
+
+    #[test]
+    fn identity_is_a_no_op() {
+        let c = [0.2, 0.5, 0.9, 0.7];
+        assert!(approx(ColorMatrix::identity().apply(c), c));
+        assert!(ColorMatrix::identity().is_identity());
+    }
+
+    #[test]
+    fn neutral_arguments_produce_exact_identity() {
+        // These constructors must hit identity exactly so the render path can
+        // skip a no-op pass via `is_identity`.
+        assert!(ColorMatrix::brightness(1.0).is_identity());
+        assert!(ColorMatrix::contrast(1.0).is_identity());
+        assert!(ColorMatrix::saturate(1.0).is_identity());
+        assert!(ColorMatrix::grayscale(0.0).is_identity());
+        assert!(ColorMatrix::sepia(0.0).is_identity());
+        assert!(ColorMatrix::invert(0.0).is_identity());
+    }
+
+    #[test]
+    fn hue_rotate_zero_and_full_turn_are_near_identity() {
+        // A zero / full-circle rotation must leave colours unchanged. Whether it
+        // lands on *exact* identity is platform float happenstance, so assert the
+        // numerically-meaningful property rather than bit-equality.
+        assert!(approx_matrix(
+            &ColorMatrix::hue_rotate(0.0),
+            &ColorMatrix::identity()
+        ));
+        assert!(approx_matrix(
+            &ColorMatrix::hue_rotate(360.0),
+            &ColorMatrix::identity()
+        ));
+    }
+
+    #[test]
+    fn brightness_scales_rgb_not_alpha() {
+        let out = ColorMatrix::brightness(2.0).apply([0.3, 0.1, 0.4, 0.5]);
+        assert!(approx(out, [0.6, 0.2, 0.8, 0.5]));
+    }
+
+    #[test]
+    fn contrast_zero_collapses_to_mid_grey() {
+        let out = ColorMatrix::contrast(0.0).apply([0.1, 0.9, 0.4, 1.0]);
+        assert!(approx(out, [0.5, 0.5, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn invert_full_flips_rgb() {
+        let out = ColorMatrix::invert(1.0).apply([0.2, 0.4, 0.6, 1.0]);
+        assert!(approx(out, [0.8, 0.6, 0.4, 1.0]));
+        // Half-invert lands on grey regardless of input.
+        let half = ColorMatrix::invert(0.5).apply([0.2, 0.9, 0.1, 1.0]);
+        assert!(approx(half, [0.5, 0.5, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn grayscale_full_equals_zero_saturation() {
+        // Same luminance basis ⇒ exactly equal matrices.
+        assert_eq!(ColorMatrix::grayscale(1.0), ColorMatrix::saturate(0.0));
+    }
+
+    #[test]
+    fn grayscale_full_yields_equal_channels_at_luma() {
+        let c = [0.2, 0.5, 0.9, 1.0];
+        let out = ColorMatrix::grayscale(1.0).apply(c);
+        let luma = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+        assert!(approx(out, [luma, luma, luma, 1.0]));
+    }
+
+    #[test]
+    fn saturate_above_one_pushes_away_from_grey() {
+        // A red-ish pixel gets redder; green/blue dip below their input.
+        let c = [0.6, 0.3, 0.3, 1.0];
+        let out = ColorMatrix::saturate(2.0).apply(c);
+        assert!(out[0] > c[0]);
+        assert!(out[1] < c[1] && out[2] < c[2]);
+    }
+
+    #[test]
+    fn sepia_full_warms_a_white_pixel() {
+        let out = ColorMatrix::sepia(1.0).apply([1.0, 1.0, 1.0, 1.0]);
+        // Sum of the sepia rows: classic warm tan, R > G > B.
+        assert!(out[0] > out[1] && out[1] > out[2]);
+        assert!(approx(
+            out,
+            [
+                0.393 + 0.769 + 0.189,
+                0.349 + 0.686 + 0.168,
+                0.272 + 0.534 + 0.131,
+                1.0,
+            ]
+        ));
+    }
+
+    #[test]
+    fn hue_rotate_preserves_luminance_of_grey() {
+        // Rotating a grey pixel's hue does nothing (it has no hue).
+        let grey = [0.4, 0.4, 0.4, 1.0];
+        let out = ColorMatrix::hue_rotate(90.0).apply(grey);
+        assert!(approx(out, grey));
+    }
+
+    #[test]
+    fn then_matches_sequential_application_for_noncommuting_filters() {
+        // brightness then invert ≠ invert then brightness — a real ordering probe.
+        let bright = ColorMatrix::brightness(2.0);
+        let invert = ColorMatrix::invert(1.0);
+        let c = [0.3, 0.0, 0.0, 1.0];
+
+        let sequential = invert.apply(bright.apply(c));
+        let folded = bright.then(&invert).apply(c);
+        assert!(approx(folded, sequential));
+        assert!(approx(folded, [0.4, 1.0, 1.0, 1.0]));
+
+        // The reverse order is genuinely different.
+        let reverse = bright.apply(invert.apply(c));
+        assert!(!approx(sequential, reverse));
+    }
+
+    #[test]
+    fn three_way_composition_is_associative_in_apply() {
+        let a = ColorMatrix::brightness(1.3);
+        let b = ColorMatrix::sepia(0.6);
+        let d = ColorMatrix::contrast(1.4);
+        let c = [0.25, 0.55, 0.8, 1.0];
+
+        let sequential = d.apply(b.apply(a.apply(c)));
+        let folded = a.then(&b).then(&d).apply(c);
+        assert!(approx(folded, sequential));
+    }
+
+    #[test]
+    fn chain_folds_in_css_order() {
+        let chain = Filter::Brightness(2.0).then(Filter::Invert(1.0));
+        let m = chain.to_color_matrix();
+        let c = [0.3, 0.0, 0.0, 1.0];
+        assert!(approx(m.apply(c), [0.4, 1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn single_filter_chain_equals_its_matrix() {
+        let chain = FilterChain::new(Filter::Sepia(0.7));
+        assert_eq!(chain.to_color_matrix(), ColorMatrix::sepia(0.7));
+        assert_eq!(
+            Filter::Sepia(0.7).to_color_matrix(),
+            ColorMatrix::sepia(0.7)
+        );
+    }
+
+    #[test]
+    fn empty_chain_folds_to_identity() {
+        assert!(FilterChain::empty().is_empty());
+        assert!(FilterChain::empty().to_color_matrix().is_identity());
+    }
+
+    #[test]
+    fn chain_construction_apis_agree() {
+        let from_then = Filter::Brightness(1.2)
+            .then(Filter::Contrast(1.1))
+            .then(Filter::Saturate(1.3));
+        let from_vec: FilterChain = vec![
+            Filter::Brightness(1.2),
+            Filter::Contrast(1.1),
+            Filter::Saturate(1.3),
+        ]
+        .into();
+        let from_single: FilterChain = Filter::Brightness(1.2).into();
+
+        assert_eq!(from_then.filters().len(), 3);
+        assert_eq!(from_then, from_vec);
+        assert_eq!(from_then.to_color_matrix(), from_vec.to_color_matrix());
+        assert_eq!(from_single, FilterChain::new(Filter::Brightness(1.2)));
+    }
+
+    #[test]
+    fn presets_build_expected_chains() {
+        assert_eq!(Filter::disabled().filters().len(), 2);
+        assert_eq!(Filter::cinematic().filters().len(), 3);
+        assert_eq!(Filter::high_contrast().filters().len(), 2);
+        // A real preset is not a no-op.
+        assert!(!Filter::disabled().to_color_matrix().is_identity());
+    }
+
+    #[test]
+    fn explicit_color_matrix_filter_round_trips() {
+        let m = ColorMatrix::sepia(0.4).then(&ColorMatrix::brightness(0.9));
+        assert_eq!(Filter::ColorMatrix(m).to_color_matrix(), m);
+    }
+}

@@ -133,8 +133,7 @@ fn corner_radius_matches_between_paths() {
         let h = (bh + 2.0 * pad) as u32;
         let stride = w as usize;
 
-        let mut harness =
-            pollster::block_on(CompositorTestHarness::new(w, h)).expect("harness");
+        let mut harness = pollster::block_on(CompositorTestHarness::new(w, h)).expect("harness");
         let bg = wgpu::Color {
             r: 0.12,
             g: 0.12,
@@ -146,11 +145,13 @@ fn corner_radius_matches_between_paths() {
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
-            quads: vec![Quad::new()
-                .at(pad as f32, pad as f32)
-                .size(bw as f32, bh as f32)
-                .color(Color::srgb(0.3, 0.5, 0.9))
-                .corner_radii([r as f32; 4])],
+            quads: vec![
+                Quad::new()
+                    .at(pad as f32, pad as f32)
+                    .size(bw as f32, bh as f32)
+                    .color(Color::srgb(0.3, 0.5, 0.9))
+                    .corner_radii([r as f32; 4]),
+            ],
             overlay_index: None,
             screen_layer: None,
             scroll_container_key: None,
@@ -166,10 +167,12 @@ fn corner_radius_matches_between_paths() {
                 corner_radii: [r as f32; 4],
                 feather: 0.0,
             }),
-            quads: vec![Quad::new()
-                .at(pad as f32, pad as f32)
-                .size(bw as f32, bh as f32)
-                .color(Color::srgb(0.3, 0.5, 0.9))],
+            quads: vec![
+                Quad::new()
+                    .at(pad as f32, pad as f32)
+                    .size(bw as f32, bh as f32)
+                    .color(Color::srgb(0.3, 0.5, 0.9)),
+            ],
             overlay_index: None,
             screen_layer: None,
             scroll_container_key: None,

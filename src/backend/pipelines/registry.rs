@@ -47,6 +47,8 @@ pub enum Pipeline {
     Blit,
     /// Feedback effects (trails, tunnels, warp distortions).
     Feedback,
+    /// Colour-matrix post-processing filter (brightness, grayscale, sepia, hue-rotate, …).
+    ColorMatrix,
     /// SDF text rendering (resolution-independent).
     #[cfg(feature = "text-sdf")]
     SdfText,
@@ -66,6 +68,7 @@ impl Pipeline {
             Pipeline::VibrantText,
             Pipeline::Blit,
             Pipeline::Feedback,
+            Pipeline::ColorMatrix,
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText,
         ]
@@ -312,6 +315,12 @@ impl PipelineSetBuilder {
         self.include(Pipeline::Feedback)
     }
 
+    /// Includes the colour-matrix filter pipeline.
+    #[must_use]
+    pub fn color_matrix(self) -> Self {
+        self.include(Pipeline::ColorMatrix)
+    }
+
     /// Builds the pipeline set.
     pub fn build(self) -> PipelineSet {
         PipelineSet {
@@ -377,8 +386,9 @@ mod tests {
         assert!(set.contains(Pipeline::VibrantText));
         assert!(set.contains(Pipeline::Blit));
         assert!(set.contains(Pipeline::Feedback));
+        assert!(set.contains(Pipeline::ColorMatrix));
         #[cfg(not(feature = "text-sdf"))]
-        assert_eq!(set.len(), 10);
+        assert_eq!(set.len(), 11);
     }
 
     #[test]

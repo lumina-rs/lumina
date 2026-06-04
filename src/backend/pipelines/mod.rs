@@ -30,6 +30,7 @@
 
 mod blit;
 mod blur;
+mod color_matrix;
 mod dual_filter;
 mod feedback;
 mod kawase;
@@ -51,6 +52,7 @@ pub use blit::{
     MaskedBlitPipeline,
 };
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
+pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
 pub use dual_filter::{DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};

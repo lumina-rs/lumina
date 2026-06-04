@@ -179,12 +179,14 @@ impl ScreenTransitionStyle {
             }
             // The beneath screen parallaxes toward the leading edge and dims.
             (ScreenTransitionStyle::Slide { parallax, dim }, Push, Outgoing)
-            | (ScreenTransitionStyle::Slide { parallax, dim }, Pop, Incoming) => OverlayTransition {
-                opacity: 1.0 - dim,
-                scale: 1.0,
-                scale_anchor: [0.5, 0.5],
-                offset: [-trailing_sign * vw * parallax, 0.0],
-            },
+            | (ScreenTransitionStyle::Slide { parallax, dim }, Pop, Incoming) => {
+                OverlayTransition {
+                    opacity: 1.0 - dim,
+                    scale: 1.0,
+                    scale_anchor: [0.5, 0.5],
+                    offset: [-trailing_sign * vw * parallax, 0.0],
+                }
+            }
             (ScreenTransitionStyle::Fade, _, _) => OverlayTransition::fade(),
             // Identity: instant swap, no transform.
             (ScreenTransitionStyle::None, _, _) => OverlayTransition {
@@ -441,9 +443,10 @@ pub fn collect_screen_transition_render_data(
 
     for (role, base_z) in transition.draw_order() {
         let role_progress = transition.role_progress(role);
-        let away = transition
-            .style
-            .away_state(role, transition.direction, vw, transition.trailing_sign);
+        let away =
+            transition
+                .style
+                .away_state(role, transition.direction, vw, transition.trailing_sign);
         let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
 
         // Fully transparent screen contributes nothing.
@@ -520,9 +523,10 @@ pub fn collect_screen_transition_clipped(
 
     for (layer_idx, (role, base_z)) in transition.draw_order().into_iter().enumerate() {
         let role_progress = transition.role_progress(role);
-        let away = transition
-            .style
-            .away_state(role, transition.direction, vw, transition.trailing_sign);
+        let away =
+            transition
+                .style
+                .away_state(role, transition.direction, vw, transition.trailing_sign);
         let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
 
         if opacity < 0.001 {
@@ -605,7 +609,10 @@ mod tests {
         let away = slide().away_state(ScreenRole::Outgoing, NavDirection::Push, VW, 1.0);
         // Away-state (own progress 0): shifted toward the leading edge, dimmed.
         let (op0, sc0, ox0, _) = away.interpolate(0.0);
-        assert!((op0 - 0.92).abs() < 1e-6, "dim 0.08 → opacity 0.92, got {op0}");
+        assert!(
+            (op0 - 0.92).abs() < 1e-6,
+            "dim 0.08 → opacity 0.92, got {op0}"
+        );
         assert_eq!(sc0, 1.0);
         assert!((ox0 - (-0.30 * VW)).abs() < 1e-4, "parallax 30%, got {ox0}");
         // Identity at own progress 1.
@@ -653,7 +660,12 @@ mod tests {
 
     #[test]
     fn none_is_identity() {
-        let away = ScreenTransitionStyle::None.away_state(ScreenRole::Incoming, NavDirection::Push, VW, 1.0);
+        let away = ScreenTransitionStyle::None.away_state(
+            ScreenRole::Incoming,
+            NavDirection::Push,
+            VW,
+            1.0,
+        );
         assert!(away.is_identity());
     }
 
@@ -679,7 +691,13 @@ mod tests {
 
     #[test]
     fn role_progress_is_role_based() {
-        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        let t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
         // At rest (progress 0): incoming hasn't entered, outgoing fully present.
         assert_eq!(t.role_progress(ScreenRole::Incoming), 0.0);
         assert_eq!(t.role_progress(ScreenRole::Outgoing), 1.0);
@@ -687,7 +705,13 @@ mod tests {
 
     #[test]
     fn role_progress_at_midpoint() {
-        let mut t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Pop, Transition::SMOOTH);
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Pop,
+            Transition::SMOOTH,
+        );
         t.progress = 0.5;
         assert_eq!(t.role_progress(ScreenRole::Incoming), 0.5);
         assert_eq!(t.role_progress(ScreenRole::Outgoing), 0.5);
@@ -697,7 +721,13 @@ mod tests {
     fn incoming_lands_at_identity_when_complete() {
         // The seamless-commit invariant: at progress 1 the incoming screen is at
         // identity, so swapping it for live content is pixel-seamless.
-        let mut t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
         t.progress = 1.0;
         let away = t
             .style
@@ -710,7 +740,13 @@ mod tests {
 
     #[test]
     fn push_draws_incoming_on_top() {
-        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        let t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
         let [(back, back_z), (front, front_z)] = t.draw_order();
         assert_eq!(back, ScreenRole::Outgoing);
         assert_eq!(front, ScreenRole::Incoming);
@@ -721,7 +757,13 @@ mod tests {
 
     #[test]
     fn pop_draws_outgoing_on_top() {
-        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Pop, Transition::SMOOTH);
+        let t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Pop,
+            Transition::SMOOTH,
+        );
         let [(back, _), (front, _)] = t.draw_order();
         assert_eq!(back, ScreenRole::Incoming);
         assert_eq!(front, ScreenRole::Outgoing);
@@ -744,14 +786,23 @@ mod tests {
             front_base,
             "back band top must meet front band base (contiguous, non-overlapping)"
         );
-        assert!(front_top <= OVERLAY_Z, "front band must stay below the overlay band");
+        assert!(
+            front_top <= OVERLAY_Z,
+            "front band must stay below the overlay band"
+        );
     }
 
     // ---- spring lifecycle ----------------------------------------------------
 
     #[test]
     fn tick_advances_progress_and_completes() {
-        let mut t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SNAPPY);
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SNAPPY,
+        );
         assert_eq!(t.state, TransitionState::Running);
         assert_eq!(t.progress, 0.0);
 
@@ -771,7 +822,13 @@ mod tests {
 
     #[test]
     fn none_style_begins_completed() {
-        let t = ScreenTransition::new(screen(), screen(), ScreenTransitionStyle::None, NavDirection::Push, Transition::SMOOTH);
+        let t = ScreenTransition::new(
+            screen(),
+            screen(),
+            ScreenTransitionStyle::None,
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
         assert_eq!(t.state, TransitionState::Completed);
         assert_eq!(t.progress, 1.0);
     }
@@ -779,17 +836,33 @@ mod tests {
     #[test]
     fn builders_set_region_and_sign() {
         let r = Rect::new(10.0, 20.0, 300.0, 400.0);
-        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH)
-            .region(r)
-            .trailing_sign(-1.0);
+        let t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        )
+        .region(r)
+        .trailing_sign(-1.0);
         assert_eq!(t.region, Some(r));
         assert_eq!(t.trailing_sign, -1.0);
-        assert_eq!(t.slide_width((VW, 600.0)), 300.0, "region width drives the slide");
+        assert_eq!(
+            t.slide_width((VW, 600.0)),
+            300.0,
+            "region width drives the slide"
+        );
     }
 
     #[test]
     fn full_viewport_slide_width_is_viewport() {
-        let t = ScreenTransition::new(screen(), screen(), slide(), NavDirection::Push, Transition::SMOOTH);
+        let t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
         assert_eq!(t.slide_width((VW, 600.0)), VW);
     }
 }
