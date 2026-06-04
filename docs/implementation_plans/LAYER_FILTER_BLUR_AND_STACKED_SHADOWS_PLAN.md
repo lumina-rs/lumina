@@ -354,7 +354,7 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
 | **B** | ⬜ not started | Filter layer pipeline core: layer detection, bounds, subtree→RTT, composite-with-clip, **caching**, `Blur` op | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
 | **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
-| — | ⬜ not started | color-matrix ops as chain stages | B + `POST_PROCESSING_FILTERS_PLAN` Phase 1 | full `filter` color family |
+| — | ⬜ not started | color-matrix ops as chain stages | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
 A is independent of B/C and shipped first. Caching is **inside B's definition of done**,
 though the executor may be built blur-first-then-cache to derisk.
@@ -398,10 +398,13 @@ The full sequence across both:
 1. **Phase A — stacked box-shadows (§4).** Lands first. Self-contained; depends on
    neither filter track. Carries the pre-1.0 breaks (remove flat `shadow_*`; rename
    `inset_*` → `bevel`) — cheapest to land *before* more code binds the old shadow API.
-2. **`POST_PROCESSING_FILTERS_PLAN` Phase 1 — `Filter` enum + `ColorMatrix` +
-   color-matrix `FilterPipeline`.** The shared type the §5.1 extension builds on. Scope =
-   the API/math + the color-matrix pass. **Skip that plan's Phase 2 entirely** (superseded
-   by §5); strike its "blur/drop-shadow already implemented" rows (§2).
+2. ✅ **`POST_PROCESSING_FILTERS_PLAN` Phase 1 — `Filter` enum + `ColorMatrix` +
+   color-matrix pass.** *Done (2026-06-03, `lumina` `57c2b25`).* The shared type the §5.1
+   extension builds on. As-built (full notes in that plan's "Phase 1 — As-Built"): the pass
+   is `ColorMatrixPipeline`, **not** `FilterPipeline` — that name is reserved for the §5
+   layer pipeline; composition is `ColorMatrix::then` (the draft's `multiply`/`fold` order
+   was wrong for CSS left-to-right); luminance unified to Rec.601. Phase 2 skipped
+   (superseded by §5); the "blur/drop-shadow already implemented" rows struck (§2).
 3. **Phase B — filter-layer pipeline core + `Blur` + caching (§5).** Depends on the
    scene-cache auto-keys + blur pipelines (both done) and the enum from step 2.
 4. **Color-matrix ops as chain stages** — fold step 2's pass into B's executor (§5.2).
@@ -409,12 +412,20 @@ The full sequence across both:
 6. **`POST_PROCESSING_FILTERS_PLAN` Phase 3 — blend modes + convolution.** Independent,
    lowest priority.
 
-**Fork at step 2.** `POST_PROCESSING_FILTERS_PLAN` Phase 1 as written also wires the
-color matrix as a *whole-output* pass (`RenderRequest.filter`). B only needs the math +
-color pass, with B as the real per-element consumer. Either (a) build the whole-output
-integration too (~50 lines) to exercise the color pass end-to-end with a golden *before*
-B consumes it — recommended derisk — or (b) build enum+math+pass only and let B be its
-first caller.
+**Fork at step 2 — resolved (a), with a correction.** The whole-output integration was
+built to exercise the color pass end-to-end before B consumes it. But the design's
+`RenderRequest.filter` doesn't fit the live compositor — there is no single `RenderRequest`
+entry; apps render via `render_instances` / `render_with_auto_backdrop` /
+`render_clipped_quads`, each writing straight to the output. So the whole-frame filter
+shipped as persistent compositor state — `Compositor::set_output_filter(impl Into<FilterChain>)`
+/ `clear_output_filter` — applied at the real choke points (a thin wrapper over
+`render_with_instances`, which both `render_instances` and auto-backdrop funnel through,
+plus the `render_clipped_quads` finalize). It renders the scene to an offscreen target,
+then one colour-matrix pass writes the graded result to the output; format-safe
+(`surface_format`, correct under HDR), zero-cost when unset. Verified with pixel-sampling
+GPU tests, not a stored golden (those are GPU-env sensitive here). The estimate was ~50
+lines; the live render flow made it larger. **Not covered:** the low-level `render_to_view`
+entry (used by `OverlayCompositor`); HDR is correct by construction but untested.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 
