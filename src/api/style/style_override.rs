@@ -1,6 +1,7 @@
 //! Partial style overrides for interactive states.
 
 use crate::api::Color;
+use crate::api::filter::FilterChain;
 use crate::backend::materials::Shadow;
 
 /// Partial style that only overrides specific properties.
@@ -41,6 +42,9 @@ pub struct StyleOverride {
     /// Box-shadow list override (whole list; animates element-wise when the
     /// count matches the base, otherwise swaps at the midpoint).
     pub box_shadows: Option<Vec<Shadow>>,
+    /// CSS `filter` chain override. Replaces the base chain; during a transition
+    /// it swaps at the midpoint (chains have no general element-wise blend).
+    pub filter: Option<FilterChain>,
     /// Corner radii override [top-left, top-right, bottom-right, bottom-left].
     pub corner_radii: Option<[f32; 4]>,
 
@@ -108,6 +112,7 @@ impl StyleOverride {
             border_width: None,
             border_color: None,
             box_shadows: None,
+            filter: None,
             corner_radii: None,
             scale_3d: None,
             rotation: None,
@@ -172,6 +177,13 @@ impl StyleOverride {
     #[inline]
     pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
         self.box_shadows = Some(shadows.into());
+        self
+    }
+
+    /// Sets the CSS `filter` chain override.
+    #[inline]
+    pub fn filter(mut self, chain: impl Into<FilterChain>) -> Self {
+        self.filter = Some(chain.into());
         self
     }
 
@@ -375,6 +387,7 @@ impl StyleOverride {
             && self.border_width.is_none()
             && self.border_color.is_none()
             && self.box_shadows.is_none()
+            && self.filter.is_none()
             && self.corner_radii.is_none()
             && self.scale_3d.is_none()
             && self.rotation.is_none()
@@ -602,6 +615,11 @@ mod tests {
         assert!(!StyleOverride::new().outline_width(1.0).is_empty());
         assert!(!StyleOverride::new().outline_color(Color::RED).is_empty());
         assert!(!StyleOverride::new().outline_offset(1.0).is_empty());
+        assert!(
+            !StyleOverride::new()
+                .filter(crate::api::Filter::Blur(3.0))
+                .is_empty()
+        );
     }
 
     // === apply_override tests for uncovered paths ===
@@ -733,6 +751,39 @@ mod tests {
         assert_eq!(mid.box_shadows.len(), 1);
         assert!((mid.box_shadows[0].blur - 8.0).abs() < 0.001);
         assert!((mid.box_shadows[0].offset[1] - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_override_filter_swaps_at_midpoint() {
+        use crate::api::Filter;
+        // Base greyscales; override blurs. There is no element-wise blend across
+        // the colour/spatial divide, so the chain swaps discretely at t = 0.5.
+        let base = Style::new().filter(Filter::Grayscale(1.0));
+        let so = StyleOverride::new().filter(Filter::Blur(5.0));
+
+        let before = base.apply_override(&so, 0.25);
+        assert_eq!(
+            before.filter.filters().to_vec(),
+            vec![Filter::Grayscale(1.0)]
+        );
+
+        let after = base.apply_override(&so, 0.75);
+        assert_eq!(after.filter.filters().to_vec(), vec![Filter::Blur(5.0)]);
+    }
+
+    #[test]
+    fn filter_participates_in_visual_hash() {
+        use crate::api::Filter;
+        // The filter must feed the visual hash, or a filter change would not
+        // invalidate the layer cache (Phase B).
+        let none = Style::new();
+        let blurred = Style::new().filter(Filter::Blur(4.0));
+        let blurred_again = Style::new().filter(Filter::Blur(4.0));
+        let graded = Style::new().filter(Filter::Grayscale(1.0));
+
+        assert_ne!(none.visual_hash(), blurred.visual_hash());
+        assert_ne!(blurred.visual_hash(), graded.visual_hash());
+        assert_eq!(blurred.visual_hash(), blurred_again.visual_hash());
     }
 
     #[test]

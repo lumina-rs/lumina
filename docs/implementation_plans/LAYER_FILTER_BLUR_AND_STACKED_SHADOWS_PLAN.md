@@ -331,6 +331,100 @@ the pool must budget for one window-sized target when a root/full-screen filter 
   `drop-shadow` following glyph alpha; the full gel. WASM: RTT formats, async init,
   no `event_loop.exit`, `--release` size.
 
+### 5.8 Premultiplied-alpha blur — the as-designed mechanism (resolves §5.3 step 3 / §5.5)
+
+§5.5 calls premultiplied blur "non-negotiable" and §5.3 step 3 prescribes an explicit
+premultiply pass. Tracing the live code — and verifying the blend constants against the
+`wgpu-types` source — shows the mechanism is *simpler* than an added pass, and that the
+§5.6 reuse map is optimistic: the existing blur pipelines are **not** reusable as-is.
+
+**The layer RTT is already premultiplied, for free.** Every subtree pipeline (SDF
+`sdf.rs:502/989`, material `material.rs:647…`, text) renders with
+`wgpu::BlendState::ALPHA_BLENDING`, whose components are (`wgpu-types` `render.rs:181`,
+`OVER` at `:131`):
+
+```
+color: SrcAlpha / OneMinusSrcAlpha     →  src.rgb·src.a + dst.rgb·(1-src.a)
+alpha: OVER = One / OneMinusSrcAlpha    →  src.a       + dst.a  ·(1-src.a)
+```
+
+Render that into a transparent-black-cleared RTT and the colour channel accumulates
+`Σ cᵢ·aᵢ·∏(1-aⱼ)` — exactly the **premultiplied** "over" of the stack — while the alpha
+channel accumulates correct Porter–Duff coverage. So a normal straight render onto a
+transparent target *is* the premultiply: premultiplied-linear colour + coverage α, no
+extra pass. (Corollary — a latent inaccuracy worth a separate fix: the existing scroll /
+alpha-mask RTTs composite back with *straight* `ALPHA_BLENDING`, double-applying α on
+non-opaque pixels; masked today only because cached content is opaque.)
+
+**The existing blur is unusable on content with transparent edges.** The Kawase /
+DualFilter `_linear` variants `return vec4(rgb, 1.0)` (`kawase.wgsl:82`,
+`dual_filter.wgsl:106/128`) — they force alpha opaque. The separable Gaussian
+(`blur.wgsl:74-91`) keeps alpha but blurs **straight**, so transparent texels' arbitrary
+RGB bleed into the halo. Neither premultiplies. Content blur needs a new premult blur.
+
+**The pipeline — formats, spaces, blend at each boundary:**
+
+```
+subtree quads/text ──render, EXISTING pipelines (ALPHA_BLENDING)──▶  LAYER RTT
+              clear (0,0,0,0)                                  Rgba16Float, LINEAR, padded ≥3σ
+                      │   premultiplied-linear colour + coverage α, full float precision
+                      ▼
+                Gaussian H  ─────▶  ping  (Rgba16Float, premult-linear)
+                      ▼
+                Gaussian V  ─────▶  pong  (Rgba16Float, premult-linear)
+                      │   plain 4-channel weighted average — (0,0,0,0) texels add nothing → no halo
+                      ▼
+   composite (PREMULTIPLIED_ALPHA_BLENDING, × opacity × parentClipMask) ──▶  parent scene_view
+```
+
+**`Rgba16Float` linear** (not the 8-bit sRGB pool): premultiplied low-α values are tiny;
+8-bit sRGB quantises them to mush and mis-encodes premultiplied data. Linear float stores
+them exactly and is HDR-correct — it matches the `hdr`-feature compositor format, so the
+subtree pipelines already compile for it. The layer RTT format follows the compositor
+format, as Phase 1 followed `surface_format`.
+
+**The new shader** (`blur_premultiplied.wgsl`) differs from `blur.wgsl`'s `_linear`
+variants in three load-bearing ways: it filters all four channels and preserves α (never
+forces `1.0`); does no sRGB round-trip (the buffers are already linear float); and samples
+at integer texel centres (premultiplied data is closed under the weighted sum → exact; the
+half-texel "linear-sampling" optimisation is valid only mid-chain). The uniform-bounded
+`textureSample` loop is WebGPU-legal — `blur.wgsl` already ships the pattern.
+
+**Composite** with a new `PREMULTIPLIED_ALPHA_BLENDING` variant (color = `OVER`); layer
+opacity and the inherited rounded-clip AA mask are scalar multiplies across all four
+channels (valid on premultiplied data). This is where "filter first, ancestor clip second"
+falls out — the clip is the composite mask, applied after the blur.
+
+**Sampler:** with ≥3σ transparent padding, taps never escape the margin and the clamped
+edge texels are transparent, so `ClampToEdge` (the tree's only sampler mode) is already
+correct. `ClampToBorder`/`TransparentBlack` is optional hardening for when `ExpandedRect`
+clamps the pad against the viewport.
+
+| Decision | Resolution | Why |
+|---|---|---|
+| Intermediate format | **`Rgba16Float` linear**, RTT + ping-pongs | premult low-α precision; linear; HDR-correct; reuses HDR-format pipelines |
+| Where premultiply happens | **Nowhere explicit** — straight-render-over-transparent *is* premultiply | no pass, no pipeline duplication, no SDF/text/material shader edits |
+| Composite blend | **new `PREMULTIPLIED_ALPHA_BLENDING` variant** | premult "over"; also fixes the latent double-α |
+| Blur algorithm | **separable Gaussian, σ-direct** for v1 | exact; DualFilter pyramid deferred (its `_linear` path zeroes α → needs a 4-channel-premult rewrite) |
+| Source sampler | **`ClampToEdge` suffices** with ≥3σ pad | taps never escape the transparent margin |
+
+**Colour-matrix stages mid-chain** (when colour ops interleave a blur): the working buffer
+is premultiplied, but a CSS matrix acts on straight colour, so an interior matrix stage
+unpremultiplies (`rgb / max(a, ε)`) → applies the matrix → re-premultiplies by output α
+(the seven named ops keep the α row identity, so this is exact). The whole-frame Phase-1
+colour pass stays straight and is untouched.
+
+**New artifacts (~330 lines, isolated):** `blur_premultiplied.wgsl`; `LayerBlurPipeline`
+(mirrors `BlurPipeline`, `Rgba16Float`/`blend:None`); a premult composite variant; one
+sampler. **Reused unchanged:** subtree render (extend `render_clipped_quad_groups_to_target`
+/ `render_text_groups_to_target` for padding/origin only), rounded-clip mask (`blit.wgsl`),
+Gaussian weights (`math/blur.rs`), `ExpandedRect` 3σ math.
+
+**Build-time checkpoints:** (1) the subtree pass clears `(0,0,0,0)` and writes the alpha
+attachment (both existing RTT paths do); (2) `Rgba16Float` is renderable + filterable on
+the test adapter; (3) a golden of blur over a hard alpha edge shows a symmetric fade with
+no dark fringe — the one test that proves premult correctness.
+
 ## 6. The gel, reassembled (end-to-end parity proof)
 
 | CSS | Lumina primitive | Status after this plan |

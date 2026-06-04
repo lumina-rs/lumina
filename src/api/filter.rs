@@ -7,11 +7,13 @@
 //! matrix + bias and runs in **one** GPU pass — that is what
 //! [`FilterChain::to_color_matrix`] computes.
 //!
-//! Spatial filters (`blur`, `drop-shadow`) are deliberately *not* here: they
-//! sample neighbouring pixels and need their own render-to-texture passes. The
-//! layer-filter pipeline adds those variants to [`Filter`] and segments a chain
-//! into colour-matrix runs and spatial passes. This module owns only the
-//! colour-matrix half, which that pipeline reuses as a chain stage.
+//! Spatial filters — [`Filter::Blur`] and [`Filter::DropShadow`] — live in this
+//! enum but are *markers*: they sample neighbouring pixels and need their own
+//! render-to-texture passes, so they have no colour-matrix form.
+//! [`FilterChain::segments`] splits a mixed chain into folded colour runs (one
+//! matrix pass each) and individual spatial passes; the layer-filter pipeline
+//! (Phase B) executes them. This module owns the colour-matrix maths and the
+//! segmentation — the spatial GPU passes live in the pipeline.
 //!
 //! # Order
 //!
@@ -31,6 +33,8 @@
 //! `(0.213, 0.715, 0.072)` weighting — the constants used by the SVG
 //! `feColorMatrix` `saturate`/`hueRotate` primitives — applied consistently so
 //! `grayscale(a) == saturate(1 - a)` holds exactly.
+
+use crate::api::Color;
 
 /// A single post-processing colour filter.
 ///
@@ -55,12 +59,31 @@ pub enum Filter {
     Invert(f32),
     /// An explicit colour matrix, for effects the named operations don't cover.
     ColorMatrix(ColorMatrix),
+    /// Gaussian blur of the element's own content. The value is the CSS
+    /// `filter: blur(r)` radius in px, which **is** the Gaussian σ (per the CSS
+    /// Filter Effects spec). Spatial — needs its own render pass, has no
+    /// colour-matrix form; executed by the layer-filter pipeline (Phase B).
+    Blur(f32),
+    /// Drop shadow of the element's content alpha: blur the alpha, offset it,
+    /// tint with `color`, composite under the content. `blur` is the CSS blur
+    /// radius (σ = blur/2, the box-shadow convention `drop-shadow` inherits).
+    /// Spatial (Phase C).
+    DropShadow {
+        /// Shadow offset `[x, y]` in px.
+        offset: [f32; 2],
+        /// CSS blur radius in px (σ = blur/2).
+        blur: f32,
+        /// Shadow tint.
+        color: Color,
+    },
 }
 
 impl Filter {
-    /// The [`ColorMatrix`] this single filter represents.
-    pub fn to_color_matrix(self) -> ColorMatrix {
-        match self {
+    /// The [`ColorMatrix`] this filter represents, or `None` for a spatial op
+    /// ([`Blur`](Filter::Blur), [`DropShadow`](Filter::DropShadow)), which has no
+    /// colour-matrix form.
+    pub fn as_color_matrix(self) -> Option<ColorMatrix> {
+        Some(match self {
             Filter::Brightness(v) => ColorMatrix::brightness(v),
             Filter::Contrast(v) => ColorMatrix::contrast(v),
             Filter::Saturate(v) => ColorMatrix::saturate(v),
@@ -69,6 +92,25 @@ impl Filter {
             Filter::HueRotate(deg) => ColorMatrix::hue_rotate(deg),
             Filter::Invert(v) => ColorMatrix::invert(v),
             Filter::ColorMatrix(m) => m,
+            Filter::Blur(_) | Filter::DropShadow { .. } => return None,
+        })
+    }
+
+    /// Whether this is a spatial op (needs its own render pass) — a
+    /// [`Blur`](Filter::Blur) or [`DropShadow`](Filter::DropShadow).
+    pub fn is_spatial(self) -> bool {
+        matches!(self, Filter::Blur(_) | Filter::DropShadow { .. })
+    }
+
+    /// Gaussian σ in px for a spatial op, or `None` for a colour op. The CSS σ
+    /// convention, stated once: `blur(r)` → σ = r (the `filter: blur` radius is
+    /// the std-dev); `drop-shadow` `blur` → σ = blur/2 (the box-shadow blur
+    /// convention `drop-shadow` inherits).
+    pub fn sigma(self) -> Option<f32> {
+        match self {
+            Filter::Blur(r) => Some(r),
+            Filter::DropShadow { blur, .. } => Some(blur / 2.0),
+            _ => None,
         }
     }
 
@@ -114,7 +156,7 @@ impl FilterChain {
     }
 
     /// An empty chain — a no-op that folds to [`ColorMatrix::identity`].
-    pub fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
             filters: Vec::new(),
         }
@@ -137,15 +179,119 @@ impl FilterChain {
         self.filters.is_empty()
     }
 
-    /// Fold the whole chain into one [`ColorMatrix`] for a single-pass apply.
+    /// Fold the chain's **colour** operations into one [`ColorMatrix`].
     ///
-    /// Composes left-to-right: the first filter is applied first. An empty chain
-    /// folds to [`ColorMatrix::identity`].
+    /// Composes left-to-right (the first filter is applied first). Spatial ops
+    /// ([`Filter::Blur`], [`Filter::DropShadow`]) have no colour-matrix form and
+    /// are skipped, so this is the chain's net colour grade — exact for an
+    /// all-colour chain (the whole-frame output filter); for a chain that also
+    /// contains spatial ops use [`segments`](Self::segments) to apply it
+    /// faithfully. An empty (or all-spatial) chain folds to
+    /// [`ColorMatrix::identity`].
     pub fn to_color_matrix(&self) -> ColorMatrix {
         self.filters.iter().fold(ColorMatrix::identity(), |acc, f| {
-            acc.then(&f.to_color_matrix())
+            match f.as_color_matrix() {
+                Some(m) => acc.then(&m),
+                None => acc,
+            }
         })
     }
+
+    /// Whether the chain contains a spatial op ([`Filter::Blur`] /
+    /// [`Filter::DropShadow`]).
+    pub fn has_spatial(&self) -> bool {
+        self.filters.iter().any(|f| f.is_spatial())
+    }
+
+    /// Split the chain into executable [`FilterSegment`]s: maximal runs of
+    /// consecutive colour ops fold into one [`FilterSegment::Color`] matrix, and
+    /// each spatial op becomes its own segment, in order. This is what the
+    /// layer-filter executor walks — one GPU pass per segment.
+    pub fn segments(&self) -> Vec<FilterSegment> {
+        let mut out: Vec<FilterSegment> = Vec::new();
+        let mut run: Option<ColorMatrix> = None;
+        for &f in &self.filters {
+            if let Some(m) = f.as_color_matrix() {
+                // Fold this colour op into the in-progress run.
+                run = Some(run.map_or(m, |acc| acc.then(&m)));
+            } else {
+                // Spatial op: flush the colour run, then emit this op's segment.
+                if let Some(acc) = run.take() {
+                    out.push(FilterSegment::Color(acc));
+                }
+                match f {
+                    Filter::Blur(sigma) => out.push(FilterSegment::Blur(sigma)),
+                    Filter::DropShadow {
+                        offset,
+                        blur,
+                        color,
+                    } => out.push(FilterSegment::DropShadow {
+                        offset,
+                        blur,
+                        color,
+                    }),
+                    // `as_color_matrix` is `None` only for the spatial ops above;
+                    // a new spatial variant must be handled here too.
+                    _ => {}
+                }
+            }
+        }
+        if let Some(acc) = run.take() {
+            out.push(FilterSegment::Color(acc));
+        }
+        out
+    }
+
+    /// Per-side padding `[left, top, right, bottom]` (px) the chain's spatial ops
+    /// add around the content box, so a layer RTT reserves halo room and nothing
+    /// is clipped by its own edge. Colour ops add none; spatial ops compound in
+    /// order — a blur grows every side by 3σ, a drop-shadow grows by its offset
+    /// plus 3σ on the sides it reaches. The pixel allocator rounds up and adds a
+    /// small bilinear-sampling guard on top (see the GPU `ExpandedRect`).
+    pub fn spatial_padding(&self) -> [f32; 4] {
+        let (mut l, mut t, mut r, mut b) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for &f in &self.filters {
+            match f {
+                Filter::Blur(sigma) => {
+                    let h = 3.0 * sigma.max(0.0);
+                    l += h;
+                    t += h;
+                    r += h;
+                    b += h;
+                }
+                Filter::DropShadow { offset, blur, .. } => {
+                    let h = 3.0 * (blur.max(0.0) / 2.0);
+                    let [ox, oy] = offset;
+                    l += (h - ox).max(0.0);
+                    r += (h + ox).max(0.0);
+                    t += (h - oy).max(0.0);
+                    b += (h + oy).max(0.0);
+                }
+                _ => {}
+            }
+        }
+        [l, t, r, b]
+    }
+}
+
+/// One executable stage of a segmented [`FilterChain`] (see
+/// [`FilterChain::segments`]): a folded colour run is one
+/// [`Color`](FilterSegment::Color) matrix pass; each spatial op is its own pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FilterSegment {
+    /// A maximal run of consecutive colour ops, folded into one matrix.
+    Color(ColorMatrix),
+    /// CSS `blur(σ)` — separable Gaussian; the stored value is σ in px.
+    Blur(f32),
+    /// CSS `drop-shadow` — content-alpha shadow; σ = `blur`/2.
+    DropShadow {
+        /// Shadow offset `[x, y]` in px.
+        offset: [f32; 2],
+        /// CSS blur radius in px (σ = blur/2).
+        blur: f32,
+        /// Shadow tint.
+        color: Color,
+    },
 }
 
 impl From<Filter> for FilterChain {
@@ -550,7 +696,7 @@ mod tests {
         let chain = FilterChain::new(Filter::Sepia(0.7));
         assert_eq!(chain.to_color_matrix(), ColorMatrix::sepia(0.7));
         assert_eq!(
-            Filter::Sepia(0.7).to_color_matrix(),
+            Filter::Sepia(0.7).as_color_matrix().unwrap(),
             ColorMatrix::sepia(0.7)
         );
     }
@@ -592,6 +738,120 @@ mod tests {
     #[test]
     fn explicit_color_matrix_filter_round_trips() {
         let m = ColorMatrix::sepia(0.4).then(&ColorMatrix::brightness(0.9));
-        assert_eq!(Filter::ColorMatrix(m).to_color_matrix(), m);
+        assert_eq!(Filter::ColorMatrix(m).as_color_matrix().unwrap(), m);
+    }
+
+    // ---- spatial ops, segmentation, bounds (Phase B0) -----------------------
+
+    #[test]
+    fn spatial_ops_have_no_colour_matrix_and_carry_sigma() {
+        let blur = Filter::Blur(4.0);
+        assert!(blur.is_spatial());
+        assert!(blur.as_color_matrix().is_none());
+        assert_eq!(blur.sigma(), Some(4.0)); // filter: blur(r) → σ = r
+
+        let ds = Filter::DropShadow {
+            offset: [2.0, 3.0],
+            blur: 8.0,
+            color: Color::srgb(0.0, 0.0, 0.0),
+        };
+        assert!(ds.is_spatial());
+        assert!(ds.as_color_matrix().is_none());
+        assert_eq!(ds.sigma(), Some(4.0)); // drop-shadow blur → σ = blur/2
+
+        // Colour ops are not spatial and have no σ.
+        assert!(!Filter::Sepia(0.5).is_spatial());
+        assert_eq!(Filter::Sepia(0.5).sigma(), None);
+    }
+
+    #[test]
+    fn segments_fold_colour_runs_and_split_spatial_in_order() {
+        // brightness contrast | blur | grayscale  →  [Color(b·c), Blur, Color(g)]
+        let chain = Filter::Brightness(1.2)
+            .then(Filter::Contrast(1.1))
+            .then(Filter::Blur(3.0))
+            .then(Filter::Grayscale(1.0));
+        let segs = chain.segments();
+        assert_eq!(segs.len(), 3);
+        let folded = ColorMatrix::brightness(1.2).then(&ColorMatrix::contrast(1.1));
+        assert_eq!(segs[0], FilterSegment::Color(folded));
+        assert_eq!(segs[1], FilterSegment::Blur(3.0));
+        assert_eq!(segs[2], FilterSegment::Color(ColorMatrix::grayscale(1.0)));
+    }
+
+    #[test]
+    fn segments_handle_edges_runs_and_empties() {
+        // All colour → one folded segment equal to the chain's colour matrix.
+        let colour = Filter::Brightness(1.2).then(Filter::Sepia(0.3));
+        assert_eq!(
+            colour.segments(),
+            vec![FilterSegment::Color(colour.to_color_matrix())]
+        );
+        // Consecutive spatial ops stay separate; leading/trailing spatial work.
+        let chain = FilterChain::from(vec![
+            Filter::Blur(1.0),
+            Filter::Blur(2.0),
+            Filter::Invert(1.0),
+        ]);
+        assert_eq!(
+            chain.segments(),
+            vec![
+                FilterSegment::Blur(1.0),
+                FilterSegment::Blur(2.0),
+                FilterSegment::Color(ColorMatrix::invert(1.0)),
+            ]
+        );
+        // Empty chain → no segments.
+        assert!(FilterChain::empty().segments().is_empty());
+    }
+
+    #[test]
+    fn to_color_matrix_skips_spatial_and_has_spatial_detects_it() {
+        // The colour grade ignores the interleaved blur (whole-frame path).
+        let chain = Filter::Brightness(2.0)
+            .then(Filter::Blur(5.0))
+            .then(Filter::Invert(1.0));
+        assert!(chain.has_spatial());
+        let expect = ColorMatrix::brightness(2.0).then(&ColorMatrix::invert(1.0));
+        assert_eq!(chain.to_color_matrix(), expect);
+
+        let pure = Filter::Sepia(0.5).then(Filter::Contrast(1.2));
+        assert!(!pure.has_spatial());
+    }
+
+    #[test]
+    fn spatial_padding_grows_bounds_per_op() {
+        // Pure colour → no padding.
+        assert_eq!(
+            Filter::Grayscale(1.0)
+                .then(Filter::Invert(1.0))
+                .spatial_padding(),
+            [0.0, 0.0, 0.0, 0.0]
+        );
+        // blur(σ=3) grows every side by 3σ = 9.
+        assert_eq!(
+            FilterChain::new(Filter::Blur(3.0)).spatial_padding(),
+            [9.0, 9.0, 9.0, 9.0]
+        );
+        // Stacked blurs compound additively.
+        assert_eq!(
+            Filter::Blur(3.0).then(Filter::Blur(1.0)).spatial_padding(),
+            [12.0, 12.0, 12.0, 12.0]
+        );
+        // drop-shadow offset (10,0), blur 4 → σ=2, 3σ=6: left max(0,6-10)=0,
+        // right max(0,6+10)=16, top/bottom 6. Order is [left, top, right, bottom].
+        let ds = FilterChain::new(Filter::DropShadow {
+            offset: [10.0, 0.0],
+            blur: 4.0,
+            color: Color::srgb(0.0, 0.0, 0.0),
+        });
+        assert_eq!(ds.spatial_padding(), [0.0, 6.0, 16.0, 6.0]);
+        // A zero-offset drop-shadow expands symmetrically, like a blur of σ=blur/2.
+        let centered = FilterChain::new(Filter::DropShadow {
+            offset: [0.0, 0.0],
+            blur: 6.0,
+            color: Color::srgb(0.0, 0.0, 0.0),
+        });
+        assert_eq!(centered.spatial_padding(), [9.0, 9.0, 9.0, 9.0]);
     }
 }

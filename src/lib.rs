@@ -117,6 +117,7 @@ pub use api::{
     Filter,
     FilterChain,
     FilterResult,
+    FilterSegment,
     FlexDirection,
     FontFeature,
     FontFeatures,
