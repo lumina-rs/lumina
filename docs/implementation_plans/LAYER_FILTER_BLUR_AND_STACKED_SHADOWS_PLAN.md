@@ -1,9 +1,11 @@
 # Layer Filter Pipeline & Stacked Box-Shadows
 
-**Status:** Phase A (stacked box-shadows) **implemented and merged to `lumina` main**
-(2026-06-03). Phases B/C (the filter-layer pipeline + content blur / drop-shadow)
-not started.
-**Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed)
+**Status:** Phase A (stacked box-shadows) **merged to `lumina` main** (2026-06-03).
+**Phase B in progress** on branch `filter-pipeline` (worktree `../lumina-filter-pipeline`):
+the CPU foundation (B0) and the blur-correctness proof are committed; the GPU integration
+(subtree→RTT, composite, dispatch arm) is **not started** — see §7.2 for the as-built state
+and the precise next step. Phase C (drop-shadow) not started.
+**Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started)
 **Repos touched:** `lumina` (engine — both primitives), `lumina-ui` (consumer — gains `box_shadow` + `filter` on its widgets)
 
 > Two missing visual primitives, surfaced by reverse-engineering a Mac OS X "Aqua"
@@ -451,7 +453,7 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | Phase | Status | Scope | Depends on | Unblocks |
 |---|---|---|---|---|
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | ⬜ not started | Filter layer pipeline core: layer detection, bounds, subtree→RTT, composite-with-clip, **caching**, `Blur` op | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **B** | 🔨 in progress | **B0 done** (chain segmentation + `Style::filter`); **blur correctness banked** (premult blur = `BlurPipeline` reuse, §5.8 + goldens). **Remaining:** subtree→padded-RTT, premult composite, isolation group + dispatch arm, caching — §7.2 | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
 | **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
 | — | ⬜ not started | color-matrix ops as chain stages | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
@@ -525,6 +527,56 @@ then one colour-matrix pass writes the graded result to the output; format-safe
 GPU tests, not a stored golden (those are GPU-env sensitive here). The estimate was ~50
 lines; the live render flow made it larger. **Not covered:** the low-level `render_to_view`
 entry (used by `OverlayCompositor`); HDR is correct by construction but untested.
+
+### 7.2 Phase B — as-built so far (2026-06-04, branch `filter-pipeline`)
+
+Committed on `filter-pipeline` (worktree `../lumina-filter-pipeline`), 3 commits ahead of the
+whole-frame Phase 1; **not pushed, not merged**.
+
+**B0 — CPU foundation (`bcd60c9`).** Pure/unit-tested, no GPU:
+- `Filter` gains spatial markers `Blur(σ)` and `DropShadow{offset,blur,color}`;
+  `Filter::as_color_matrix() -> Option` (`None` for spatial), `is_spatial()`, `sigma()` (the σ
+  convention pinned once: `blur(r)`→σ=r, `drop-shadow` blur→σ=blur/2). `api/filter.rs`.
+- `FilterChain::segments() -> Vec<FilterSegment>` (the executor's input — colour runs fold,
+  spatial ops split, order preserved), `has_spatial()`, `spatial_padding()` (3σ / offset+3σ).
+  `to_color_matrix()` kept but now skips spatial ops, so the whole-frame path is unchanged.
+- `Style::filter: FilterChain` + `StyleOverride::filter`, mirroring `box_shadows` (builder,
+  `apply_override` swap-at-midpoint, fed into `visual_hash` ⇒ a filter change invalidates the
+  layer cache in B2). `api/style/`.
+
+**Blur correctness banked (`70f2ae9`, `71ea6a2`).** The load-bearing unknown, resolved and
+proven before integration:
+- **The blur reuses `BlurPipeline` as-is** — `blur.wgsl` `fs_main` is already a premult-safe
+  4-channel average; only the *data* (premultiplied, by construction) and the composite are
+  new (§5.8, corrected). No new shader / `LayerBlurPipeline`.
+- `tests/visual/premultiplied_blur.rs`: pixel-sampling proofs (no fringe across a transparent
+  edge, symmetric/monotonic Gaussian ramp, uniform-field unchanged) + a viewable 3-panel PNG,
+  `tests/golden/premultiplied_blur/premult_vs_straight.png` (source | premult glow | straight
+  fringe). Run: `cargo test --features testing --test visual -- --ignored premult`.
+
+**Remaining for B — the GPU integration, NOT started**, in dependency order:
+1. **Premult composite** — a `PREMULTIPLIED_ALPHA_BLENDING` blit variant + a 4-channel
+   opacity/clip-mask multiply (~60 lines). The one genuinely new shader-side piece.
+2. **Premult float targets** — `Rgba16Float` padded layer RTT + two ping-pongs, owned like
+   `ContentLayerCache`'s `Arc<ViewTreeTarget>`.
+3. **Padded subtree render** — extend `render_clipped_quad_groups_to_target` /
+   `render_text_groups_to_target` (`compositor.rs`) for origin-shift + ≥3σ margin.
+4. **Isolation group + dispatch arm** — `FilterRegion {chain, bounds}` on `ClippedQuadGroup`
+   (`layout/types.rs`) + `GroupRange` (`compositor.rs:148`); a non-mergeable grouping boundary
+   in `view_tree_render.rs` when `style.filter` is set; a new arm in
+   `render_clipped_quad_groups` (sibling to the alpha-mask arm at `compositor.rs:~6299`) wiring
+   `FilterChain::segments()` → render→blur→composite, applying the inherited ancestor clip
+   *after* the filter.
+5. **Caching** — `LayerFilterPool` keyed by the view's scene-cache key; invalidate on the
+   per-key `dirty_keys` signal (expose `SceneCache::is_dirty`, currently `pub(super)`) plus
+   size/DPI/params (§5.4).
+
+Then the integration golden: `filter: blur` over real content (text / gradient — the gel
+gloss), graduating `premult_vs_straight.png` from a synthetic disc to UI.
+
+**Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
+`71ea6a2` (PNG), `70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame Phase 1).
+Lib suite green (3280); the `premult` visual tests green.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 
