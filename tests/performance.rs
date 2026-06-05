@@ -7,45 +7,12 @@ mod common;
 
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 
-/// Test that BlurPipeline caches bind groups correctly
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn blur_pipeline_bind_group_caching() {
-    use lumina::backend::pipelines::BlurPipeline;
-
-    let config = HeadlessConfig::new(200, 200).force_software(true);
-    let ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let pipeline = BlurPipeline::new(ctx.device(), wgpu::TextureFormat::Rgba8Unorm);
-
-    // Initially, cache should be empty
-    assert_eq!(pipeline.cached_bind_group_count(), 0);
-
-    // Create a test texture
-    let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Test Texture"),
-        size: wgpu::Extent3d {
-            width: 100,
-            height: 100,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-    // Create bind group
-    let _bind_group = pipeline.create_texture_bind_group(ctx.device(), &view);
-
-    // Clear should work on empty cache
-    pipeline.clear_bind_group_cache();
-    assert_eq!(pipeline.cached_bind_group_count(), 0);
-}
+// Note: BlurPipeline intentionally does NOT cache texture bind groups. Its
+// blur-pass callers pass stack-local clones of pool texture views, whose
+// addresses get reused across regions, so a pointer-keyed cache would hand
+// back a bind group pointing at the wrong texture (see the rationale in
+// `BlurPipeline::encode_horizontal_pass`). Each pass builds a fresh bind group
+// instead, so there is no cache to count or clear — hence no caching test here.
 
 /// Test that BlitPipeline caches bind groups correctly
 #[test]

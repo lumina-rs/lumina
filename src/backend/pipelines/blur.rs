@@ -221,10 +221,12 @@ impl BlurPipeline {
         }
     }
 
-    /// Creates a bind group for a texture to be blurred.
+    /// Creates a fresh bind group for a texture to be blurred.
     ///
-    /// Note: Prefer [`ensure_bind_group_cached`](Self::ensure_bind_group_cached)
-    /// for cached access.
+    /// This pipeline intentionally does not cache texture bind groups: blur-pass
+    /// callers reuse stack-local texture-view addresses across regions, so a
+    /// pointer-keyed cache would return a bind group pointing at the wrong
+    /// texture. Each call (and each `encode_*_pass`) builds a new bind group.
     pub fn create_texture_bind_group(
         &self,
         device: &wgpu::Device,

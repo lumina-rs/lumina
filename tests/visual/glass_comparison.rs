@@ -21,10 +21,11 @@ use crate::common::save_png;
 
 const W: u32 = 600;
 const H: u32 = 800;
-const OUTPUT_DIR: &str = "tests/golden/glass_comparison";
+/// Directory for inspection dumps of rendered output (gitignored build artifact).
+const DEBUG_DIR: &str = "target/golden-debug/glass_comparison";
 
 fn save_image(name: &str, pixels: &[u8]) {
-    let path = format!("{}/{}.png", OUTPUT_DIR, name);
+    let path = format!("{}/{}.png", DEBUG_DIR, name);
     save_png(&path, pixels, W, H);
 }
 
@@ -330,7 +331,7 @@ fn render_glass_test(name: &str, material: Material) {
         .read_pixels_blocking(ctx.device())
         .expect("Readback failed");
     save_image(name, &pixels);
-    println!("Saved to {OUTPUT_DIR}/{name}.png");
+    println!("Saved to {DEBUG_DIR}/{name}.png");
 }
 
 /// Glass regular over Apple-style background content with "Test123" label.

@@ -12,12 +12,12 @@ use lumina::compositor::{Compositor, RenderRequest};
 
 use crate::common::save_png;
 
-/// Output directory for test images
-const OUTPUT_DIR: &str = "tests/golden/scalable_text";
+/// Directory for inspection dumps of rendered output (gitignored build artifact).
+const DEBUG_DIR: &str = "target/golden-debug/scalable_text";
 
-/// Save image to the output directory
+/// Writes the render to [`DEBUG_DIR`] for visual inspection.
 fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let path = format!("{}/{}.png", OUTPUT_DIR, name);
+    let path = format!("{}/{}.png", DEBUG_DIR, name);
     save_png(&path, pixels, width, height);
 }
 
