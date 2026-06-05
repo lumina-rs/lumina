@@ -178,7 +178,9 @@ fn golden_viewtree_overflow_rounded() {
     tree.compute_layout(200.0, 200.0).unwrap();
 
     let interaction = InteractionContext::new();
-    let groups = tree.generate_animated_clipped_quads(&interaction, 0.0);
+    let groups = tree
+        .generate_clipped_scene_uncached(&interaction, 0.0)
+        .quad_groups;
 
     let result = harness
         .render_clipped_groups_and_compare(
@@ -232,7 +234,9 @@ fn golden_viewtree_overflow_rect_only() {
     tree.compute_layout(200.0, 200.0).unwrap();
 
     let interaction = InteractionContext::new();
-    let groups = tree.generate_animated_clipped_quads(&interaction, 0.0);
+    let groups = tree
+        .generate_clipped_scene_uncached(&interaction, 0.0)
+        .quad_groups;
 
     let result = harness
         .render_clipped_groups_and_compare(

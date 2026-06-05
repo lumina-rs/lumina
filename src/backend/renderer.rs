@@ -2670,15 +2670,14 @@ impl<'r, 'window> Frame<'r, 'window> {
                 }
             }
 
-            // 2. Generate clipped quads and text from the overlay tree
-            //    (separate calls because generate_clipped_scene needs &mut self,
-            //    but overlay trees are borrowed immutably from the parent tree)
-            let content_groups = overlay
+            // 2. Generate the overlay tree's clipped quads + text in one walk.
+            //    Overlay trees are borrowed immutably from the parent, so they use
+            //    the uncached `&self` scene path (the cached one needs `&mut self`).
+            let scene = overlay
                 .tree
-                .generate_animated_clipped_quads(&self.renderer.interaction_state, 1.0);
-            let content_text = overlay
-                .tree
-                .generate_clipped_positioned_text(Some(&self.renderer.interaction_state), 1.0);
+                .generate_clipped_scene_uncached(&self.renderer.interaction_state, 1.0);
+            let content_groups = scene.quad_groups;
+            let content_text = scene.text;
 
             let overlay_bounds = overlay
                 .tree

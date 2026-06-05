@@ -61,9 +61,9 @@ pub struct AlphaMaskRegion {
 ///
 /// Combined output from a single tree walk producing both quads and text.
 ///
-/// Replaces the pattern of calling `generate_animated_clipped_quads` and
-/// `generate_clipped_positioned_text` separately, halving tree traversals,
-/// layout lookups, and effective style computations.
+/// Generating both in one walk halves the tree traversals, layout lookups, and
+/// effective-style computations versus producing clipped quads and positioned
+/// text in two separate passes.
 pub struct SceneOutput {
     /// Clipped quad groups, z-sorted and grouped by clip state.
     pub quad_groups: Vec<ClippedQuadGroup>,
@@ -959,8 +959,8 @@ pub struct TraversalPosition {
 /// Extends [`TraversalPosition`] with inherited visual state that propagates
 /// down the tree: clipping regions, alpha masks, text color, scroll tracking,
 /// and animation interpolation. Used by the complex traversal functions
-/// (`generate_clipped_scene_recursive`, `generate_animated_clipped_quads_recursive`,
-/// etc.) that need the full inherited state.
+/// (`generate_clipped_scene_recursive`, `generate_clipped_text_recursive`)
+/// that need the full inherited state.
 ///
 /// Output collectors (`&mut Vec<Quad>`, `&mut Vec<PositionedText>`) are intentionally
 /// kept as separate parameters — they are destinations, not traversal state.

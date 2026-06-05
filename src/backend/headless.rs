@@ -1094,12 +1094,10 @@ impl HeadlessContext {
                 label: Some("Headless Clipped ViewTree Render Encoder"),
             });
 
-        // 1. Generate clipped quad groups from the main tree
-        let mut groups = tree.generate_animated_clipped_quads(&self.interaction_state, 0.0);
-
-        // 2. Generate clipped positioned text from the main tree and queue it
-        let text = tree.generate_clipped_positioned_text(None, 0.0);
-        self.compositor.queue_positioned_text(&text);
+        // 1. Generate the main tree's clipped quad groups + text in one walk.
+        let scene = tree.generate_clipped_scene_uncached(&self.interaction_state, 0.0);
+        let mut groups = scene.quad_groups;
+        self.compositor.queue_positioned_text(&scene.text);
 
         // 3. Handle overlay layers with clipped scene generation
         //    (same approach as render_overlay_groups in renderer.rs)
@@ -1163,13 +1161,12 @@ impl HeadlessContext {
                 }
             }
 
-            // 3b. Generate clipped quads and text from the overlay tree
-            let content_groups = overlay
+            // 3b. Generate the overlay tree's clipped quads + text in one walk.
+            let scene = overlay
                 .tree
-                .generate_animated_clipped_quads(&self.interaction_state, 1.0);
-            let content_text = overlay
-                .tree
-                .generate_clipped_positioned_text(Some(&self.interaction_state), 1.0);
+                .generate_clipped_scene_uncached(&self.interaction_state, 1.0);
+            let content_groups = scene.quad_groups;
+            let content_text = scene.text;
 
             let overlay_bounds = overlay
                 .tree
