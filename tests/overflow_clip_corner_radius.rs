@@ -119,9 +119,12 @@ fn overflow_hidden_corner_radius_generates_alpha_mask_groups() {
     let mut tree = ViewTree::new(ui).expect("tree");
     tree.compute_layout(W as f32, H as f32).unwrap();
 
-    // Test the headless generation path (generate_animated_clipped_quads)
+    // Test the uncached scene generation path (same producer the headless
+    // overlay/transition compositing uses for immutably-borrowed trees).
     let interaction = lumina::layout::InteractionContext::new();
-    let groups_headless = tree.generate_animated_clipped_quads(&interaction, 0.0);
+    let groups_headless = tree
+        .generate_clipped_scene_uncached(&interaction, 0.0)
+        .quad_groups;
 
     let mask_groups: Vec<_> = groups_headless
         .iter()

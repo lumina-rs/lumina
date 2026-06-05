@@ -530,8 +530,12 @@ pub fn collect_screen_transition_clipped(
         }
 
         let screen = transition.tree_for(role);
-        let content_groups = screen.generate_animated_clipped_quads(state, 1.0);
-        let content_text = screen.generate_clipped_positioned_text(Some(state), 1.0);
+        // One walk produces the screen's clipped quads and text. Screen trees are
+        // borrowed immutably from the transition, so this uses the uncached scene
+        // path (which also excludes them from scroll content-layer caching).
+        let scene = screen.generate_clipped_scene_uncached(state, 1.0);
+        let content_groups = scene.quad_groups;
+        let content_text = scene.text;
 
         let bounds = screen
             .cached_bounds()
@@ -559,9 +563,6 @@ pub fn collect_screen_transition_clipped(
             }
             xform.apply_clip(&mut group);
             group.screen_layer = Some(layer_idx as u8);
-            // Screen trees are transient — never route them through scroll
-            // content-layer caching (which is keyed on persistent containers).
-            group.scroll_container_key = None;
             groups.push(group);
         }
         for mut t in content_text {
