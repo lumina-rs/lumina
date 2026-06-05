@@ -2,8 +2,7 @@
 //!
 //! Produces both quads and text in a single tree traversal, eliminating the
 //! duplicate layout lookups, coordinate math, and effective style computations
-//! that occur when `generate_animated_clipped_quads` and
-//! `generate_clipped_positioned_text` are called separately.
+//! of walking the tree once for clipped quads and again for positioned text.
 
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
@@ -106,6 +105,58 @@ pub fn generate_clipped_scene(
         scroll_containers,
         rebuild_counter: tree.rebuild_counter(),
     }
+}
+
+/// Generates the complete scene (quads + text) in one walk **without** the
+/// persistent scene-fragment cache — the entry point for trees borrowed
+/// immutably.
+///
+/// The cached entry point ([`ViewTree::generate_clipped_scene_with_cache`])
+/// needs `&mut self` to own its per-frame [`SceneCache`](super::scene_cache::SceneCache).
+/// Trees read out of a parent as `&ViewTree` — overlay layers, and the two
+/// screens of a [`ScreenTransition`](super::ScreenTransition) — can't satisfy
+/// that, and as transient/secondary content they don't want persistent caching
+/// anyway. This runs the same single walk with a throwaway cache and no
+/// cached-scroll-key skipping, so every producer of
+/// [`ClippedQuadGroup`](super::ClippedQuadGroup)s funnels through one traversal.
+///
+/// These trees never join the main tree's scroll content-layer cache (it is
+/// keyed on persistent main-tree containers), so any `scroll_container_key` the
+/// walk tagged onto a quad group is stripped and the groups re-coalesced — the
+/// quad output then matches the legacy clipped-quad walk, which left those keys
+/// `None`. Text keeps its scroll key exactly as the standalone
+/// `generate_clipped_positioned_text` walk produced it.
+pub fn generate_clipped_scene_uncached(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    alpha: f32,
+) -> SceneOutput {
+    let mut scene_cache = super::scene_cache::SceneCache::new();
+    let mut scene = generate_clipped_scene(
+        tree,
+        state,
+        alpha,
+        &std::collections::HashSet::new(),
+        &mut scene_cache,
+    );
+
+    // Strip the scroll-container keys the walk tags onto quad groups and re-merge:
+    // a transient tree never participates in scroll content-layer caching, and the
+    // legacy quad walk left these keys `None`, so a `cache_scroll_content` container
+    // inside an overlay must not split groups or get mis-routed. Text scroll keys
+    // are left intact — the standalone text walk set them identically.
+    if scene
+        .quad_groups
+        .iter()
+        .any(|g| g.scroll_container_key.is_some())
+    {
+        for group in &mut scene.quad_groups {
+            group.scroll_container_key = None;
+        }
+        scene.quad_groups = merge_clip_groups(std::mem::take(&mut scene.quad_groups));
+    }
+
+    scene
 }
 
 /// Recursive scene generation producing both quads and text in one walk.

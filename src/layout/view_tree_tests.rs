@@ -5821,7 +5821,7 @@ fn scroll_culling_no_clip_renders_all() {
 // === Merged Scene Generation Tests ===
 
 #[test]
-fn generate_clipped_scene_matches_separate_walks() {
+fn scene_walk_text_matches_standalone_text_walk() {
     // Build a tree with backgrounds and text to exercise both paths
     let root = View::new()
         .style(Style::new().width(400.0).height(300.0).column())
@@ -5866,53 +5866,39 @@ fn generate_clipped_scene_matches_separate_walks() {
 
     let state = InteractionContext::new();
 
-    // Generate via separate walks
-    let separate_quads = tree.generate_animated_clipped_quads(&state, 0.0);
-    let separate_text = tree.generate_clipped_positioned_text(Some(&state), 0.0);
-
-    // Generate via merged walk
+    // The scene walk (view_tree_scene) and the standalone text walk
+    // (view_tree_text) are two independent producers of positioned text and must
+    // agree. The scene walk is the production path; the standalone walk survives
+    // for text-only callers and as this cross-check.
+    let standalone_text = tree.generate_clipped_positioned_text(Some(&state), 0.0);
     let scene = tree.generate_clipped_scene(&state, 0.0);
 
-    // Same number of quad groups
-    assert_eq!(
-        scene.quad_groups.len(),
-        separate_quads.len(),
-        "Quad group count mismatch: scene={}, separate={}",
-        scene.quad_groups.len(),
-        separate_quads.len()
+    assert!(
+        !scene.quad_groups.is_empty(),
+        "scene walk produced no quad groups for a non-empty tree"
     );
 
-    // Same total quads
-    let scene_quad_count: usize = scene.quad_groups.iter().map(|g| g.quads.len()).sum();
-    let separate_quad_count: usize = separate_quads.iter().map(|g| g.quads.len()).sum();
-    assert_eq!(
-        scene_quad_count, separate_quad_count,
-        "Total quad count mismatch: scene={}, separate={}",
-        scene_quad_count, separate_quad_count
-    );
-
-    // Same number of text items
     assert_eq!(
         scene.text.len(),
-        separate_text.len(),
-        "Text count mismatch: scene={}, separate={}",
+        standalone_text.len(),
+        "text count mismatch: scene={}, standalone={}",
         scene.text.len(),
-        separate_text.len()
+        standalone_text.len()
     );
 
-    // Verify text content matches
-    for (i, (scene_t, sep_t)) in scene.text.iter().zip(separate_text.iter()).enumerate() {
+    for (i, (scene_t, standalone_t)) in scene.text.iter().zip(standalone_text.iter()).enumerate() {
         assert_eq!(
-            scene_t.text, sep_t.text,
-            "Text content mismatch at index {i}"
+            scene_t.text, standalone_t.text,
+            "text content mismatch at index {i}"
         );
         assert!(
-            (scene_t.x - sep_t.x).abs() < 0.1 && (scene_t.y - sep_t.y).abs() < 0.1,
-            "Text position mismatch at index {i}: scene=({}, {}), separate=({}, {})",
+            (scene_t.x - standalone_t.x).abs() < 0.1
+                && (scene_t.y - standalone_t.y).abs() < 0.1,
+            "text position mismatch at index {i}: scene=({}, {}), standalone=({}, {})",
             scene_t.x,
             scene_t.y,
-            sep_t.x,
-            sep_t.y
+            standalone_t.x,
+            standalone_t.y
         );
     }
 }
@@ -7848,6 +7834,70 @@ fn scene_text_gets_scroll_container_key() {
             text.text
         );
     }
+}
+
+#[test]
+fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
+    // The cached scene walk tags a `cache_scroll_content` container's quads with
+    // its scroll key, so the compositor can route them through content-layer
+    // caching. The uncached walk — used for transient/secondary trees (overlays,
+    // screen-transition screens, the headless mirror) — strips those quad scroll
+    // keys, because such trees never join the main tree's scroll cache. This
+    // matches the legacy clipped-quad walk, which left the keys `None`. Text
+    // scroll keys are kept identically by both walks.
+    let child = View::new().key("item").text("inside").style(
+        Style::new()
+            .width(200.0)
+            .height(40.0)
+            .background(Color::srgb(0.2, 0.4, 0.6)),
+    );
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(child);
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Cached walk: the scroll container's child quad carries the scroll key.
+    let cached = tree.generate_clipped_scene(&state, 0.0);
+    assert!(
+        cached
+            .quad_groups
+            .iter()
+            .any(|g| g.scroll_container_key.as_deref() == Some("scroller")),
+        "cached scene must tag scroll-container quads for content-layer caching"
+    );
+
+    // Uncached walk: no quad group carries a scroll key.
+    let uncached = tree.generate_clipped_scene_uncached(&state, 0.0);
+    assert!(
+        uncached
+            .quad_groups
+            .iter()
+            .all(|g| g.scroll_container_key.is_none()),
+        "uncached scene must strip quad scroll keys (transient trees don't scroll-cache)"
+    );
+
+    // Text scroll keys are preserved (identical to the standalone text walk).
+    assert!(
+        uncached
+            .text
+            .iter()
+            .any(|t| t.scroll_container_key.as_deref() == Some("scroller")),
+        "uncached scene must keep text scroll keys"
+    );
 }
 
 #[test]

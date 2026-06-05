@@ -1757,7 +1757,8 @@ impl ViewTree {
     /// Returns the current scroll offset for a view, if any.
     ///
     /// Returns the `current` value (not interpolated). For interpolated values,
-    /// use the generated quads from [`generate_animated_clipped_quads`].
+    /// the quads from [`generate_clipped_scene`](Self::generate_clipped_scene)
+    /// bake in the alpha-interpolated offset.
     pub fn scroll_offset(&self, view_id: ViewId) -> Option<(f32, f32)> {
         self.scroll_offsets.get(&view_id).map(|o| o.current)
     }
@@ -1874,8 +1875,13 @@ impl ViewTree {
     /// `Overflow::Hidden` will clip their children to their bounds.
     ///
     /// Z-indices are cumulative (see [`generate_quads`](Self::generate_quads)).
+    ///
+    /// This is a thin wrapper over the single scene traversal with no interaction
+    /// state, discarding the text it also produces — the clipped-quad derivation
+    /// lives in exactly one place ([`generate_clipped_scene`](Self::generate_clipped_scene)).
     pub fn generate_clipped_quads(&self) -> Vec<ClippedQuadGroup> {
-        view_tree_render::generate_clipped_quads(self)
+        self.generate_clipped_scene_uncached(&super::InteractionContext::new(), 1.0)
+            .quad_groups
     }
 
     /// Collects screen-space viewports for views with foreign textures.
@@ -1903,8 +1909,8 @@ impl ViewTree {
     /// # Arguments
     ///
     /// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
-    ///   Must match the alpha passed to [`generate_animated_clipped_quads`] to keep
-    ///   text and quads in sync.
+    ///   Must match the alpha passed to [`generate_clipped_scene`](Self::generate_clipped_scene)
+    ///   to keep text and quads in sync.
     pub fn generate_clipped_positioned_text(
         &self,
         state: Option<&super::InteractionContext>,
@@ -2695,22 +2701,29 @@ impl ViewTree {
         view_tree_render::generate_animated_quads(self, state, false)
     }
 
-    /// Generates animated clipped quads using external interaction state.
+    /// Generates the complete scene (quads + text) for a tree borrowed
+    /// immutably, without the persistent scene-fragment cache.
     ///
-    /// This is the external-state variant of [`generate_animated_clipped_quads`].
-    pub fn generate_animated_clipped_quads(
+    /// This is the `&self` counterpart to
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache):
+    /// it serves overlay layers and the two screens of a
+    /// [`ScreenTransition`](super::ScreenTransition), which are read out of a
+    /// parent tree as `&ViewTree` and so cannot reach the `&mut self` cached
+    /// path. See the underlying free function for the caching / scroll-key
+    /// contract.
+    pub fn generate_clipped_scene_uncached(
         &self,
         state: &super::InteractionContext,
         alpha: f32,
-    ) -> Vec<super::ClippedQuadGroup> {
-        view_tree_render::generate_animated_clipped_quads(self, state, alpha)
+    ) -> super::SceneOutput {
+        super::view_tree_scene::generate_clipped_scene_uncached(self, state, alpha)
     }
 
     /// Generates the complete scene (quads + text) from a single tree traversal.
     ///
-    /// This replaces the pattern of calling `generate_animated_clipped_quads` and
-    /// `generate_clipped_positioned_text` separately, halving tree traversals,
-    /// layout lookups, and effective style computations.
+    /// Producing both in one walk halves the tree traversals, layout lookups, and
+    /// effective-style computations versus generating clipped quads and
+    /// positioned text in two separate passes.
     pub fn generate_clipped_scene(
         &mut self,
         state: &super::InteractionContext,
