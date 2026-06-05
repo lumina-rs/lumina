@@ -270,6 +270,134 @@ fn premult_blur_of_uniform_opaque_field_is_unchanged() {
     }
 }
 
+/// Runs two independent separable premult blurs (σ `sigma_a`, σ `sigma_b`) over
+/// the same `source`, **interleaved in one command encoder and one submit**, and
+/// returns `(result_a, result_b)`. The single submission is what makes this a
+/// clobber probe: a pipeline that reused one H/V uniform buffer would let the
+/// deferred GPU writes race, so every pass would read the last σ.
+fn blur_two_in_one_encoder(
+    w: u32,
+    h: u32,
+    sigma_a: f32,
+    sigma_b: f32,
+    source: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let harness = pollster::block_on(CompositorTestHarness::new(w, h)).expect("create harness");
+    let device = harness.device();
+    let queue = harness.queue();
+    let blur = BlurPipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
+
+    let read = wgpu::TextureUsages::TEXTURE_BINDING;
+    let draw = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let (src_tex, src_view) = make_tex(
+        device,
+        w,
+        h,
+        "two-blur src",
+        read | wgpu::TextureUsages::COPY_DST,
+    );
+    // Named locals (even the unused `_ping`s) keep every texture alive until submit.
+    let (_a_ping_tex, a_ping) = make_tex(device, w, h, "two-blur a ping", draw);
+    let (a_pong_tex, a_pong) = make_tex(
+        device,
+        w,
+        h,
+        "two-blur a pong",
+        draw | wgpu::TextureUsages::COPY_SRC,
+    );
+    let (_b_ping_tex, b_ping) = make_tex(device, w, h, "two-blur b ping", draw);
+    let (b_pong_tex, b_pong) = make_tex(
+        device,
+        w,
+        h,
+        "two-blur b pong",
+        draw | wgpu::TextureUsages::COPY_SRC,
+    );
+    upload(queue, &src_tex, w, h, source);
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("two-sigma-blur"),
+    });
+    // Interleave the two chains (H_a, H_b, V_a, V_b): with a shared uniform buffer
+    // the second write of each direction would clobber the first before any pass ran.
+    let pass = |enc: &mut wgpu::CommandEncoder, horizontal: bool, src, tgt, sigma| {
+        let params = BlurPassParams {
+            source: src,
+            target: tgt,
+            width: w,
+            height: h,
+            sigma,
+        };
+        if horizontal {
+            blur.encode_horizontal_pass(enc, device, &params);
+        } else {
+            blur.encode_vertical_pass(enc, device, &params);
+        }
+    };
+    pass(&mut encoder, true, &src_view, &a_ping, sigma_a);
+    pass(&mut encoder, true, &src_view, &b_ping, sigma_b);
+    pass(&mut encoder, false, &a_ping, &a_pong, sigma_a);
+    pass(&mut encoder, false, &b_ping, &b_pong, sigma_b);
+
+    let rb_a = TextureReadback::new(device, w, h);
+    let rb_b = TextureReadback::new(device, w, h);
+    rb_a.copy_texture_to_buffer(&mut encoder, &a_pong_tex);
+    rb_b.copy_texture_to_buffer(&mut encoder, &b_pong_tex);
+    queue.submit(Some(encoder.finish()));
+
+    (
+        rb_a.read_pixels_blocking(device).expect("readback a"),
+        rb_b.read_pixels_blocking(device).expect("readback b"),
+    )
+}
+
+/// Two blurs with **different σ**, encoded together and submitted once, must keep
+/// their own σ. This is the regression guard for per-encode uniform isolation: a
+/// shared H/V uniform buffer loses every `write_buffer` but the last to the
+/// deferred-write clobber, so both blurs would silently run at the second σ and
+/// the two results would be byte-identical. The gel needs exactly this — its gloss
+/// `blur(1px)` and glow `blur(3px)` blur in the same frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn two_blurs_in_one_encoder_keep_their_own_sigma() {
+    const N: u32 = 64;
+    const C: u32 = N / 2;
+    // A centred 8×8 opaque-white premultiplied square on transparent black.
+    let mut src = vec![0u8; (N * N * 4) as usize];
+    for y in (C - 4)..(C + 4) {
+        for x in (C - 4)..(C + 4) {
+            let i = ((y * N + x) * 4) as usize;
+            src[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+
+    let (sharp, soft) = blur_two_in_one_encoder(N, N, 2.0, 8.0, &src);
+
+    // If the σ=2 pass were clobbered to σ=8, the two buffers would be identical.
+    assert_ne!(
+        sharp, soft,
+        "two different-σ blurs collapsed to one result (clobber)"
+    );
+
+    // σ=2 concentrates the energy: its centre stays far brighter than σ=8, which
+    // spreads the same square over ~16× the area.
+    let c_sharp = texel(&sharp, N, C, C).3 as i32;
+    let c_soft = texel(&soft, N, C, C).3 as i32;
+    assert!(
+        c_sharp > c_soft + 20,
+        "σ=2 centre α ({c_sharp}) should dominate σ=8 centre α ({c_soft})"
+    );
+
+    // 10 px from centre (6 px past the square's edge) — at the limit of σ=2's
+    // 3σ=6 reach (≈0), but well inside σ=8's 3σ=24, so only σ=8 has real coverage.
+    let o_sharp = texel(&sharp, N, C + 10, C).3 as i32;
+    let o_soft = texel(&soft, N, C + 10, C).3 as i32;
+    assert!(
+        o_soft > o_sharp + 5,
+        "10px out: σ=8 α ({o_soft}) should exceed the ~0 σ=2 α ({o_sharp})"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 2. Viewable comparison image (the actual "golden" you can look at).
 // ---------------------------------------------------------------------------
