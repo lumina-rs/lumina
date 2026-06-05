@@ -38,6 +38,7 @@ fn scene() -> Vec<Quad> {
 /// finalize path.
 fn clipped_scene() -> Vec<ClippedQuadGroup> {
     vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,

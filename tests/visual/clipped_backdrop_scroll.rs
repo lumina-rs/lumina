@@ -75,6 +75,7 @@ fn clipped_backdrop_scroll_single_panel() {
     let groups = vec![
         // Background group — no clipping, no scroll key, renders to scene
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
@@ -85,6 +86,7 @@ fn clipped_backdrop_scroll_single_panel() {
         },
         // Scroll container group — glass panel with backdrop blur
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,

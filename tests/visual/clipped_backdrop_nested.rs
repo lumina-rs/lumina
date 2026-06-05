@@ -96,6 +96,7 @@ fn clipped_backdrop_nested_two_panels() {
     );
 
     let groups = vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,

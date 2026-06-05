@@ -72,6 +72,7 @@ fn clipped_backdrop_single_panel() {
 
     // Clipped path under test
     let groups = vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,

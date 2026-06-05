@@ -60,6 +60,7 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
     let groups = vec![
         // Main tree: large alpha-mask group with a solid red fill.
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: Some(main_mask),
@@ -77,6 +78,7 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
         // different position. Whatever the overlay writes to the shared
         // foreground_buffer must NOT corrupt the main group's mask data.
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: Some(overlay_mask),

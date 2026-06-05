@@ -73,6 +73,7 @@ fn clipped_backdrop_alpha_mask_rounded() {
     let groups = vec![
         // Background group — no clipping, renders to scene
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
@@ -83,6 +84,7 @@ fn clipped_backdrop_alpha_mask_rounded() {
         },
         // Alpha-mask group — glass panel clipped to rounded rect
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: Some(AlphaMaskRegion {

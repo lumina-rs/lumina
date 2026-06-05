@@ -16,6 +16,7 @@ fn masked_group(
     quads: Vec<Quad>,
 ) -> ClippedQuadGroup {
     ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: Some(lumina::layout::AlphaMaskRegion {
@@ -179,6 +180,7 @@ fn golden_alpha_mask_mixed_groups() {
     let groups = vec![
         // Unmasked background quad
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,

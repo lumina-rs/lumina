@@ -87,6 +87,7 @@ fn clipped_backdrop_cascade_two_groups() {
     let groups = vec![
         // Background — no clipping, no backdrop
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
@@ -97,6 +98,7 @@ fn clipped_backdrop_cascade_two_groups() {
         },
         // Left glass panel — own group, backdrop composites independently
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
@@ -107,6 +109,7 @@ fn clipped_backdrop_cascade_two_groups() {
         },
         // Right glass panel — own group, backdrop composites independently
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,

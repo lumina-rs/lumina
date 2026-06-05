@@ -74,6 +74,7 @@ fn clipped_backdrop_overlay_single_panel() {
     let groups = vec![
         // Background group — main tree, no overlay
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
@@ -84,6 +85,7 @@ fn clipped_backdrop_overlay_single_panel() {
         },
         // Overlay group — glass panel deferred to Phase N
         ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
