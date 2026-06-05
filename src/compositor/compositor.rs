@@ -2510,31 +2510,11 @@ impl Compositor {
                                 .as_mut()
                                 .ok_or(CompositorError::TextNotEnabled)?;
 
-                            // Clip stays single-line; only Wrap wraps at max_width.
-                            let buffer = if let Some(max_width) = text.max_width
-                                && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-                            {
-                                text_renderer.create_buffer_with_width_family_weight_style(
-                                    &text.content,
-                                    text.font_size,
-                                    text.line_height,
-                                    max_width,
-                                    text.font_family.as_deref(),
-                                    text.font_weight,
-                                    text.font_style,
-                                    text.font_features.as_ref(),
-                                )
-                            } else {
-                                text_renderer.create_buffer_family_weight_style(
-                                    &text.content,
-                                    text.font_size,
-                                    text.line_height,
-                                    text.font_family.as_deref(),
-                                    text.font_weight,
-                                    text.font_style,
-                                    text.font_features.as_ref(),
-                                )
-                            };
+                            let buffer =
+                                crate::compositor::render::text_helpers::create_text_buffer(
+                                    text_renderer,
+                                    text,
+                                );
 
                             let z = text.z_index;
 
@@ -2662,31 +2642,11 @@ impl Compositor {
                                 .as_mut()
                                 .ok_or(CompositorError::TextNotEnabled)?;
 
-                            // Clip stays single-line; only Wrap wraps at max_width.
-                            let buffer = if let Some(max_width) = text.max_width
-                                && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-                            {
-                                text_renderer.create_buffer_with_width_family_weight_style(
-                                    &text.content,
-                                    text.font_size,
-                                    text.line_height,
-                                    max_width,
-                                    text.font_family.as_deref(),
-                                    text.font_weight,
-                                    text.font_style,
-                                    text.font_features.as_ref(),
-                                )
-                            } else {
-                                text_renderer.create_buffer_family_weight_style(
-                                    &text.content,
-                                    text.font_size,
-                                    text.line_height,
-                                    text.font_family.as_deref(),
-                                    text.font_weight,
-                                    text.font_style,
-                                    text.font_features.as_ref(),
-                                )
-                            };
+                            let buffer =
+                                crate::compositor::render::text_helpers::create_text_buffer(
+                                    text_renderer,
+                                    text,
+                                );
 
                             let instances = text_renderer.prepare_buffer_spaced(
                                 &buffer,
@@ -8181,31 +8141,10 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            // Clip stays single-line; only Wrap wraps at max_width.
-            let buffer = if let Some(max_width) = text.max_width
-                && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-            {
-                text_renderer.create_buffer_with_width_family_weight_style(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                    max_width,
-                    text.font_family.as_deref(),
-                    text.font_weight,
-                    text.font_style,
-                    text.font_features.as_ref(),
-                )
-            } else {
-                text_renderer.create_buffer_family_weight_style(
-                    &text.content,
-                    text.font_size,
-                    text.line_height,
-                    text.font_family.as_deref(),
-                    text.font_weight,
-                    text.font_style,
-                    text.font_features.as_ref(),
-                )
-            };
+            let buffer = crate::compositor::render::text_helpers::create_text_buffer(
+                text_renderer,
+                text,
+            );
 
             let instances = text_renderer.prepare_buffer_spaced(
                 &buffer,

@@ -342,59 +342,103 @@ fn append_styled_instances(
     }));
 }
 
-/// Creates a cosmic-text buffer for a queued text item.
+/// Maps a [`TextOverflow`](crate::api::TextOverflow) to the matching cosmic-text
+/// buffer-creation call. This is the single source of truth for the overflow →
+/// wrap/ellipsize/single-line decision; every render path routes through it so
+/// the behavior cannot drift between paths (a missing gate here once caused
+/// `Clip` text to wrap).
 ///
-/// Extracted from `accumulate_text_instances` so it can be reused for
-/// pre-computing edit decoration positions without duplicating buffer creation logic.
+/// - `Ellipsis`/`MiddleEllipsis` → ellipsized at `max_width` (truncates with `…`)
+/// - `Wrap` with a `max_width` → wrapped, treating the width as the wrap boundary
+/// - everything else, including `Clip` → single-line; horizontal overflow is
+///   clipped at render time, never wrapped
+///
+/// Callers pass resolved metrics rather than a `QueuedText` so paths that shape
+/// at a different size (the SDF path uses a fixed layout size) can supply their
+/// own `font_size`/`line_height`/`max_width` while sharing the decision logic.
+/// For the common case of shaping straight from a `QueuedText`, use
+/// [`create_text_buffer`].
 #[cfg(feature = "text")]
-fn create_text_buffer(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_buffer_for_overflow(
     text_renderer: &mut crate::text::TextRenderer,
-    text: &QueuedText,
+    content: &str,
+    font_size: f32,
+    line_height: f32,
+    max_width: Option<f32>,
+    overflow: crate::api::TextOverflow,
+    font_family: Option<&str>,
+    font_weight: Option<u16>,
+    font_style: Option<crate::api::FontStyle>,
+    font_features: Option<&crate::api::FontFeatures>,
 ) -> cosmic_text::Buffer {
     let needs_ellipsize = matches!(
-        text.overflow,
+        overflow,
         crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
     );
 
     if needs_ellipsize {
-        let max_width = text.max_width.unwrap_or(f32::MAX);
         text_renderer.create_buffer_ellipsized(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            max_width,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.overflow,
-            text.font_features.as_ref(),
+            content,
+            font_size,
+            line_height,
+            max_width.unwrap_or(f32::MAX),
+            font_family,
+            font_weight,
+            font_style,
+            overflow,
+            font_features,
         )
-    } else if let Some(max_width) = text.max_width
-        && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+    } else if let Some(max_width) = max_width
+        && matches!(overflow, crate::api::TextOverflow::Wrap { .. })
     {
         // Only Wrap honors the width as a wrap boundary. Clip stays single-line;
         // its horizontal overflow is clipped at render time, not wrapped.
         text_renderer.create_buffer_with_width_family_weight_style(
-            &text.content,
-            text.font_size,
-            text.line_height,
+            content,
+            font_size,
+            line_height,
             max_width,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
+            font_family,
+            font_weight,
+            font_style,
+            font_features,
         )
     } else {
         text_renderer.create_buffer_family_weight_style(
-            &text.content,
-            text.font_size,
-            text.line_height,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
+            content,
+            font_size,
+            line_height,
+            font_family,
+            font_weight,
+            font_style,
+            font_features,
         )
     }
+}
+
+/// Creates a cosmic-text buffer for a queued text item.
+///
+/// Thin wrapper over [`create_buffer_for_overflow`] that supplies the item's own
+/// metrics. Shared across every text render path so the overflow decision lives
+/// in exactly one place.
+#[cfg(feature = "text")]
+pub(crate) fn create_text_buffer(
+    text_renderer: &mut crate::text::TextRenderer,
+    text: &QueuedText,
+) -> cosmic_text::Buffer {
+    create_buffer_for_overflow(
+        text_renderer,
+        &text.content,
+        text.font_size,
+        text.line_height,
+        text.max_width,
+        text.overflow,
+        text.font_family.as_deref(),
+        text.font_weight,
+        text.font_style,
+        text.font_features.as_ref(),
+    )
 }
 
 /// Generates caret and selection quads for text items with [`TextEditInfo`].

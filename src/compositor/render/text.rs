@@ -278,31 +278,7 @@ fn render_plain_text(
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Clip stays single-line; only Wrap wraps at max_width.
-        let buffer = if let Some(max_width) = text.max_width
-            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-        {
-            text_renderer.create_buffer_with_width_family_weight_style(
-                &text.content,
-                text.font_size,
-                text.line_height,
-                max_width,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        } else {
-            text_renderer.create_buffer_family_weight_style(
-                &text.content,
-                text.font_size,
-                text.line_height,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        };
+        let buffer = super::text_helpers::create_text_buffer(text_renderer, text);
 
         let instances = text_renderer.prepare_buffer_spaced(
             &buffer,
@@ -513,31 +489,7 @@ fn render_styled_text(
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Clip stays single-line; only Wrap wraps at max_width.
-        let buffer = if let Some(max_width) = text.max_width
-            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-        {
-            text_renderer.create_buffer_with_width_family_weight_style(
-                &text.content,
-                text.font_size,
-                text.line_height,
-                max_width,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        } else {
-            text_renderer.create_buffer_family_weight_style(
-                &text.content,
-                text.font_size,
-                text.line_height,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        };
+        let buffer = super::text_helpers::create_text_buffer(text_renderer, text);
 
         let instances =
             text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
@@ -746,36 +698,26 @@ fn render_sdf_text(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Create buffer with a base font size (layout size)
-        // The actual render size is passed to prepare_buffer_sdf
+        // SDF glyphs are shaped at a fixed layout size and rescaled to the target
+        // size at render time, so the atlas stays size-independent. Metrics
+        // (font size, line height, and any wrap/ellipsize width) are expressed in
+        // that layout space, then the shared overflow decision is applied.
         let base_size = 24.0; // Fixed layout size for metric calculation
-        // Clip stays single-line; only Wrap wraps at max_width.
-        let buffer = if let Some(max_width) = text.max_width
-            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-        {
-            // Scale max_width to match the layout size ratio
-            let layout_max_width = max_width * (base_size / text.font_size);
-            text_renderer.create_buffer_with_width_family_weight_style(
-                &text.content,
-                base_size,
-                base_size * 1.25,
-                layout_max_width,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        } else {
-            text_renderer.create_buffer_family_weight_style(
-                &text.content,
-                base_size,
-                base_size * 1.25,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        };
+        let layout_max_width = text
+            .max_width
+            .map(|w| w * (base_size / text.font_size));
+        let buffer = super::text_helpers::create_buffer_for_overflow(
+            text_renderer,
+            &text.content,
+            base_size,
+            base_size * 1.25,
+            layout_max_width,
+            text.overflow,
+            text.font_family.as_deref(),
+            text.font_weight,
+            text.font_style,
+            text.font_features.as_ref(),
+        );
 
         // Prepare SDF instances at the target font size
         let instances = text_renderer.prepare_buffer_sdf(
@@ -952,31 +894,7 @@ fn render_vibrant_text(
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Clip stays single-line; only Wrap wraps at max_width.
-        let buffer = if let Some(max_width) = text.max_width
-            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
-        {
-            text_renderer.create_buffer_with_width_family_weight_style(
-                &text.content,
-                text.font_size,
-                text.line_height,
-                max_width,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        } else {
-            text_renderer.create_buffer_family_weight_style(
-                &text.content,
-                text.font_size,
-                text.line_height,
-                text.font_family.as_deref(),
-                text.font_weight,
-                text.font_style,
-                text.font_features.as_ref(),
-            )
-        };
+        let buffer = super::text_helpers::create_text_buffer(text_renderer, text);
 
         let text_instances = text_renderer.prepare_buffer_spaced(
             &buffer,
