@@ -87,10 +87,6 @@ fn golden_feedback_basic_pipeline() {
         .render_feedback_frame(&green_square, wgpu::Color::BLACK)
         .expect("Frame 2 failed");
 
-    harness
-        .save_png("tests/golden/feedback/basic_pipeline.png", &pixels)
-        .expect("Failed to save debug image");
-
     let result = harness
         .compare_golden("feedback/basic_pipeline", &pixels)
         .expect("Golden comparison failed");
@@ -130,10 +126,6 @@ fn golden_feedback_zoom() {
             .expect("Frame failed");
     }
 
-    harness
-        .save_png("tests/golden/feedback/zoom.png", &pixels)
-        .expect("Failed to save debug image");
-
     let result = harness
         .compare_golden("feedback/zoom", &pixels)
         .expect("Golden comparison failed");
@@ -172,10 +164,6 @@ fn golden_feedback_rotation() {
             .expect("Frame failed");
     }
 
-    harness
-        .save_png("tests/golden/feedback/rotation.png", &pixels)
-        .expect("Failed to save debug image");
-
     let result = harness
         .compare_golden("feedback/rotation", &pixels)
         .expect("Golden comparison failed");
@@ -213,10 +201,6 @@ fn golden_feedback_tunnel() {
             .render_feedback_frame(&scene, wgpu::Color::BLACK)
             .expect("Frame failed");
     }
-
-    harness
-        .save_png("tests/golden/feedback/tunnel.png", &pixels)
-        .expect("Failed to save debug image");
 
     let result = harness
         .compare_golden("feedback/tunnel", &pixels)
@@ -264,10 +248,6 @@ fn golden_feedback_trails() {
             .expect("Frame failed");
     }
 
-    harness
-        .save_png("tests/golden/feedback/trails.png", &pixels)
-        .expect("Failed to save debug image");
-
     let result = harness
         .compare_golden("feedback/trails", &pixels)
         .expect("Golden comparison failed");
@@ -308,10 +288,6 @@ fn golden_feedback_swirl() {
             .render_feedback_frame(&scene, wgpu::Color::BLACK)
             .expect("Frame failed");
     }
-
-    harness
-        .save_png("tests/golden/feedback/swirl.png", &pixels)
-        .expect("Failed to save debug image");
 
     let result = harness
         .compare_golden("feedback/swirl", &pixels)
@@ -355,10 +331,6 @@ fn golden_feedback_wave() {
             .expect("Frame failed");
     }
 
-    harness
-        .save_png("tests/golden/feedback/wave.png", &pixels)
-        .expect("Failed to save debug image");
-
     let result = harness
         .compare_golden("feedback/wave", &pixels)
         .expect("Golden comparison failed");
@@ -396,10 +368,6 @@ fn golden_feedback_additive() {
             .render_feedback_frame(&scene, wgpu::Color::BLACK)
             .expect("Frame failed");
     }
-
-    harness
-        .save_png("tests/golden/feedback/additive.png", &pixels)
-        .expect("Failed to save debug image");
 
     let result = harness
         .compare_golden("feedback/additive", &pixels)

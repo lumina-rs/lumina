@@ -2673,7 +2673,10 @@ impl Compositor {
                                 .as_mut()
                                 .ok_or(CompositorError::TextNotEnabled)?;
 
-                            let buffer = if let Some(max_width) = text.max_width {
+                            // Clip stays single-line; only Wrap wraps at max_width.
+                            let buffer = if let Some(max_width) = text.max_width
+                                && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+                            {
                                 text_renderer.create_buffer_with_width_family_weight_style(
                                     &text.content,
                                     text.font_size,
@@ -2822,7 +2825,10 @@ impl Compositor {
                                 .as_mut()
                                 .ok_or(CompositorError::TextNotEnabled)?;
 
-                            let buffer = if let Some(max_width) = text.max_width {
+                            // Clip stays single-line; only Wrap wraps at max_width.
+                            let buffer = if let Some(max_width) = text.max_width
+                                && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+                            {
                                 text_renderer.create_buffer_with_width_family_weight_style(
                                     &text.content,
                                     text.font_size,
@@ -3098,6 +3104,11 @@ impl Compositor {
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
                         if *target_index < resources.view_tree_targets.active_count() {
+                            // Fill the background with the caller's clear color, then
+                            // composite the RTT content over it (clear: false → Load).
+                            if first_batch {
+                                Self::clear_view_background(encoder, target, wgpu_clear_color);
+                            }
                             let rtt_target = resources.view_tree_targets.get(*target_index);
                             // Compute source UV rect based on content size vs actual texture size
                             let source_rect = [
@@ -3117,7 +3128,7 @@ impl Compositor {
                                     viewport_size: [width as f32, height as f32],
                                     opacity: *opacity,
                                     corner_radii: *corner_radii,
-                                    clear: first_batch,
+                                    clear: false,
                                 },
                             );
                             first_batch = false;
@@ -3135,6 +3146,9 @@ impl Compositor {
                         ..
                     } => {
                         // Blit foreign texture to output at its z-position
+                        if first_batch {
+                            Self::clear_view_background(encoder, target, wgpu_clear_color);
+                        }
                         let resources = self
                             .resources
                             .as_ref()
@@ -3150,7 +3164,7 @@ impl Compositor {
                                 viewport_size: [width as f32, height as f32],
                                 opacity: *opacity,
                                 corner_radii: [0.0; 4],
-                                clear: first_batch,
+                                clear: false,
                             },
                         );
                         first_batch = false;
@@ -3362,6 +3376,35 @@ impl Compositor {
 
         // Render using the standard method (which will pick up pending_rtt_composites)
         self.render_to_view(encoder, target, quads, clear_color, time, textures)
+    }
+
+    /// Clears `target` to `color` in a dedicated pass.
+    ///
+    /// Used before compositing an RTT texture as the first batch: the blit's own
+    /// clear is transparent, so without this the background outside the RTT
+    /// content reads back as alpha=0 instead of the caller's clear color.
+    #[cfg(feature = "text")]
+    fn clear_view_background(
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        color: wgpu::Color,
+    ) {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("RTT Composite Background Clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(color),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
     }
 
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
@@ -8291,7 +8334,10 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            let buffer = if let Some(max_width) = text.max_width {
+            // Clip stays single-line; only Wrap wraps at max_width.
+            let buffer = if let Some(max_width) = text.max_width
+                && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+            {
                 text_renderer.create_buffer_with_width_family_weight_style(
                     &text.content,
                     text.font_size,

@@ -278,7 +278,10 @@ fn render_plain_text(
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let buffer = if let Some(max_width) = text.max_width {
+        // Clip stays single-line; only Wrap wraps at max_width.
+        let buffer = if let Some(max_width) = text.max_width
+            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+        {
             text_renderer.create_buffer_with_width_family_weight_style(
                 &text.content,
                 text.font_size,
@@ -510,7 +513,10 @@ fn render_styled_text(
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let buffer = if let Some(max_width) = text.max_width {
+        // Clip stays single-line; only Wrap wraps at max_width.
+        let buffer = if let Some(max_width) = text.max_width
+            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+        {
             text_renderer.create_buffer_with_width_family_weight_style(
                 &text.content,
                 text.font_size,
@@ -743,7 +749,10 @@ fn render_sdf_text(
         // Create buffer with a base font size (layout size)
         // The actual render size is passed to prepare_buffer_sdf
         let base_size = 24.0; // Fixed layout size for metric calculation
-        let buffer = if let Some(max_width) = text.max_width {
+        // Clip stays single-line; only Wrap wraps at max_width.
+        let buffer = if let Some(max_width) = text.max_width
+            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+        {
             // Scale max_width to match the layout size ratio
             let layout_max_width = max_width * (base_size / text.font_size);
             text_renderer.create_buffer_with_width_family_weight_style(
@@ -943,7 +952,10 @@ fn render_vibrant_text(
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let buffer = if let Some(max_width) = text.max_width {
+        // Clip stays single-line; only Wrap wraps at max_width.
+        let buffer = if let Some(max_width) = text.max_width
+            && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+        {
             text_renderer.create_buffer_with_width_family_weight_style(
                 &text.content,
                 text.font_size,

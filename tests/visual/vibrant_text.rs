@@ -18,15 +18,29 @@ use lumina::backend::pipelines::{Pipeline, PipelineSet};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Quad, VibrantTextConfig};
 
-use crate::common::{pixel_at, pixel_luminance, save_png};
+use lumina::testing::GoldenTest;
+
+use crate::common::{pixel_at, pixel_luminance};
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 200;
-const OUTPUT_DIR: &str = "tests/golden/vibrant_text";
+const GOLDEN_DIR: &str = "tests/golden/vibrant_text";
 
-fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let path = format!("{}/{}.png", OUTPUT_DIR, name);
-    save_png(&path, pixels, width, height);
+/// Asserts the render matches the committed `<name>.png` within per-channel
+/// tolerance. Set `UPDATE_GOLDEN=1` to (re)write baselines; on a mismatch,
+/// `<name>_actual.png` and `<name>_diff.png` are written for inspection.
+fn compare_golden(name: &str, pixels: &[u8], width: u32, height: u32) {
+    let result = GoldenTest::new(GOLDEN_DIR)
+        .with_tolerance(2)
+        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+        .compare(name, pixels, width, height)
+        .expect("golden comparison failed");
+    assert!(
+        result.matches,
+        "{name}: visual regression — {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 /// Create alternating light/dark stripes as background
@@ -166,10 +180,7 @@ fn golden_vibrant_text_adapts_to_background() {
         .read_pixels_blocking(ctx.device())
         .expect("readback failed");
 
-    save_image("adapts_to_background", &pixels, TEST_WIDTH, TEST_HEIGHT);
-
-    println!("Saved to {}/adapts_to_background.png", OUTPUT_DIR);
-    println!("Inspect the image manually to verify vibrant text behavior.");
+    compare_golden("adapts_to_background", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
 
 // =============================================================================
@@ -280,8 +291,6 @@ fn golden_vibrant_vs_normal_comparison() {
         .read_pixels_blocking(ctx.device())
         .expect("readback failed");
 
-    save_image("vibrant_vs_normal", &pixels, TEST_WIDTH, TEST_HEIGHT);
-
     // =========================================================================
     // Pixel assertions: vibrant text should be visible on BOTH stripe types,
     // while normal white text vanishes on light stripes and normal black text
@@ -330,6 +339,8 @@ fn golden_vibrant_vs_normal_comparison() {
         "Vibrant text should be visible on dark stripes, found {} text pixels",
         vibrant_on_dark
     );
+
+    compare_golden("vibrant_vs_normal", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
 
 // =============================================================================
@@ -431,7 +442,6 @@ fn golden_vibrant_alignment() {
     let pixels = readback
         .read_pixels_blocking(ctx.device())
         .expect("readback failed");
-    save_image("alignment", &pixels, width, height);
 
     // =========================================================================
     // Pixel assertions: verify vibrant text color matches the backdrop side.
@@ -515,4 +525,6 @@ fn golden_vibrant_alignment() {
     println!(
         "Alignment verified: left={left_avg:.3}, right={right_avg:.3}, contrast={contrast:.3}"
     );
+
+    compare_golden("alignment", &pixels, width, height);
 }

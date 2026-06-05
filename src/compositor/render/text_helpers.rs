@@ -369,7 +369,11 @@ fn create_text_buffer(
             text.overflow,
             text.font_features.as_ref(),
         )
-    } else if let Some(max_width) = text.max_width {
+    } else if let Some(max_width) = text.max_width
+        && matches!(text.overflow, crate::api::TextOverflow::Wrap { .. })
+    {
+        // Only Wrap honors the width as a wrap boundary. Clip stays single-line;
+        // its horizontal overflow is clipped at render time, not wrapped.
         text_renderer.create_buffer_with_width_family_weight_style(
             &text.content,
             text.font_size,

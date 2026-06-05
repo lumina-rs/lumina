@@ -14,15 +14,29 @@ use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Material, Quad};
 
-use crate::common::{pixel_at, pixel_luminance, save_png};
+use lumina::testing::GoldenTest;
+
+use crate::common::{pixel_at, pixel_luminance};
 
 const TEST_WIDTH: u32 = 500;
 const TEST_HEIGHT: u32 = 400;
-const OUTPUT_DIR: &str = "tests/golden/backdrop_text";
+const GOLDEN_DIR: &str = "tests/golden/backdrop_text";
 
-fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let path = format!("{}/{}.png", OUTPUT_DIR, name);
-    save_png(&path, pixels, width, height);
+/// Asserts the render matches the committed `<name>.png` within per-channel
+/// tolerance. Set `UPDATE_GOLDEN=1` to (re)write baselines; on a mismatch,
+/// `<name>_actual.png` and `<name>_diff.png` are written for inspection.
+fn compare_golden(name: &str, pixels: &[u8], width: u32, height: u32) {
+    let result = GoldenTest::new(GOLDEN_DIR)
+        .with_tolerance(2)
+        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+        .compare(name, pixels, width, height)
+        .expect("golden comparison failed");
+    assert!(
+        result.matches,
+        "{name}: visual regression — {} differing pixels ({:.2}%)",
+        result.differing_pixels,
+        result.diff_percentage()
+    );
 }
 
 // =============================================================================
@@ -146,7 +160,6 @@ fn golden_text_without_backdrop() {
     let pixels = readback
         .read_pixels_blocking(ctx.device())
         .expect("Readback failed");
-    save_image("text_without_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
     // =========================================================================
     // Pixel assertions: verify text is visible at each expected row.
@@ -182,6 +195,8 @@ fn golden_text_without_backdrop() {
     // "0123456789" at y=200, size 20
     let row4 = count_text_in_row(195..220);
     assert!(row4 > 50, "Row 4 text not visible: {row4} text pixels");
+
+    compare_golden("text_without_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
 
 // =============================================================================
@@ -363,7 +378,6 @@ fn golden_text_with_backdrop() {
     let pixels = readback
         .read_pixels_blocking(ctx.device())
         .expect("Readback failed");
-    save_image("text_with_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 
     // =========================================================================
     // Pixel assertions: text should be visible both outside and through the
@@ -401,6 +415,8 @@ fn golden_text_with_backdrop() {
         foreground_text > 20,
         "Foreground text (z=10) should be visible: {foreground_text} bright pixels"
     );
+
+    compare_golden("text_with_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
 
 // =============================================================================
@@ -557,12 +573,6 @@ fn golden_text_with_explicit_backdrop() {
     let pixels = readback
         .read_pixels_blocking(ctx.device())
         .expect("Readback failed");
-    save_image(
-        "text_with_explicit_backdrop",
-        &pixels,
-        TEST_WIDTH,
-        TEST_HEIGHT,
-    );
 
     // =========================================================================
     // Pixel assertions: text should be visible outside the glass panel.
@@ -601,4 +611,6 @@ fn golden_text_with_explicit_backdrop() {
         through_glass > 10,
         "Text should be at least partially visible through glass: {through_glass} bright pixels"
     );
+
+    compare_golden("text_with_explicit_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
