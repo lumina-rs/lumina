@@ -30,8 +30,13 @@ pub struct BlitUniforms {
     pub dest_rect: [f32; 4],
     /// Viewport size in pixels for positioned mode NDC conversion.
     pub viewport_size: [f32; 2],
+    /// Output-alpha multiplier, independent of [`tint`](Self::tint). `tint.a` is
+    /// the rgb tint-mix intensity (used for frosted-glass backdrops); `opacity`
+    /// scales the final alpha so src-over blending dims the source toward the
+    /// destination. 1.0 = fully opaque (no change).
+    pub opacity: f32,
     /// Padding for 16-byte alignment.
-    pub _padding: [f32; 2],
+    pub _padding: f32,
 }
 
 impl Default for BlitUniforms {
@@ -43,7 +48,8 @@ impl Default for BlitUniforms {
             corner_radii: [0.0; 4],
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
-            _padding: [0.0; 2],
+            opacity: 1.0,
+            _padding: 0.0,
         }
     }
 }
@@ -453,7 +459,8 @@ impl BlitPipeline {
             corner_radii,
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
-            _padding: [0.0; 2],
+            opacity: 1.0,
+            _padding: 0.0,
         };
         self.update_uniforms(queue, &uniforms);
 
@@ -544,7 +551,8 @@ impl BlitPipeline {
             corner_radii,
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
-            _padding: [0.0; 2],
+            opacity: 1.0,
+            _padding: 0.0,
         };
 
         // Create a temporary uniform buffer for this specific blit
@@ -673,7 +681,8 @@ impl BlitPipeline {
             corner_radii,
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
-            _padding: [0.0; 2],
+            opacity: 1.0,
+            _padding: 0.0,
         };
 
         let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -762,13 +771,15 @@ impl BlitPipeline {
         };
 
         let uniforms = BlitUniforms {
-            tint: [1.0, 1.0, 1.0, params.opacity],
+            // White tint (no rgb mix); opacity is applied to the output alpha.
+            tint: [1.0, 1.0, 1.0, 1.0],
             source_rect: params.source_rect,
             clip_rect,
             corner_radii: params.corner_radii,
             dest_rect: params.dest_rect,
             viewport_size: params.viewport_size,
-            _padding: [0.0; 2],
+            opacity: params.opacity,
+            _padding: 0.0,
         };
 
         // Create isolated uniform buffer for this blit
@@ -983,13 +994,15 @@ impl MaskedBlitPipeline {
         };
 
         let uniforms = BlitUniforms {
-            tint: [1.0, 1.0, 1.0, params.opacity],
+            // White tint (no rgb mix); opacity is applied to the output alpha.
+            tint: [1.0, 1.0, 1.0, 1.0],
             source_rect: params.source_rect,
             clip_rect,
             corner_radii: params.corner_radii,
             dest_rect: params.dest_rect,
             viewport_size: params.viewport_size,
-            _padding: [0.0; 2],
+            opacity: params.opacity,
+            _padding: 0.0,
         };
 
         // Isolated uniform buffer (avoids GPU race conditions with multiple blits)
@@ -1086,7 +1099,7 @@ mod tests {
     #[test]
     fn blit_uniforms_size() {
         // Verify uniform struct is 96 bytes (24 x f32)
-        // tint(4) + source_rect(4) + clip_rect(4) + corner_radii(4) + dest_rect(4) + viewport_size(2) + padding(2)
+        // tint(4) + source_rect(4) + clip_rect(4) + corner_radii(4) + dest_rect(4) + viewport_size(2) + opacity(1) + padding(1)
         assert_eq!(std::mem::size_of::<BlitUniforms>(), 96);
     }
 

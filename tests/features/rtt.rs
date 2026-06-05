@@ -486,6 +486,120 @@ fn golden_rtt_mixed_trees() {
     );
 }
 
+/// Deterministic check that RTT opacity actually composites over a NON-black
+/// background, asserting the exact blend numerically instead of trusting a
+/// stored image.
+///
+/// Every stored RTT golden clears to black, where a dropped-opacity bug is
+/// invisible: an opaque box over black looks identical whether opacity is
+/// applied (`content*o + black*(1-o)` darkens) or dropped (full content) only
+/// in the dark direction — and the baselines simply baked in the undimmed
+/// result. Here we clear to a saturated non-black color and sample a clean box
+/// interior (no text, no corner AA), so the expected blend
+/// `content*opacity + bg*(1-opacity)` differs sharply from the dropped-opacity
+/// result on every channel.
+///
+/// The `Rgba8UnormSrgb` target blends in linear space, so the comparison is
+/// done in linear after decoding the sampled sRGB bytes.
+#[test]
+#[ignore = "requires GPU backend"]
+fn rtt_opacity_composites_over_nonblack_background() {
+    const OPACITY: f32 = 0.5;
+    // Saturated, non-gray clear so a wrong/ignored channel is unmistakable.
+    // Interpreted as linear by the headless clear path.
+    let bg = wgpu::Color {
+        r: 0.15,
+        g: 0.30,
+        b: 0.05,
+        a: 1.0,
+    };
+
+    // Solid box, no text, no corner radius → a clean interior to sample.
+    fn scene(width: u32, height: u32, with_box: bool) -> ViewTree {
+        let container = if with_box {
+            let content = View::new().style(
+                Style::new()
+                    .width(160.0)
+                    .height(120.0)
+                    .background(Color::srgb(0.85, 0.10, 0.10))
+                    .center(),
+            );
+            View::new()
+                .style(
+                    Style::new()
+                        .width(width as f32)
+                        .height(height as f32)
+                        .center(),
+                )
+                .child(content)
+        } else {
+            View::new().style(Style::new().width(width as f32).height(height as f32))
+        };
+        let mut tree = ViewTree::new(container).expect("Failed to create tree");
+        tree.compute_layout(width as f32, height as f32)
+            .expect("Layout failed");
+        tree
+    }
+
+    fn srgb_to_linear(byte: u8) -> f32 {
+        let s = byte as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+    let (width, height) = (TEST_WIDTH, TEST_HEIGHT);
+    let cx = width / 2;
+    let cy = height / 2;
+    let sample = |pixels: &[u8]| -> [u8; 3] {
+        let idx = ((cy * width + cx) * 4) as usize;
+        [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+    };
+
+    // 1) Content reference: opacity 1.0 (no RTT) → opaque box, full content color.
+    let mut full = scene(width, height, true);
+    full.set_transform(RenderTransform::new().opacity(1.0));
+    let content_px = sample(&ctx.render_view_tree(&full, bg).unwrap());
+
+    // 2) Background reference: no box → the clear color as the target stores it.
+    let bg_only = scene(width, height, false);
+    let bg_px = sample(&ctx.render_view_tree(&bg_only, bg).unwrap());
+
+    // 3) Opacity under test: 0.5 (triggers RTT) → must blend content over bg.
+    let mut faded = scene(width, height, true);
+    faded.set_transform(RenderTransform::new().opacity(OPACITY));
+    let faded_px = sample(&ctx.render_view_tree(&faded, bg).unwrap());
+
+    // The dropped-opacity bug would leave `faded_px == content_px`. Guard against
+    // it directly, then assert the precise linear blend.
+    assert_ne!(
+        faded_px, content_px,
+        "opacity was dropped — faded box matches full-opacity content ({content_px:?})"
+    );
+
+    for ch in 0..3 {
+        let content_lin = srgb_to_linear(content_px[ch]);
+        let bg_lin = srgb_to_linear(bg_px[ch]);
+        let faded_lin = srgb_to_linear(faded_px[ch]);
+        let expected = OPACITY * content_lin + (1.0 - OPACITY) * bg_lin;
+        assert!(
+            (faded_lin - expected).abs() < 0.02,
+            "channel {ch}: opacity composite wrong. \
+             content={} bg={} faded={} (linear faded={:.4}, expected={:.4})",
+            content_px[ch],
+            bg_px[ch],
+            faded_px[ch],
+            faded_lin,
+            expected,
+        );
+    }
+}
+
 /// Test: Opacity-only transform (should trigger RTT).
 #[test]
 #[ignore = "requires GPU backend"]

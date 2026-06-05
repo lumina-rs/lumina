@@ -21,8 +21,13 @@ struct BlitUniforms {
     dest_rect: vec4<f32>,
     // Viewport size in pixels for NDC conversion in positioned mode.
     viewport_size: vec2<f32>,
-    // Padding for alignment
-    _padding: vec2<f32>,
+    // Output-alpha multiplier, independent of `tint`. Used to composite a source
+    // at a given opacity: `tint.a` is the rgb tint-mix intensity (frosted-glass
+    // backdrops), while `opacity` scales the final alpha so src-over blending
+    // dims the source toward the destination. 1.0 = fully opaque (no change).
+    opacity: f32,
+    // Padding for alignment.
+    _padding: f32,
 }
 
 @group(0) @binding(0)
@@ -130,10 +135,11 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     return 1.0 - smoothstep(-1.0, 1.0, dist);
 }
 
-// Simple copy with tint
-// tint.a controls effect intensity (mix between raw and tinted), not output alpha.
-// Output alpha combines the source texture alpha with SDF corner masking so that
-// transparent regions in RTT textures (e.g. scroll containers) composite correctly.
+// Simple copy with tint.
+// tint.a controls rgb tint-mix intensity (mix between raw and tinted), not alpha.
+// Output alpha = source alpha * SDF corner mask * `opacity`, so transparent
+// regions in RTT textures (e.g. scroll containers) composite correctly and an
+// `opacity` < 1.0 dims the source toward the destination under src-over blending.
 @fragment
 fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     // Apply SDF mask for rounded corners
@@ -146,7 +152,7 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     let raw = color.rgb;
     color = vec4(color.rgb * uniforms.tint.rgb, color.a);
     let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
-    return vec4<f32>(final_rgb, color.a * mask_alpha);
+    return vec4<f32>(final_rgb, color.a * mask_alpha * uniforms.opacity);
 }
 
 // Alpha blend composite: source over destination
@@ -163,7 +169,7 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
     let raw = color.rgb;
     color = vec4(color.rgb * uniforms.tint.rgb, color.a);
     let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
-    return vec4<f32>(final_rgb, color.a * mask_alpha);
+    return vec4<f32>(final_rgb, color.a * mask_alpha * uniforms.opacity);
 }
 
 // =============================================================================
@@ -197,8 +203,8 @@ fn fs_masked_blit(in: VertexOutput) -> @location(0) vec4<f32> {
     // Apply SDF corner masking from blit uniforms (for rounded container bounds)
     let corner_alpha = sdf_mask_alpha(in.position.xy);
 
-    // Combine: content alpha * mask alpha * corner alpha
-    let final_alpha = source_color.a * mask_val * corner_alpha;
+    // Combine: content alpha * mask alpha * corner alpha * opacity
+    let final_alpha = source_color.a * mask_val * corner_alpha * uniforms.opacity;
 
     // Apply tint (same logic as fs_copy)
     let tinted = source_color.rgb * uniforms.tint.rgb;
