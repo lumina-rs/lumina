@@ -213,6 +213,7 @@ fn caret_renders_in_clipped_path() {
     ctx.compositor_mut().queue_positioned_text(&text);
 
     let groups = vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: Some([0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32]),
         clip_shapes: vec![],
         alpha_mask: None,
@@ -249,6 +250,7 @@ fn selection_renders_in_clipped_path() {
     ctx.compositor_mut().queue_positioned_text(&text);
 
     let groups = vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: Some([0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32]),
         clip_shapes: vec![],
         alpha_mask: None,
