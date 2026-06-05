@@ -126,6 +126,47 @@ pub struct MaskedBlitParams<'a> {
     pub clear: bool,
 }
 
+/// Parameters for a premultiplied-alpha composite of a layer-filter RTT.
+///
+/// Composites a **premultiplied** source — a filtered layer's RTT after its blur /
+/// colour chain (see the filter plan §5.8) — back into the parent scene with
+/// `PREMULTIPLIED_ALPHA_BLENDING`, scaling all four channels by `opacity` and the
+/// inherited ancestor clip.
+///
+/// Unlike [`BlitPositionedParams`], the clip is **independent of `dest_rect`**: the
+/// filtered element's padded layer bounds (`dest_rect`) and the ancestor clip
+/// (`scissor_rect` for a sharp rect, `clip_rect` + `clip_corner_radii` for a
+/// rounded one) are separate inputs, so the clip masks the already-filtered result
+/// — "filter first, ancestor clip second".
+pub struct PremultCompositeParams<'a> {
+    /// Premultiplied source texture view (the layer RTT after the filter chain).
+    pub source: &'a wgpu::TextureView,
+    /// Target texture view to composite onto (the parent scene).
+    pub target: &'a wgpu::TextureView,
+    /// Source UV rect (u_min, v_min, u_width, v_height): the content sub-region of a
+    /// possibly-larger RTT. Use `[0.0, 0.0, 1.0, 1.0]` for the whole texture.
+    pub source_rect: [f32; 4],
+    /// Destination rect in physical pixels (x, y, width, height): the element's
+    /// padded layer bounds in the parent.
+    pub dest_rect: [f32; 4],
+    /// Target viewport size in physical pixels for NDC conversion and scissor
+    /// clamping.
+    pub viewport_size: [f32; 2],
+    /// Layer opacity, multiplied across all four premultiplied channels.
+    pub opacity: f32,
+    /// Inherited ancestor clip rect in physical pixels (x, y, width, height) for
+    /// rounded-corner SDF masking. `[0.0; 4]` disables SDF masking.
+    pub clip_rect: [f32; 4],
+    /// Ancestor clip corner radii in physical pixels. `[0.0; 4]` = sharp corners
+    /// (a sharp rectangular clip is the `scissor_rect`, not the SDF).
+    pub clip_corner_radii: [f32; 4],
+    /// Optional inherited ancestor scissor rect in physical pixels (x, y, width,
+    /// height) — the sharp rectangular clip. `None` renders the full `dest_rect`.
+    pub scissor_rect: Option<[u32; 4]>,
+    /// Whether to clear the target before compositing.
+    pub clear: bool,
+}
+
 /// Pipeline for blitting textures.
 ///
 /// # Performance: Bind Group Caching
@@ -942,6 +983,87 @@ impl BlitPipeline {
             source_bind_group_layout: texture_layout,
         }
     }
+
+    /// Creates a premultiplied-alpha composite pipeline variant.
+    ///
+    /// Reuses the copy pipeline's group 0 (uniforms) and group 1 (source texture)
+    /// layouts, but composites with `PREMULTIPLIED_ALPHA_BLENDING` via the
+    /// `fs_premult_composite` entry point — the path for compositing a filtered
+    /// layer's premultiplied RTT back into the parent (see the filter plan §5.8).
+    ///
+    /// `target_format` must be the format of the parent scene this composites into
+    /// (the compositor's working format under HDR, otherwise the surface format).
+    pub fn create_premult_composite_variant(
+        &self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+    ) -> PremultCompositePipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Blit Shader (Premultiplied Composite Variant)"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/blit.wgsl").into()),
+        });
+
+        // Reuse group 0 (uniforms) and group 1 (source texture) layouts.
+        let uniform_layout = self.copy_pipeline.get_bind_group_layout(0);
+        let texture_layout = self.copy_pipeline.get_bind_group_layout(1);
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Premultiplied Composite Pipeline Layout"),
+            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
+            immediate_size: 0,
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Premultiplied Composite Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_premult_composite"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    // Premultiplied "over": src.rgb + dst.rgb·(1 - src.a). The source
+                    // is already premultiplied, so colour is added straight, not
+                    // re-scaled by src.a as plain ALPHA_BLENDING would.
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        PremultCompositePipeline {
+            pipeline,
+            source_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Premultiplied Composite Source Sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            }),
+            source_bind_group_layout: texture_layout,
+        }
+    }
 }
 
 /// Pipeline variant for alpha-masked blit compositing.
@@ -1068,6 +1190,126 @@ impl MaskedBlitPipeline {
         render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.set_bind_group(2, &mask_bind_group, &[]);
         // 6 vertices for positioned quad
+        render_pass.draw(0..6, 0..1);
+    }
+}
+
+/// Pipeline variant for premultiplied-alpha layer-filter compositing.
+///
+/// Composites a **premultiplied** source (a filtered layer's RTT — see the filter
+/// plan §5.8) into the parent scene with `PREMULTIPLIED_ALPHA_BLENDING`, scaling all
+/// four channels by the layer opacity and the inherited ancestor clip. Created by
+/// [`BlitPipeline::create_premult_composite_variant`].
+///
+/// # Bind Groups
+///
+/// - Group 0: Uniforms (same layout as [`BlitPipeline`])
+/// - Group 1: Source texture + sampler (the premultiplied layer RTT)
+pub struct PremultCompositePipeline {
+    pipeline: wgpu::RenderPipeline,
+    source_sampler: wgpu::Sampler,
+    source_bind_group_layout: wgpu::BindGroupLayout,
+}
+
+impl PremultCompositePipeline {
+    /// Encodes a premultiplied-alpha composite pass.
+    ///
+    /// Renders the premultiplied source to `dest_rect`, scaling every channel by
+    /// `opacity` and the inherited ancestor clip (SDF rounded clip and/or scissor),
+    /// then blends it over the target with premultiplied "over". Uses an isolated
+    /// uniform buffer so multiple composites can share one command encoder without
+    /// the deferred-write clobber.
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &PremultCompositeParams<'_>,
+    ) {
+        let uniforms = BlitUniforms {
+            tint: [1.0, 1.0, 1.0, params.opacity],
+            source_rect: params.source_rect,
+            clip_rect: params.clip_rect,
+            corner_radii: params.clip_corner_radii,
+            dest_rect: params.dest_rect,
+            viewport_size: params.viewport_size,
+            _padding: [0.0; 2],
+        };
+
+        // Isolated uniform buffer (avoids the deferred-write clobber when several
+        // composites are encoded into one command encoder).
+        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Premultiplied Composite Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Premultiplied Composite Uniform Bind Group"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: temp_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Premultiplied Composite Source Bind Group"),
+            layout: &self.source_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.source_sampler),
+                },
+            ],
+        });
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Premultiplied Composite Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: params.target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        // Inherited sharp rectangular ancestor clip — the scissor.
+        if let Some(rect) = params.scissor_rect {
+            match clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_size[0] as u32,
+                params.viewport_size[1] as u32,
+            ) {
+                Some((x, y, w, h)) => render_pass.set_scissor_rect(x, y, w, h),
+                // Clip fully outside the viewport — nothing to composite.
+                None => return,
+            }
+        }
+
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
+        // 6 vertices for the positioned quad.
         render_pass.draw(0..6, 0..1);
     }
 }

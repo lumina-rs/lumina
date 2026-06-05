@@ -49,7 +49,7 @@ mod sdf_text;
 
 pub use blit::{
     BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams,
-    MaskedBlitPipeline,
+    MaskedBlitPipeline, PremultCompositeParams, PremultCompositePipeline,
 };
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
 pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};

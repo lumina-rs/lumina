@@ -166,6 +166,29 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(final_rgb, color.a * mask_alpha);
 }
 
+// Premultiplied-alpha composite of a layer-filter RTT.
+//
+// The layer-filter pipeline renders a subtree to a transparent RTT and blurs it,
+// producing PREMULTIPLIED data — colour already scaled by coverage (see the filter
+// plan §5.8). Compositing it back uses premultiplied "over"
+// (PREMULTIPLIED_ALPHA_BLENDING on the pipeline), and any coverage scaling — the
+// layer opacity and the inherited ancestor clip — must multiply ALL FOUR channels,
+// not just alpha. Scaling alpha alone would unpremultiply the pixel and bleed a
+// colour fringe; scaling rgb and a together keeps `rgb = colour · alpha` intact.
+//
+// `tint.a` carries the layer opacity. `sdf_mask_alpha` is the inherited ancestor
+// rounded clip (returns 1.0 when there is no rounded clip — a sharp rectangular
+// ancestor clip is the render-pass scissor, set by the caller). This is where
+// "filter first, ancestor clip second" falls out: the clip masks the blurred
+// result, not the pre-filter content.
+@fragment
+fn fs_premult_composite(in: VertexOutput) -> @location(0) vec4<f32> {
+    let src = textureSample(source_texture, source_sampler, in.uv);
+    let coverage = uniforms.tint.a * sdf_mask_alpha(in.position.xy);
+    // Scale all four premultiplied channels by the coverage scalar.
+    return src * coverage;
+}
+
 // =============================================================================
 // Alpha mask texture (Bind Group 2)
 // =============================================================================

@@ -45,6 +45,9 @@ mod output_filter;
 #[path = "visual/premultiplied_blur.rs"]
 mod premultiplied_blur;
 
+#[path = "visual/premult_composite.rs"]
+mod premult_composite;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
