@@ -123,7 +123,6 @@ fn blur(w: u32, h: u32, sigma: f32, source: &[u8]) -> Vec<u8> {
     });
     blur.encode_horizontal_pass(
         &mut encoder,
-        queue,
         device,
         &BlurPassParams {
             source: &src_view,
@@ -135,7 +134,6 @@ fn blur(w: u32, h: u32, sigma: f32, source: &[u8]) -> Vec<u8> {
     );
     blur.encode_vertical_pass(
         &mut encoder,
-        queue,
         device,
         &BlurPassParams {
             source: &ping_view,

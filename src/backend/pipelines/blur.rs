@@ -52,22 +52,22 @@ pub struct BlurPassParams<'a> {
 
 /// Pipeline for Gaussian blur rendering.
 ///
-/// # Two-Buffer Design
+/// # Per-Encode Isolated Uniforms
 ///
-/// Uses separate uniform buffers for horizontal and vertical passes to avoid
-/// a GPU race condition. With a single buffer, both `queue.write_buffer()` calls
-/// are staged before GPU execution, causing the second write to overwrite the first.
-/// Separate buffers ensure each pass sees its correct direction value.
+/// Each pass builds its own uniform buffer at encode time (see
+/// [`encode_horizontal_pass`](Self::encode_horizontal_pass)). This is the only
+/// shape that is correct when more than one H/V pass shares a single command
+/// encoder before submission — exactly what the layer-filter arm does (a chain
+/// can hold several `Blur` segments, and several filtered elements blur in one
+/// frame, e.g. the gel's gloss `blur(1px)` and glow `blur(3px)`). A shared
+/// uniform buffer would lose all but the last `queue.write_buffer` to the
+/// deferred-write clobber, so every pass would read the final pass's σ/texel.
+/// The masked-blit and premult-composite variants isolate their uniforms the
+/// same way and for the same reason.
 pub struct BlurPipeline {
     pipeline: wgpu::RenderPipeline,
-    /// Uniform buffer for horizontal pass (direction = [1, 0])
-    horizontal_uniform_buffer: wgpu::Buffer,
-    /// Uniform buffer for vertical pass (direction = [0, 1])
-    vertical_uniform_buffer: wgpu::Buffer,
-    /// Bind group for horizontal pass uniforms
-    horizontal_uniform_bind_group: wgpu::BindGroup,
-    /// Bind group for vertical pass uniforms
-    vertical_uniform_bind_group: wgpu::BindGroup,
+    /// Layout for the per-pass uniform bind group (group 0), built fresh each encode.
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
@@ -163,42 +163,6 @@ impl BlurPipeline {
             cache: None,
         });
 
-        // Create separate uniform buffers for horizontal and vertical passes
-        // This avoids a race condition where both queue.write_buffer() calls
-        // are staged before GPU execution, causing the second to overwrite the first.
-        let horizontal_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Blur Horizontal Uniform Buffer"),
-            size: std::mem::size_of::<BlurUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let vertical_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Blur Vertical Uniform Buffer"),
-            size: std::mem::size_of::<BlurUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Create bind groups for each pass
-        let horizontal_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur Horizontal Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: horizontal_uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        let vertical_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur Vertical Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: vertical_uniform_buffer.as_entire_binding(),
-            }],
-        });
-
         // Create sampler for blur texture sampling
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Blur Sampler"),
@@ -212,10 +176,7 @@ impl BlurPipeline {
 
         Self {
             pipeline,
-            horizontal_uniform_buffer,
-            vertical_uniform_buffer,
-            horizontal_uniform_bind_group,
-            vertical_uniform_bind_group,
+            uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
         }
@@ -258,97 +219,68 @@ impl BlurPipeline {
         &self.texture_bind_group_layout
     }
 
-    /// Encodes a horizontal blur pass.
+    /// Encodes a horizontal blur pass (source → target).
     ///
-    /// This method uses bind group caching for improved performance.
-    /// The bind group is cached based on the source texture view pointer.
+    /// The uniform buffer and both bind groups are built fresh here, so any
+    /// number of passes can share one command encoder without the deferred-write
+    /// clobber (see the type-level note).
     pub fn encode_horizontal_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
         device: &wgpu::Device,
         params: &BlurPassParams<'_>,
     ) {
-        let uniforms = BlurUniforms {
-            direction: [1.0, 0.0], // Horizontal
-            texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
-            sigma: params.sigma,
-            _padding: 0.0,
-        };
-        // Write to horizontal-specific buffer to avoid race condition
-        queue.write_buffer(
-            &self.horizontal_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&uniforms),
-        );
-
-        // Create a fresh bind group for the source texture. Do NOT use
-        // the pointer-based cache here: callers pass stack-local clones of
-        // pool texture views, and consecutive calls for different regions
-        // reuse the same stack address, causing the cache to return a stale
-        // bind group that points to a different texture array layer.
-        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur H Source Bind Group"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(params.source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Blur Horizontal Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: params.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(&self.pipeline);
-        render_pass.set_bind_group(0, &self.horizontal_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &source_bind_group, &[]);
-        render_pass.draw(0..3, 0..1); // Full-screen triangle
+        self.encode_pass(encoder, device, params, [1.0, 0.0], "Blur Horizontal Pass");
     }
 
-    /// Encodes a vertical blur pass.
+    /// Encodes a vertical blur pass (source → target).
     pub fn encode_vertical_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
         device: &wgpu::Device,
         params: &BlurPassParams<'_>,
     ) {
+        self.encode_pass(encoder, device, params, [0.0, 1.0], "Blur Vertical Pass");
+    }
+
+    /// Shared body of the horizontal/vertical passes — they differ only in the
+    /// separable `direction`. Both the uniform buffer (σ + texel size + direction)
+    /// and the source-texture bind group are created per call: the uniform so
+    /// concurrent passes in one encoder don't clobber each other, and the source
+    /// bind group because callers pass stack-local clones of pool texture views
+    /// whose reused addresses would defeat a pointer-keyed cache.
+    fn encode_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &BlurPassParams<'_>,
+        direction: [f32; 2],
+        label: &str,
+    ) {
         let uniforms = BlurUniforms {
-            direction: [0.0, 1.0], // Vertical
+            direction,
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
             _padding: 0.0,
         };
-        // Write to vertical-specific buffer to avoid race condition
-        queue.write_buffer(
-            &self.vertical_uniform_buffer,
-            0,
-            bytemuck::bytes_of(&uniforms),
-        );
 
-        // Create a fresh bind group — same rationale as encode_horizontal_pass.
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Blur Uniform Buffer"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blur Uniform Bind Group"),
+            layout: &self.uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+
         let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blur V Source Bind Group"),
+            label: Some("Blur Source Bind Group"),
             layout: &self.texture_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -363,7 +295,7 @@ impl BlurPipeline {
         });
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Blur Vertical Pass"),
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: params.target,
                 resolve_target: None,
@@ -380,7 +312,7 @@ impl BlurPipeline {
         });
 
         render_pass.set_pipeline(&self.pipeline);
-        render_pass.set_bind_group(0, &self.vertical_uniform_bind_group, &[]);
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1); // Full-screen triangle
     }
