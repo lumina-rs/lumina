@@ -891,6 +891,13 @@ impl Compositor {
                     content_size,
                     ..
                 } => {
+                    // Clear the background to the caller's clear color, then
+                    // composite the RTT content over it (Load). The blit's own
+                    // clear is transparent, so letting it clear would discard
+                    // clear_color and read back the background as alpha=0.
+                    if is_first {
+                        self.clear_target(encoder, target, ctx.clear_color)?;
+                    }
                     let resources = self
                         .resources
                         .as_ref()
@@ -923,7 +930,7 @@ impl Compositor {
                                 corner_radii[2] * scale,
                                 corner_radii[3] * scale,
                             ],
-                            clear: is_first,
+                            clear: false,
                         },
                     );
                     is_first = false;
@@ -934,6 +941,11 @@ impl Compositor {
                     opacity,
                     ..
                 } => {
+                    // See TextureQuad above: clear the background to clear_color,
+                    // then composite the foreign texture over it (Load).
+                    if is_first {
+                        self.clear_target(encoder, target, ctx.clear_color)?;
+                    }
                     let resources = self
                         .resources
                         .as_ref()
@@ -954,7 +966,7 @@ impl Compositor {
                             viewport_size: [width as f32, height as f32],
                             opacity: *opacity,
                             corner_radii: [0.0; 4],
-                            clear: is_first,
+                            clear: false,
                         },
                     );
                     is_first = false;
