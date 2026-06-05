@@ -384,6 +384,9 @@ pub fn generate_clipped_positioned_text(
                 clip: None,
                 clip_shapes: &[],
                 alpha_mask: None,
+                // The text-only walk is filter-agnostic (text-in-filter renders
+                // via the scene walk); it never reads this field.
+                filter: None,
                 inherited_text_color: None,
                 scroll_key: None,
                 apply_transform: true,
@@ -695,6 +698,7 @@ fn generate_clipped_text_recursive(
                 clip: child_clip,
                 clip_shapes: &[],
                 alpha_mask: None,
+                filter: None,
                 inherited_text_color: child_inherited,
                 scroll_key: child_scroll_key,
                 apply_transform,

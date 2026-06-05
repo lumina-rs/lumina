@@ -179,6 +179,124 @@ fn view_tree_generate_clipped_quads() {
     assert!(!groups.is_empty());
 }
 
+// === Filter Isolation Tests ===
+
+#[test]
+fn filter_tags_element_as_isolated_group() {
+    use crate::api::{Filter, FilterChain};
+
+    // A filtered leaf forms its own group carrying the FilterRegion — the chain
+    // it was given and the element's box as bounds.
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(80.0)
+                    .height(40.0)
+                    .background(Color::BLUE)
+                    .filter(Filter::Blur(3.0)),
+            ),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    let filtered: Vec<_> = groups.iter().filter(|g| g.filter.is_some()).collect();
+    assert_eq!(filtered.len(), 1, "exactly one group carries a filter");
+    let region = filtered[0].filter.as_ref().unwrap();
+    assert_eq!(region.chain, FilterChain::from(Filter::Blur(3.0)));
+    // bounds = the element's box; width/height are the styled size in logical px.
+    assert_eq!([region.bounds[2], region.bounds[3]], [80.0, 40.0]);
+    assert_eq!(
+        filtered[0].quads.len(),
+        1,
+        "the filtered element's own quad"
+    );
+}
+
+#[test]
+fn filter_subtree_isolates_into_one_group() {
+    use crate::api::Filter;
+
+    // A filtered container and its children share one FilterRegion and group
+    // together — the whole subtree is one isolation layer.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(300.0))
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(120.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(2.0)),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(Color::WHITE),
+                    ),
+                )
+                .child(
+                    View::new().style(Style::new().width(40.0).height(40.0).background(Color::RED)),
+                ),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    let filtered: Vec<_> = groups.iter().filter(|g| g.filter.is_some()).collect();
+    assert_eq!(filtered.len(), 1, "the subtree isolates into one group");
+    assert_eq!(
+        filtered[0].quads.len(),
+        3,
+        "container + two children share the filter layer"
+    );
+    let region = filtered[0].filter.as_ref().unwrap();
+    assert_eq!([region.bounds[2], region.bounds[3]], [120.0, 120.0]);
+}
+
+#[test]
+fn filter_makes_group_non_mergeable() {
+    use crate::api::Filter;
+
+    // Unfiltered | filtered | unfiltered siblings: the filtered one is its own
+    // group, and its unfiltered neighbours cannot coalesce across it.
+    let leaf = |c: Color| View::new().style(Style::new().width(50.0).height(50.0).background(c));
+    let root = View::new()
+        .style(Style::new().width(300.0).height(100.0))
+        .child(leaf(Color::RED))
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::BLUE)
+                    .filter(Filter::Blur(2.0)),
+            ),
+        )
+        .child(leaf(Color::GREEN));
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    assert_eq!(
+        groups.iter().filter(|g| g.filter.is_some()).count(),
+        1,
+        "one filtered group"
+    );
+    // Three separate groups: the filter splits its identically-clipped neighbours.
+    assert_eq!(
+        groups.len(),
+        3,
+        "filter is a non-mergeable boundary, got {} groups",
+        groups.len()
+    );
+}
+
 // === Hit Testing Tests ===
 
 #[test]
@@ -5892,8 +6010,7 @@ fn scene_walk_text_matches_standalone_text_walk() {
             "text content mismatch at index {i}"
         );
         assert!(
-            (scene_t.x - standalone_t.x).abs() < 0.1
-                && (scene_t.y - standalone_t.y).abs() < 0.1,
+            (scene_t.x - standalone_t.x).abs() < 0.1 && (scene_t.y - standalone_t.y).abs() < 0.1,
             "text position mismatch at index {i}: scene=({}, {}), standalone=({}, {})",
             scene_t.x,
             scene_t.y,

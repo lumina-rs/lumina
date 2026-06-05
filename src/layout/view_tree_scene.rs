@@ -14,8 +14,8 @@ use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
 
 use super::types::{
-    AlphaMaskRegion, ClipRegion, PositionedText, Rect, SceneOutput, ScrollContainerInfo,
-    TraversalContext, TraversalPosition,
+    AlphaMaskRegion, ClipRegion, FilterRegion, PositionedText, Rect, SceneOutput,
+    ScrollContainerInfo, TraversalContext, TraversalPosition,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
@@ -50,6 +50,7 @@ pub fn generate_clipped_scene(
         Option<[f32; 4]>,
         Vec<ClipRegion>,
         Option<AlphaMaskRegion>,
+        Option<FilterRegion>,
         Quad,
         Option<String>,
     )> = Vec::new();
@@ -72,6 +73,7 @@ pub fn generate_clipped_scene(
             clip: None,
             clip_shapes: &[],
             alpha_mask: None,
+            filter: None,
             inherited_text_color: None,
             scroll_key: None,
             apply_transform,
@@ -88,12 +90,13 @@ pub fn generate_clipped_scene(
     raw_quads.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut groups = Vec::new();
-    for (_z, clip, clip_shapes, alpha_mask, quad, scroll_key) in raw_quads {
+    for (_z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key) in raw_quads {
         add_quad_to_group_with_scroll_key(
             &mut groups,
             clip,
             clip_shapes,
             alpha_mask,
+            filter,
             quad,
             scroll_key,
         );
@@ -175,6 +178,7 @@ fn generate_clipped_scene_recursive(
         Option<[f32; 4]>,
         Vec<ClipRegion>,
         Option<AlphaMaskRegion>,
+        Option<FilterRegion>,
         Quad,
         Option<String>,
     )>,
@@ -191,6 +195,7 @@ fn generate_clipped_scene_recursive(
     let current_clip = ctx.clip;
     let current_clip_shapes = ctx.clip_shapes;
     let current_alpha_mask = ctx.alpha_mask;
+    let current_filter = ctx.filter;
     let inherited_text_color = ctx.inherited_text_color;
     let current_scroll_key = ctx.scroll_key;
     let apply_transform = ctx.apply_transform;
@@ -247,6 +252,7 @@ fn generate_clipped_scene_recursive(
             current_clip,
             current_clip_shapes,
             current_alpha_mask,
+            current_filter,
             accumulated_scale,
         );
 
@@ -290,6 +296,7 @@ fn generate_clipped_scene_recursive(
                     cq.clip,
                     cq.clip_shapes.clone(),
                     cq.alpha_mask.clone(),
+                    cq.filter.clone(),
                     cq.quad.clone(),
                     cq.scroll_key.clone(),
                 ));
@@ -366,6 +373,19 @@ fn generate_clipped_scene_recursive(
     // This avoids a second compute_effective_style call for text color resolution.
     let effective_text_color = effective_style.text_color;
 
+    // Derive the filter tagging this view and its subtree. A filter is
+    // stacking-context isolation: the element's own quads *and* every descendant
+    // carry the same `FilterRegion` — this element's if it sets one, otherwise the
+    // inherited one — which is what groups them into a single isolation layer.
+    // Read here, before `effective_style` is moved into the main quad below.
+    let effective_filter_owned: Option<FilterRegion> =
+        (!effective_style.filter.is_empty()).then(|| FilterRegion {
+            chain: effective_style.filter.clone(),
+            bounds: [x, y, width, height],
+        });
+    let effective_filter: Option<&FilterRegion> =
+        effective_filter_owned.as_ref().or(current_filter);
+
     // ===================================================================
     // QUADS: outline, interaction effects, main quad, per-edge borders
     // ===================================================================
@@ -392,6 +412,7 @@ fn generate_clipped_scene_recursive(
             current_clip,
             current_clip_shapes.to_vec(),
             current_alpha_mask.cloned(),
+            effective_filter.cloned(),
             Quad {
                 position: [x - total_offset, y - total_offset, outline_z],
                 size: [width + total_offset * 2.0, height + total_offset * 2.0],
@@ -432,6 +453,7 @@ fn generate_clipped_scene_recursive(
             current_clip,
             current_clip_shapes.to_vec(),
             current_alpha_mask.cloned(),
+            effective_filter.cloned(),
             Quad {
                 position: [x, y, effective_z],
                 size: [width, height],
@@ -448,6 +470,7 @@ fn generate_clipped_scene_recursive(
                 current_clip,
                 current_clip_shapes.to_vec(),
                 current_alpha_mask.cloned(),
+                effective_filter.cloned(),
                 quad,
                 current_scroll_key.map(String::from),
             ));
@@ -736,6 +759,7 @@ fn generate_clipped_scene_recursive(
                 clip: child_clip,
                 clip_shapes: child_clip_shapes_ref,
                 alpha_mask: child_alpha_mask,
+                filter: effective_filter,
                 inherited_text_color: child_text_color,
                 scroll_key: child_scroll_key,
                 apply_transform,
@@ -755,16 +779,19 @@ fn generate_clipped_scene_recursive(
     if let Some(ref key) = view.key {
         let raw_quads: Vec<_> = quads[quads_start..]
             .iter()
-            .map(|(z, clip, clip_shapes, alpha_mask, quad, scroll_key)| {
-                super::scene_cache::CachedRawQuad {
-                    z: *z,
-                    clip: *clip,
-                    clip_shapes: clip_shapes.clone(),
-                    alpha_mask: alpha_mask.clone(),
-                    quad: quad.clone(),
-                    scroll_key: scroll_key.clone(),
-                }
-            })
+            .map(
+                |(z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key)| {
+                    super::scene_cache::CachedRawQuad {
+                        z: *z,
+                        clip: *clip,
+                        clip_shapes: clip_shapes.clone(),
+                        alpha_mask: alpha_mask.clone(),
+                        filter: filter.clone(),
+                        quad: quad.clone(),
+                        scroll_key: scroll_key.clone(),
+                    }
+                },
+            )
             .collect();
         let text = text_items[text_start..].to_vec();
         let scroll_containers_cached = scroll_containers[scroll_start..].to_vec();
@@ -774,6 +801,7 @@ fn generate_clipped_scene_recursive(
             current_clip,
             current_clip_shapes,
             current_alpha_mask,
+            current_filter,
             accumulated_scale,
         );
 

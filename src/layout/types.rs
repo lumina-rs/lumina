@@ -12,7 +12,7 @@
 use taffy::NodeId;
 
 use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
-use crate::api::{Color, Quad, Shape, ViewId};
+use crate::api::{Color, FilterChain, Quad, Shape, ViewId};
 use crate::compositor::VibrantTextConfig;
 
 /// A positioned clip shape for stencil-based clipping.
@@ -46,6 +46,30 @@ pub struct AlphaMaskRegion {
     pub corner_radii: [f32; 4],
     /// Feather width in logical pixels (edge softness).
     pub feather: f32,
+}
+
+/// A CSS `filter` chain applied to an element's own rendered subtree.
+///
+/// Unlike [`AlphaMaskRegion`] (which clips an element's *children*), a filter is
+/// a **stacking-context isolation**: the element *and* its entire subtree render
+/// into one offscreen layer, the chain runs over that layer, and the result is
+/// composited back. So every quad in a filtered subtree — the element's own and
+/// all descendants' — carries the same `FilterRegion`, which is what groups them
+/// into one non-mergeable layer (see `filters_match` / `add_quad_to_group`).
+///
+/// `bounds` is the filtered element's box in the same logical-pixel space as
+/// [`AlphaMaskRegion::bounds`]; the compositor scales it to physical pixels and
+/// expands by the chain's spatial padding to size the layer RTT.
+///
+/// All quads in a subtree share a byte-identical clone of this region, so exact
+/// equality (the derived `PartialEq`) is the correct grouping test — no float
+/// tolerance is needed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterRegion {
+    /// The filter chain (colour ops + spatial `blur`/`drop-shadow`).
+    pub chain: FilterChain,
+    /// The filtered element's box `[x, y, width, height]` in logical pixels.
+    pub bounds: [f32; 4],
 }
 
 /// A group of quads that share the same clip region.
@@ -102,6 +126,12 @@ pub struct ClippedQuadGroup {
     /// When present, quads in this group are rendered to an offscreen texture,
     /// the mask shape is rendered to an R8 texture, and the two are composited.
     pub alpha_mask: Option<AlphaMaskRegion>,
+    /// CSS `filter` isolation for this group. When present, the group's quads are
+    /// the rendered content of one filtered subtree: the compositor renders them
+    /// to an offscreen layer, runs the chain (blur / colour) over it, and
+    /// composites the result back. A filter makes the group non-mergeable with
+    /// any other (each filtered subtree is its own isolated layer).
+    pub filter: Option<FilterRegion>,
     /// Quads that should be rendered with this clip rect.
     pub quads: Vec<Quad>,
     /// Overlay index for phased rendering. `None` = main tree content,
@@ -973,6 +1003,9 @@ pub struct TraversalContext<'a> {
     pub clip_shapes: &'a [ClipRegion],
     /// Alpha mask for antialiased rounded clipping.
     pub alpha_mask: Option<&'a AlphaMaskRegion>,
+    /// Inherited CSS `filter` from the nearest filtered ancestor. Tags the whole
+    /// subtree so it groups into one isolation layer (see [`FilterRegion`]).
+    pub filter: Option<&'a FilterRegion>,
     /// Inherited text color cascading through ancestors.
     pub inherited_text_color: Option<Color>,
     /// Key of the nearest `Overflow::Scroll` ancestor.

@@ -1153,6 +1153,7 @@ impl HeadlessContext {
                         clip_rect: None,
                         clip_shapes: Vec::new(),
                         alpha_mask: None,
+                        filter: None,
                         quads: vec![backdrop_quad],
                         overlay_index: Some(i),
                         screen_layer: None,

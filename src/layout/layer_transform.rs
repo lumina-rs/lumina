@@ -173,6 +173,23 @@ impl LayerTransform {
             mask.bounds[0] += self.offset[0];
             mask.bounds[1] += self.offset[1];
         }
+
+        // The filter layer's bounds live in the same space as the clip/mask
+        // bounds, so a layer transform must move and scale them identically — or
+        // a filtered subtree inside a transformed layer (e.g. a screen
+        // transition) would render its layer at the pre-transform position.
+        if let Some(ref mut filter) = group.filter {
+            if has_scale {
+                let dx = filter.bounds[0] - self.anchor[0];
+                let dy = filter.bounds[1] - self.anchor[1];
+                filter.bounds[0] = self.anchor[0] + dx * self.scale;
+                filter.bounds[1] = self.anchor[1] + dy * self.scale;
+                filter.bounds[2] *= self.scale;
+                filter.bounds[3] *= self.scale;
+            }
+            filter.bounds[0] += self.offset[0];
+            filter.bounds[1] += self.offset[1];
+        }
     }
 }
 
@@ -349,6 +366,7 @@ mod tests {
                 corner_radii: [0.0; 4],
                 feather: 1.0,
             }),
+            filter: None,
             quads: Vec::new(),
             overlay_index: None,
             screen_layer: None,

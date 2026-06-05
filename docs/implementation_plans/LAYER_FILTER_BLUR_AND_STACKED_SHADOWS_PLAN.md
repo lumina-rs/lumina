@@ -2,10 +2,13 @@
 
 **Status:** Phase A (stacked box-shadows) **merged to `lumina` main** (2026-06-03).
 **Phase B in progress** on branch `filter-pipeline` (worktree `../lumina-filter-pipeline`):
-the CPU foundation (B0) and the blur-correctness proof are committed; the GPU integration
-(subtree→RTT, composite, dispatch arm) is **not started** — see §7.2 for the as-built state
-and the precise next step. Phase C (drop-shadow) not started.
-**Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started)
+committed so far — the CPU foundation (B0), the blur-correctness proof, the **premult composite
+primitive**, and the **CPU isolation tag** (a filter → one isolated layer group, threaded through
+the consolidated scene walk + its cache). The clipped-traversal consolidation this needed landed
+separately on `main`. **Remaining:** the GPU dispatch arm (float targets → padded render → blur →
+composite → routing) and caching — see §7.2. Phase C (drop-shadow) not started.
+**Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
+2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`)
 **Repos touched:** `lumina` (engine — both primitives), `lumina-ui` (consumer — gains `box_shadow` + `filter` on its widgets)
 
 > Two missing visual primitives, surfaced by reverse-engineering a Mac OS X "Aqua"
@@ -453,7 +456,7 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | Phase | Status | Scope | Depends on | Unblocks |
 |---|---|---|---|---|
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | 🔨 in progress | **B0 done** (chain segmentation + `Style::filter`); **blur correctness banked** (premult blur = `BlurPipeline` reuse, §5.8 + goldens). **Remaining:** subtree→padded-RTT, premult composite, isolation group + dispatch arm, caching — §7.2 | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **B** | 🔨 in progress | **B0 + blur banked**; **premult composite** + **CPU isolation tag** done (§7.2). **Remaining:** GPU dispatch arm (float targets → padded render → blur → composite → routing) + caching | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
 | **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
 | — | ⬜ not started | color-matrix ops as chain stages | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
@@ -528,10 +531,10 @@ GPU tests, not a stored golden (those are GPU-env sensitive here). The estimate 
 lines; the live render flow made it larger. **Not covered:** the low-level `render_to_view`
 entry (used by `OverlayCompositor`); HDR is correct by construction but untested.
 
-### 7.2 Phase B — as-built so far (2026-06-04, branch `filter-pipeline`)
+### 7.2 Phase B — as-built so far (2026-06-05, branch `filter-pipeline`)
 
-Committed on `filter-pipeline` (worktree `../lumina-filter-pipeline`), 3 commits ahead of the
-whole-frame Phase 1; **not pushed, not merged**.
+On `filter-pipeline` (worktree `../lumina-filter-pipeline`); **not pushed**. `main` — including the
+clipped-traversal consolidation (below) — is merged in (`4fb22c6`).
 
 **B0 — CPU foundation (`bcd60c9`).** Pure/unit-tested, no GPU:
 - `Filter` gains spatial markers `Blur(σ)` and `DropShadow{offset,blur,color}`;
@@ -554,29 +557,60 @@ proven before integration:
   `tests/golden/premultiplied_blur/premult_vs_straight.png` (source | premult glow | straight
   fringe). Run: `cargo test --features testing --test visual -- --ignored premult`.
 
-**Remaining for B — the GPU integration, NOT started**, in dependency order:
-1. **Premult composite** — a `PREMULTIPLIED_ALPHA_BLENDING` blit variant + a 4-channel
-   opacity/clip-mask multiply (~60 lines). The one genuinely new shader-side piece.
-2. **Premult float targets** — `Rgba16Float` padded layer RTT + two ping-pongs, owned like
-   `ContentLayerCache`'s `Arc<ViewTreeTarget>`.
-3. **Padded subtree render** — extend `render_clipped_quad_groups_to_target` /
-   `render_text_groups_to_target` (`compositor.rs`) for origin-shift + ≥3σ margin.
-4. **Isolation group + dispatch arm** — `FilterRegion {chain, bounds}` on `ClippedQuadGroup`
-   (`layout/types.rs`) + `GroupRange` (`compositor.rs:148`); a non-mergeable grouping boundary
-   in `view_tree_render.rs` when `style.filter` is set; a new arm in
-   `render_clipped_quad_groups` (sibling to the alpha-mask arm at `compositor.rs:~6299`) wiring
-   `FilterChain::segments()` → render→blur→composite, applying the inherited ancestor clip
-   *after* the filter.
-5. **Caching** — `LayerFilterPool` keyed by the view's scene-cache key; invalidate on the
-   per-key `dirty_keys` signal (expose `SceneCache::is_dirty`, currently `pub(super)`) plus
-   size/DPI/params (§5.4).
+**Premult composite primitive (`8f1ab33`).** The one genuinely new shader-side piece — done and
+proven in isolation. `fs_premult_composite` (`blit.wgsl`) scales all four premultiplied channels
+by opacity × the inherited ancestor clip (scaling α alone would unpremultiply → fringe);
+`PremultCompositePipeline` + `create_premult_composite_variant` composite with
+`PREMULTIPLIED_ALPHA_BLENDING` (colour = `OVER`). The clip is decoupled from `dest_rect` (scissor
+for a sharp rect, SDF for rounded) so it masks the *filtered* result — "filter first, ancestor
+clip second". 3 pixel tests (`tests/visual/premult_composite.rs`): exact premult over, opacity
+scales all channels, rounded clip masks corners.
 
-Then the integration golden: `filter: blur` over real content (text / gradient — the gel
-gloss), graduating `premult_vs_straight.png` from a synthetic disc to UI.
+**Clipped-traversal consolidation — prerequisite, landed on `main` (`851cf22`, merged `4fb22c6`).**
+The live code had *three* overlapping quad-generation walks (the cached scene walk; screen
+transitions' animated-clipped walk; a test-only walk), each re-deriving clip state by hand —
+exactly how a feature gets threaded into one path and silently dropped on another (a filtered
+element would have lost its blur mid-screen-transition). Consolidated as its own branch off `main`
+(disjoint from the filter work, so it merged back clean): `generate_clipped_scene` is now the one
+producer; screen transitions call `generate_clipped_scene_uncached`; the test walk is a thin
+wrapper. One walk to tag.
+
+**CPU isolation tag — done (this commit).** `FilterRegion {chain, bounds}` on `ClippedQuadGroup` +
+`TraversalContext`, threaded through the one `generate_clipped_scene_recursive`: a filter tags the
+element's own quads *and* every descendant (subtree isolation — unlike `alpha_mask`'s
+child-clipping), forming one non-mergeable layer group (exact-equality match: a subtree shares one
+byte-identical region; distinct filters differ). Cache-correct — `CachedRawQuad.filter` + the
+inherited filter folded into `hash_traversal_context` via new `Filter`/`FilterChain::hash_params`
+(`f32` blocks deriving `Hash`), so a keyed subtree under an *animating* filter ancestor re-renders
+instead of replaying a stale tag. `LayerTransform::apply_clip` transforms `filter.bounds` like the
+mask bounds. Pixel-neutral until the arm consumes the tag. 5 unit tests (leaf isolation, subtree,
+non-mergeability, cache-hash distinction, `hash_params`); lib green (3286).
+
+**Remaining for B — the GPU dispatch arm + caching**, in dependency order:
+1. **`ClippedGroupRange.filter`** (`compositor.rs:~149`) populated from `group.filter` at the
+   range-construction site (`~4447`) — the bridge from the tagged group to the arm.
+2. **Float targets** — a `layer_filter_pool` of `Rgba16Float` padded RTT + two ping-pongs
+   (`ViewTreeTargetPool::acquire_exact`, so the RTT viewport matches its texture), format = the
+   compositor render format the SDF/text pipelines already target.
+3. **Padded subtree render** — render the group's content range into the RTT via
+   `SdfFrameUniforms.viewport_offset` (the alpha-mask arm's mechanism, `compositor.rs:6367`) with a
+   ≥3σ margin. v1 renders quads/gradients (the gel gloss); text-in-filter is the next follow-up —
+   the alpha-mask arm also renders quads-only into its RTT, so this is a known, documented gap.
+4. **Dispatch arm** — a new arm in `render_clipped_quad_groups` (sibling to the alpha-mask arm at
+   `~6299`) wiring `FilterChain::segments()` → render → blur (`BlurPipeline` H/V) → premult
+   composite (done), applying the group's ancestor clip (its `clip_rect` scissor + `alpha_mask`) at
+   the composite.
+5. **Caching** — `LayerFilterPool` keyed by the view's scene-cache key; invalidate on the per-key
+   `dirty_keys` signal (expose `SceneCache::is_dirty`, currently `pub(super)`) plus size/DPI/params
+   (§5.4).
+
+Then the integration golden: `filter: blur` over real content (the gel gloss gradient), graduating
+`premult_vs_straight.png` from a synthetic disc to UI.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
-`71ea6a2` (PNG), `70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame Phase 1).
-Lib suite green (3280); the `premult` visual tests green.
+the isolation-tag commit, `8f1ab33` (premult composite), `4fb22c6` (merge of `main`, with the
+consolidation), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame Phase 1).
+Lib suite green (3286); `premult` + `premult_composite` visual tests green.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 

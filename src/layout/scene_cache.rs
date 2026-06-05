@@ -26,7 +26,9 @@ use crate::api::Quad;
 use crate::math::Spring1D;
 
 use super::interaction_state::InteractionContext;
-use super::types::{AlphaMaskRegion, ClipRegion, PositionedText, ScrollContainerInfo};
+use super::types::{
+    AlphaMaskRegion, ClipRegion, FilterRegion, PositionedText, ScrollContainerInfo,
+};
 
 // =============================================================================
 // Cache Data Structures
@@ -34,14 +36,16 @@ use super::types::{AlphaMaskRegion, ClipRegion, PositionedText, ScrollContainerI
 
 /// A single raw quad entry as produced by scene generation.
 ///
-/// This mirrors the tuple `(z, clip, clip_shapes, alpha_mask, quad, scroll_key)`
-/// used in `generate_clipped_scene_recursive`, but as a named struct for clarity.
+/// This mirrors the tuple `(z, clip, clip_shapes, alpha_mask, filter, quad,
+/// scroll_key)` used in `generate_clipped_scene_recursive`, but as a named struct
+/// for clarity.
 #[derive(Clone, Debug)]
 pub(super) struct CachedRawQuad {
     pub z: f32,
     pub clip: Option<[f32; 4]>,
     pub clip_shapes: Vec<ClipRegion>,
     pub alpha_mask: Option<AlphaMaskRegion>,
+    pub filter: Option<FilterRegion>,
     pub quad: Quad,
     pub scroll_key: Option<String>,
 }
@@ -69,9 +73,10 @@ pub(super) struct CachedSceneFragment {
     /// contributed are potentially stale.
     pub size: (f32, f32),
     /// Hash of the incoming traversal context (clip rect, clip shapes, alpha
-    /// mask, accumulated scale) at cache time. A mismatch means an ancestor's
-    /// clip bounds or scale changed — baked-in composed clip rects inside this
-    /// fragment are now inconsistent with the live chain.
+    /// mask, inherited filter, accumulated scale) at cache time. A mismatch means
+    /// an ancestor's clip bounds, filter, or scale changed — baked-in composed
+    /// clip rects and filter tags inside this fragment are now inconsistent with
+    /// the live chain.
     pub context_hash: u64,
     /// Hash of interaction state when this fragment was cached.
     pub interaction_hash: u64,
@@ -88,6 +93,7 @@ pub(super) fn hash_traversal_context(
     current_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
+    current_filter: Option<&FilterRegion>,
     accumulated_scale: f32,
 ) -> u64 {
     use std::mem::discriminant;
@@ -123,6 +129,18 @@ pub(super) fn hash_traversal_context(
             v.to_bits().hash(&mut hasher);
         }
         mask.feather.to_bits().hash(&mut hasher);
+    }
+
+    // Inherited filter: a keyed subtree under a filtered ancestor bakes that
+    // ancestor's tag into its cached quads, so a change to the ancestor's filter
+    // (e.g. an animating blur) must invalidate the cached fragment even when the
+    // keyed view itself is otherwise clean.
+    current_filter.is_some().hash(&mut hasher);
+    if let Some(filter) = current_filter {
+        for v in filter.bounds {
+            v.to_bits().hash(&mut hasher);
+        }
+        filter.chain.hash_params(&mut hasher);
     }
 
     accumulated_scale.to_bits().hash(&mut hasher);
@@ -516,6 +534,7 @@ mod tests {
                 clip: Some([0.0, 0.0, 800.0, 600.0]),
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quad: Quad::default(),
                 scroll_key: None,
             }],
@@ -526,6 +545,39 @@ mod tests {
             context_hash: 0,
             interaction_hash: 0,
         }
+    }
+
+    // =========================================================================
+    // Traversal-context hash: inherited filter
+    // =========================================================================
+
+    #[test]
+    fn context_hash_tracks_inherited_filter() {
+        use crate::api::Filter;
+
+        let region_a = FilterRegion {
+            chain: Filter::Blur(2.0).into(),
+            bounds: [0.0, 0.0, 10.0, 10.0],
+        };
+        let region_b = FilterRegion {
+            chain: Filter::Blur(4.0).into(),
+            bounds: [0.0, 0.0, 10.0, 10.0],
+        };
+
+        let none = hash_traversal_context(None, &[], None, None, 1.0);
+        let with_a = hash_traversal_context(None, &[], None, Some(&region_a), 1.0);
+        let with_b = hash_traversal_context(None, &[], None, Some(&region_b), 1.0);
+
+        // Gaining a filter, and changing its chain, both shift the hash — so a
+        // keyed subtree under an animating filter ancestor re-renders instead of
+        // replaying a stale tag.
+        assert_ne!(none, with_a, "an inherited filter changes the context hash");
+        assert_ne!(with_a, with_b, "a different blur radius changes the hash");
+        assert_eq!(
+            with_a,
+            hash_traversal_context(None, &[], None, Some(&region_a), 1.0),
+            "stable for an unchanged region"
+        );
     }
 
     // =========================================================================

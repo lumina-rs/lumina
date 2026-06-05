@@ -34,6 +34,8 @@
 //! `feColorMatrix` `saturate`/`hueRotate` primitives — applied consistently so
 //! `grayscale(a) == saturate(1 - a)` holds exactly.
 
+use std::hash::{Hash, Hasher};
+
 use crate::api::Color;
 
 /// A single post-processing colour filter.
@@ -111,6 +113,50 @@ impl Filter {
             Filter::Blur(r) => Some(r),
             Filter::DropShadow { blur, .. } => Some(blur / 2.0),
             _ => None,
+        }
+    }
+
+    /// Folds this filter's parameters into `hasher` (floats by bit pattern).
+    ///
+    /// `Filter` can't derive [`Hash`] because it carries `f32`s, but cache
+    /// invalidation needs a stable structural hash (e.g. an animating `blur` on an
+    /// ancestor must invalidate a descendant's cached layer tag). The match is
+    /// exhaustive, so a new variant forces an update here rather than silently
+    /// hashing to a stale value.
+    pub fn hash_params(&self, hasher: &mut impl Hasher) {
+        std::mem::discriminant(self).hash(hasher);
+        match self {
+            Filter::Brightness(v)
+            | Filter::Contrast(v)
+            | Filter::Saturate(v)
+            | Filter::Grayscale(v)
+            | Filter::Sepia(v)
+            | Filter::HueRotate(v)
+            | Filter::Invert(v)
+            | Filter::Blur(v) => v.to_bits().hash(hasher),
+            Filter::ColorMatrix(m) => {
+                for row in &m.matrix {
+                    for c in row {
+                        c.to_bits().hash(hasher);
+                    }
+                }
+                for o in &m.offset {
+                    o.to_bits().hash(hasher);
+                }
+            }
+            Filter::DropShadow {
+                offset,
+                blur,
+                color,
+            } => {
+                for o in offset {
+                    o.to_bits().hash(hasher);
+                }
+                blur.to_bits().hash(hasher);
+                for c in [color.r, color.g, color.b, color.a] {
+                    c.to_bits().hash(hasher);
+                }
+            }
         }
     }
 
@@ -271,6 +317,16 @@ impl FilterChain {
             }
         }
         [l, t, r, b]
+    }
+
+    /// Folds the chain's structure (length + each filter's params) into `hasher`.
+    /// Used by the scene cache to detect an inherited-filter change on an ancestor
+    /// of a keyed subtree; see [`Filter::hash_params`].
+    pub fn hash_params(&self, hasher: &mut impl Hasher) {
+        self.filters.len().hash(hasher);
+        for f in &self.filters {
+            f.hash_params(hasher);
+        }
     }
 }
 
@@ -853,5 +909,36 @@ mod tests {
             color: Color::srgb(0.0, 0.0, 0.0),
         });
         assert_eq!(centered.spatial_padding(), [9.0, 9.0, 9.0, 9.0]);
+    }
+
+    #[test]
+    fn hash_params_is_stable_and_distinguishing() {
+        use std::collections::hash_map::DefaultHasher;
+
+        fn h(f: Filter) -> u64 {
+            let mut hasher = DefaultHasher::new();
+            f.hash_params(&mut hasher);
+            hasher.finish()
+        }
+
+        // Same params hash equal; differing params (or variant) hash differently.
+        assert_eq!(h(Filter::Blur(3.0)), h(Filter::Blur(3.0)));
+        assert_ne!(h(Filter::Blur(3.0)), h(Filter::Blur(3.5)));
+        assert_ne!(
+            h(Filter::Blur(3.0)),
+            h(Filter::Brightness(3.0)),
+            "discriminant distinguishes same-payload variants"
+        );
+
+        // A chain folds its members in; changing any member changes the hash.
+        fn hc(c: &FilterChain) -> u64 {
+            let mut hasher = DefaultHasher::new();
+            c.hash_params(&mut hasher);
+            hasher.finish()
+        }
+        let base = Filter::Blur(2.0).then(Filter::Brightness(1.2));
+        let changed = Filter::Blur(2.0).then(Filter::Brightness(1.3));
+        assert_eq!(hc(&base), hc(&base.clone()));
+        assert_ne!(hc(&base), hc(&changed));
     }
 }
