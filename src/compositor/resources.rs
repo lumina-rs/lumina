@@ -198,8 +198,8 @@ impl ViewTreeTargetPool {
     /// Acquires a render target at the exact requested dimensions (no power-of-2 rounding).
     ///
     /// Use this when the render target must match the viewport exactly — e.g., content
-    /// layers where the SDF shader's viewport uniform must agree with the texture size.
-    #[allow(dead_code)]
+    /// layers where the SDF shader's viewport uniform must agree with the texture size,
+    /// or the layer-filter arm's subtree RTT and blur ping-pongs.
     pub fn acquire_exact(
         &mut self,
         device: &wgpu::Device,
@@ -444,8 +444,9 @@ use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, ColorMatrixPipeline, DualFilterPipeline, FeedbackPipeline,
-    KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline, SdfMaskWritePipeline,
-    SdfPipeline, SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline, PremultCompositePipeline,
+    SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StyledTextPipeline, TextPipeline,
+    VibrantTextPipeline,
 };
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
@@ -1176,6 +1177,21 @@ pub struct CompositorResources {
     /// Pool of reusable texture pairs for alpha mask RTT rendering.
     /// Lazily created alongside sdf_mask_write and masked_blit pipelines.
     pub alpha_mask_pool: Option<AlphaMaskTargetPool>,
+
+    /// Pool of `Rgba16Float`/render-format targets for the layer-filter arm.
+    /// Each filtered element needs three exact-size targets (the subtree RTT plus
+    /// two blur ping-pongs), so this is a `ViewTreeTargetPool` (which hands out
+    /// exact-size targets via `acquire_exact`, matching each RTT viewport to its
+    /// texture). Lazily created in the filter dispatch arm at the compositor
+    /// render format — the format the SDF/text pipelines already target, so the
+    /// subtree pass validates and the premult composite reads it back correctly.
+    pub layer_filter_pool: Option<ViewTreeTargetPool>,
+
+    /// Premultiplied-alpha composite for the layer-filter arm: blends a filtered
+    /// layer's RTT back into the scene with `PREMULTIPLIED_ALPHA_BLENDING`, scaling
+    /// all four channels by the inherited ancestor clip ("filter first, ancestor
+    /// clip second"). Lazily built for the composite-target (scene) format.
+    pub layer_filter_composite: Option<PremultCompositePipeline>,
 
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.

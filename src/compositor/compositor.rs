@@ -151,6 +151,14 @@ struct ClippedGroupRange {
     has_stencil: bool,
     has_alpha_mask: bool,
     alpha_mask: Option<crate::layout::AlphaMaskRegion>,
+    /// CSS `filter` isolation for this group (see [`crate::layout::FilterRegion`]).
+    /// When present, the group's quads are one filtered subtree's content: the
+    /// filter dispatch arm renders them to an offscreen layer, runs the chain
+    /// (blur / colour) over it, and composites the result back — applying any
+    /// inherited ancestor clip (`clip_rect`/`alpha_mask`) *at* the composite
+    /// ("filter first, ancestor clip second"). A filtered group is never
+    /// coalesced into the alpha-mask arm or batched into a plain pass.
+    filter: Option<crate::layout::FilterRegion>,
     stencil_start: u32,
     stencil_count: u32,
     /// Strata for multi-pass backdrop interleaving. A group with no backdrop
@@ -730,6 +738,8 @@ impl Compositor {
                 sdf_mask_write: None,
                 masked_blit: None,
                 alpha_mask_pool: None,
+                layer_filter_pool: None,
+                layer_filter_composite: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -910,6 +920,8 @@ impl Compositor {
                 sdf_mask_write: None,
                 masked_blit: None,
                 alpha_mask_pool: None,
+                layer_filter_pool: None,
+                layer_filter_composite: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -1230,6 +1242,8 @@ impl Compositor {
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_pool: None,
+            layer_filter_pool: None,
+            layer_filter_composite: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1720,6 +1734,8 @@ impl Compositor {
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_pool: None,
+            layer_filter_pool: None,
+            layer_filter_composite: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -4126,6 +4142,7 @@ impl Compositor {
         // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
         let needs_alpha_mask = groups.iter().any(|g| g.alpha_mask.is_some());
+        let needs_filter = groups.iter().any(|g| g.filter.is_some());
 
         // Pre-convert all Quads to QuadInstances (registers materials)
         let mut converted_groups: Vec<(
@@ -4136,6 +4153,7 @@ impl Compositor {
             Option<u8>,
             Vec<crate::backend::buffers::QuadInstance>,
             Option<String>,
+            Option<crate::layout::FilterRegion>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
@@ -4144,13 +4162,15 @@ impl Compositor {
             // This replaces hardware scissor rects which depend on knowing
             // the actual render target size (unreliable on macOS during resize).
             //
-            // Alpha-mask groups are rendered via RTT where viewport_offset shifts
-            // the coordinate system so clip_position.xy is in RTT-local space.
-            // Screen-space clip_rect values don't match that space, so we use
-            // the sentinel (no clipping) — the RTT path applies its own scissor
-            // rects that correctly transform clip_rect to RTT coordinates.
+            // Alpha-mask and filter groups are rendered via RTT where
+            // viewport_offset shifts the coordinate system so clip_position.xy is
+            // in RTT-local space. Screen-space clip_rect values don't match that
+            // space, so we use the sentinel (no clipping). The alpha-mask RTT path
+            // applies its own scissor rects; the filter arm renders the subtree
+            // unclipped and applies the inherited ancestor clip at the composite
+            // ("filter first, ancestor clip second").
             let scale = self.state.scale_factor;
-            let phys_clip = if group.alpha_mask.is_some() {
+            let phys_clip = if group.alpha_mask.is_some() || group.filter.is_some() {
                 [0.0, 0.0, 100_000.0, 100_000.0]
             } else {
                 match group.clip_rect {
@@ -4170,6 +4190,7 @@ impl Compositor {
                 group.screen_layer,
                 instances,
                 group.scroll_container_key.clone(),
+                group.filter.clone(),
             ));
         }
 
@@ -4345,7 +4366,7 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, _, instances, _)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, _, _, instances, _, _)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
 
         // Store global max_z so text rendering normalizes z-values against the same
@@ -4369,6 +4390,7 @@ impl Compositor {
             screen_layer,
             instances,
             scroll_key,
+            filter,
         ) in &converted_groups
         {
             if instances.is_empty() {
@@ -4492,6 +4514,7 @@ impl Compositor {
                 has_stencil,
                 has_alpha_mask: alpha_mask.is_some(),
                 alpha_mask: alpha_mask.clone(),
+                filter: filter.clone(),
                 stencil_start,
                 stencil_count,
                 strata,
@@ -5679,6 +5702,15 @@ impl Compositor {
             pool.reset();
         }
 
+        // Return this frame's filter-layer targets (subtree RTT + blur ping-pongs)
+        // to the pool for reuse next frame, mirroring the alpha-mask cleanup above.
+        if needs_filter
+            && let Some(resources) = self.resources.as_mut()
+            && let Some(pool) = resources.layer_filter_pool.as_mut()
+        {
+            pool.reset();
+        }
+
         // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
         // drops automatically, freeing GPU textures for removed scroll containers).
         if !scroll_keys.is_empty() {
@@ -5714,7 +5746,12 @@ impl Compositor {
         // Coalesces consecutive alpha-mask groups sharing the same mask into a
         // single RTT + mask + blit cycle. Groups with different masks or separated
         // by non-alpha-mask groups render independently.
-        let has_alpha_mask_groups = group_ranges.iter().any(|g| filter(g) && g.has_alpha_mask);
+        // A filtered group is owned by the filter arm even when it also carries an
+        // inherited alpha mask (the mask becomes the composite clip), so it must not
+        // be coalesced into the alpha-mask arm.
+        let has_alpha_mask_groups = group_ranges
+            .iter()
+            .any(|g| filter(g) && g.has_alpha_mask && g.filter.is_none());
 
         /// A coalesced set of alpha-mask groups sharing the same mask shape.
         /// All content renders into one RTT with per-group scissor rects.
@@ -5774,6 +5811,7 @@ impl Compositor {
                 .filter(|(_, gr)| {
                     filter(gr)
                         && gr.has_alpha_mask
+                        && gr.filter.is_none()
                         && gr.content_count() > 0
                         && gr.alpha_mask.is_some()
                 })
@@ -6010,7 +6048,309 @@ impl Compositor {
                 continue;
             }
 
-            if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
+            if let Some(filter_region) = gr.filter.clone() {
+                // --- Layer-filter group: subtree → RTT → filter chain → composite ---
+                //
+                // A filtered element isolates its subtree into one offscreen layer,
+                // the chain runs over that layer, and the result composites back with
+                // the inherited ancestor clip applied AT the composite ("filter first,
+                // ancestor clip second"). This arm owns the group even when it also
+                // carries an inherited `clip_rect`/`alpha_mask`, so it takes precedence
+                // over the stencil/alpha-mask/plain arms below.
+                //
+                // v1 scope (honest, documented boundaries): quads/gradients only —
+                // text-in-filter is the immediate follow-up, exactly as the alpha-mask
+                // arm also renders quads-only into its RTT; a single stratum — a filter
+                // over a backdrop region (§5.5) is deferred and logged; and Blur
+                // segments only — colour/drop-shadow segments are logged and skipped
+                // (the premult-aware colour pass and Phase C are follow-ups).
+
+                // Up to this many filtered groups per frame (×3 targets each: the
+                // subtree RTT plus two blur ping-pongs). Beyond it the group is skipped
+                // with a warning rather than rendered wrong.
+                const POOL_CAPACITY: usize = 12;
+
+                let device = self
+                    .state
+                    .stored_device
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let queue = self
+                    .state
+                    .stored_queue
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                let chain = &filter_region.chain;
+                let segments = chain.segments();
+
+                // Padded layer bounds in PHYSICAL px: the element box grown by the
+                // chain's spatial halo (≥3σ) so the blur fades to nothing well inside
+                // the RTT — nothing is clipped by the layer's own edge.
+                let [bx, by, bw, bh] = filter_region.bounds;
+                let [pad_l, pad_t, pad_r, pad_b] = chain.spatial_padding();
+                let origin_x = (bx - pad_l) * scale;
+                let origin_y = (by - pad_t) * scale;
+                let rtt_w = (((bw + pad_l + pad_r) * scale).ceil() as u32).max(1);
+                let rtt_h = (((bh + pad_t + pad_b) * scale).ceil() as u32).max(1);
+
+                if gr.has_backdrop() {
+                    tracing::warn!(
+                        "layer filter over a backdrop region is not supported yet \
+                         (§5.5); rendering the filtered content without its backdrop"
+                    );
+                }
+
+                // The pool, blur, and composite all work at the compositor render
+                // format — the format the SDF pipeline renders to, so the subtree pass
+                // validates and the premult composite reads the RTT back correctly.
+                let render_format = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources.sdf_pipeline.surface_format()
+                };
+                if let Some(resources) = self.resources.as_mut() {
+                    if resources.layer_filter_pool.is_none() {
+                        resources.layer_filter_pool = Some(
+                            crate::compositor::resources::ViewTreeTargetPool::with_capacity(
+                                render_format,
+                                POOL_CAPACITY,
+                            ),
+                        );
+                    }
+                    if resources.blur_pipeline.is_none() {
+                        resources.blur_pipeline = Some(
+                            crate::backend::pipelines::BlurPipeline::new(&device, render_format),
+                        );
+                    }
+                    if resources.layer_filter_composite.is_none() {
+                        resources.layer_filter_composite = Some(
+                            resources
+                                .blit_pipeline
+                                .create_premult_composite_variant(&device, render_format),
+                        );
+                    }
+                }
+
+                // Acquire the three exact-size targets (subtree RTT + two ping-pongs).
+                // Exact sizing means the RTT viewport matches its texture, so the
+                // composite samples the whole texture (source_rect = full).
+                let acquired = {
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let pool = resources.layer_filter_pool.as_mut().ok_or_else(|| {
+                        CompositorError::RenderFailed("layer filter pool not initialized".into())
+                    })?;
+                    let rtt = pool.acquire_exact(&device, rtt_w, rtt_h);
+                    let ping = pool.acquire_exact(&device, rtt_w, rtt_h);
+                    let pong = pool.acquire_exact(&device, rtt_w, rtt_h);
+                    rtt.zip(ping).zip(pong).map(|((a, b), c)| (a, b, c))
+                };
+                let Some((rtt_idx, ping_idx, pong_idx)) = acquired else {
+                    tracing::warn!(
+                        rtt_size = ?(rtt_w, rtt_h),
+                        "layer filter pool exhausted; skipping filtered group"
+                    );
+                    gi += 1;
+                    continue;
+                };
+
+                // Clone the views so the resources borrow drops before the passes.
+                let (rtt_view, ping_view, pong_view) = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let pool = resources.layer_filter_pool.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed("layer filter pool not available".into())
+                    })?;
+                    (
+                        pool.get(rtt_idx).view.clone(),
+                        pool.get(ping_idx).view.clone(),
+                        pool.get(pong_idx).view.clone(),
+                    )
+                };
+
+                // --- Pass 1: render the subtree content into the RTT ---
+                // viewport_offset shifts screen coords into RTT-local space (the
+                // alpha-mask arm's mechanism); the content range's per-instance clip is
+                // the no-op sentinel, so the subtree renders unclipped and full-bleed.
+                let mut rtt_uniforms =
+                    SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
+                        .with_debug_mode(self.state.debug_mode);
+                rtt_uniforms.viewport_offset = [origin_x, origin_y];
+                let rtt_uniforms_offset = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources
+                        .sdf_pipeline
+                        .write_frame_uniforms(&queue, &rtt_uniforms)
+                };
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Layer Filter RTT Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &rtt_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    rtt_pass.set_bind_group(
+                        2,
+                        resources.sdf_pipeline.frame_uniforms_bind_group(),
+                        &[rtt_uniforms_offset],
+                    );
+                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut rtt_pass,
+                        &self.state.scaled_quad_buffer,
+                        gr.content_start(),
+                        gr.content_count(),
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                }
+
+                // --- Pass 2: run the chain, ping-ponging rtt → ping → pong ---
+                // Each blur is H then V; `current` tracks the latest result. The H/V
+                // uniform buffers are isolated per encode, so multiple blurs (and
+                // multiple filtered groups) in one frame keep their own σ.
+                let mut current = rtt_view.clone();
+                for segment in &segments {
+                    match segment {
+                        crate::api::FilterSegment::Blur(sigma) => {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let blur = resources.blur_pipeline.as_ref().ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "blur pipeline not initialized".into(),
+                                )
+                            })?;
+                            let sigma_px = sigma * scale;
+                            blur.encode_horizontal_pass(
+                                encoder,
+                                &device,
+                                &crate::backend::pipelines::BlurPassParams {
+                                    source: &current,
+                                    target: &ping_view,
+                                    width: rtt_w,
+                                    height: rtt_h,
+                                    sigma: sigma_px,
+                                },
+                            );
+                            blur.encode_vertical_pass(
+                                encoder,
+                                &device,
+                                &crate::backend::pipelines::BlurPassParams {
+                                    source: &ping_view,
+                                    target: &pong_view,
+                                    width: rtt_w,
+                                    height: rtt_h,
+                                    sigma: sigma_px,
+                                },
+                            );
+                            current = pong_view.clone();
+                        }
+                        crate::api::FilterSegment::Color(_) => {
+                            tracing::debug!(
+                                "colour segment in a layer filter is deferred (the \
+                                 premult-aware colour pass is the follow-up); skipping"
+                            );
+                        }
+                        crate::api::FilterSegment::DropShadow { .. } => {
+                            tracing::debug!(
+                                "drop-shadow segment in a layer filter is deferred \
+                                 (Phase C); skipping"
+                            );
+                        }
+                    }
+                }
+
+                // --- Pass 3: composite the filtered layer back into the scene ---
+                // The inherited ancestor clip is applied HERE, after the blur: a
+                // rounded alpha mask → SDF clip_rect/radii; a sharp clip_rect → scissor.
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let composite = resources.layer_filter_composite.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed(
+                            "layer filter composite not initialized".into(),
+                        )
+                    })?;
+                    let (clip_rect, clip_corner_radii) = match gr.alpha_mask.as_ref() {
+                        Some(m) => (
+                            [
+                                m.bounds[0] * scale,
+                                m.bounds[1] * scale,
+                                m.bounds[2] * scale,
+                                m.bounds[3] * scale,
+                            ],
+                            [
+                                m.corner_radii[0] * scale,
+                                m.corner_radii[1] * scale,
+                                m.corner_radii[2] * scale,
+                                m.corner_radii[3] * scale,
+                            ],
+                        ),
+                        None => ([0.0; 4], [0.0; 4]),
+                    };
+                    let scissor_rect = gr.clip_rect.map(|[x, y, w, h]| {
+                        [
+                            (x * scale).max(0.0) as u32,
+                            (y * scale).max(0.0) as u32,
+                            (w * scale).ceil() as u32,
+                            (h * scale).ceil() as u32,
+                        ]
+                    });
+                    let first_draw = !surface_cleared;
+                    surface_cleared = true;
+                    composite.encode(
+                        encoder,
+                        &device,
+                        &crate::backend::pipelines::PremultCompositeParams {
+                            source: &current,
+                            target,
+                            source_rect: [0.0, 0.0, 1.0, 1.0],
+                            dest_rect: [origin_x, origin_y, rtt_w as f32, rtt_h as f32],
+                            viewport_size: [width as f32, height as f32],
+                            opacity: 1.0,
+                            clip_rect,
+                            clip_corner_radii,
+                            scissor_rect,
+                            clear: first_draw,
+                        },
+                    );
+                }
+
+                gi += 1;
+            } else if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
                 // --- Stencil-clipped group ---
                 // Ensure surface is cleared before stencil passes (they use LoadOp::Load on color)
                 if !surface_cleared {
@@ -6924,11 +7264,14 @@ impl Compositor {
                 // --- Non-stencil group: batch consecutive non-stencil groups into one pass ---
                 let run_start = gi;
                 gi += 1;
-                // Advance past groups until we hit a stencil/alpha-mask/backdrop group
+                // Advance past groups until we hit a stencil/alpha-mask/backdrop/filter group
                 while gi < group_ranges.len() {
                     let next = &group_ranges[gi];
                     if filter(next)
-                        && (next.has_stencil || next.has_alpha_mask || next.has_backdrop())
+                        && (next.has_stencil
+                            || next.has_alpha_mask
+                            || next.has_backdrop()
+                            || next.filter.is_some())
                     {
                         break;
                     }
@@ -6992,7 +7335,11 @@ impl Compositor {
                 });
 
                 for batch_gr in &group_ranges[run_start..gi] {
-                    if !filter(batch_gr) || batch_gr.has_stencil || batch_gr.has_alpha_mask {
+                    if !filter(batch_gr)
+                        || batch_gr.has_stencil
+                        || batch_gr.has_alpha_mask
+                        || batch_gr.filter.is_some()
+                    {
                         continue;
                     }
 

@@ -1,0 +1,238 @@
+//! Layer-filter integration — `filter: blur()` rendered through the **real
+//! compositor** (`render_clipped_quads` → the filter dispatch arm), the proof that
+//! Chunk 2's GPU arm renders a filtered element correctly end to end.
+//!
+//! A filtered group renders its subtree into an isolated `Rgba16Float`/render-format
+//! RTT, blurs it (premultiplied by construction — see `LAYER_FILTER..._PLAN.md` §5.8),
+//! and composites the result back over the scene with `PREMULTIPLIED_ALPHA_BLENDING`.
+//!
+//! Coverage is twofold, following the project's house style: relationship-based
+//! pixel assertions that state *what the filter must do* (an edge that softened, a
+//! halo that only ever brightens its background, a fade with no dark ring) — robust
+//! and self-documenting — plus a stored golden that pins the exact composited bytes
+//! against regression. The unit-level premultiplied-blur and premult-composite proofs
+//! (`premultiplied_blur.rs`, `premult_composite.rs`) gate the pieces; this gates them
+//! wired together through the compositor.
+//!
+//! Scope mirrors the v1 arm: a quad/gradient subtree (text-in-filter is the follow-up).
+
+use lumina::api::{Color, Filter, FilterChain, Quad};
+use lumina::layout::{ClippedQuadGroup, FilterRegion};
+use lumina::testing::CompositorTestHarness;
+
+const W: u32 = 80;
+const H: u32 = 80;
+/// Centred 32×32 element (`x, y, w, h`), so its edges sit at 24 and 56.
+const SQ: [f32; 4] = [24.0, 24.0, 32.0, 32.0];
+const SIGMA: f32 = 4.0;
+const CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
+/// Background fill (opaque teal): every channel is below white, so a blurred white
+/// halo over it can only *brighten* it — a dark fringe would dip a channel below
+/// these values. Read back as `Rgba8UnormSrgb`, so the bytes echo these sRGB inputs.
+fn bg() -> Color {
+    Color::srgb(0.0, 0.30, 0.40)
+}
+
+/// `(r, g, b, a)` bytes at `(x, y)` of an `Rgba8` readback row buffer.
+fn px(buf: &[u8], x: u32, y: u32) -> (u8, u8, u8, u8) {
+    let i = ((y * W + x) * 4) as usize;
+    (buf[i], buf[i + 1], buf[i + 2], buf[i + 3])
+}
+
+fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
+    ClippedQuadGroup {
+        filter: None,
+        clip_rect: None,
+        clip_shapes: vec![],
+        alpha_mask: None,
+        quads,
+        overlay_index: None,
+        screen_layer: None,
+        scroll_container_key: None,
+    }
+}
+
+/// A full-canvas opaque background, drawn first so the filter composites over it.
+fn background_group() -> ClippedQuadGroup {
+    plain(vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(W as f32, H as f32)
+            .color(bg()),
+    ])
+}
+
+/// The centred white element as one group, optionally tagged with a filter chain.
+fn square_group(filter: Option<FilterChain>) -> ClippedQuadGroup {
+    let [x, y, w, h] = SQ;
+    let quad = Quad::new().at(x, y).size(w, h).color(Color::WHITE);
+    let mut group = plain(vec![quad]);
+    group.filter = filter.map(|chain| FilterRegion { chain, bounds: SQ });
+    group
+}
+
+/// A hard-edged element becomes a soft ramp: outside its geometric edge the filtered
+/// render gains the blur's halo (brighter than the unfiltered baseline, which is flat
+/// background there), and just inside the edge it loses energy to the spread (dimmer
+/// than the baseline's solid fill). Together: the edge softened. The element core,
+/// 4σ from any edge, is untouched in both.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_softens_a_hard_edge() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                square_group(Some(FilterChain::new(Filter::Blur(SIGMA)))),
+            ],
+            CLEAR,
+        )
+        .expect("render filtered");
+    let baseline = harness
+        .render_clipped_groups(&[background_group(), square_group(None)], CLEAR)
+        .expect("render baseline");
+
+    // Core (centre, 16px = 4σ from every edge) is full white in both renders.
+    for (label, buf) in [("filtered", &filtered), ("baseline", &baseline)] {
+        let (r, g, b, _) = px(buf, 40, 40);
+        assert!(
+            r > 230 && g > 230 && b > 230,
+            "{label} core should stay white, got ({r},{g},{b})"
+        );
+    }
+
+    // 2px OUTSIDE the bottom edge (y=58, edge at 56): the baseline is flat background
+    // (the square stops at 56); the filtered render has the blur's halo. Compare the
+    // red channel — background red is 0, so any halo is unambiguous.
+    let (fr_out, _, _, _) = px(&filtered, 40, 58);
+    let (br_out, _, _, _) = px(&baseline, 40, 58);
+    assert!(
+        fr_out > br_out + 30,
+        "outside the edge the blur should bleed a halo: filtered R {fr_out} vs baseline R {br_out}"
+    );
+
+    // 2px INSIDE the bottom edge (y=54): the baseline is solid white; the filtered
+    // render has spread some of that energy outward, so it is measurably dimmer.
+    let (fr_in, _, _, _) = px(&filtered, 40, 54);
+    let (br_in, _, _, _) = px(&baseline, 40, 54);
+    assert!(
+        fr_in + 15 < br_in,
+        "inside the edge the blur should soften the solid fill: filtered R {fr_in} vs baseline R {br_in}"
+    );
+}
+
+/// Premultiplied correctness through the compositor: the blurred white halo only ever
+/// *adds* light to the background (no straight-alpha dark fringe), and the radial fade
+/// from the white core out to the background is monotonic — no dark ring between the
+/// shape and its glow, which is the straight-alpha failure mode.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_is_premultiplied_no_dark_fringe() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let out = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                square_group(Some(FilterChain::new(Filter::Blur(SIGMA)))),
+            ],
+            CLEAR,
+        )
+        .expect("render");
+
+    // Core stays white.
+    let (cr, cg, cb, _) = px(&out, 40, 40);
+    assert!(
+        cr > 230 && cg > 230 && cb > 230,
+        "core should stay white, got ({cr},{cg},{cb})"
+    );
+
+    // The deep background (corner, far from any halo) is the input teal — the
+    // reference the halo must never dip below.
+    let (_, bg_g, bb, _) = px(&out, 4, 4);
+
+    // A ring 2px outside the element's edges: a white halo blends *toward* white, so
+    // every channel must be >= the background. A straight-alpha blur would average in
+    // the transparent texels' black and pull the halo below the background — a fringe.
+    for (x, y) in [(40, 58), (58, 40), (40, 22), (22, 40)] {
+        let (r, g, b, _) = px(&out, x, y);
+        assert!(
+            g + 4 >= bg_g && b + 4 >= bb,
+            "halo at ({x},{y}) = ({r},{g},{b}) darkened below background G={bg_g} B={bb} — a dark fringe"
+        );
+    }
+
+    // Radial profile straight down from the core (y = 40..72): brightness must be
+    // monotonically non-increasing (white core → fading halo → teal). A dark fringe
+    // shows up here as a dip — green rising again after it fell.
+    let mut prev = 256i32;
+    for y in 40..=72 {
+        let g = px(&out, 40, y).1 as i32;
+        assert!(
+            g <= prev + 3,
+            "vertical fade should not brighten again at y={y}: G={g} after running min {prev} (dark-ring fringe)"
+        );
+        prev = prev.min(g);
+    }
+}
+
+/// Stored golden + viewable artifact: a gel-style gloss — a semi-transparent
+/// white→faint gradient lozenge with `filter: blur` — composited over a deep-blue
+/// surface through the real compositor. Graduates the synthetic-disc
+/// `premult_vs_straight.png` proof to actual UI: the soft, premultiplied gloss the gel
+/// button needs. Pins the exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_gel_gloss_blur() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Deep-blue surface.
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(Color::srgb(0.04, 0.10, 0.24));
+
+    // The gloss: a rounded gradient lozenge, bright translucent white at the top
+    // fading downward — the gel's `:before` shine (CSS `linear-gradient` defaults to
+    // "to bottom"; Lumina's 90° is top→bottom). Bounds padded by the chain so the
+    // blur halo is not clipped.
+    let gloss_bounds = [16.0, 22.0, 48.0, 22.0];
+    let [gx, gy, gw, gh] = gloss_bounds;
+    let gloss = Quad::new()
+        .at(gx, gy)
+        .size(gw, gh)
+        .corner_radii([14.0, 14.0, 8.0, 8.0])
+        .gradient(
+            Color::srgba(1.0, 1.0, 1.0, 0.9),
+            Color::srgba(1.0, 1.0, 1.0, 0.25),
+        )
+        .gradient_angle_degrees(90.0);
+
+    let mut gloss_group = plain(vec![gloss]);
+    gloss_group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::Blur(3.0)),
+        bounds: gloss_bounds,
+    });
+
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/gel_gloss_blur",
+            &[plain(vec![surface]), gloss_group],
+            CLEAR,
+        )
+        .expect("render gloss");
+
+    assert!(
+        result.matches,
+        "gel gloss blur regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
