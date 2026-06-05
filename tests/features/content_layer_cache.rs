@@ -45,6 +45,10 @@ fn scrollable_app_tree() -> View {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .overflow(Overflow::Scroll)
+                // Opt into content-layer (RTT) caching — the feature these
+                // tests exercise. Without it, no scroll_container_key is
+                // assigned and the cache never engages.
+                .cache_scroll_content(true)
         })
         .child(scroll_content)
 }
