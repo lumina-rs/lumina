@@ -76,6 +76,7 @@ pub fn generate_clipped_scene(
             scroll_key: None,
             apply_transform,
             alpha,
+            accumulated_opacity: 1.0,
         },
         cached_scroll_keys,
         &mut raw_quads,
@@ -195,6 +196,7 @@ fn generate_clipped_scene_recursive(
     let current_scroll_key = ctx.scroll_key;
     let apply_transform = ctx.apply_transform;
     let alpha = ctx.alpha;
+    let incoming_opacity = ctx.accumulated_opacity;
     // --- Layout lookup (ONCE, was 2x) ---
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -206,6 +208,30 @@ fn generate_clipped_scene_recursive(
     // --- Base coordinates (ONCE, was 2x) ---
     let base_x = parent_x + layout.location.x * accumulated_scale;
     let base_y = parent_y + layout.location.y * accumulated_scale;
+
+    // --- Per-node render transform (offset + scale + opacity, no rebuild) ---
+    // Folded at the top of the recursion so the node's own quads AND its entire
+    // subtree move/scale/fade together: the offset shifts the base coords, the
+    // scale compounds into `accumulated_scale` (cascading to child positions,
+    // quad sizes, corner radii, and text), and the opacity multiplies into the
+    // inherited `accumulated_opacity` that rides the existing `opacity_mult`
+    // cascade. The symmetric fold in `node_at_recursive` keeps a transformed
+    // node hittable at its rendered position. Folding before the scene-cache
+    // check (below) means an offset/scale change shifts `(x, y, size)` and so
+    // misses the cache and regenerates; a pure opacity change keeps the same
+    // position, handled by cache invalidation on `set_node_transform`.
+    let (base_x, base_y, accumulated_scale, accumulated_opacity) =
+        if let Some(nt) = tree.get_node_transform(view.id()) {
+            (
+                base_x + nt.offset.0 * accumulated_scale,
+                base_y + nt.offset.1 * accumulated_scale,
+                accumulated_scale * nt.scale,
+                incoming_opacity * nt.opacity,
+            )
+        } else {
+            (base_x, base_y, accumulated_scale, incoming_opacity)
+        };
+
     let base_width = layout.size.width * accumulated_scale;
     let base_height = layout.size.height * accumulated_scale;
 
@@ -248,6 +274,7 @@ fn generate_clipped_scene_recursive(
             current_clip_shapes,
             current_alpha_mask,
             accumulated_scale,
+            accumulated_opacity,
         );
 
         let context_matches = (x, y) == cached.position
@@ -335,6 +362,12 @@ fn generate_clipped_scene_recursive(
     } else {
         (base_x, base_y, base_width, base_height, 1.0, 1.0)
     };
+
+    // Combine the whole-tree RenderTransform opacity with the accumulated
+    // per-node NodeTransform opacity. Every emit site below (background, borders,
+    // outline, text) reads `opacity_mult`, so this single fold dims the node and
+    // — via the cascaded `accumulated_opacity` passed to children — its subtree.
+    let opacity_mult = opacity_mult * accumulated_opacity;
 
     // --- Effective style (ONCE, was 1-4x) ---
     let mut effective_style = tree.compute_effective_style(view, state);
@@ -740,6 +773,7 @@ fn generate_clipped_scene_recursive(
                 scroll_key: child_scroll_key,
                 apply_transform,
                 alpha,
+                accumulated_opacity,
             },
             cached_scroll_keys,
             quads,
@@ -775,6 +809,7 @@ fn generate_clipped_scene_recursive(
             current_clip_shapes,
             current_alpha_mask,
             accumulated_scale,
+            accumulated_opacity,
         );
 
         scene_cache.insert(

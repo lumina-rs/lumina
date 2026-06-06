@@ -52,6 +52,23 @@ fn node_at_recursive(
 
     let x = parent_x + layout.location.x * accumulated_scale;
     let y = parent_y + layout.location.y * accumulated_scale;
+
+    // Per-node render transform — mirror the render fold (offset + scale) so a
+    // transformed node is hittable at its *rendered* position (e.g. a toast
+    // mid-slide accepts clicks where the user sees it). Opacity is deliberately
+    // not applied: it never gates hits (CSS `opacity:0` ≠ `pointer-events:none`),
+    // and a faded-out view that should stop responding is an out-of-tree exit
+    // ghost, which `node_at` never visits.
+    let (x, y, accumulated_scale) = if let Some(nt) = tree.get_node_transform(view.id()) {
+        (
+            x + nt.offset.0 * accumulated_scale,
+            y + nt.offset.1 * accumulated_scale,
+            accumulated_scale * nt.scale,
+        )
+    } else {
+        (x, y, accumulated_scale)
+    };
+
     let w = layout.size.width * accumulated_scale;
     let h = layout.size.height * accumulated_scale;
     let bounds = Rect::new(x, y, w, h);
@@ -122,7 +139,17 @@ fn node_at_recursive(
 // Bounds Queries
 // ==========================================================================
 
-/// Gets the bounds of a view by its ID.
+/// Gets the **layout-space** bounds of a view by its ID.
+///
+/// Returns the Taffy box accumulated down the tree — it deliberately applies
+/// neither the whole-tree [`RenderTransform`](super::types::RenderTransform), the
+/// `accumulated_scale` cascade, nor a per-node
+/// [`NodeTransform`](super::types::NodeTransform). This is the coordinate space
+/// presence/FLIP detection diffs against: a node mid-glide carries a transient
+/// `NodeTransform` offset, and folding that offset in here would make the next
+/// frame's bounds differ from the last, re-triggering the move and feeding the
+/// animation back into itself. Hit-testing ([`node_at`]) is the transform-aware
+/// query; this one answers "where is it laid out."
 pub fn get_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
     get_bounds_recursive(tree, tree.root(), 0.0, 0.0, view_id)
 }

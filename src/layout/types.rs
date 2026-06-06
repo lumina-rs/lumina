@@ -409,6 +409,56 @@ impl RenderTransform {
     }
 }
 
+/// Per-node render transform applied without rebuilding the view tree.
+///
+/// Unlike [`RenderTransform`] (which transforms the *entire* tree uniformly),
+/// `NodeTransform` targets a single keyed node and cascades to its descendants:
+/// the offset shifts the node, the scale compounds into the subtree's
+/// `accumulated_scale`, and the opacity multiplies into the subtree's inherited
+/// `accumulated_opacity`. Layout (Taffy) is unaffected — this is purely a render
+/// transform, so updating it requires no rebuild.
+///
+/// It participates in rendering, hit testing (offset + scale only — opacity does
+/// not gate hits, matching CSS `opacity:0` ≠ `pointer-events:none`), and is the
+/// substrate the per-view presence/layout animation primitive writes each frame.
+///
+/// There is no interpolation: whatever is set is what renders. Callers that want
+/// smoothing (the presence controller, a drag gesture) spring the value
+/// themselves before writing it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeTransform {
+    /// Offset in the parent's coordinate space (logical pixels, scaled by the
+    /// incoming `accumulated_scale` at render time).
+    pub offset: (f32, f32),
+    /// Scale factor for this node and all descendants (default `1.0`).
+    /// Composes multiplicatively with the node's `subtree_scale`.
+    pub scale: f32,
+    /// Opacity multiplier in `[0, 1]` (default `1.0`). Accumulates down the
+    /// subtree via the existing `opacity_mult` cascade — per-quad premultiply.
+    /// Group-opacity (flatten-then-fade) compositing is layered on top by the
+    /// presence fade path; this field is its accumulation channel.
+    pub opacity: f32,
+}
+
+impl Default for NodeTransform {
+    fn default() -> Self {
+        Self {
+            offset: (0.0, 0.0),
+            scale: 1.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl NodeTransform {
+    /// Returns true if this transform has no visible effect (identity).
+    pub fn is_identity(&self) -> bool {
+        self.offset == (0.0, 0.0)
+            && (self.scale - 1.0).abs() < f32::EPSILON
+            && (self.opacity - 1.0).abs() < f32::EPSILON
+    }
+}
+
 /// Positioned text data for rendering.
 ///
 /// Contains all information needed to render text at its computed position
@@ -981,4 +1031,11 @@ pub struct TraversalContext<'a> {
     pub apply_transform: bool,
     /// Scroll offset interpolation factor (0.0–1.0 for frame-to-frame smoothing).
     pub alpha: f32,
+    /// Accumulated per-node opacity multiplier cascading from `NodeTransform`s.
+    ///
+    /// Starts at `1.0` at the root and is multiplied by each node's
+    /// `NodeTransform::opacity` on entry, so a faded ancestor dims its whole
+    /// subtree. Folds into the emit-site `opacity_mult` alongside the whole-tree
+    /// [`RenderTransform`](super::types::RenderTransform) opacity.
+    pub accumulated_opacity: f32,
 }

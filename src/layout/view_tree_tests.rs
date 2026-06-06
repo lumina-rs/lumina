@@ -3156,7 +3156,10 @@ fn update_screen_transition_advances_and_completes() {
         crate::Transition::SNAPPY,
     );
     tree.begin_screen_transition(st);
-    assert_eq!(tree.screen_transition().unwrap().state, TransitionState::Running);
+    assert_eq!(
+        tree.screen_transition().unwrap().state,
+        TransitionState::Running
+    );
 
     let mut animating = true;
     for _ in 0..600 {
@@ -3260,7 +3263,8 @@ fn default_resolver_clears_manual_transition_on_layout() {
     assert!(tree.screen_transition().is_some());
 
     let mut measurer = MockMeasurer;
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     assert!(
         tree.screen_transition().is_none(),
         "default resolver should clear the slot during layout"
@@ -3315,7 +3319,8 @@ fn resolver_begin_then_keep_preserves_spring() {
     let mut measurer = MockMeasurer;
 
     // First layout: Begin installs a transition at rest.
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     assert!(tree.screen_transition().is_some());
     assert_eq!(tree.screen_transition().unwrap().progress, 0.0);
 
@@ -3326,9 +3331,13 @@ fn resolver_begin_then_keep_preserves_spring() {
     let advanced = tree.screen_transition().unwrap().progress;
     assert!(advanced > 0.0, "spring should have advanced");
 
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     let after_keep = tree.screen_transition().unwrap().progress;
-    assert_eq!(after_keep, advanced, "Keep must preserve the running spring");
+    assert_eq!(
+        after_keep, advanced,
+        "Keep must preserve the running spring"
+    );
 }
 
 #[test]
@@ -5883,8 +5892,7 @@ fn scene_walk_text_matches_standalone_text_walk() {
             "text content mismatch at index {i}"
         );
         assert!(
-            (scene_t.x - standalone_t.x).abs() < 0.1
-                && (scene_t.y - standalone_t.y).abs() < 0.1,
+            (scene_t.x - standalone_t.x).abs() < 0.1 && (scene_t.y - standalone_t.y).abs() < 0.1,
             "text position mismatch at index {i}: scene=({}, {}), standalone=({}, {})",
             scene_t.x,
             scene_t.y,
@@ -8937,7 +8945,11 @@ fn patch_subtree_keeps_drag_capture_alive() {
     let mut state = InteractionContext::new();
 
     // Press: the capture layer takes pointer capture.
-    tree.handle_pointer_event(&mut state, pointer_event_at(50.0, 50.0, 1), PointerEventKind::Down);
+    tree.handle_pointer_event(
+        &mut state,
+        pointer_event_at(50.0, 50.0, 1),
+        PointerEventKind::Down,
+    );
     assert!(tree.captured_view.is_some(), "pointer down should capture");
 
     // The signal-driven rebuild lands as a subtree patch mid-gesture, then the
@@ -8948,7 +8960,11 @@ fn patch_subtree_keeps_drag_capture_alive() {
 
     // The move must still reach a live handler — whether capture was remapped
     // to the rebuilt layer or cleared so dispatch falls back to hit testing.
-    tree.handle_pointer_event(&mut state, pointer_event_at(60.0, 60.0, 1), PointerEventKind::Move);
+    tree.handle_pointer_event(
+        &mut state,
+        pointer_event_at(60.0, 60.0, 1),
+        PointerEventKind::Move,
+    );
     assert_eq!(
         moves.get(),
         1,
@@ -8975,12 +8991,21 @@ fn patch_subtree_clears_stranded_capture() {
     tree.compute_layout(100.0, 100.0).unwrap();
     let mut state = InteractionContext::new();
 
-    tree.handle_pointer_event(&mut state, pointer_event_at(50.0, 50.0, 1), PointerEventKind::Down);
+    tree.handle_pointer_event(
+        &mut state,
+        pointer_event_at(50.0, 50.0, 1),
+        PointerEventKind::Down,
+    );
     let captured = tree.captured_view.expect("pointer down should capture");
 
     // Patch the panel down to nothing — the capturing child is gone.
-    tree.patch_subtree("panel", View::new().key("panel").style(Style::new().width(100.0).height(100.0)))
-        .unwrap();
+    tree.patch_subtree(
+        "panel",
+        View::new()
+            .key("panel")
+            .style(Style::new().width(100.0).height(100.0)),
+    )
+    .unwrap();
 
     assert!(
         tree.captured_view.is_none(),
@@ -9532,4 +9557,478 @@ fn view_paths_patch_root_replaces_entire_index() {
     assert_eq!(tree.view_paths, canonical_view_paths(tree.root()));
     assert!(tree.key_to_id.contains_key("new_child"));
     assert!(!tree.key_to_id.contains_key("child"));
+}
+
+// ==========================================================================
+// NodeTransform Substrate Tests
+//
+// Validate the per-view render-transform substrate BEFORE the presence/layout
+// animation primitive is built on it (CLAUDE.md: "validate assumptions with
+// unit tests first"). The load-bearing assumption is that `NodeTransform`'s
+// offset/scale/opacity apply in the render path, cascade to descendants, are
+// mirrored by hit-testing at the rendered position, and survive a keyed
+// rebuild — while bounds stay in layout space (the FLIP invariant).
+// ==========================================================================
+
+/// Finds the first quad in a scene matching a background-color predicate.
+/// Opacity premultiplies alpha (not RGB), so an RGB predicate is opacity-stable.
+fn nt_quad(
+    scene: &crate::layout::SceneOutput,
+    pred: impl Fn(&crate::api::Quad) -> bool,
+) -> crate::api::Quad {
+    scene
+        .quad_groups
+        .iter()
+        .flat_map(|g| &g.quads)
+        .find(|q| pred(q))
+        .cloned()
+        .expect("no quad matched the predicate")
+}
+
+fn is_red(q: &crate::api::Quad) -> bool {
+    q.style.background.r > 0.5 && q.style.background.g < 0.3 && q.style.background.b < 0.3
+}
+
+fn is_blue(q: &crate::api::Quad) -> bool {
+    q.style.background.b > 0.5 && q.style.background.r < 0.3 && q.style.background.g < 0.3
+}
+
+#[test]
+fn node_transform_offset_shifts_rendered_quad() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let q0 = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!([q0.position[0], q0.position[1]], [0.0, 0.0]);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (40.0, 60.0),
+            ..Default::default()
+        },
+    ));
+
+    let q1 = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!([q1.position[0], q1.position[1]], [40.0, 60.0]);
+    assert_eq!(q1.size, q0.size, "offset must not change size");
+}
+
+#[test]
+fn node_transform_scale_scales_rendered_quad() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            scale: 2.0,
+            ..Default::default()
+        },
+    ));
+
+    let q = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!(q.size, [200.0, 200.0], "scale compounds into quad size");
+    assert_eq!(
+        [q.position[0], q.position[1]],
+        [0.0, 0.0],
+        "origin-relative scale leaves a zero-offset origin fixed"
+    );
+}
+
+#[test]
+fn node_transform_opacity_premultiplies_quad_alpha() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let base_a = nt_quad(&gen_scene(&mut tree), is_red).style.background.a;
+    assert!(base_a > 0.0);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+
+    let faded_a = nt_quad(&gen_scene(&mut tree), is_red).style.background.a;
+    assert!(
+        (faded_a - base_a * 0.5).abs() < 1e-4,
+        "opacity 0.5 should halve the quad alpha: {base_a} -> {faded_a}"
+    );
+}
+
+#[test]
+fn node_transform_opacity_cascades_to_keyed_child() {
+    // The load-bearing assumption for presence fades: a faded ancestor dims its
+    // whole subtree, INCLUDING separately-keyed children (which otherwise replay
+    // their own scene-cache fragment). Proves both the accumulated_opacity
+    // cascade and that it participates in the cache validity hash.
+    let root = View::new()
+        .key("card")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(
+            View::new().key("label").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let s0 = gen_scene(&mut tree);
+    let card_a0 = nt_quad(&s0, is_red).style.background.a;
+    let label_a0 = nt_quad(&s0, is_blue).style.background.a;
+
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+
+    let s1 = gen_scene(&mut tree);
+    let card_a1 = nt_quad(&s1, is_red).style.background.a;
+    let label_a1 = nt_quad(&s1, is_blue).style.background.a;
+
+    assert!(
+        (card_a1 - card_a0 * 0.5).abs() < 1e-4,
+        "parent fades: {card_a0} -> {card_a1}"
+    );
+    assert!(
+        (label_a1 - label_a0 * 0.5).abs() < 1e-4,
+        "keyed child inherits parent opacity through the cache: {label_a0} -> {label_a1}"
+    );
+}
+
+#[test]
+fn node_transform_opacity_multiplies_through_nesting() {
+    let root = View::new()
+        .key("card")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(
+            View::new().key("label").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let label_a0 = nt_quad(&gen_scene(&mut tree), is_blue).style.background.a;
+
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+    assert!(tree.set_node_transform_by_key(
+        "label",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+
+    let label_a1 = nt_quad(&gen_scene(&mut tree), is_blue).style.background.a;
+    assert!(
+        (label_a1 - label_a0 * 0.25).abs() < 1e-4,
+        "nested opacities multiply (0.5 * 0.5): {label_a0} -> {label_a1}"
+    );
+}
+
+#[test]
+fn node_transform_opacity_cascades_to_child_text() {
+    // Toasts are mostly text — prove text alpha fades with the subtree too.
+    let root = View::new()
+        .key("card")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(
+            View::new()
+                .key("label")
+                .text("Hi")
+                .style(Style::new().width(100.0).height(50.0)),
+        );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let text_a0 = gen_scene(&mut tree)
+        .text
+        .first()
+        .map(|t| t.color[3])
+        .expect("expected one text item");
+
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            opacity: 0.4,
+            ..Default::default()
+        },
+    ));
+
+    let text_a1 = gen_scene(&mut tree)
+        .text
+        .first()
+        .map(|t| t.color[3])
+        .expect("expected one text item");
+
+    assert!(
+        (text_a1 - text_a0 * 0.4).abs() < 1e-4,
+        "child text inherits parent opacity: {text_a0} -> {text_a1}"
+    );
+}
+
+#[test]
+fn node_transform_opacity_does_not_gate_hit_test() {
+    // CSS parity: opacity:0 is still hittable (≠ pointer-events:none).
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.node_at(50.0, 50.0), Some(box_id));
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            opacity: 0.0,
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(
+        tree.node_at(50.0, 50.0),
+        Some(box_id),
+        "a fully transparent view is still hittable"
+    );
+}
+
+#[test]
+fn node_transform_offset_moves_hit_region() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.node_at(50.0, 50.0), Some(box_id));
+    assert_eq!(tree.node_at(150.0, 150.0), None);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (100.0, 100.0),
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(
+        tree.node_at(50.0, 50.0),
+        None,
+        "the view moved out from under (50, 50)"
+    );
+    assert_eq!(
+        tree.node_at(150.0, 150.0),
+        Some(box_id),
+        "hit lands at the rendered (offset) position"
+    );
+}
+
+#[test]
+fn node_transform_scale_scales_hit_region() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.node_at(150.0, 150.0), None);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            scale: 2.0,
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(
+        tree.node_at(150.0, 150.0),
+        Some(box_id),
+        "scaled-up view now covers (150, 150)"
+    );
+}
+
+#[test]
+fn get_bounds_ignores_node_transform() {
+    // The FLIP invariant: bounds stay in layout space, so an in-flight glide's
+    // transient offset never feeds back into move detection.
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (50.0, 50.0),
+            scale: 2.0,
+            opacity: 0.5,
+        },
+    ));
+
+    let b = tree.get_bounds(box_id).expect("bounds");
+    assert_eq!(
+        (b.x, b.y, b.width, b.height),
+        (0.0, 0.0, 100.0, 100.0),
+        "get_bounds is layout-space, unaffected by NodeTransform"
+    );
+}
+
+#[test]
+fn node_transform_persists_across_set_root() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (30.0, 40.0),
+            ..Default::default()
+        },
+    ));
+
+    // Rebuild with a fresh view (new ViewId) under the same key.
+    let root2 = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let new_id = tree.find_view_by_key("box").expect("key resolves");
+    let nt = tree
+        .get_node_transform(new_id)
+        .expect("transform persisted by key across rebuild");
+    assert_eq!(nt.offset, (30.0, 40.0));
+
+    let q = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!(
+        [q.position[0], q.position[1]],
+        [30.0, 40.0],
+        "persisted transform still renders at the offset"
+    );
+}
+
+#[test]
+fn node_transform_dropped_when_key_absent_after_set_root() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key("box", NodeTransform::default()));
+    assert!(!tree.node_transforms.is_empty());
+
+    // Rebuild without the "box" key.
+    tree.set_root(View::new().key("other")).unwrap();
+
+    assert!(tree.find_view_by_key("box").is_none());
+    assert!(
+        tree.node_transforms.is_empty(),
+        "a transform for a vanished key must not leak onto another node"
+    );
+}
+
+#[test]
+fn clear_node_transform_by_key_removes_it() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (10.0, 10.0),
+            ..Default::default()
+        },
+    ));
+    assert!(tree.get_node_transform(box_id).is_some());
+
+    assert!(tree.clear_node_transform_by_key("box"));
+    assert!(tree.get_node_transform(box_id).is_none());
+}
+
+#[test]
+fn node_transform_by_key_returns_false_for_unknown_key() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(!tree.set_node_transform_by_key("nope", NodeTransform::default()));
+    assert!(!tree.clear_node_transform_by_key("nope"));
 }

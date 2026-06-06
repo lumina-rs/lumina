@@ -280,11 +280,11 @@ pub use layout::{
     AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
     DECELERATION_NORMAL, FocusDirection, FocusState, ForeignViewport, INPUT_GRACE_PERIOD,
     InteractionContext, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
-    OverlayLayer, OverlayResolver, OverscrollMode, PositionedText, RUBBER_BAND_COEFFICIENT, Rect,
-    RenderTransform, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole,
-    ScreenTransition, ScreenTransitionResolution, ScreenTransitionStyle, Scroller, TextMeasurer,
-    TimerHandle, TransitionState, VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState,
-    ViewTree,
+    NodeTransform, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
+    RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
+    SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
+    ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
+    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
 };
 
 // Ripple re-exports (always available)

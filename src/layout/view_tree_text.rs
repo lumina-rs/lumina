@@ -388,6 +388,7 @@ pub fn generate_clipped_positioned_text(
                 scroll_key: None,
                 apply_transform: true,
                 alpha,
+                accumulated_opacity: 1.0,
             },
             &mut text_items,
             state,
@@ -415,6 +416,7 @@ fn generate_clipped_text_recursive(
     let apply_transform = ctx.apply_transform;
     let alpha = ctx.alpha;
     let current_scroll_key = ctx.scroll_key;
+    let incoming_opacity = ctx.accumulated_opacity;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
@@ -426,6 +428,23 @@ fn generate_clipped_text_recursive(
     // Base coordinates in layout space (scaled by accumulated subtree scale)
     let base_x = parent_x + layout.location.x * accumulated_scale;
     let base_y = parent_y + layout.location.y * accumulated_scale;
+
+    // Per-node render transform — identical fold to the combined scene path
+    // (`generate_clipped_scene_recursive`) so text in a NodeTransform-animated
+    // subtree moves/scales/fades exactly as its quads do when the text-only walk
+    // is used (web bridge, sub-tree text extraction).
+    let (base_x, base_y, accumulated_scale, accumulated_opacity) =
+        if let Some(nt) = tree.get_node_transform(view.id()) {
+            (
+                base_x + nt.offset.0 * accumulated_scale,
+                base_y + nt.offset.1 * accumulated_scale,
+                accumulated_scale * nt.scale,
+                incoming_opacity * nt.opacity,
+            )
+        } else {
+            (base_x, base_y, accumulated_scale, incoming_opacity)
+        };
+
     let view_width = layout.size.width * accumulated_scale;
     let view_height = layout.size.height * accumulated_scale;
 
@@ -488,6 +507,10 @@ fn generate_clipped_text_recursive(
     } else {
         (base_x + tx, base_y + ty, view_width, view_height, 1.0, 1.0)
     };
+
+    // Combine whole-tree RenderTransform opacity with the accumulated per-node
+    // NodeTransform opacity (applied to text color below, cascaded to children).
+    let opacity_mult = opacity_mult * accumulated_opacity;
 
     // Determine clip rect for children (in transformed space, includes translation)
     let child_clip = if view.style.overflow.clips() {
@@ -699,6 +722,7 @@ fn generate_clipped_text_recursive(
                 scroll_key: child_scroll_key,
                 apply_transform,
                 alpha,
+                accumulated_opacity,
             },
             text_items,
             state,

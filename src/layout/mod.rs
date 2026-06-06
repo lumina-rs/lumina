@@ -78,8 +78,8 @@ pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
 pub use types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText,
-    Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, NodeTransform,
+    PositionedText, Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;

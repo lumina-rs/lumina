@@ -20,7 +20,9 @@ use super::tree_helpers::{
     DiffStats, PersistentNode, build_node_recursive_with_reuse,
     build_node_with_text_recursive_with_reuse, collect_text_info_with_keys_recursive,
 };
-use super::types::{ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform};
+use super::types::{
+    ClippedQuadGroup, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform,
+};
 use super::view_tree_hit_test;
 use super::view_tree_render;
 use super::view_tree_text;
@@ -219,6 +221,15 @@ pub struct ViewTree {
     /// during quad/text generation without requiring a layout rebuild.
     pub(super) scroll_offsets: HashMap<ViewId, InterpolatedOffset>,
 
+    // === Node Transforms ===
+    /// Per-node render transforms (offset + scale + opacity) applied at render
+    /// time without a rebuild. Unlike `scroll_offsets` (which shift a node's
+    /// *children*), a `NodeTransform` moves/scales/fades the node *itself* and
+    /// cascades to its subtree. This is the substrate the per-view presence and
+    /// layout-animation primitive writes each frame from its springs; it is also
+    /// directly useful for pan/zoom and drag positioning.
+    pub(super) node_transforms: HashMap<ViewId, NodeTransform>,
+
     // === Double-click Tracking ===
     /// When the last click occurred
     pub(super) last_click_time: Instant,
@@ -357,6 +368,7 @@ impl ViewTree {
             cached_root_bounds: None,
             // Scroll transform
             scroll_offsets: HashMap::new(),
+            node_transforms: HashMap::new(),
             // Double-click tracking
             last_click_time: now,
             last_click_pos: (0.0, 0.0),
@@ -608,10 +620,22 @@ impl ViewTree {
             })
             .collect();
 
+        // Save node transforms keyed by stable key before clearing (same as
+        // scroll offsets — a live view keeps its transform across the rebuild).
+        let old_node_transforms: Vec<_> = self
+            .node_transforms
+            .iter()
+            .filter_map(|(id, nt)| {
+                let key = Self::find_key_for_id(&old_key_to_id, *id)?;
+                Some((key, *nt))
+            })
+            .collect();
+
         // Clear transient state (ViewIds are about to become invalid)
         self.captured_view = None;
         self.pointer_down_view = None;
         self.scroll_offsets.clear();
+        self.node_transforms.clear();
 
         // Rebuild with new root
         self.root = root;
@@ -636,6 +660,13 @@ impl ViewTree {
         for (key, offset) in old_scroll_offsets {
             if let Some(&new_id) = self.key_to_id.get(&key) {
                 self.scroll_offsets.insert(new_id, offset);
+            }
+        }
+
+        // Restore node transforms by key
+        for (key, nt) in old_node_transforms {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.node_transforms.insert(new_id, nt);
             }
         }
 
@@ -1752,6 +1783,53 @@ impl ViewTree {
     /// Clears all scroll offsets.
     pub fn clear_all_scroll_offsets(&mut self) {
         self.scroll_offsets.clear();
+    }
+
+    // ======================================================================
+    // Node Transforms
+    // ======================================================================
+
+    /// Sets a per-node render transform (offset + scale + opacity) on a keyed
+    /// node. No rebuild required — the transform is applied during the next
+    /// scene generation and cascades to the node's descendants.
+    ///
+    /// Returns `true` if the key resolved to a live node, `false` otherwise.
+    pub fn set_node_transform_by_key(&mut self, key: &str, transform: NodeTransform) -> bool {
+        if let Some(&id) = self.key_to_id.get(key) {
+            self.node_transforms.insert(id, transform);
+            // The transform changes the subtree's rendered position/scale/opacity,
+            // none of which are part of the scene-cache validity key beyond
+            // position. Invalidate so a pure opacity/scale change (same position)
+            // regenerates rather than replaying a stale fragment.
+            self.scene_cache.invalidate_key(key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears the render transform on a keyed node.
+    ///
+    /// Returns `true` if the key resolved to a live node, `false` otherwise.
+    pub fn clear_node_transform_by_key(&mut self, key: &str) -> bool {
+        if let Some(&id) = self.key_to_id.get(key) {
+            if self.node_transforms.remove(&id).is_some() {
+                self.scene_cache.invalidate_key(key);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Gets the current render transform for a node, if one is set.
+    pub fn get_node_transform(&self, id: ViewId) -> Option<&NodeTransform> {
+        self.node_transforms.get(&id)
+    }
+
+    /// Clears all node transforms.
+    pub fn clear_all_node_transforms(&mut self) {
+        self.node_transforms.clear();
     }
 
     /// Returns the current scroll offset for a view, if any.
