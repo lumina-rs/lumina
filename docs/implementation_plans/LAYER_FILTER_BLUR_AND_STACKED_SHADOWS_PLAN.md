@@ -3,11 +3,11 @@
 **Status:** Phase A (stacked box-shadows) **merged to `lumina` main** (2026-06-03).
 **Phase B in progress** on branch `filter-pipeline` (worktree `../lumina-filter-pipeline`):
 committed so far — the CPU foundation (B0), the blur-correctness proof, the **premult composite
-primitive**, the **CPU isolation tag**, and now the **GPU dispatch arm** — `filter: blur()` renders
+primitive**, the **CPU isolation tag**, the **GPU dispatch arm** — `filter: blur()` renders
 end to end (subtree → isolated RTT → blur → premult composite, with the ancestor clip applied at the
-composite), proven by an integration golden of the gel gloss. **Remaining:** caching (the arm is
-uncached today, deliberately, to derisk) and the text-in-filter follow-up — see §7.2. Phase C
-(drop-shadow) not started.
+composite), proven by an integration golden of the gel gloss — and **cross-frame caching** (a static
+filtered element renders + blurs once, then composites from a cached texture). **Remaining:** the
+text-in-filter follow-up (the arm is quads/gradients-only) — see §7.2. Phase C (drop-shadow) not started.
 **Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
 2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`;
 GPU dispatch arm — `filter: blur()` renders)
@@ -458,7 +458,7 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | Phase | Status | Scope | Depends on | Unblocks |
 |---|---|---|---|---|
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | 🔨 in progress | **B0 + blur + premult composite + CPU isolation tag + GPU dispatch arm done** — `filter: blur()` renders end to end (§7.2). **Remaining:** caching + text-in-filter | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **B** | 🔨 in progress | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching done** — `filter: blur()` renders end to end, cached across frames (§7.2). **Remaining:** text-in-filter | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
 | **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
 | — | ⬜ not started | color-matrix ops as chain stages | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
@@ -624,17 +624,32 @@ background, radial fade monotonic — no dark fringe), and a **stored golden** o
 graduating the synthetic-disc proof to actual UI. (The "stored goldens are GPU-env sensitive here"
 caveat was debunked on `main` — `compare()` is reliable; goldens are the primary regression gate.)
 
-**Remaining for B:**
-5. **Caching** — `LayerFilterPool` keyed by the view's scene-cache key; invalidate on the per-key
-   `dirty_keys` signal (expose `SceneCache::is_dirty`, currently `pub(super)`) plus size/DPI/params
-   (§5.4). The arm is uncached today (re-renders + reblurs each frame), deliberately, to derisk;
-   caching lands as its own commit.
+**Caching — DONE (`f46646f`).** A static filtered element is now rendered + blurred once, then
+composited from a cached texture until its content changes.
+5. **`LayerFilterCache`** (`compositor/layer_filter_cache.rs`) — finished blurred layers in
+   persistent `Arc<ViewTreeTarget>`, modelled on `content_layer.rs`; retires unused entries into a
+   same-size reuse pool so an *animating* filter recycles a texture rather than churning
+   allocations (never worse than the uncached pool). Cleared on resize, retired each frame.
+   **Resolved deviation from §5.4 (simpler, equivalent):** the isolation tag already puts the whole
+   subtree in one group, so the cache keys on a **self-contained content fingerprint** of that
+   group (`layer_filter_cache_key`: `Style::visual_hash` + size per quad, positions taken *relative
+   to the element origin* so a pure translation reuses the blur; + chain params + layer size/scale)
+   rather than bridging the scene-cache `dirty_keys` into the compositor. The fingerprint changes
+   exactly when the blurred result would, covers descendant changes for free (they are in the
+   group's quads), works for unkeyed elements, and needs no `SceneCache::is_dirty` exposure. The arm
+   composites on a hit and skips the render + blur; on a miss it runs the chain then copies the
+   result into the cache. Behavioral tests: miss-once-then-hit (byte-identical), content-change
+   miss, translation-invariant hit; hit/miss via `take_layer_filter_cache_stats`.
+
+**Remaining for B:** text-in-filter (the arm renders quads/gradients only, as the alpha-mask arm
+does — point the text pipeline at the layer RTT next). Then Phase C (`DropShadow`) and colour-matrix
+segments (the premult-aware colour pass) under §5, both independent of the above.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
-`71661f1`/`27e5861` (GPU arm + fixtures), `3609655`/`b76c1c7` (blur isolation), `c0f9476` (visual
-fixtures), `32481da` (merge of `main`, incl. RTT alpha-readback + text-wrap fixes), the isolation
-tag, `8f1ab33` (premult composite), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25`
-(whole-frame Phase 1). Lib green (3286); visual green (194); features green (59 + 69); fmt clean.
+`f46646f` (caching), `27e5861`/`71661f1` (GPU arm + fixtures), `3609655`/`b76c1c7` (blur isolation),
+`c0f9476` (visual fixtures), `32481da` (merge of `main`, incl. RTT alpha-readback + text-wrap fixes),
+the isolation tag, `8f1ab33` (premult composite), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0),
+`57c2b25` (whole-frame Phase 1). Lib green (3291); visual green (196); features green (59 + 69); fmt clean.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 
