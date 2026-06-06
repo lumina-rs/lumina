@@ -188,6 +188,18 @@ struct ClippedGroupRange {
     screen_layer: Option<u8>,
     /// Key of the scroll container this group belongs to, for RTT routing.
     scroll_container_key: Option<String>,
+    /// Filtered subtree's text, as `(clip_bounds, instance_start, instance_count)`
+    /// ranges into the shared plain/styled text instance buffers — the glyphs the
+    /// filter dispatch arm renders into this layer's RTT (after the quads, before
+    /// the chain) so they blur with the layer. Empty for every non-filtered group
+    /// and for a filtered group with no text. Positions are pre-shifted to
+    /// RTT-local space at accumulation time (see the filtered-text phase in
+    /// `render_clipped_quads`); the `clip_bounds` entry is unused by the layer
+    /// path (the subtree renders full-bleed) and kept only for shape parity with
+    /// the scroll text groups.
+    filter_text_plain: Vec<(Option<[f32; 4]>, u32, u32)>,
+    /// Styled (shadow/outline) counterpart to [`filter_text_plain`](Self::filter_text_plain).
+    filter_text_styled: Vec<(Option<[f32; 4]>, u32, u32)>,
 }
 
 /// One stratum within a `ClippedGroupRange`. See `ClippedGroupRange::strata`
@@ -348,6 +360,52 @@ fn layer_filter_cache_key(group: &crate::layout::ClippedQuadGroup, scale: f32) -
     }
 
     Some(hasher.finish())
+}
+
+/// Folds one filtered glyph-run's rendering-relevant fields into `hasher`, to
+/// extend a layer's [`layer_filter_cache_key`] with its text content — without
+/// this, editing a filtered label would not invalidate the cached blur.
+///
+/// Call it with the glyph run already shifted into the layer's RTT-local space
+/// (as the filtered-text phase does): hashing the RTT-local position keeps the
+/// key translation-invariant, exactly as the quad fingerprint above does, so a
+/// pure move of a static filtered layer still reuses its cached blur. Covers
+/// everything that changes the rasterized, blurred text — the string, position,
+/// metrics, colour, font selection, overflow, and the shadow/outline style.
+#[cfg(feature = "text")]
+fn hash_filtered_text(
+    t: &crate::compositor::state::QueuedText,
+    hasher: &mut impl std::hash::Hasher,
+) {
+    use std::hash::Hash;
+    t.content.hash(hasher);
+    t.position[0].to_bits().hash(hasher);
+    t.position[1].to_bits().hash(hasher);
+    t.font_size.to_bits().hash(hasher);
+    t.line_height.to_bits().hash(hasher);
+    for c in [t.color.r, t.color.g, t.color.b, t.color.a] {
+        c.to_bits().hash(hasher);
+    }
+    t.font_family.hash(hasher);
+    t.font_weight.hash(hasher);
+    t.font_style.hash(hasher);
+    t.font_features.hash(hasher);
+    t.overflow.hash(hasher);
+    t.max_width.map(f32::to_bits).hash(hasher);
+    t.letter_spacing.to_bits().hash(hasher);
+    t.text_scale.to_bits().hash(hasher);
+    if let Some(s) = &t.style {
+        for v in s
+            .fill
+            .iter()
+            .chain(&s.outline_color)
+            .chain(&s.shadow_color)
+            .chain(&s.shadow_offset)
+            .chain(&[s.outline_width, s.shadow_blur])
+        {
+            v.to_bits().hash(hasher);
+        }
+    }
 }
 
 impl Compositor {
@@ -4457,7 +4515,11 @@ impl Compositor {
             filter_cache_key,
         ) in &converted_groups
         {
-            if instances.is_empty() {
+            // Skip truly-empty groups — but a filtered group with no quads of its
+            // own is not empty: it may carry text routed into its layer RTT (a
+            // standalone blurred label), so it still needs a group range for the
+            // filter arm to render and composite.
+            if instances.is_empty() && filter.is_none() {
                 continue;
             }
 
@@ -4586,6 +4648,10 @@ impl Compositor {
                 overlay_index: *overlay_index,
                 screen_layer: *screen_layer,
                 scroll_container_key: scroll_key.clone(),
+                // Filled by the filtered-text phase below (matched to this group
+                // by filter identity); empty for non-filtered groups.
+                filter_text_plain: Vec::new(),
+                filter_text_styled: Vec::new(),
             });
         }
 
@@ -4851,6 +4917,22 @@ impl Compositor {
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
 
+        // Carve out filtered text first: glyphs inside a `filter` subtree are drawn
+        // into that layer's RTT by the filter dispatch arm (so they blur *with* the
+        // layer's quads), never in the normal phases below. Vibrant text samples the
+        // live backdrop and is not blurred yet, so it stays in the normal flow and
+        // renders unfiltered (as before) rather than vanishing.
+        let (filtered_text, all_text): (Vec<_>, Vec<_>) = all_text
+            .into_iter()
+            .partition(|t| t.filter_layer.is_some() && t.vibrant.is_none());
+        #[cfg(feature = "text")]
+        if all_text.iter().any(|t| t.filter_layer.is_some()) {
+            tracing::debug!(
+                "vibrant text inside a layer filter is not blurred yet (it samples \
+                 the live backdrop); rendering it unfiltered"
+            );
+        }
+
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
         let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
@@ -5043,6 +5125,77 @@ impl Compositor {
                     scale,
                 )?;
                 scroll_text_phases.push((key, pg, sg, vg));
+            }
+        }
+
+        // Filtered text: route each filtered subtree's glyphs into its layer's RTT.
+        // Like the scroll phase above, each layer's text is accumulated into the
+        // shared instance buffers and tracked as its own ranges — but in that
+        // layer's RTT-local space (positions shifted by the padded RTT origin), and
+        // handed to the matching group so the filter dispatch arm draws it between
+        // the layer's quad pass and its blur.
+        #[cfg(feature = "text")]
+        {
+            let mut by_layer: std::collections::HashMap<u64, Vec<_>> =
+                std::collections::HashMap::new();
+            for t in filtered_text {
+                if let Some(id) = t.filter_layer {
+                    by_layer.entry(id).or_default().push(t);
+                }
+            }
+            for (id, items) in by_layer {
+                // Match this glyph run to its group by filter identity. If the
+                // filtered element produced no quad group this frame, drop the text
+                // rather than mis-route it — it has no layer to blur into.
+                let Some(gi) = group_ranges
+                    .iter()
+                    .position(|gr| gr.filter.as_ref().map(|f| f.identity()) == Some(id))
+                else {
+                    continue;
+                };
+                // Padded RTT origin in LOGICAL px (the element box minus the chain's
+                // left/top halo). Shifting glyph positions by -origin lands them in
+                // RTT-local space; accumulation then scales by `scale` to physical,
+                // matching the viewport the arm renders the RTT at.
+                let (origin_x, origin_y) = {
+                    let f = group_ranges[gi].filter.as_ref().expect("filtered group");
+                    let [pad_l, pad_t, _, _] = f.chain.spatial_padding();
+                    (f.bounds[0] - pad_l, f.bounds[1] - pad_t)
+                };
+                let shifted: Vec<_> = items
+                    .into_iter()
+                    .map(|mut t| {
+                        t.position[0] -= origin_x;
+                        t.position[1] -= origin_y;
+                        // Full-bleed: the subtree renders unclipped into the RTT and
+                        // the ancestor clip applies at the composite (filter first,
+                        // ancestor clip second) — exactly as the layer's quads do.
+                        t.clip_bounds = None;
+                        t
+                    })
+                    .collect();
+                let (pg, sg, _vg) = accumulate_phase(
+                    &shifted,
+                    &mut self.state,
+                    self.resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?,
+                    &queue_arc,
+                    scale,
+                )?;
+                // Extend the layer's cache key with its text so an edit re-blurs —
+                // the quad-only fingerprint can't see the glyphs.
+                if let Some(base) = group_ranges[gi].filter_cache_key {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    base.hash(&mut h);
+                    for t in &shifted {
+                        hash_filtered_text(t, &mut h);
+                    }
+                    group_ranges[gi].filter_cache_key = Some(h.finish());
+                }
+                group_ranges[gi].filter_text_plain = pg;
+                group_ranges[gi].filter_text_styled = sg;
             }
         }
 
@@ -6316,6 +6469,32 @@ impl Compositor {
                             None,
                             resources.sdf_pipeline.dummy_texture_bind_group(),
                         );
+                    }
+
+                    // --- Pass 1.5: render the subtree's text into the RTT ---
+                    // The layer's glyphs — accumulated in RTT-local space during the
+                    // filtered-text phase — draw over the quads and *before* the blur,
+                    // so text blurs with the layer instead of landing sharp on top.
+                    // Loads over the quad pass; uses a per-layer uniform so the RTT's
+                    // viewport doesn't clobber the main text pass's (deferred writes).
+                    #[cfg(feature = "text")]
+                    if !gr.filter_text_plain.is_empty() || !gr.filter_text_styled.is_empty() {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        render_text_ranges_to_rtt(
+                            resources,
+                            &device,
+                            &queue,
+                            encoder,
+                            &rtt_view,
+                            &gr.filter_text_plain,
+                            &gr.filter_text_styled,
+                            self.state.text_buffer_capacity,
+                            rtt_w,
+                            rtt_h,
+                        )?;
                     }
 
                     // --- Pass 2: run the chain, ping-ponging rtt → ping → pong ---
@@ -9233,6 +9412,164 @@ fn render_text_groups_to_target(
                     continue;
                 }
 
+                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Renders pre-accumulated glyph runs into an offscreen RTT in RTT-local space.
+///
+/// The text-into-a-subtree-RTT primitive: `plain_groups`/`styled_groups` are
+/// `(clip, start, count)` ranges into the shared text instance buffers whose
+/// positions were already shifted into the target's local space, and
+/// `(width, height)` is the RTT's size, used as the projection viewport. Draws
+/// with `LoadOp::Load`, so it composites over content already in the target (the
+/// layer's quad pass).
+///
+/// Distinct from [`render_text_groups_to_target`], it builds a **fresh uniform
+/// per call** (via each pipeline's `create_rtt_uniform_resources`) instead of the
+/// shared pipeline uniform: an RTT viewport differs from the main pass's, and
+/// buffer writes are immediate while passes are deferred, so a shared uniform
+/// would let the last write win for both. The transient buffer/bind group are
+/// dropped here but kept alive by the encoder until submit — the same pattern the
+/// blur passes use.
+///
+/// The layer-filter arm is the first caller; the alpha-mask arm (whose RTT text
+/// is the analogous follow-up) can adopt it unchanged — only its CPU-side text
+/// association and mask-clip semantics differ.
+#[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
+fn render_text_ranges_to_rtt(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    plain_groups: &[(Option<[f32; 4]>, u32, u32)],
+    styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+    buffer_capacity: usize,
+    width: u32,
+    height: u32,
+) -> Result<(), CompositorError> {
+    let uniforms = crate::TextUniforms {
+        viewport_size: [width as f32, height as f32],
+        _padding: [0.0, 0.0],
+    };
+
+    // Plain text.
+    if !plain_groups.is_empty() {
+        let text_pipeline = resources
+            .text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources
+            .glyph_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let text_instance_buffer = resources
+            .text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let (uniform_buffer, uniform_bind_group) =
+            text_pipeline.create_rtt_uniform_resources(device);
+        queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+        let atlas_bind_group_key =
+            text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+        if let Some(atlas_bind_group) =
+            text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Layer Filter Text RTT"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            render_pass.set_pipeline(text_pipeline.pipeline());
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+
+            for &(_clip, start, count) in plain_groups {
+                let clamped_start = start.min(buffer_capacity as u32);
+                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                if clamped_count == 0 {
+                    continue;
+                }
+                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+            }
+        }
+    }
+
+    // Styled text (shadow / outline).
+    if !styled_groups.is_empty() {
+        let styled_pipeline = resources
+            .styled_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let glyph_atlas = resources
+            .glyph_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let styled_instance_buffer = resources
+            .styled_text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let (uniform_buffer, uniform_bind_group) =
+            styled_pipeline.create_rtt_uniform_resources(device);
+        queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+        let atlas_bind_group_key =
+            styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+        if let Some(atlas_bind_group) =
+            styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Layer Filter Styled Text RTT"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            render_pass.set_pipeline(styled_pipeline.pipeline());
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+
+            for &(_clip, start, count) in styled_groups {
+                let clamped_start = start.min(buffer_capacity as u32);
+                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                if clamped_count == 0 {
+                    continue;
+                }
                 render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
             }
         }

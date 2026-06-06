@@ -20,6 +20,9 @@ use lumina::api::{Color, Filter, FilterChain, Quad};
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
 use lumina::testing::CompositorTestHarness;
 
+#[cfg(feature = "text")]
+use lumina::layout::PositionedText;
+
 const W: u32 = 80;
 const H: u32 = 80;
 /// Centred 32×32 element (`x, y, w, h`), so its edges sit at 24 and 56.
@@ -354,5 +357,244 @@ fn filter_blur_cache_is_translation_invariant() {
     assert!(
         r > 230 && g > 230 && b > 230,
         "translated layer's white core should land at the new position, got ({r},{g},{b})"
+    );
+}
+
+// === Text inside a layer filter ===
+//
+// A filtered subtree's glyphs must render INTO the layer RTT — in RTT-local space,
+// before the chain — so they blur *with* the layer, instead of drawing sharp on
+// top. These drive the real compositor: queue tagged `PositionedText`, render the
+// matching filtered group, read back. Coverage mirrors the quad cases: a
+// relationship pixel assertion (edges that softened), the cache (a text edit
+// re-blurs), and a viewable golden.
+
+/// Canvas for the text cases — roomy enough that a blurred glyph's halo and the
+/// padded RTT both stay inside it.
+#[cfg(feature = "text")]
+const TW: u32 = 140;
+#[cfg(feature = "text")]
+const TH: u32 = 72;
+
+/// A white single-line label at `(x, y)`, optionally tagged for `filter`'s layer
+/// so the compositor routes its glyphs into that layer's RTT.
+#[cfg(feature = "text")]
+fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> PositionedText {
+    use lumina::api::{TextOverflow, ViewId};
+    PositionedText {
+        view_id: ViewId(0),
+        text: text.to_string(),
+        x,
+        y,
+        z_index: 1.0,
+        width: TW as f32,
+        height: 48.0,
+        font_size: 36.0,
+        line_height: 42.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        filter_layer: filter.map(|f| f.identity()),
+        view_key: None,
+        edit_info: None,
+    }
+}
+
+/// A filtered text layer: a group carrying `chain` over `bounds` with no quads of
+/// its own, so the only thing in the RTT is the routed text — isolating the text
+/// blur from any backing fill.
+#[cfg(feature = "text")]
+fn filtered_text_layer(bounds: [f32; 4], chain: FilterChain) -> ClippedQuadGroup {
+    let mut group = plain(vec![]);
+    group.filter = Some(FilterRegion { chain, bounds });
+    group
+}
+
+/// Count of pixels whose brightest channel falls in the half-open band `[lo, hi)`.
+/// The dark background sits below ~30, solid white text at 255; the in-between
+/// band is the glyph-edge ramp — a thin AA rim for sharp text, a wide gradient
+/// once blurred.
+#[cfg(feature = "text")]
+fn band_count(buf: &[u8], lo: u16, hi: u16) -> usize {
+    buf.chunks_exact(4)
+        .filter(|p| {
+            let l = p[0].max(p[1]).max(p[2]) as u16;
+            l >= lo && l < hi
+        })
+        .count()
+}
+
+/// A dark surface covering the whole canvas (so white glyphs read as bright ink).
+#[cfg(feature = "text")]
+fn text_surface() -> ClippedQuadGroup {
+    plain(vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(TW as f32, TH as f32)
+            .color(Color::srgb(0.03, 0.05, 0.10)),
+    ])
+}
+
+/// `filter: blur` over a text label softens its glyph edges: the filtered render's
+/// edge ramp is far wider than the sharp baseline's AA rim, and its solid cores
+/// lose energy to the spread. Proves the glyphs actually went *through* the blur,
+/// not over it.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_softens_text() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let chain = FilterChain::new(Filter::Blur(3.0));
+    let region = FilterRegion {
+        chain: chain.clone(),
+        bounds,
+    };
+
+    // Filtered: the label tagged into the layer, drawn through the filter arm.
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[label("Blur", 24.0, 16.0, Some(&region))]);
+    let filtered = harness
+        .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
+        .expect("render filtered text");
+
+    // Baseline: the same label, untagged — renders sharp, in the normal text pass.
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[label("Blur", 24.0, 16.0, None)]);
+    let baseline = harness
+        .render_clipped_groups(&[text_surface()], CLEAR)
+        .expect("render baseline text");
+
+    // Both actually rendered glyphs.
+    assert!(
+        band_count(&filtered, 60, 256) > 30,
+        "filtered text should render glyphs"
+    );
+    assert!(
+        band_count(&baseline, 60, 256) > 30,
+        "baseline text should render glyphs"
+    );
+
+    // Decisive: a blur turns crisp glyph edges into wide soft ramps, so the count
+    // of partially-lit edge pixels dwarfs sharp text's thin AA rim.
+    let soft_filtered = band_count(&filtered, 40, 210);
+    let soft_baseline = band_count(&baseline, 40, 210);
+    assert!(
+        soft_filtered > soft_baseline * 2,
+        "blurred glyph edges should be much softer: filtered soft-band {soft_filtered} \
+         vs sharp baseline {soft_baseline}"
+    );
+
+    // ...and the blur drains the solid cores, so fewer pixels stay fully lit.
+    let solid_filtered = band_count(&filtered, 235, 256);
+    let solid_baseline = band_count(&baseline, 235, 256);
+    assert!(
+        solid_filtered < solid_baseline,
+        "blur should reduce fully-lit glyph coverage: filtered {solid_filtered} \
+         vs sharp {solid_baseline}"
+    );
+}
+
+/// The layer cache folds in the text: an unchanged label hits (composited from the
+/// cached blur, byte-identical); editing the text changes the fingerprint, so it
+/// misses and re-blurs. Without the text in the key, a relabelled layer would show
+/// its stale cached glyphs.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_text_change_invalidates_cache() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let region = FilterRegion {
+        chain: FilterChain::new(Filter::Blur(3.0)),
+        bounds,
+    };
+
+    let frame = |h: &mut CompositorTestHarness, text: &str| {
+        h.compositor_mut()
+            .queue_positioned_text(&[label(text, 24.0, 16.0, Some(&region))]);
+        h.render_clipped_groups(
+            &[
+                text_surface(),
+                filtered_text_layer(bounds, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    // Frame 1: first sight of this filtered label → a miss (renders + blurs).
+    let f1 = frame(&mut harness, "Alpha");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+
+    // Frame 2: identical label → a hit, composited from cache, same pixels.
+    let f2 = frame(&mut harness, "Alpha");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged label hits"
+    );
+    assert_eq!(f1, f2, "a hit reproduces the cached blurred text exactly");
+
+    // Frame 3: changed text → folded into the key → a miss, different result.
+    let f3 = frame(&mut harness, "Bravo");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "changed text misses"
+    );
+    assert_ne!(f2, f3, "changed text must re-blur to a different result");
+}
+
+/// Stored golden + viewable artifact: a blurred label composited over a deep
+/// surface through the real compositor — the frosted-text the parity bar needs.
+/// Pins the exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_filter_blur_text() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let chain = FilterChain::new(Filter::Blur(2.0));
+    let region = FilterRegion {
+        chain: chain.clone(),
+        bounds,
+    };
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[label("Frost", 22.0, 16.0, Some(&region))]);
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/blur_text",
+            &[text_surface(), filtered_text_layer(bounds, chain)],
+            CLEAR,
+        )
+        .expect("render");
+    assert!(
+        result.matches,
+        "filtered text golden regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
     );
 }
