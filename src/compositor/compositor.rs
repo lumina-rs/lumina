@@ -7947,6 +7947,7 @@ impl Compositor {
                 text_scale: item.text_scale,
                 overflow: item.overflow,
                 scroll_container_key: item.scroll_container_key.clone(),
+                filter_layer: item.filter_layer,
                 view_key: item.view_key.clone(),
                 edit_info: item.edit_info.clone(),
             });
@@ -8599,6 +8600,10 @@ impl Compositor {
                     text_scale: p.text_scale,
                     overflow: p.overflow,
                     scroll_container_key: None,
+                    // Whole subtree renders into one RTT here; nested filter
+                    // routing is not handled on this render-transform path (as
+                    // with `scroll_container_key` above).
+                    filter_layer: None,
                     view_key: None,
                     edit_info: None,
                 }

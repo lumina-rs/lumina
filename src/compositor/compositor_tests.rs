@@ -439,6 +439,7 @@ fn compositor_queue_positioned_text() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         },
@@ -466,6 +467,7 @@ fn compositor_queue_positioned_text() {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         },
@@ -548,6 +550,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        filter_layer: None,
         view_key: None,
         edit_info: None,
     }];
@@ -611,6 +614,7 @@ fn compositor_queue_positioned_text_with_edit_info() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        filter_layer: None,
         view_key: None,
         edit_info: Some(edit_info.clone()),
     }];
@@ -666,6 +670,7 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        filter_layer: None,
         view_key: None,
         edit_info: None,
     }];
@@ -722,6 +727,7 @@ fn compositor_edit_info_caret_zero_alpha_is_preserved() {
         render_layer: Default::default(),
         text_scale: 1.0,
         scroll_container_key: None,
+        filter_layer: None,
         view_key: None,
         edit_info: Some(edit_info),
     }];

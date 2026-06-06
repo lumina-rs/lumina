@@ -72,6 +72,33 @@ pub struct FilterRegion {
     pub bounds: [f32; 4],
 }
 
+impl FilterRegion {
+    /// A stable per-frame identity for this filter layer: the same `u64` for every
+    /// quad and every glyph of one filtered subtree, and distinct for a different
+    /// subtree.
+    ///
+    /// The compositor renders a filtered subtree's quads as one isolation group but
+    /// its text travels separately (see [`PositionedText`]); this identity is the
+    /// handle that routes a glyph back to *its* layer — the same role
+    /// [`PositionedText::scroll_container_key`] plays for scroll RTTs. It folds the
+    /// exact grouping key used for the quads (the chain's params plus the element
+    /// bounds), so text and quads of the same subtree agree by construction, and two
+    /// distinct filtered elements — which differ in `bounds` — get distinct ids.
+    ///
+    /// This is identity for routing, not a content fingerprint: the layer-filter
+    /// *cache* keys on rendered content (see `layer_filter_cache_key`), which is a
+    /// different question.
+    pub fn identity(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.chain.hash_params(&mut hasher);
+        for v in self.bounds {
+            v.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
 /// A group of quads that share the same clip region.
 ///
 /// Used by [`ViewTree::generate_clipped_quads`](super::ViewTree::generate_clipped_quads)
@@ -503,6 +530,13 @@ pub struct PositionedText {
     /// When set, the compositor can route this text through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
     pub scroll_container_key: Option<String>,
+    /// Identity of the `filter` layer this text belongs to, if any
+    /// ([`FilterRegion::identity`]). When set, this glyph is part of a filtered
+    /// subtree: the compositor renders it into that layer's offscreen RTT (in
+    /// RTT-local coords, before the chain) so it blurs *with* the layer's quads,
+    /// instead of drawing it unfiltered on top. The handle mirrors
+    /// [`scroll_container_key`](Self::scroll_container_key)'s RTT-routing role.
+    pub filter_layer: Option<u64>,
     /// The view's own key, if set. Used as the cache key for text hit-testing
     /// so widgets can look up click-to-position results by their view key.
     pub view_key: Option<String>,
@@ -945,6 +979,7 @@ mod tests {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         };

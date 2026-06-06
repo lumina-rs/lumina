@@ -328,6 +328,7 @@ mod tests {
             render_layer: crate::backend::buffers::RenderLayer::Background,
             text_scale: 1.0,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         };

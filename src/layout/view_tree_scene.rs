@@ -629,6 +629,14 @@ fn generate_clipped_scene_recursive(
             render_layer: Default::default(),
             text_scale: accumulated_scale,
             scroll_container_key: current_scroll_key.map(String::from),
+            // Tag this glyph with the filter layer isolating its subtree (this
+            // element's own filter, or an ancestor's inherited one — the same
+            // `effective_filter` the subtree's quads carry). The compositor routes
+            // it into that layer's RTT so it blurs with the quads. Survives the
+            // scene-fragment cache for free: `text` is replayed wholesale and
+            // `hash_traversal_context` already folds `current_filter`, so a replay
+            // only happens when the inherited filter still matches.
+            filter_layer: effective_filter.map(FilterRegion::identity),
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
         });

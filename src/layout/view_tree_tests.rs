@@ -297,6 +297,155 @@ fn filter_makes_group_non_mergeable() {
     );
 }
 
+#[test]
+fn filter_tags_text_with_layer_identity() {
+    use crate::api::Filter;
+
+    // A filtered container with a text child, beside an unfiltered text sibling.
+    // The filtered subtree's text must carry its layer's identity (so the
+    // compositor routes the glyphs into that layer's RTT to blur with the quads);
+    // the sibling's text must carry none.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(200.0))
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(3.0)),
+                )
+                .text("Frosted"),
+        )
+        .child(
+            View::new()
+                .style(Style::new().width(120.0).height(60.0))
+                .text("Plain"),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let state = InteractionContext::new();
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+
+    let region = scene
+        .quad_groups
+        .iter()
+        .find_map(|g| g.filter.as_ref())
+        .expect("a filtered group exists");
+    let layer_id = region.identity();
+
+    let frosted = scene
+        .text
+        .iter()
+        .find(|t| t.text == "Frosted")
+        .expect("filtered text emitted");
+    assert_eq!(
+        frosted.filter_layer,
+        Some(layer_id),
+        "filtered text must carry its layer's identity, matching the quads' group"
+    );
+
+    let plain = scene
+        .text
+        .iter()
+        .find(|t| t.text == "Plain")
+        .expect("unfiltered text emitted");
+    assert_eq!(
+        plain.filter_layer, None,
+        "unfiltered text carries no filter layer"
+    );
+}
+
+#[test]
+fn filtered_text_keeps_tag_on_cache_replay() {
+    use crate::api::Filter;
+
+    // A keyed filtered subtree with text. The scene-fragment cache replays the
+    // whole subtree on the second walk (its dirty flag is cleared after the
+    // first); the replayed text must keep its filter-layer tag, or it would draw
+    // unfiltered on top. The tag rides through because text is cached/replayed
+    // wholesale and `hash_traversal_context` gates replay on the inherited filter.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(200.0))
+        .child(
+            View::new()
+                .key("frosted-card")
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(3.0)),
+                )
+                .text("Frosted"),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let state = InteractionContext::new();
+
+    let first = tree.generate_clipped_scene(&state, 0.0);
+    let expected = first
+        .quad_groups
+        .iter()
+        .find_map(|g| g.filter.as_ref())
+        .map(|r| r.identity())
+        .expect("filtered group on first walk");
+
+    // Second walk: the keyed subtree replays from the fragment cache.
+    let replayed = tree.generate_clipped_scene(&state, 0.0);
+    let frosted = replayed
+        .text
+        .iter()
+        .find(|t| t.text == "Frosted")
+        .expect("replayed filtered text");
+    assert_eq!(
+        frosted.filter_layer,
+        Some(expected),
+        "cache replay must preserve the filtered text's layer tag"
+    );
+}
+
+#[test]
+fn filter_region_identity_is_stable_and_distinguishing() {
+    use crate::api::{Filter, FilterChain};
+    use crate::layout::FilterRegion;
+
+    let region = |chain, bounds| FilterRegion { chain, bounds };
+    let a = region(
+        FilterChain::new(Filter::Blur(3.0)),
+        [10.0, 20.0, 30.0, 40.0],
+    );
+    let same = region(
+        FilterChain::new(Filter::Blur(3.0)),
+        [10.0, 20.0, 30.0, 40.0],
+    );
+    let moved = region(
+        FilterChain::new(Filter::Blur(3.0)),
+        [11.0, 20.0, 30.0, 40.0],
+    );
+    let restyled = region(
+        FilterChain::new(Filter::Blur(4.0)),
+        [10.0, 20.0, 30.0, 40.0],
+    );
+
+    assert_eq!(
+        a.identity(),
+        same.identity(),
+        "identical layers share an id"
+    );
+    assert_ne!(
+        a.identity(),
+        moved.identity(),
+        "a different element box is a different layer"
+    );
+    assert_ne!(
+        a.identity(),
+        restyled.identity(),
+        "a different chain is a different layer"
+    );
+}
+
 // === Hit Testing Tests ===
 
 #[test]
