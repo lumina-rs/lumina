@@ -62,6 +62,53 @@ pub enum ContinuousAnimation {
         /// Maximum scale factor.
         max: f32,
     },
+
+    /// Oscillating shake for "needs attention" and edit-mode "jiggle" states.
+    ///
+    /// Translation and rotation oscillate a quarter-cycle apart, so a shake
+    /// with both components traces a subtle wobble rather than a flat 1-D
+    /// slide. Give sibling elements distinct `phase` offsets (e.g. by index)
+    /// to break the mechanical lockstep of a whole row or grid shaking in
+    /// unison — the desync is what makes a jiggling grid read as alive.
+    ///
+    /// This loops until removed. For a one-shot error shake that decays to
+    /// rest (e.g. a rejected password field), drive a kicked spring instead —
+    /// a continuous animation never settles.
+    ///
+    /// ```
+    /// use lumina::ContinuousAnimation;
+    ///
+    /// // Horizontal "wrong password" attention shake.
+    /// let attention = ContinuousAnimation::Shake {
+    ///     frequency: 3.0,
+    ///     amplitude: 6.0,
+    ///     angle: 0.0,
+    ///     phase: 0.0,
+    /// };
+    ///
+    /// // Edit-mode jiggle, desynced for the nth icon in a row.
+    /// let n = 2;
+    /// let jiggle = ContinuousAnimation::Shake {
+    ///     frequency: 5.0,
+    ///     amplitude: 1.0,
+    ///     angle: 3.0,
+    ///     phase: n as f32 * 0.27,
+    /// };
+    /// ```
+    Shake {
+        /// Oscillations per second. ~2–3 Hz reads as an urgent attention
+        /// shake; ~4–6 Hz as a lively edit-mode jiggle.
+        frequency: f32,
+        /// Peak horizontal translation in logical pixels. Set `0.0` for a
+        /// pure rotational jiggle.
+        amplitude: f32,
+        /// Peak rotation in degrees. ~2–4° gives the organic edit-mode
+        /// jiggle; `0.0` for a pure side-to-side shake.
+        angle: f32,
+        /// Phase offset in turns (`1.0` = one full cycle) so siblings can
+        /// desync. Use `0.0` when a single element shakes alone.
+        phase: f32,
+    },
 }
 
 /// Interaction states for views.

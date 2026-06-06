@@ -67,6 +67,80 @@ pub(super) fn apply_continuous_animation(
             style.scale_3d[0] *= scale;
             style.scale_3d[1] *= scale;
         }
+        ContinuousAnimation::Shake {
+            frequency,
+            amplitude,
+            angle,
+            phase,
+        } => {
+            // Translation and rotation run a quarter-cycle apart (sin vs cos)
+            // so a combined shake wobbles instead of sliding in one axis.
+            // `phase` (in turns) lets sibling elements desync.
+            let w = std::f32::consts::TAU * (frequency * time + phase);
+            style.translation[0] += amplitude * w.sin();
+            style.rotation += angle.to_radians() * w.cos();
+        }
+    }
+}
+
+#[cfg(test)]
+mod shake_tests {
+    use super::*;
+
+    #[test]
+    fn shake_translates_within_amplitude_and_rotates_within_angle() {
+        let anim = ContinuousAnimation::Shake {
+            frequency: 3.0,
+            amplitude: 6.0,
+            angle: 4.0,
+            phase: 0.0,
+        };
+        let max_rot = 4.0_f32.to_radians();
+        // Sweep a full second; offsets must stay inside their peaks.
+        for i in 0..=240 {
+            let t = i as f32 / 240.0;
+            let mut style = Style::default();
+            apply_continuous_animation(&mut style, &anim, t);
+            assert!(style.translation[0].abs() <= 6.0 + 1e-4);
+            assert!(style.rotation.abs() <= max_rot + 1e-4);
+        }
+    }
+
+    #[test]
+    fn shake_components_are_a_quarter_cycle_apart() {
+        // At t=0, phase=0: translation = amplitude*sin(0) = 0,
+        // rotation = angle*cos(0) = max. They peak at different times.
+        let anim = ContinuousAnimation::Shake {
+            frequency: 1.0,
+            amplitude: 10.0,
+            angle: 8.0,
+            phase: 0.0,
+        };
+        let mut style = Style::default();
+        apply_continuous_animation(&mut style, &anim, 0.0);
+        assert!(style.translation[0].abs() < 1e-4, "translation starts at rest");
+        assert!(
+            (style.rotation - 8.0_f32.to_radians()).abs() < 1e-4,
+            "rotation starts at its peak"
+        );
+    }
+
+    #[test]
+    fn shake_phase_offset_desyncs_siblings() {
+        let base = |phase| ContinuousAnimation::Shake {
+            frequency: 2.0,
+            amplitude: 5.0,
+            angle: 0.0,
+            phase,
+        };
+        let mut a = Style::default();
+        let mut b = Style::default();
+        apply_continuous_animation(&mut a, &base(0.0), 0.1);
+        apply_continuous_animation(&mut b, &base(0.5), 0.1);
+        assert!(
+            (a.translation[0] - b.translation[0]).abs() > 1e-3,
+            "a half-turn phase offset must move siblings differently"
+        );
     }
 }
 
