@@ -5,12 +5,13 @@
 committed so far — the CPU foundation (B0), the blur-correctness proof, the **premult composite
 primitive**, the **CPU isolation tag**, the **GPU dispatch arm** — `filter: blur()` renders
 end to end (subtree → isolated RTT → blur → premult composite, with the ancestor clip applied at the
-composite), proven by an integration golden of the gel gloss — and **cross-frame caching** (a static
-filtered element renders + blurs once, then composites from a cached texture). **Remaining:** the
-text-in-filter follow-up (the arm is quads/gradients-only) — see §7.2. Phase C (drop-shadow) not started.
+composite), proven by an integration golden of the gel gloss — **cross-frame caching** (a static
+filtered element renders + blurs once, then composites from a cached texture), and **text-in-filter**
+(a filtered subtree's text renders into the layer RTT and blurs *with* it, cache-folded). **Remaining:**
+Phase C (drop-shadow) and colour-matrix chain segments — see §7.2. Neither started.
 **Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
 2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`;
-GPU dispatch arm — `filter: blur()` renders)
+GPU dispatch arm — `filter: blur()` renders); 2026-06-06 (text-in-filter)
 **Repos touched:** `lumina` (engine — both primitives), `lumina-ui` (consumer — gains `box_shadow` + `filter` on its widgets)
 
 > Two missing visual primitives, surfaced by reverse-engineering a Mac OS X "Aqua"
@@ -458,7 +459,7 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | Phase | Status | Scope | Depends on | Unblocks |
 |---|---|---|---|---|
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | 🔨 in progress | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching done** — `filter: blur()` renders end to end, cached across frames (§7.2). **Remaining:** text-in-filter | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **B** | 🔨 in progress | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching + text-in-filter done** — `filter: blur()` renders end to end on quads, gradients, and text, cached across frames (§7.2). **Remaining:** colour-matrix chain segments | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
 | **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
 | — | ⬜ not started | color-matrix ops as chain stages | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
@@ -600,8 +601,8 @@ of the original list, as built:
    the composite samples the whole texture); reset per frame beside `alpha_mask_pool`.
 3. **Padded subtree render** — the content range renders into the RTT via
    `SdfFrameUniforms.viewport_offset` (the alpha-mask arm's mechanism) with the ≥3σ margin from
-   `spatial_padding()`. Quads/gradients only — **text-in-filter is the immediate follow-up**
-   (the alpha-mask arm is also quads-only into its RTT).
+   `spatial_padding()`. Quads/gradients only at this commit — **text-in-filter landed next**
+   (see "Text-in-filter — DONE" below); the alpha-mask arm is still quads-only into its RTT.
 4. **Dispatch arm** — first branch in `render_clipped_quad_groups`, so it owns a filtered group
    even when it also carries an inherited clip/mask; the stencil/alpha-mask/batched-plain arms
    are guarded so a filtered group is never coalesced or batched away. Walks
@@ -641,15 +642,54 @@ composited from a cached texture until its content changes.
    result into the cache. Behavioral tests: miss-once-then-hit (byte-identical), content-change
    miss, translation-invariant hit; hit/miss via `take_layer_filter_cache_stats`.
 
-**Remaining for B:** text-in-filter (the arm renders quads/gradients only, as the alpha-mask arm
-does — point the text pipeline at the layer RTT next). Then Phase C (`DropShadow`) and colour-matrix
-segments (the premult-aware colour pass) under §5, both independent of the above.
+**Text-in-filter — DONE (`b353f49` CPU half + `581a55b` GPU half).** A filtered subtree's text now
+renders into the layer RTT and blurs *with* it, instead of drawing sharp on top — closing the v1
+boundary above. Two halves:
+
+- **CPU — tag the glyphs.** A filtered subtree's quads form one isolation group, but its text travels
+  separately through `queued_text`, so each glyph needs a handle back to *its* layer. New
+  `FilterRegion::identity()` (chain params + element bounds) is that handle; `PositionedText`/
+  `QueuedText` gain `filter_layer: Option<u64>`, set at the `generate_clipped_scene` emit point from
+  the effective filter and carried through `queue_positioned_text`. It survives the scene-fragment
+  cache for free — text replays wholesale and `hash_traversal_context` already folds the inherited
+  filter, so a stale tag can't replay under a changed ancestor filter. The standalone text walks
+  (`view_tree_text`, web bridge, inspector) tag `None`; the live arm is fed by `generate_clipped_scene`.
+- **GPU — render into the RTT.** A new filtered-text phase in `render_clipped_quads` carves the
+  tagged glyphs out of the normal phases, groups them by layer identity, matches the group, shifts
+  positions into the layer's padded RTT-local space (so the existing accumulation scales them to
+  physical RTT pixels), clips none (full-bleed — the ancestor clip applies at the composite), and
+  accumulates them into the shared text buffers as per-group ranges hung on the `ClippedGroupRange` —
+  the same shape as the scroll phase. The arm draws those ranges via `render_text_ranges_to_rtt`
+  between Pass 1 (quads) and Pass 2 (blur), so the text blurs with the layer. That helper is the
+  general "draw these glyph ranges into this RTT at this viewport" primitive: it builds a *fresh
+  uniform per layer* (the RTT viewport differs from the main pass; a shared one would clobber under
+  deferred writes), kept alive by the encoder — the blur pattern. It is arm-agnostic, so the
+  alpha-mask arm's RTT text (the analogous follow-up, with its own CPU association + mask-clip
+  semantics) can adopt it unchanged.
+- **Cache.** The subtree's text (string / metrics / colour / font / style, position relative to the
+  origin so a translation still hits) folds into `layer_filter_cache_key`, so a relabel re-blurs
+  instead of compositing stale glyphs.
+- **Adjacent load-bearing fix:** a filtered group with no quads of its own is no longer dropped as
+  "empty" — a standalone blurred label is text-only and still needs the arm to run.
+- **Scope (honest):** plain + styled (shadow/outline) text. Vibrant text in a filter stays unfiltered
+  (it samples the live backdrop) — deferred and logged, not dropped. The styled text pipeline gained
+  the matching `create_rtt_uniform_resources`; `CompositorTestHarness::new_with_text` is the test
+  affordance.
+- **Tests** (`tests/visual/layer_filter.rs`, real compositor → readback): blurred glyph edges
+  measurably softer than a sharp baseline; a text edit misses the cache while an unchanged label hits
+  byte-identically; a viewable golden (`tests/golden/layer_filter/blur_text.png` — a soft "Frost").
+  Plus three lib unit tests for the identity + tag (matching, cache-replay, distinctness).
+
+**Remaining for B:** colour-matrix chain segments (the premult-aware unpremult → matrix → repremult
+pass; the arm logs + skips `Color`). Then Phase C (`DropShadow`: alpha-blur → offset → tint → under;
+the arm logs + skips `DropShadow`), under §5 — independent of the above.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
-`f46646f` (caching), `27e5861`/`71661f1` (GPU arm + fixtures), `3609655`/`b76c1c7` (blur isolation),
-`c0f9476` (visual fixtures), `32481da` (merge of `main`, incl. RTT alpha-readback + text-wrap fixes),
-the isolation tag, `8f1ab33` (premult composite), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0),
-`57c2b25` (whole-frame Phase 1). Lib green (3291); visual green (196); features green (59 + 69); fmt clean.
+`581a55b`/`b353f49` (text-in-filter GPU + CPU), `f46646f` (caching), `27e5861`/`71661f1` (GPU arm +
+fixtures), `3609655`/`b76c1c7` (blur isolation), `c0f9476` (visual fixtures), `32481da` (merge of
+`main`, incl. RTT alpha-readback + text-wrap fixes), the isolation tag, `8f1ab33` (premult composite),
+`71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame Phase 1). Lib green (3294);
+visual green (199); features green (59 + 69); fmt clean.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 

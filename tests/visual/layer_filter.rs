@@ -14,7 +14,10 @@
 //! (`premultiplied_blur.rs`, `premult_composite.rs`) gate the pieces; this gates them
 //! wired together through the compositor.
 //!
-//! Scope mirrors the v1 arm: a quad/gradient subtree (text-in-filter is the follow-up).
+//! Scope: a quad/gradient subtree, and — in the "Text inside a layer filter" block
+//! below — a filtered subtree's text, which renders into the layer RTT and blurs
+//! *with* it (plain + styled), is cache-folded, and stays correct across multiple
+//! filtered layers in one frame.
 
 use lumina::api::{Color, Filter, FilterChain, Quad};
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
@@ -596,5 +599,198 @@ fn golden_filter_blur_text() {
         result.matches,
         "filtered text golden regressed: {:.2}% of pixels differ",
         result.diff_percentage()
+    );
+}
+
+/// Styled text (outline) inside a filter takes the styled-pipeline RTT path, not
+/// the plain one. It must blur too: the outlined label's edges soften versus a
+/// sharp styled baseline — proving the styled branch of `render_text_ranges_to_rtt`
+/// (its own pipeline + per-layer uniform) actually runs.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_softens_styled_text() {
+    use lumina::api::{TextOutline, TextOverflow, ViewId};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let chain = FilterChain::new(Filter::Blur(3.0));
+    let region = FilterRegion {
+        chain: chain.clone(),
+        bounds,
+    };
+
+    // A label carrying an outline → routed through the styled pipeline.
+    let styled = |filter: Option<&FilterRegion>| PositionedText {
+        outline: Some(TextOutline {
+            color: Color::srgb(0.2, 0.5, 1.0),
+            width: 2.0,
+        }),
+        view_id: ViewId(0),
+        text: "Glow".to_string(),
+        x: 24.0,
+        y: 16.0,
+        z_index: 1.0,
+        width: TW as f32,
+        height: 48.0,
+        font_size: 36.0,
+        line_height: 42.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        filter_layer: filter.map(|f| f.identity()),
+        view_key: None,
+        edit_info: None,
+    };
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[styled(Some(&region))]);
+    let filtered = harness
+        .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
+        .expect("render filtered styled text");
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[styled(None)]);
+    let baseline = harness
+        .render_clipped_groups(&[text_surface()], CLEAR)
+        .expect("render baseline styled text");
+
+    assert!(
+        band_count(&filtered, 60, 256) > 30,
+        "styled text should render glyphs through the filter"
+    );
+    let soft_filtered = band_count(&filtered, 40, 210);
+    let soft_baseline = band_count(&baseline, 40, 210);
+    assert!(
+        soft_filtered > soft_baseline * 2,
+        "blurred styled glyph edges should be much softer: filtered {soft_filtered} \
+         vs sharp baseline {soft_baseline}"
+    );
+}
+
+/// Two filtered text layers of **different sizes** in one frame must each blur in
+/// their own RTT-local space. This is the guard for per-layer uniforms: the RTT
+/// viewport differs per layer, and buffer writes are immediate while passes are
+/// deferred — a single shared text uniform would let the last layer's viewport win
+/// for both, misprojecting the other. Decisive check: each layer's region in the
+/// combined render is byte-identical to that layer rendered alone (a clobber would
+/// perturb the first layer when the second's uniform overwrote it).
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn multiple_filtered_text_layers_each_blur_independently() {
+    const MW: u32 = 160;
+    const MH: u32 = 128;
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(MW, MH)).expect("harness");
+
+    // Distinct sizes → distinct RTT viewports → exercises uniform isolation.
+    let bounds_a = [12.0, 8.0, 100.0, 40.0];
+    let bounds_b = [12.0, 72.0, 136.0, 44.0];
+    let region = |b: [f32; 4]| FilterRegion {
+        chain: FilterChain::new(Filter::Blur(3.0)),
+        bounds: b,
+    };
+    let surface = || {
+        plain(vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(MW as f32, MH as f32)
+                .color(Color::srgb(0.03, 0.05, 0.10)),
+        ])
+    };
+
+    // Layer A alone.
+    harness.compositor_mut().queue_positioned_text(&[label(
+        "AVA",
+        18.0,
+        12.0,
+        Some(&region(bounds_a)),
+    )]);
+    let solo_a = harness
+        .render_clipped_groups(
+            &[
+                surface(),
+                filtered_text_layer(bounds_a, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render solo A");
+
+    // Layer B alone.
+    harness.compositor_mut().queue_positioned_text(&[label(
+        "WMW",
+        18.0,
+        76.0,
+        Some(&region(bounds_b)),
+    )]);
+    let solo_b = harness
+        .render_clipped_groups(
+            &[
+                surface(),
+                filtered_text_layer(bounds_b, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render solo B");
+
+    // Both together, in one frame (two RTTs, two uniforms).
+    harness.compositor_mut().queue_positioned_text(&[
+        label("AVA", 18.0, 12.0, Some(&region(bounds_a))),
+        label("WMW", 18.0, 76.0, Some(&region(bounds_b))),
+    ]);
+    let combined = harness
+        .render_clipped_groups(
+            &[
+                surface(),
+                filtered_text_layer(bounds_a, FilterChain::new(Filter::Blur(3.0))),
+                filtered_text_layer(bounds_b, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render combined");
+
+    // Differing pixels between two buffers within rows `[y0, y1)`.
+    let region_diff = |a: &[u8], b: &[u8], y0: u32, y1: u32| -> usize {
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in 0..MW {
+                let i = ((y * MW + x) * 4) as usize;
+                if a[i..i + 4] != b[i..i + 4] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    // A's region (well above B's RTT, which starts at y≈63) is identical whether B
+    // is present or not; likewise B's region. Sanity: each actually drew ink.
+    assert!(
+        band_count(&solo_a, 60, 256) > 20 && band_count(&solo_b, 60, 256) > 20,
+        "each layer alone should render glyphs"
+    );
+    assert_eq!(
+        region_diff(&combined, &solo_a, 0, 50),
+        0,
+        "layer A's region must be unaffected by layer B — a shared uniform would clobber it"
+    );
+    assert_eq!(
+        region_diff(&combined, &solo_b, 70, MH),
+        0,
+        "layer B's region must be unaffected by layer A — a shared uniform would clobber it"
     );
 }
