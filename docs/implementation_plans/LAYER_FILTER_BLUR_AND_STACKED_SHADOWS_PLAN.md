@@ -680,6 +680,24 @@ boundary above. Two halves:
   byte-identically; a viewable golden (`tests/golden/layer_filter/blur_text.png` — a soft "Frost").
   Plus three lib unit tests for the identity + tag (matching, cache-replay, distinctness).
 
+**Surfaced follow-up (tracked, deferred): alpha-mask-arm text.** This work exposed a *parallel*
+gap in the sibling arm: text inside an `overflow:hidden` + `border-radius` container (or any
+`alpha_mask`) is clipped to the bounding **rect** only — `text.wgsl` does a rectangular `discard`,
+and the rounded R8 mask is applied solely to the quads in the alpha-mask RTT. So a glyph that reaches
+a rounded corner shows beyond the arc. It is real but **narrow** (only visible when text reaches the
+corner/edge; padding hides it in most UIs) and has **no current consumer**, so it is deferred rather
+than fixed under text-in-filter's momentum. Two ways to close it, to be chosen deliberately when a UI
+needs it:
+- **(A) RTT route** — route masked text into the alpha-mask RTT via the now-general
+  `render_text_ranges_to_rtt`, so the existing R8 mask composite clips it. Needs a *new* CPU
+  association (text → mask by identity, plus the arm's group **coalescing**) and the same
+  "don't-skip-empty-filtered/masked-group" handling. ≈ this task's size; isolated to the alpha-mask
+  arm (low blast radius); handles arbitrary mask shapes + feather for free.
+- **(B) fragment shape-clip** — extend the text shader's rect clip to a rounded-rect SDF coverage
+  test (carry `corner_radii`, multiply glyph alpha). Smaller, no RTT, faster; but touches the
+  *universal* text path (every glyph — needs care + goldens) and cleanly covers only the rounded-rect
+  case (ellipse/feather still want (A)). **Likely the better fix for the common case.**
+
 **Remaining for B:** colour-matrix chain segments (the premult-aware unpremult → matrix → repremult
 pass; the arm logs + skips `Color`). Then Phase C (`DropShadow`: alpha-blur → offset → tint → under;
 the arm logs + skips `DropShadow`), under §5 — independent of the above.
