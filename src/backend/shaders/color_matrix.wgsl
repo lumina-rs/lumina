@@ -6,9 +6,24 @@
 // custom matrix). A whole colour run folds into one matrix on the CPU, so this
 // is a single fullscreen pass.
 //
+// Two entry points share the matrix maths:
+//   - `fs_main`: the source is **straight** colour. Used by the whole-frame output
+//     filter, which grades the opaque composited scene (α = 1 everywhere).
+//   - `fs_premult`: the source is **premultiplied** colour — a layer-filter working
+//     buffer (§5.8). A CSS matrix is defined on straight colour, so this unpremulti-
+//     plies (`rgb / max(a, ε)`), applies the matrix, then re-premultiplies by the
+//     *output* alpha. The seven named ops keep the α row identity, so output α ==
+//     input α and the round-trip is exact; a transparent texel (a = 0) stays
+//     transparent-black, so no colour bleeds across an alpha edge.
+//
 // Mirrors `ColorMatrixUniforms` in `pipelines/color_matrix.rs` and `ColorMatrix`
 // in `api/filter.rs`. Colours are transformed in the pipeline's working (linear)
 // space; the identity alpha row carries alpha through unchanged.
+
+// Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
+// blow up. Any residual error at tiny alpha is re-suppressed by the multiply-back
+// by output alpha, so the exact value is not load-bearing.
+const EPSILON: f32 = 1e-5;
 
 struct FilterUniforms {
     // Each row is dotted with the input RGBA to produce one output channel, so
@@ -47,17 +62,38 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = textureSample(source_texture, source_sampler, in.uv);
-    // Row-major apply: each output channel is its row dotted with the input.
-    // Explicit dots avoid WGSL's column-major `mat4x4` construction silently
-    // transposing the row-major coefficients uploaded from Rust.
-    let transformed = vec4<f32>(
+// Row-major apply: each output channel is its row dotted with the input, plus the
+// bias. Explicit dots avoid WGSL's column-major `mat4x4` construction silently
+// transposing the row-major coefficients uploaded from Rust. Unclamped, so the
+// caller decides where clamping happens (on straight colour, before re-premultiply).
+fn apply_matrix(color: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
         dot(color_filter.row0, color),
         dot(color_filter.row1, color),
         dot(color_filter.row2, color),
         dot(color_filter.row3, color),
     ) + color_filter.offset;
-    return clamp(transformed, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// Straight-colour apply (whole-frame output filter): matrix the sampled colour
+// directly and clamp to the displayable range.
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = textureSample(source_texture, source_sampler, in.uv);
+    return clamp(apply_matrix(color), vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// Premultiplied-colour apply (layer-filter chain stage): the working buffer holds
+// premultiplied colour, but the matrix is defined on straight colour. Unpremultiply,
+// matrix + clamp on straight colour, then re-premultiply by the output alpha. A
+// transparent texel (a = 0) round-trips to straight (0,0,0); its matrixed offset is
+// then multiplied back by output alpha — 0 for the alpha-identity named ops — so it
+// stays transparent-black and never tints the halo across an alpha edge.
+@fragment
+fn fs_premult(in: VertexOutput) -> @location(0) vec4<f32> {
+    let premult = textureSample(source_texture, source_sampler, in.uv);
+    let a = premult.a;
+    let straight = vec4<f32>(premult.rgb / max(a, EPSILON), a);
+    let transformed = clamp(apply_matrix(straight), vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(transformed.rgb * transformed.a, transformed.a);
 }

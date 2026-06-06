@@ -48,6 +48,9 @@ mod premultiplied_blur;
 #[path = "visual/premult_composite.rs"]
 mod premult_composite;
 
+#[path = "visual/premult_color_matrix.rs"]
+mod premult_color_matrix;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 

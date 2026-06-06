@@ -5,6 +5,16 @@
 //! custom) — to a source texture in a single fullscreen pass, writing the
 //! clamped result to a target. The shader lives in `shaders/color_matrix.wgsl`.
 //!
+//! Two construction modes select which premultiplication discipline the pass uses,
+//! sharing all params, the uniform, and [`encode`](ColorMatrixPipeline::encode):
+//! - [`new`](ColorMatrixPipeline::new) — **straight** colour (`fs_main`). The
+//!   whole-frame output filter grades the opaque composited scene.
+//! - [`new_premultiplied`](ColorMatrixPipeline::new_premultiplied) — **premultiplied**
+//!   colour (`fs_premult`), for a layer-filter chain stage whose working buffer is
+//!   premultiplied (§5.8). The shader unpremultiplies, applies the matrix on straight
+//!   colour, then re-premultiplies by the output alpha — exact for the alpha-identity
+//!   named ops, and fringe-free across a transparent edge.
+//!
 //! Each [`encode`](ColorMatrixPipeline::encode) builds a fresh uniform buffer and
 //! bind groups. The matrix differs per call and wgpu executes render passes
 //! lazily, so a shared uniform buffer would be overwritten by a later call's
@@ -71,8 +81,31 @@ pub struct ColorMatrixPipeline {
 }
 
 impl ColorMatrixPipeline {
-    /// Creates the pipeline for `target_format` (the format it writes to).
+    /// Creates the **straight-colour** pipeline for `target_format` (the format it
+    /// writes to) — the whole-frame output filter over the opaque composited scene.
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::with_entry_point(device, target_format, "fs_main")
+    }
+
+    /// Creates the **premultiplied-colour** variant for `target_format` — a layer-
+    /// filter chain stage. The source/target hold premultiplied colour; the shader
+    /// unpremultiplies, applies the matrix on straight colour, and re-premultiplies
+    /// by the output alpha (§5.8). Identical params/uniform/[`encode`](Self::encode)
+    /// to [`new`](Self::new); only the fragment entry point differs.
+    ///
+    /// `target_format` must be the layer working format (the compositor render format
+    /// — `Rgba16Float` under HDR), not the surface format the whole-frame pass uses.
+    pub fn new_premultiplied(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::with_entry_point(device, target_format, "fs_premult")
+    }
+
+    /// Shared construction for both modes: identical layouts, sampler, and REPLACE
+    /// blend; only `fragment_entry_point` (`fs_main` vs `fs_premult`) varies.
+    fn with_entry_point(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        fragment_entry_point: &str,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Color Matrix Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/color_matrix.wgsl").into()),
@@ -136,7 +169,7 @@ impl ColorMatrixPipeline {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment_entry_point),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     // REPLACE: the filtered result *is* the whole image; blending
