@@ -47,6 +47,7 @@ mod text_measurer;
 mod timer;
 pub(crate) mod tree_helpers;
 mod types;
+mod view_transition;
 mod view_tree;
 mod view_tree_events;
 mod view_tree_hit_test;
@@ -60,7 +61,7 @@ pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use interaction_state::InteractionContext;
 pub use layer_transform::LayerTransform;
-pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
+pub use overlay::{Backdrop, OverlayLayer, OverlayResolver};
 pub use screen_transition::{
     NavDirection, ScreenRole, ScreenTransition, ScreenTransitionResolution, ScreenTransitionStyle,
     TransitionState, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z,
@@ -81,6 +82,7 @@ pub use types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, NodeTransform,
     PositionedText, Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
 };
+pub use view_transition::ViewTransition;
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
 

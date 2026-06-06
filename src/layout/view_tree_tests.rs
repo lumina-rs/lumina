@@ -2803,9 +2803,9 @@ fn overlay_key_event_passes_through_without_focus_trap() {
 
 #[test]
 fn overlay_transition_default_is_fade() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::default();
+    let t = ViewTransition::default();
     assert_eq!(t.opacity, 0.0);
     assert_eq!(t.scale, 1.0);
     assert_eq!(t.offset, [0.0, 0.0]);
@@ -2814,63 +2814,63 @@ fn overlay_transition_default_is_fade() {
 
 #[test]
 fn overlay_transition_fade_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::fade();
+    let t = ViewTransition::fade();
     assert_eq!(t.opacity, 0.0);
     assert_eq!(t.scale, 1.0);
 }
 
 #[test]
 fn overlay_transition_scale_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::scale(0.9);
+    let t = ViewTransition::scale(0.9);
     assert_eq!(t.opacity, 1.0); // No opacity change
     assert_eq!(t.scale, 0.9);
 }
 
 #[test]
 fn overlay_transition_scale_and_fade_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::scale_and_fade(0.95);
+    let t = ViewTransition::scale_and_fade(0.95);
     assert_eq!(t.opacity, 0.0); // Fades from transparent
     assert_eq!(t.scale, 0.95);
 }
 
 #[test]
 fn overlay_transition_offset_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::offset(10.0, -20.0);
+    let t = ViewTransition::offset(10.0, -20.0);
     assert_eq!(t.opacity, 1.0); // No opacity change
     assert_eq!(t.offset, [10.0, -20.0]);
 }
 
 #[test]
 fn overlay_transition_with_offset() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::fade().with_offset(0.0, 8.0);
+    let t = ViewTransition::fade().with_offset(0.0, 8.0);
     assert_eq!(t.opacity, 0.0);
     assert_eq!(t.offset, [0.0, 8.0]);
 }
 
 #[test]
 fn overlay_transition_with_anchor() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::scale(0.9).with_anchor(0.0, 1.0);
+    let t = ViewTransition::scale(0.9).with_anchor(0.0, 1.0);
     assert_eq!(t.scale_anchor, [0.0, 1.0]); // Bottom-left anchor
 }
 
 #[test]
 fn overlay_transition_combined() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let fade = OverlayTransition::fade();
-    let offset = OverlayTransition::offset(0.0, 8.0);
+    let fade = ViewTransition::fade();
+    let offset = ViewTransition::offset(0.0, 8.0);
     let combined = fade.combined(&offset);
 
     assert_eq!(combined.opacity, 0.0); // 0.0 * 1.0 = 0.0
@@ -2879,9 +2879,9 @@ fn overlay_transition_combined() {
 
 #[test]
 fn overlay_transition_interpolate_at_zero() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::scale_and_fade(0.9);
+    let t = ViewTransition::scale_and_fade(0.9);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(0.0);
 
     assert_eq!(opacity, 0.0); // Fully transparent
@@ -2892,9 +2892,9 @@ fn overlay_transition_interpolate_at_zero() {
 
 #[test]
 fn overlay_transition_interpolate_at_one() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::scale_and_fade(0.9).with_offset(10.0, 20.0);
+    let t = ViewTransition::scale_and_fade(0.9).with_offset(10.0, 20.0);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(1.0);
 
     assert_eq!(opacity, 1.0); // Fully opaque
@@ -2905,9 +2905,9 @@ fn overlay_transition_interpolate_at_one() {
 
 #[test]
 fn overlay_transition_interpolate_at_halfway() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
-    let t = OverlayTransition::fade().with_offset(0.0, 20.0);
+    let t = ViewTransition::fade().with_offset(0.0, 20.0);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(0.5);
 
     assert_eq!(opacity, 0.5);
@@ -2918,10 +2918,10 @@ fn overlay_transition_interpolate_at_halfway() {
 
 #[test]
 fn overlay_transition_is_identity() {
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
     // Identity transition (no change at progress=0)
-    let identity = OverlayTransition {
+    let identity = ViewTransition {
         opacity: 1.0,
         scale: 1.0,
         scale_anchor: [0.5, 0.5],
@@ -2930,9 +2930,9 @@ fn overlay_transition_is_identity() {
     assert!(identity.is_identity());
 
     // Non-identity
-    assert!(!OverlayTransition::fade().is_identity());
-    assert!(!OverlayTransition::scale(0.9).is_identity());
-    assert!(!OverlayTransition::offset(0.0, 5.0).is_identity());
+    assert!(!ViewTransition::fade().is_identity());
+    assert!(!ViewTransition::scale(0.9).is_identity());
+    assert!(!ViewTransition::offset(0.0, 5.0).is_identity());
 }
 
 #[test]
@@ -2988,12 +2988,12 @@ fn overlay_layer_as_dropdown_sets_transition() {
 #[test]
 fn overlay_layer_custom_entry_exit_transitions() {
     use crate::layout::OverlayLayer;
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("custom", overlay_tree)
-        .entry(OverlayTransition::scale_and_fade(0.8))
-        .exit(OverlayTransition::offset(0.0, -50.0));
+        .entry(ViewTransition::scale_and_fade(0.8))
+        .exit(ViewTransition::offset(0.0, -50.0));
 
     assert_eq!(layer.entry_transition.scale, 0.8);
     assert!(layer.exit_transition.is_some());
@@ -3003,12 +3003,12 @@ fn overlay_layer_custom_entry_exit_transitions() {
 #[test]
 fn overlay_layer_current_transition_uses_entry_when_not_closing() {
     use crate::layout::OverlayLayer;
-    use crate::layout::OverlayTransition;
+    use crate::layout::ViewTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("test", overlay_tree)
-        .entry(OverlayTransition::scale(0.9))
-        .exit(OverlayTransition::offset(0.0, -20.0));
+        .entry(ViewTransition::scale(0.9))
+        .exit(ViewTransition::offset(0.0, -20.0));
 
     // Not closing - should use entry transition
     let t = layer.current_transition();

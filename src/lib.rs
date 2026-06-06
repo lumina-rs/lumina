@@ -284,7 +284,7 @@ pub use layout::{
     RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
     ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
-    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
+    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTransition, ViewTree,
 };
 
 // Ripple re-exports (always available)
