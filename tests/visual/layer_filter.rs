@@ -236,3 +236,123 @@ fn golden_gel_gloss_blur() {
         result.diff_percentage()
     );
 }
+
+/// A 32×32 filtered square at `origin` filled with `color`, as one filtered group.
+fn filtered_square(origin: [f32; 2], color: Color) -> ClippedQuadGroup {
+    let [x, y] = origin;
+    let bounds = [x, y, 32.0, 32.0];
+    let mut group = plain(vec![Quad::new().at(x, y).size(32.0, 32.0).color(color)]);
+    group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::Blur(SIGMA)),
+        bounds,
+    });
+    group
+}
+
+/// The cross-frame cache: a static filtered element is rendered + blurred once (a
+/// miss), then composited straight from the cached texture on the next frame (a hit)
+/// with byte-identical output. Changing the content invalidates the key.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_is_cached_across_frames() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let origin = [24.0, 24.0];
+
+    // Frame 1: first sight of this filtered layer → a miss (renders + blurs).
+    let frame1 = harness
+        .render_clipped_groups(
+            &[background_group(), filtered_square(origin, Color::WHITE)],
+            CLEAR,
+        )
+        .expect("frame 1");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame should miss"
+    );
+
+    // Frame 2: identical content → a hit, composited from cache, same pixels.
+    let frame2 = harness
+        .render_clipped_groups(
+            &[background_group(), filtered_square(origin, Color::WHITE)],
+            CLEAR,
+        )
+        .expect("frame 2");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged second frame should hit"
+    );
+    assert_eq!(
+        frame1, frame2,
+        "a cache hit must reproduce the rendered blur exactly"
+    );
+
+    // Frame 3: changed colour → a different fingerprint → a miss, different result.
+    let frame3 = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                filtered_square(origin, Color::srgb(0.9, 0.2, 0.2)),
+            ],
+            CLEAR,
+        )
+        .expect("frame 3");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "changed content should miss"
+    );
+    assert_ne!(
+        frame2, frame3,
+        "changed content must re-blur to a different result"
+    );
+}
+
+/// The cache key is translation-invariant: moving a static filtered element reuses
+/// the cached blur (a hit) and just re-composites it at the new position — the blur
+/// of identical content is the same wherever it lands.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_cache_is_translation_invariant() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Frame 1: the element at its first position → a miss.
+    harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                filtered_square([24.0, 24.0], Color::WHITE),
+            ],
+            CLEAR,
+        )
+        .expect("frame 1");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats().1,
+        1,
+        "first position should miss"
+    );
+
+    // Frame 2: same element, translated down 16px → same fingerprint → a hit.
+    let moved = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                filtered_square([24.0, 40.0], Color::WHITE),
+            ],
+            CLEAR,
+        )
+        .expect("frame 2");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "a pure translation should reuse the cached blur"
+    );
+
+    // ...and the cached blur was composited at the NEW centre (40, 56), not the old.
+    let (r, g, b, _) = px(&moved, 40, 56);
+    assert!(
+        r > 230 && g > 230 && b > 230,
+        "translated layer's white core should land at the new position, got ({r},{g},{b})"
+    );
+}

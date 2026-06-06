@@ -97,6 +97,11 @@ pub struct Compositor {
     /// Persists across frames — the rebuild counter determines validity.
     pub(crate) content_layer_cache: super::content_layer::ContentLayerCache,
 
+    /// Cache of finished filtered layers (`filter: blur()` results), keyed by a
+    /// content fingerprint. Persists across frames so a static filtered element is
+    /// rendered + blurred once, then composited from the cached texture.
+    pub(crate) layer_filter_cache: super::layer_filter_cache::LayerFilterCache,
+
     /// GPU timestamp profiler for per-pass GPU execution timing.
     ///
     /// Created when the `gpu-profiler` feature is enabled AND the device
@@ -159,6 +164,11 @@ struct ClippedGroupRange {
     /// ("filter first, ancestor clip second"). A filtered group is never
     /// coalesced into the alpha-mask arm or batched into a plain pass.
     filter: Option<crate::layout::FilterRegion>,
+    /// Content-fingerprint key for the layer-filter cache (see
+    /// [`layer_filter_cache_key`]). `None` when this group has no filter. A stable
+    /// key across frames lets the arm composite the cached blur instead of
+    /// re-rendering and re-blurring the subtree.
+    filter_cache_key: Option<u64>,
     stencil_start: u32,
     stencil_count: u32,
     /// Strata for multi-pass backdrop interleaving. A group with no backdrop
@@ -302,6 +312,44 @@ fn alpha_masks_match(
         && std::mem::discriminant(&a.shape) == std::mem::discriminant(&b.shape)
 }
 
+/// The [`LayerFilterCache`](super::layer_filter_cache::LayerFilterCache) validity key
+/// for a filtered group, or `None` if the group carries no filter.
+///
+/// A filtered group holds every quad of its isolated subtree, so this hash is a
+/// complete fingerprint of the blurred result: it folds in the filter chain's
+/// parameters, the layer's logical size and the render scale (which set the physical
+/// raster and the blur kernel), and each quad's appearance ([`Style::visual_hash`])
+/// and size. Quad positions are hashed **relative to the element origin**, so a pure
+/// translation of a static layer keeps the same key — the blur is unchanged, only the
+/// composite position moves. The key changes exactly when the blurred layer would.
+fn layer_filter_cache_key(group: &crate::layout::ClippedQuadGroup, scale: f32) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+
+    let filter = group.filter.as_ref()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+    let [ox, oy, ow, oh] = filter.bounds;
+    // Size + scale set the physical raster and the σ×scale blur kernel.
+    ow.to_bits().hash(&mut hasher);
+    oh.to_bits().hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    filter.chain.hash_params(&mut hasher);
+
+    // Subtree content: appearance + size of every quad, position relative to the
+    // element origin so translation does not invalidate.
+    group.quads.len().hash(&mut hasher);
+    for q in &group.quads {
+        (q.position[0] - ox).to_bits().hash(&mut hasher);
+        (q.position[1] - oy).to_bits().hash(&mut hasher);
+        q.position[2].to_bits().hash(&mut hasher);
+        q.size[0].to_bits().hash(&mut hasher);
+        q.size[1].to_bits().hash(&mut hasher);
+        q.style.visual_hash().hash(&mut hasher);
+    }
+
+    Some(hasher.finish())
+}
+
 impl Compositor {
     /// Creates a new compositor with STANDARD pipelines pre-warmed.
     ///
@@ -410,6 +458,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             #[cfg(feature = "gpu-profiler")]
             gpu_timestamps: None,
             last_render_stats: RenderStats::default(),
@@ -812,6 +861,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             #[cfg(feature = "gpu-profiler")]
             gpu_timestamps,
             last_render_stats: RenderStats::default(),
@@ -1314,6 +1364,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             #[cfg(feature = "gpu-profiler")]
             gpu_timestamps,
             last_render_stats: RenderStats::default(),
@@ -1823,6 +1874,8 @@ impl Compositor {
         // Rendering with new viewport_size uniform into old-sized textures
         // causes stretching. Drop them so fresh textures are allocated.
         self.content_layer_cache.clear();
+        // Cached filtered layers were rasterised at the old size/format; drop them.
+        self.layer_filter_cache.clear();
         // Clear bind group caches since texture views have changed
         self.clear_bind_group_caches();
     }
@@ -4064,6 +4117,14 @@ impl Compositor {
         self.content_layer_cache.is_empty()
     }
 
+    /// Returns and resets the layer-filter cache `(hits, misses)` since the last call.
+    ///
+    /// Lets tests assert that a static filtered element is rendered + blurred once
+    /// (a miss) and then composited from cache (hits) on subsequent frames.
+    pub fn take_layer_filter_cache_stats(&mut self) -> (u32, u32) {
+        self.layer_filter_cache.take_stats()
+    }
+
     /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
     /// with [`from_device`](Self::from_device).
     pub fn render_clipped_quads(
@@ -4154,6 +4215,7 @@ impl Compositor {
             Vec<crate::backend::buffers::QuadInstance>,
             Option<String>,
             Option<crate::layout::FilterRegion>,
+            Option<u64>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
@@ -4191,6 +4253,7 @@ impl Compositor {
                 instances,
                 group.scroll_container_key.clone(),
                 group.filter.clone(),
+                layer_filter_cache_key(group, scale),
             ));
         }
 
@@ -4366,7 +4429,7 @@ impl Compositor {
         // Compute global max_z across all groups for consistent normalization
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, _, instances, _, _)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, _, _, instances, _, _, _)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
 
         // Store global max_z so text rendering normalizes z-values against the same
@@ -4391,6 +4454,7 @@ impl Compositor {
             instances,
             scroll_key,
             filter,
+            filter_cache_key,
         ) in &converted_groups
         {
             if instances.is_empty() {
@@ -4515,6 +4579,7 @@ impl Compositor {
                 has_alpha_mask: alpha_mask.is_some(),
                 alpha_mask: alpha_mask.clone(),
                 filter: filter.clone(),
+                filter_cache_key: *filter_cache_key,
                 stencil_start,
                 stencil_count,
                 strata,
@@ -5711,6 +5776,10 @@ impl Compositor {
             pool.reset();
         }
 
+        // Retire filter-layer cache entries unused for a few frames into the cache's
+        // reuse pool (so an animating filter recycles textures rather than churning).
+        self.layer_filter_cache.end_frame(self.frame_number, 4);
+
         // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
         // drops automatically, freeing GPU textures for removed scroll containers).
         if !scroll_keys.is_empty() {
@@ -6134,162 +6203,216 @@ impl Compositor {
                     }
                 }
 
-                // Acquire the three exact-size targets (subtree RTT + two ping-pongs).
-                // Exact sizing means the RTT viewport matches its texture, so the
-                // composite samples the whole texture (source_rect = full).
-                let acquired = {
-                    let resources = self
-                        .resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let pool = resources.layer_filter_pool.as_mut().ok_or_else(|| {
-                        CompositorError::RenderFailed("layer filter pool not initialized".into())
-                    })?;
-                    let rtt = pool.acquire_exact(&device, rtt_w, rtt_h);
-                    let ping = pool.acquire_exact(&device, rtt_w, rtt_h);
-                    let pong = pool.acquire_exact(&device, rtt_w, rtt_h);
-                    rtt.zip(ping).zip(pong).map(|((a, b), c)| (a, b, c))
-                };
-                let Some((rtt_idx, ping_idx, pong_idx)) = acquired else {
-                    tracing::warn!(
-                        rtt_size = ?(rtt_w, rtt_h),
-                        "layer filter pool exhausted; skipping filtered group"
-                    );
-                    gi += 1;
-                    continue;
-                };
+                let cache_key = gr.filter_cache_key;
+                let frame_number = self.frame_number;
 
-                // Clone the views so the resources borrow drops before the passes.
-                let (rtt_view, ping_view, pong_view) = {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let pool = resources.layer_filter_pool.as_ref().ok_or_else(|| {
-                        CompositorError::RenderFailed("layer filter pool not available".into())
-                    })?;
-                    (
-                        pool.get(rtt_idx).view.clone(),
-                        pool.get(ping_idx).view.clone(),
-                        pool.get(pong_idx).view.clone(),
-                    )
-                };
-
-                // --- Pass 1: render the subtree content into the RTT ---
-                // viewport_offset shifts screen coords into RTT-local space (the
-                // alpha-mask arm's mechanism); the content range's per-instance clip is
-                // the no-op sentinel, so the subtree renders unclipped and full-bleed.
-                let mut rtt_uniforms =
-                    SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
-                        .with_debug_mode(self.state.debug_mode);
-                rtt_uniforms.viewport_offset = [origin_x, origin_y];
-                let rtt_uniforms_offset = {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    resources
-                        .sdf_pipeline
-                        .write_frame_uniforms(&queue, &rtt_uniforms)
-                };
+                // The finished (blurred) layer to composite. A cache hit reuses the
+                // stored texture and skips render + blur entirely; a miss renders the
+                // subtree, runs the chain, and (when keyed) persists the result so the
+                // next unchanged frame hits.
+                let final_view: wgpu::TextureView = if let Some(cached) = cache_key
+                    .and_then(|k| self.layer_filter_cache.get(k, rtt_w, rtt_h, frame_number))
                 {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Layer Filter RTT Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &rtt_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    rtt_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[rtt_uniforms_offset],
-                    );
-                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    crate::compositor::texture_batching::draw_textured_instances(
-                        &mut rtt_pass,
-                        &self.state.scaled_quad_buffer,
-                        gr.content_start(),
-                        gr.content_count(),
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
-                }
+                    cached.view.clone()
+                } else {
+                    // Acquire the three exact-size targets (subtree RTT + two ping-pongs).
+                    // Exact sizing means the RTT viewport matches its texture, so the
+                    // composite samples the whole texture (source_rect = full).
+                    let acquired = {
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let pool = resources.layer_filter_pool.as_mut().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "layer filter pool not initialized".into(),
+                            )
+                        })?;
+                        let rtt = pool.acquire_exact(&device, rtt_w, rtt_h);
+                        let ping = pool.acquire_exact(&device, rtt_w, rtt_h);
+                        let pong = pool.acquire_exact(&device, rtt_w, rtt_h);
+                        rtt.zip(ping).zip(pong).map(|((a, b), c)| (a, b, c))
+                    };
+                    let Some((rtt_idx, ping_idx, pong_idx)) = acquired else {
+                        tracing::warn!(
+                            rtt_size = ?(rtt_w, rtt_h),
+                            "layer filter pool exhausted; skipping filtered group"
+                        );
+                        gi += 1;
+                        continue;
+                    };
 
-                // --- Pass 2: run the chain, ping-ponging rtt → ping → pong ---
-                // Each blur is H then V; `current` tracks the latest result. The H/V
-                // uniform buffers are isolated per encode, so multiple blurs (and
-                // multiple filtered groups) in one frame keep their own σ.
-                let mut current = rtt_view.clone();
-                for segment in &segments {
-                    match segment {
-                        crate::api::FilterSegment::Blur(sigma) => {
-                            let resources = self
-                                .resources
-                                .as_ref()
-                                .ok_or(CompositorError::NotInitialized)?;
-                            let blur = resources.blur_pipeline.as_ref().ok_or_else(|| {
-                                CompositorError::RenderFailed(
-                                    "blur pipeline not initialized".into(),
-                                )
-                            })?;
-                            let sigma_px = sigma * scale;
-                            blur.encode_horizontal_pass(
-                                encoder,
-                                &device,
-                                &crate::backend::pipelines::BlurPassParams {
-                                    source: &current,
-                                    target: &ping_view,
-                                    width: rtt_w,
-                                    height: rtt_h,
-                                    sigma: sigma_px,
+                    // Clone the views so the resources borrow drops before the passes.
+                    let (rtt_view, ping_view, pong_view) = {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let pool = resources.layer_filter_pool.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed("layer filter pool not available".into())
+                        })?;
+                        (
+                            pool.get(rtt_idx).view.clone(),
+                            pool.get(ping_idx).view.clone(),
+                            pool.get(pong_idx).view.clone(),
+                        )
+                    };
+
+                    // --- Pass 1: render the subtree content into the RTT ---
+                    // viewport_offset shifts screen coords into RTT-local space (the
+                    // alpha-mask arm's mechanism); the content range's per-instance clip is
+                    // the no-op sentinel, so the subtree renders unclipped and full-bleed.
+                    let mut rtt_uniforms =
+                        SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
+                            .with_debug_mode(self.state.debug_mode);
+                    rtt_uniforms.viewport_offset = [origin_x, origin_y];
+                    let rtt_uniforms_offset = {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources
+                            .sdf_pipeline
+                            .write_frame_uniforms(&queue, &rtt_uniforms)
+                    };
+                    {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Layer Filter RTT Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &rtt_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
                                 },
-                            );
-                            blur.encode_vertical_pass(
-                                encoder,
-                                &device,
-                                &crate::backend::pipelines::BlurPassParams {
-                                    source: &ping_view,
-                                    target: &pong_view,
-                                    width: rtt_w,
-                                    height: rtt_h,
-                                    sigma: sigma_px,
-                                },
-                            );
-                            current = pong_view.clone();
-                        }
-                        crate::api::FilterSegment::Color(_) => {
-                            tracing::debug!(
-                                "colour segment in a layer filter is deferred (the \
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                        rtt_pass.set_bind_group(
+                            2,
+                            resources.sdf_pipeline.frame_uniforms_bind_group(),
+                            &[rtt_uniforms_offset],
+                        );
+                        rtt_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut rtt_pass,
+                            &self.state.scaled_quad_buffer,
+                            gr.content_start(),
+                            gr.content_count(),
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                    }
+
+                    // --- Pass 2: run the chain, ping-ponging rtt → ping → pong ---
+                    // Each blur is H then V; `current` tracks the latest result. The H/V
+                    // uniform buffers are isolated per encode, so multiple blurs (and
+                    // multiple filtered groups) in one frame keep their own σ.
+                    let mut current = rtt_view.clone();
+                    for segment in &segments {
+                        match segment {
+                            crate::api::FilterSegment::Blur(sigma) => {
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let blur = resources.blur_pipeline.as_ref().ok_or_else(|| {
+                                    CompositorError::RenderFailed(
+                                        "blur pipeline not initialized".into(),
+                                    )
+                                })?;
+                                let sigma_px = sigma * scale;
+                                blur.encode_horizontal_pass(
+                                    encoder,
+                                    &device,
+                                    &crate::backend::pipelines::BlurPassParams {
+                                        source: &current,
+                                        target: &ping_view,
+                                        width: rtt_w,
+                                        height: rtt_h,
+                                        sigma: sigma_px,
+                                    },
+                                );
+                                blur.encode_vertical_pass(
+                                    encoder,
+                                    &device,
+                                    &crate::backend::pipelines::BlurPassParams {
+                                        source: &ping_view,
+                                        target: &pong_view,
+                                        width: rtt_w,
+                                        height: rtt_h,
+                                        sigma: sigma_px,
+                                    },
+                                );
+                                current = pong_view.clone();
+                            }
+                            crate::api::FilterSegment::Color(_) => {
+                                tracing::debug!(
+                                    "colour segment in a layer filter is deferred (the \
                                  premult-aware colour pass is the follow-up); skipping"
-                            );
-                        }
-                        crate::api::FilterSegment::DropShadow { .. } => {
-                            tracing::debug!(
-                                "drop-shadow segment in a layer filter is deferred \
+                                );
+                            }
+                            crate::api::FilterSegment::DropShadow { .. } => {
+                                tracing::debug!(
+                                    "drop-shadow segment in a layer filter is deferred \
                                  (Phase C); skipping"
-                            );
+                                );
+                            }
                         }
                     }
-                }
+
+                    // Persist the finished layer for later frames (keyed groups only):
+                    // copy the blurred result into a cross-frame cache texture, which
+                    // the next unchanged frame composites directly via the hit path.
+                    if let Some(k) = cache_key {
+                        let persistent = self.layer_filter_cache.allocate(
+                            &device,
+                            render_format,
+                            k,
+                            rtt_w,
+                            rtt_h,
+                            frame_number,
+                        );
+                        let persistent_view = persistent.view.clone();
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources.blit_pipeline.encode_copy_opaque_isolated(
+                            encoder,
+                            &queue,
+                            &device,
+                            &crate::backend::pipelines::BlitCopyParams {
+                                source: &current,
+                                target: &persistent_view,
+                                viewport_width: rtt_w,
+                                viewport_height: rtt_h,
+                                tint: [1.0; 4],
+                                clear: true,
+                                scissor_rect: None,
+                                source_rect: None,
+                                corner_radii: [0.0; 4],
+                            },
+                        );
+                        persistent_view
+                    } else {
+                        current
+                    }
+                };
 
                 // --- Pass 3: composite the filtered layer back into the scene ---
                 // The inherited ancestor clip is applied HERE, after the blur: a
@@ -6335,7 +6458,7 @@ impl Compositor {
                         encoder,
                         &device,
                         &crate::backend::pipelines::PremultCompositeParams {
-                            source: &current,
+                            source: &final_view,
                             target,
                             source_rect: [0.0, 0.0, 1.0, 1.0],
                             dest_rect: [origin_x, origin_y, rtt_w as f32, rtt_h as f32],
