@@ -7,8 +7,10 @@ primitive**, the **CPU isolation tag**, the **GPU dispatch arm** — `filter: bl
 end to end (subtree → isolated RTT → blur → premult composite, with the ancestor clip applied at the
 composite), proven by an integration golden of the gel gloss — **cross-frame caching** (a static
 filtered element renders + blurs once, then composites from a cached texture), and **text-in-filter**
-(a filtered subtree's text renders into the layer RTT and blurs *with* it, cache-folded). **Remaining:**
-Phase C (drop-shadow) and colour-matrix chain segments — see §7.2. Neither started.
+(a filtered subtree's text renders into the layer RTT and blurs *with* it, cache-folded), and the
+**colour `filter()` family** (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast as
+premult-aware chain stages, alone or interleaved with blur). **Remaining:** Phase C (drop-shadow) — see
+§7.2. Not started.
 **Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
 2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`;
 GPU dispatch arm — `filter: blur()` renders); 2026-06-06 (text-in-filter)
@@ -459,9 +461,9 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | Phase | Status | Scope | Depends on | Unblocks |
 |---|---|---|---|---|
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | 🔨 in progress | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching + text-in-filter done** — `filter: blur()` renders end to end on quads, gradients, and text, cached across frames (§7.2). **Remaining:** colour-matrix chain segments | scene cache, blur pipelines | `filter: blur()` on anything; the gel's gloss/glow |
+| **B** | ✅ **done** | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching + text-in-filter + colour-matrix segments** — `filter: blur()` and the colour `filter()` family (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast) render end to end on quads, gradients, and text, cached across frames (§7.2). Only `DropShadow` (Phase C) remains under §5 | scene cache, blur pipelines | the colour `filter()` family + blur on anything; the gel's gloss/glow |
 | **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
-| — | ⬜ not started | color-matrix ops as chain stages | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
+| — | ✅ **done** | color-matrix ops as chain stages (premult-aware pass; §7.2) | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
 A is independent of B/C and shipped first. Caching is **inside B's definition of done**,
 though the executor may be built blur-first-then-cache to derisk.
@@ -609,8 +611,9 @@ of the original list, as built:
    `FilterChain::segments()` ping-ponging RTT→ping→pong (Blur → H/V at σ×scale via the shared
    `BlurPipeline`), then composites back with `PremultCompositePipeline`, applying the inherited
    `clip_rect` scissor + `alpha_mask` SDF clip **at the composite**. **Single stratum** (filter ×
-   backdrop §5.5 is logged, not mis-rendered); **Blur segments only** (colour/drop-shadow are
-   logged and skipped — the premult-aware colour pass and Phase C are follow-ups).
+   backdrop §5.5 is logged, not mis-rendered); Blur segments only *at this commit* — the premult-aware
+   colour pass landed next ("Colour-matrix segments — DONE" below); drop-shadow stays logged + skipped
+   (Phase C).
 
 Adjacent load-bearing fix (`b76c1c7` + regression test `3609655`): `BlurPipeline`'s H/V passes
 now build **isolated uniform buffers per encode** instead of two shared ones — required because
@@ -698,16 +701,50 @@ needs it:
   *universal* text path (every glyph — needs care + goldens) and cleanly covers only the rounded-rect
   case (ellipse/feather still want (A)). **Likely the better fix for the common case.**
 
-**Remaining for B:** colour-matrix chain segments (the premult-aware unpremult → matrix → repremult
-pass; the arm logs + skips `Color`). Then Phase C (`DropShadow`: alpha-blur → offset → tint → under;
-the arm logs + skips `DropShadow`), under §5 — independent of the above.
+**Colour-matrix segments — DONE (`6e98e69` primitive, `ab9f5a1` arm).** The arm now runs a chain's
+colour run as a real premult-aware pass, so the colour `filter()` family works on a layer (alone, or
+interleaved with blur — `blur(3px) grayscale(1)`). The colour pass itself is just the §5.8 mechanism,
+no new maths.
+- **Premult-aware variant (`6e98e69`).** `color_matrix.wgsl` gains `fs_premult` beside the untouched
+  straight `fs_main`: unpremultiply (`rgb / max(a, ε)`) → apply the matrix on straight colour → clamp →
+  re-premultiply by the *output* alpha. Exact for the alpha-identity named ops; a coverage-0 texel
+  re-premultiplies its matrixed offset back to `(0,0,0,0)`, so no colour leaks across the alpha edge.
+  `ColorMatrixPipeline::new_premultiplied` selects it via a shared `with_entry_point`; same
+  params/uniform/`encode` as the straight `new`, built at the layer render format beside
+  `layer_filter_composite`. Pass-level pixel proofs in `tests/visual/premult_color_matrix.rs` (offset
+  scaled by coverage; no fringe across an opaque→transparent edge — only offset ops like `invert` expose
+  the discipline, since a linear matrix commutes with the scalar premultiply). The whole-frame straight
+  output filter is untouched.
+- **Ping-pong generalised (`ab9f5a1`).** The chain loop tracked blur's hardcoded `rtt→ping→pong`; now it
+  tracks the buffer holding the latest result and rotates each pass to a free target (`(i+1)%3`, source ≠
+  target — you can't sample and render one texture), valid for any Blur/Color interleaving. A single Blur
+  still walks `rtt→ping→pong`, so its goldens are byte-unchanged. A `Color` segment is one premult pass;
+  an exact-identity fold (`brightness(1.0)`, …) skips its no-op pass.
+- **Adjacent load-bearing fix (`a998045`).** `encode_copy_opaque_isolated` built its source bind group
+  via the address-keyed `get_or_create_bind_group` cache; its callers pass stack-local views (the persist
+  copy's `&current`), whose address repeats frame to frame, so two consecutive cache misses persisted the
+  first miss's content for the second. Latent for blur (the cache test is miss→hit→miss, never two misses
+  in a row); surfaced once colour exercised back-to-back distinct-filter misses. Now builds the source
+  bind group fresh, matching the method's name + `encode_copy_isolated`.
+- **Tests** (`tests/visual/layer_filter.rs`, real compositor → readback): grayscale desaturates a
+  saturated layer (R≈G≈B); invert swaps red→cyan; a `blur(σ) grayscale(1)` chain is both softened and
+  neutral (both segments ran); blur and a colour op commute in premultiplied-linear space (a premult
+  round-trip bug would diverge the orders); a colour-param change misses the cache while an unchanged
+  chain hits (also regression-guards the bind-group fix); a viewable golden of a grayscale lozenge scoped
+  over an untouched blue surface (`tests/golden/layer_filter/grayscale_layer.png`). CSS order is honoured
+  structurally — `segments()` unit tests fix the order; the named colour ops genuinely commute with blur,
+  so no pixel-distinguishable order-swap exists for that pair.
+
+**Remaining for B:** none. Then Phase C (`DropShadow`: alpha-blur → offset → tint → under; the arm logs +
+skips `DropShadow`), under §5 — independent of the above. Tracked deferral: alpha-mask-arm text (above).
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
-`581a55b`/`b353f49` (text-in-filter GPU + CPU), `f46646f` (caching), `27e5861`/`71661f1` (GPU arm +
-fixtures), `3609655`/`b76c1c7` (blur isolation), `c0f9476` (visual fixtures), `32481da` (merge of
-`main`, incl. RTT alpha-readback + text-wrap fixes), the isolation tag, `8f1ab33` (premult composite),
-`71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame Phase 1). Lib green (3294);
-visual green (199); features green (59 + 69); fmt clean.
+`ab9f5a1` (colour-matrix arm + tests + golden), `a998045` (bind-group isolation fix), `6e98e69`
+(premult-aware colour pass), `581a55b`/`b353f49` (text-in-filter GPU + CPU), `f46646f` (caching),
+`27e5861`/`71661f1` (GPU arm + fixtures), `3609655`/`b76c1c7` (blur isolation), `c0f9476` (visual
+fixtures), `32481da` (merge of `main`, incl. RTT alpha-readback + text-wrap fixes), the isolation tag,
+`8f1ab33` (premult composite), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame
+Phase 1). Lib green (3294); visual green (209 = 201 + 8 colour); features green (59 + 69); fmt clean.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 
