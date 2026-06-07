@@ -733,9 +733,27 @@ impl BlitPipeline {
             }],
         });
 
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        // Build the source bind group FRESH, never via the address-keyed
+        // `get_or_create_bind_group` cache. This method's callers pass stack-local
+        // views (e.g. the layer-filter persist copies `&current`), whose address is
+        // reused frame to frame — the cache would then return a bind group bound to a
+        // *previous* frame's texture, copying stale content (the view-aliasing hazard
+        // in the crate docs). Isolated per call, as the name and `encode_copy_isolated`
+        // promise.
+        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Opaque Source Bind Group (Isolated)"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(params.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -777,7 +795,7 @@ impl BlitPipeline {
 
         render_pass.set_pipeline(&self.opaque_copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
