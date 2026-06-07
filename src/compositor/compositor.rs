@@ -847,6 +847,7 @@ impl Compositor {
                 alpha_mask_pool: None,
                 layer_filter_pool: None,
                 layer_filter_composite: None,
+                layer_filter_color: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -1030,6 +1031,7 @@ impl Compositor {
                 alpha_mask_pool: None,
                 layer_filter_pool: None,
                 layer_filter_composite: None,
+                layer_filter_color: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -1352,6 +1354,7 @@ impl Compositor {
             alpha_mask_pool: None,
             layer_filter_pool: None,
             layer_filter_composite: None,
+            layer_filter_color: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1845,6 +1848,7 @@ impl Compositor {
             alpha_mask_pool: None,
             layer_filter_pool: None,
             layer_filter_composite: None,
+            layer_filter_color: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -6280,12 +6284,12 @@ impl Compositor {
                 // carries an inherited `clip_rect`/`alpha_mask`, so it takes precedence
                 // over the stencil/alpha-mask/plain arms below.
                 //
-                // v1 scope (honest, documented boundaries): quads/gradients only —
-                // text-in-filter is the immediate follow-up, exactly as the alpha-mask
-                // arm also renders quads-only into its RTT; a single stratum — a filter
-                // over a backdrop region (§5.5) is deferred and logged; and Blur
-                // segments only — colour/drop-shadow segments are logged and skipped
-                // (the premult-aware colour pass and Phase C are follow-ups).
+                // v1 scope (honest, documented boundaries): the subtree's quads,
+                // gradients, and text all render into the layer RTT; the chain runs
+                // Blur and Color segments (the colour family — grayscale/saturate/
+                // invert/… — via the premult-aware colour pass). Remaining boundaries:
+                // a single stratum — a filter over a backdrop region (§5.5) is deferred
+                // and logged; and DropShadow segments are logged and skipped (Phase C).
 
                 // Up to this many filtered groups per frame (×3 targets each: the
                 // subtree RTT plus two blur ping-pongs). Beyond it the group is skipped
@@ -6352,6 +6356,14 @@ impl Compositor {
                             resources
                                 .blit_pipeline
                                 .create_premult_composite_variant(&device, render_format),
+                        );
+                    }
+                    if resources.layer_filter_color.is_none() {
+                        resources.layer_filter_color = Some(
+                            crate::backend::pipelines::ColorMatrixPipeline::new_premultiplied(
+                                &device,
+                                render_format,
+                            ),
                         );
                     }
                 }
@@ -6497,14 +6509,22 @@ impl Compositor {
                         )?;
                     }
 
-                    // --- Pass 2: run the chain, ping-ponging rtt → ping → pong ---
-                    // Each blur is H then V; `current` tracks the latest result. The H/V
-                    // uniform buffers are isolated per encode, so multiple blurs (and
-                    // multiple filtered groups) in one frame keep their own σ.
-                    let mut current = rtt_view.clone();
+                    // --- Pass 2: run the chain over three fungible scratch targets ---
+                    // `cur` indexes the buffer holding the latest result; every pass
+                    // reads it and writes a *different* free target — you can't sample
+                    // and render the same texture — rotating `(i + 1) % 3` so any
+                    // Blur/Color ordering stays valid (a Blur is two passes, H then V;
+                    // a Color is one premult-aware matrix pass). A single Blur still
+                    // walks rtt → ping → pong exactly as before. The per-encode uniform
+                    // isolation lets multiple stages (and multiple filtered groups) in
+                    // one frame keep their own params under wgpu's deferred writes.
+                    let bufs = [rtt_view.clone(), ping_view.clone(), pong_view.clone()];
+                    let mut cur = 0usize;
                     for segment in &segments {
                         match segment {
                             crate::api::FilterSegment::Blur(sigma) => {
+                                let mid = (cur + 1) % bufs.len();
+                                let out = (mid + 1) % bufs.len();
                                 let resources = self
                                     .resources
                                     .as_ref()
@@ -6519,8 +6539,8 @@ impl Compositor {
                                     encoder,
                                     &device,
                                     &crate::backend::pipelines::BlurPassParams {
-                                        source: &current,
-                                        target: &ping_view,
+                                        source: &bufs[cur],
+                                        target: &bufs[mid],
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
@@ -6530,20 +6550,45 @@ impl Compositor {
                                     encoder,
                                     &device,
                                     &crate::backend::pipelines::BlurPassParams {
-                                        source: &ping_view,
-                                        target: &pong_view,
+                                        source: &bufs[mid],
+                                        target: &bufs[out],
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
                                     },
                                 );
-                                current = pong_view.clone();
+                                cur = out;
                             }
-                            crate::api::FilterSegment::Color(_) => {
-                                tracing::debug!(
-                                    "colour segment in a layer filter is deferred (the \
-                                 premult-aware colour pass is the follow-up); skipping"
+                            crate::api::FilterSegment::Color(matrix) => {
+                                // A literal neutral op (`brightness(1.0)`, `saturate(1.0)`,
+                                // …) folds to exact identity — skip its no-op pass and
+                                // keep `cur` where it is. Otherwise apply the matrix on
+                                // straight colour via the premult-aware pass.
+                                if matrix.is_identity() {
+                                    continue;
+                                }
+                                let target = (cur + 1) % bufs.len();
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let color =
+                                    resources.layer_filter_color.as_ref().ok_or_else(|| {
+                                        CompositorError::RenderFailed(
+                                            "layer filter colour pipeline not initialized".into(),
+                                        )
+                                    })?;
+                                color.encode(
+                                    encoder,
+                                    &device,
+                                    &crate::backend::pipelines::ColorMatrixParams {
+                                        source: &bufs[cur],
+                                        target: &bufs[target],
+                                        matrix,
+                                        clear: true,
+                                    },
                                 );
+                                cur = target;
                             }
                             crate::api::FilterSegment::DropShadow { .. } => {
                                 tracing::debug!(
@@ -6553,6 +6598,7 @@ impl Compositor {
                             }
                         }
                     }
+                    let current = bufs[cur].clone();
 
                     // Persist the finished layer for later frames (keyed groups only):
                     // copy the blurred result into a cross-frame cache texture, which

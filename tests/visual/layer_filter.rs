@@ -363,6 +363,311 @@ fn filter_blur_cache_is_translation_invariant() {
     );
 }
 
+// === Colour-matrix segments on a layer ===
+//
+// A chain's colour run (grayscale / saturate / invert / sepia / …) folds to one
+// `FilterSegment::Color` matrix and runs as a premult-aware ping-pong pass over the
+// layer RTT (unpremultiply → matrix → re-premultiply, §5.8). These drive the real
+// compositor: tag a coloured square, render through the arm, read back, and assert
+// the colour relationship the filter must produce. Pixel sampling, not stored bytes,
+// so the checks are GPU-environment independent.
+
+/// A saturated red so a desaturating or inverting filter has an unambiguous effect:
+/// the red channel dominates, the others are low.
+fn saturated() -> Color {
+    Color::srgb(0.85, 0.12, 0.12)
+}
+
+/// The centred 32×32 square filled with `color`, tagged with `chain` (or plain when
+/// `None`) as one filtered group over the element bounds `SQ`.
+fn colour_square(color: Color, chain: Option<FilterChain>) -> ClippedQuadGroup {
+    let [x, y, w, h] = SQ;
+    let mut group = plain(vec![Quad::new().at(x, y).size(w, h).color(color)]);
+    group.filter = chain.map(|chain| FilterRegion { chain, bounds: SQ });
+    group
+}
+
+/// `filter: grayscale(1)` desaturates the layer: the saturated-red core, which reads
+/// red-dominant unfiltered, comes back neutral (R ≈ G ≈ B) — the luminance projection.
+/// The matrix runs in linear light and the readback is per-channel sRGB-encoded, but
+/// equal linear channels stay equal under any per-channel encoding, so the neutrality
+/// check is colour-space independent.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_grayscale_desaturates_a_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(saturated(), Some(FilterChain::new(Filter::Grayscale(1.0)))),
+            ],
+            CLEAR,
+        )
+        .expect("render grayscale");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // Baseline core is saturated red: the red channel clearly leads.
+    let (br, bgn, bb, _) = px(&baseline, 40, 40);
+    assert!(
+        br as i32 > bgn as i32 + 60 && br as i32 > bb as i32 + 60,
+        "baseline core should read saturated red, got ({br},{bgn},{bb})"
+    );
+
+    // Filtered core is neutral: the three channels collapse together.
+    let (fr, fg, fb, _) = px(&filtered, 40, 40);
+    let spread = fr.max(fg).max(fb) as i32 - fr.min(fg).min(fb) as i32;
+    assert!(
+        spread <= 8,
+        "grayscale core should read neutral (R≈G≈B), got ({fr},{fg},{fb}) spread {spread}"
+    );
+}
+
+/// `filter: invert(1)` flips the layer about mid-grey: a red core (R high, G/B low)
+/// comes back cyan (R low, G/B high). Asserts the channel swap against the unfiltered
+/// baseline — a relationship robust to the linear-matrix / sRGB-readback round-trip.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_invert_shifts_a_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(saturated(), Some(FilterChain::new(Filter::Invert(1.0)))),
+            ],
+            CLEAR,
+        )
+        .expect("render invert");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    let (fr, fg, fb, _) = px(&filtered, 40, 40);
+    let (br, bgn, bb, _) = px(&baseline, 40, 40);
+    assert!(
+        (fr as i32) < br as i32 - 30,
+        "invert should drop the red channel: filtered R {fr} vs baseline R {br}"
+    );
+    assert!(
+        fg as i32 > bgn as i32 + 40 && fb as i32 > bb as i32 + 40,
+        "invert should lift green and blue (red→cyan): filtered ({fr},{fg},{fb}) \
+         vs baseline ({br},{bgn},{bb})"
+    );
+}
+
+/// A mixed chain — `blur(σ) grayscale(1)` — must run **both** segments through the
+/// ping-pong: the result is desaturated (the colour segment ran) *and* soft-edged
+/// (the blur segment ran). This is the integration proof that segmentation +
+/// ping-pong execute an interleaved colour/spatial chain end to end.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_then_grayscale_runs_both_segments() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let chain = FilterChain::new(Filter::Blur(SIGMA)).then(Filter::Grayscale(1.0));
+    let filtered = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), Some(chain))],
+            CLEAR,
+        )
+        .expect("render blur+grayscale");
+    let sharp_red = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // The colour segment ran: the core is neutral, not red.
+    let (fr, fg, fb, _) = px(&filtered, 40, 40);
+    let spread = fr.max(fg).max(fb) as i32 - fr.min(fg).min(fb) as i32;
+    assert!(
+        spread <= 10,
+        "mixed chain core should be desaturated (R≈G≈B), got ({fr},{fg},{fb}) spread {spread}"
+    );
+
+    // The blur segment ran: 2px outside the bottom edge (y=58, edge at 56) the sharp
+    // baseline is flat background, while the blurred grey layer bleeds a halo there.
+    // The halo is neutral, so it lifts the background's empty red channel above zero.
+    let (halo_r, _, _, _) = px(&filtered, 40, 58);
+    let (base_r, _, _, _) = px(&sharp_red, 40, 58);
+    assert!(
+        halo_r as i32 > base_r as i32 + 12,
+        "blur should bleed a halo past the edge: filtered R {halo_r} vs sharp baseline R {base_r}"
+    );
+}
+
+/// Blur and a named colour op **commute** in premultiplied-linear space: a colour
+/// matrix is pointwise-linear on premultiplied RGBA (its CSS offset folds into the
+/// alpha column), and a separable blur is a per-channel spatial average, so the two
+/// act on orthogonal axes — `blur ∘ grayscale == grayscale ∘ blur`. Pinning that
+/// equality is a premult-correctness probe through the whole compositor: a colour
+/// pass that forgot to unpremultiply (or to re-premultiply) would make the orders
+/// diverge across the layer's soft alpha edge. CSS order is still honoured — it is
+/// verified structurally by the `segments()` unit tests; this records that *this
+/// particular* pair is genuinely order-free, so the difference stays at the float /
+/// readback-quantisation floor rather than a visible shift.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_and_grayscale_commute_in_premultiplied_linear() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let blur_then_grey = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    saturated(),
+                    Some(FilterChain::new(Filter::Blur(SIGMA)).then(Filter::Grayscale(1.0))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render blur→grayscale");
+    let grey_then_blur = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    saturated(),
+                    Some(FilterChain::new(Filter::Grayscale(1.0)).then(Filter::Blur(SIGMA))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render grayscale→blur");
+
+    // Largest single-channel difference anywhere, and how many pixels differ by more
+    // than a quantisation step. They must agree to within the float/8-bit floor.
+    let mut max_diff = 0i32;
+    let mut differing = 0usize;
+    for (a, b) in blur_then_grey.iter().zip(grey_then_blur.iter()) {
+        let d = (*a as i32 - *b as i32).abs();
+        max_diff = max_diff.max(d);
+        if d > 2 {
+            differing += 1;
+        }
+    }
+    assert!(
+        max_diff <= 6,
+        "blur and grayscale should commute: max channel difference {max_diff} is too large \
+         to be quantisation — a premult round-trip bug makes the orders diverge"
+    );
+    assert!(
+        differing < (W * H) as usize / 8,
+        "blur and grayscale should commute across the layer: {differing} channels differ by >2"
+    );
+}
+
+/// The layer cache folds the chain's colour params: an unchanged colour filter hits
+/// (composited from the cached result, byte-identical), and changing the colour op —
+/// `grayscale(1)` → `sepia(1)` — changes the fingerprint, so it misses and re-renders.
+/// Without the chain in the key a re-tinted layer would show its stale cached colour.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_colour_param_change_invalidates_cache() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let render = |h: &mut CompositorTestHarness, filter: Filter| {
+        h.render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(saturated(), Some(FilterChain::new(filter))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    // Frame 1: first sight of grayscale → a miss (renders + grades).
+    let f1 = render(&mut harness, Filter::Grayscale(1.0));
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+
+    // Frame 2: identical grayscale → a hit, composited from cache, same pixels.
+    let f2 = render(&mut harness, Filter::Grayscale(1.0));
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged colour filter hits"
+    );
+    assert_eq!(f1, f2, "a hit reproduces the cached grade exactly");
+
+    // Frame 3: switch to sepia → a different fingerprint → a miss, different result.
+    let f3 = render(&mut harness, Filter::Sepia(1.0));
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "a changed colour op misses"
+    );
+    assert_ne!(
+        f2, f3,
+        "grayscale and sepia must grade to different results"
+    );
+}
+
+/// Stored golden + viewable artifact: a colourful gradient lozenge with
+/// `filter: grayscale(1)`, composited over a blue surface through the real compositor.
+/// The lozenge reads as a neutral gradient while the surface stays blue — the layer
+/// filter is scoped to its own subtree, the parity property that matters. Pins the
+/// exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_grayscale_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Saturated blue surface, so a correctly-scoped grey lozenge is unmistakable.
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(Color::srgb(0.10, 0.20, 0.55));
+
+    // A rounded red→yellow gradient lozenge — vivid hues so grayscale visibly flattens
+    // them — tagged `grayscale(1)` over its own bounds.
+    let bounds = [16.0, 24.0, 48.0, 32.0];
+    let [lx, ly, lw, lh] = bounds;
+    let lozenge = Quad::new()
+        .at(lx, ly)
+        .size(lw, lh)
+        .corner_radii([16.0; 4])
+        .gradient(Color::srgb(0.90, 0.10, 0.10), Color::srgb(0.95, 0.85, 0.10))
+        .gradient_angle_degrees(90.0);
+
+    let mut lozenge_group = plain(vec![lozenge]);
+    lozenge_group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::Grayscale(1.0)),
+        bounds,
+    });
+
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/grayscale_layer",
+            &[plain(vec![surface]), lozenge_group],
+            CLEAR,
+        )
+        .expect("render grayscale layer");
+
+    assert!(
+        result.matches,
+        "grayscale layer golden regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
 // === Text inside a layer filter ===
 //
 // A filtered subtree's glyphs must render INTO the layer RTT — in RTT-local space,

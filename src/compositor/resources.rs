@@ -1193,6 +1193,14 @@ pub struct CompositorResources {
     /// clip second"). Lazily built for the composite-target (scene) format.
     pub layer_filter_composite: Option<PremultCompositePipeline>,
 
+    /// Premultiplied colour-matrix pass for a layer-filter chain's `Color` segments
+    /// (`grayscale`/`saturate`/`invert`/…). The layer working buffer is premultiplied,
+    /// so this is [`ColorMatrixPipeline::new_premultiplied`] — it unpremultiplies,
+    /// applies the matrix, and re-premultiplies by the output alpha (§5.8), unlike the
+    /// straight whole-frame `color_matrix_pipeline`. Lazily built at the compositor
+    /// render format (the layer RTT format), beside `layer_filter_composite`.
+    pub layer_filter_color: Option<ColorMatrixPipeline>,
+
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.
     // Requires the `text` feature.
