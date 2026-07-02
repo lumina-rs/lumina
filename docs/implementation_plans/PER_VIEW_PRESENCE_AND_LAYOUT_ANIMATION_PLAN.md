@@ -1,19 +1,18 @@
 # Per-View Presence + Layout Animation (`animate_children` / `ViewTransition`)
 
-> **Status:** **IN PROGRESS (2026-07-02) — controller landed, ghost rendering
-> pending.** Design approved 2026-06-06 with all
+> **Status:** **IN PROGRESS (2026-07-02) — rendering complete; redraw wiring
+> and goldens pending.** Design approved 2026-06-06 with all
 > [open decisions](#open-decisions-for-the-lead) signed off, including opacity =
 > group-opacity-via-RTT with a per-quad-premultiply fallback at the default pool
-> cap (`max_active = 4`). [Phases](#implementation-phases) 1–4 and 6 are
-> committed on branch `presence-layout-animation` (`87e8628`, `0700eab`,
-> `a5463d8`, `1c337ca`): the substrate, `ViewTransition`, and the full
-> reconcile/tick/GC controller + public API, with the reconciliation-lifecycle,
-> persistence/GC, and reduced-motion tests green. Live enter/move already animate
-> through the substrate; exit ghosts are captured, ticked, and GC'd but **not yet
-> drawn** — the ghost render pass + RTT fade compositing (phase 5), redraw-loop
-> wiring (7), visual goldens (8), and the API report (9) remain. As-built
-> deviations from this plan are folded into the relevant sections below and
-> marked "as built".
+> cap (`max_active = 4`). [Phases](#implementation-phases) 1–6 are committed
+> on branch `presence-layout-animation` (`87e8628`, `0700eab`, `a5463d8`,
+> `1c337ca`, `9fdeaa3`, `6a697ed`): substrate, `ViewTransition`, the full
+> reconcile/tick/GC controller + public API, the ghost render pass, and
+> group-opacity fade compositing (pooled RTT with automatic premultiply
+> fallback), verified down to GPU pixel-sampling tests. Remaining:
+> reduced-motion exit suppression + redraw-loop wiring (phase 7), visual
+> goldens (8), and the API report (9). As-built deviations from this plan are
+> folded into the relevant sections below and marked "as built".
 >
 > **Problem:** lumina animates presence (mount/unmount) and layout-position only
 > at the **overlay-layer** granularity. There is no **per-view** enter/exit or
@@ -799,16 +798,41 @@ translucent-children case that distinguishes it from per-quad premultiply.
    `has_active_presence`. Stagger implemented here (per-index delay countdown in
    `PresenceState::tick` with mid-frame dt handoff; skipped on re-enter and
    reduced motion).
-5. **Ghost render pass + scene-cache dirty-marking.** ⏳ NEXT. Emit each ghost's
-   frozen primitives transformed by a `LayerTransform` from its
-   `away`+`progress`, at its `z_band`, after the live tree (the `Ghost` payload
-   fields carry `#[allow(dead_code)]` until this lands). Note: `update_presence`
-   already invalidates animating fragments per frame via the keyed
-   `NodeTransform` setters, so verify how much dirty-marking remains.
-   - **Fade compositing:** route `opacity < 1` subtrees through `ViewTreeTargetPool`
-     (render-once-blit-many like `content_layer.rs`) for exact group opacity;
-     fall back to per-quad premultiply when `acquire()` returns `None` (past
-     `max_active`). MOVE/opaque transitions skip RTT entirely.
+5. **Ghost render pass + fade compositing.** ✅ `9fdeaa3` + `6a697ed`.
+   - **Ghost pass** (`9fdeaa3`): frozen primitives transformed by a
+     `LayerTransform` from `away`+`progress`, emitted into the clipped scene
+     after the live walk (stable z-sort keeps ghosts on top within their own
+     band — the separate `z_band` field proved unnecessary and was dropped).
+     Ancestor clips stay frozen in place (the clipping ancestors are live and
+     haven't moved); scroll/content-cache routing keys and the text `view_key`
+     are stripped (a ghost is render-only). Overlay trees get ghosts free —
+     they generate through the same walk.
+   - **Group-opacity fades** (`6a697ed`): a `NodeTransform` opacity `< 0.999`
+     in an unclipped context lifts its subtree into a `FadeLayer` (full-alpha
+     content, offset/scale folded); the renderer flattens it through
+     `ViewTreeTargetPool` and `render_clipped_quads` blits it with the group
+     opacity — main-tree layers after the main text phase, overlay layers
+     after their overlay's phase. Past the pool cap, `acquire()` → `None` and
+     the layer premultiplies back inline (byte-identical to the fold).
+     MOVE/opaque transitions never touch RTT. One level flattens
+     (`FadeCapture::{None, LiftRoot, Inside}`): nested fading descendants
+     premultiply inside the outer layer. Clipped contexts and clip/mask/scroll-
+     carrying content always premultiply — a clip can't ride a blit. Ghosts
+     take the same fork, so a toast fades identically in and out; since
+     fragments under a fading key now store full-alpha content, a view removed
+     mid-fade seeds its ghost from the opacity captured at removal
+     (`Ghost::captured_opacity`).
+   - **As-built deviations:** (1) ghosts re-render their frozen content into a
+     pooled target each frame instead of render-once-blit-many — correct and
+     pool-bounded; the cross-frame ghost texture cache is a deferred cost
+     optimization. (2) Exactness testing exposed a pre-existing blit flaw:
+     transparent-cleared RTTs hold premultiplied alpha but `fs_copy` blended
+     them as straight — `source_premultiplied` on `BlitUniforms` fixes it for
+     fade composites; the whole-tree RTT and scroll blits likely want the same
+     flag for translucent content (follow-up; left off to avoid golden churn).
+   - **Scene-cache dirty-marking:** already covered — the keyed `NodeTransform`
+     setters invalidate per animating frame, and the pure-in-place-fade
+     freshness is asserted through the cached scene path.
 6. **API.** ✅ `1c337ca` (folded into phase 4 — reconcile isn't testable without
    it): `animate_children`, `ChildAnimation`/`ExitMode`, per-child overrides
    (`transition_in`/`transition_out`/`animate_layout`) on an optional boxed
@@ -857,5 +881,6 @@ translucent-children case that distinguishes it from per-quad premultiply.
 
 ---
 
-*Approved 2026-06-06; phases 1–4 + 6 implemented 2026-07-02 (branch
-`presence-layout-animation`). Next: phase 5, the ghost render pass.*
+*Approved 2026-06-06; phases 1–6 implemented 2026-07-02 (branch
+`presence-layout-animation`). Next: phase 7 — reduced-motion exit suppression
+and wiring `has_active_presence()` into the redraw decision.*
