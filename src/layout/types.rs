@@ -77,6 +77,87 @@ pub struct SceneOutput {
     /// The compositor compares this against cached values to determine
     /// whether content layer caches are still valid.
     pub rebuild_counter: u64,
+    /// Fading subtrees lifted out of `quad_groups`/`text` for group-opacity
+    /// compositing (flatten to a texture, fade the blit — the CSS `opacity`
+    /// semantic). The renderer renders each layer to a pooled texture and
+    /// blits it with [`opacity`](FadeLayer::opacity), or premultiplies the
+    /// content back into the scene when no render target is available.
+    pub fade_layers: Vec<FadeLayer>,
+}
+
+/// A subtree being faded as a unit, lifted out of the main scene output.
+///
+/// Produced by scene generation when a view carries a [`NodeTransform`] with
+/// `opacity < 1` in an unclipped context and its content needs no internal
+/// clipping: the subtree's primitives are emitted here at **full alpha**
+/// (offset/scale still folded), so the compositor can flatten them to a
+/// texture once and apply the fade to the blit — two overlapping translucent
+/// children then fade as one surface instead of double-blending through each
+/// other. Content that can't be flattened (clipped, masked, scroll-cached) is
+/// premultiplied inline instead and never reaches this struct.
+#[derive(Debug, Clone)]
+pub struct FadeLayer {
+    /// Stable key of the fading view (an exit ghost uses the exited key).
+    pub key: std::borrow::Cow<'static, str>,
+    /// Group opacity to apply to the flattened content, `0.0..1.0`.
+    pub opacity: f32,
+    /// Content extents in logical pixels — the union of all primitive rects;
+    /// sizes the texture region and positions the blit.
+    pub bounds: Rect,
+    /// Compositing depth: the minimum z of the content, matching how the
+    /// whole-tree RTT path anchors its composite at the tree's base z.
+    pub z: f32,
+    /// The subtree's quads at full alpha, in final screen coordinates.
+    pub quads: Vec<Quad>,
+    /// The subtree's text at full alpha, in final screen coordinates.
+    pub text: Vec<PositionedText>,
+}
+
+impl FadeLayer {
+    /// Opacity at or above which content is not worth flattening: the fade is
+    /// visually complete, so it renders inline like any opaque content. The
+    /// same threshold the whole-tree RTT path uses (`needs_rtt`).
+    pub const OPACITY_MAX: f32 = 0.999;
+
+    /// Builds a layer from captured content, computing the content extents
+    /// and compositing depth. Returns `None` when there is nothing to render.
+    pub fn from_content(
+        key: std::borrow::Cow<'static, str>,
+        opacity: f32,
+        quads: Vec<Quad>,
+        text: Vec<PositionedText>,
+    ) -> Option<Self> {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut z = f32::INFINITY;
+        for quad in &quads {
+            min_x = min_x.min(quad.position[0]);
+            min_y = min_y.min(quad.position[1]);
+            max_x = max_x.max(quad.position[0] + quad.size[0]);
+            max_y = max_y.max(quad.position[1] + quad.size[1]);
+            z = z.min(quad.position[2]);
+        }
+        for text_item in &text {
+            min_x = min_x.min(text_item.x);
+            min_y = min_y.min(text_item.y);
+            max_x = max_x.max(text_item.x + text_item.width);
+            max_y = max_y.max(text_item.y + text_item.height);
+            z = z.min(text_item.z_index);
+        }
+        if min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        Some(Self {
+            key,
+            opacity,
+            bounds: Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
+            z,
+            quads,
+            text,
+        })
+    }
 }
 
 /// Information about a scroll container detected during scene generation.
@@ -1038,4 +1119,30 @@ pub struct TraversalContext<'a> {
     /// subtree. Folds into the emit-site `opacity_mult` alongside the whole-tree
     /// [`RenderTransform`](super::types::RenderTransform) opacity.
     pub accumulated_opacity: f32,
+    /// Where this node stands relative to a group-opacity capture — governs
+    /// whether a fading node lifts its opacity into a [`FadeLayer`],
+    /// premultiplies, or is the capture's own root.
+    pub fade_capture: FadeCapture,
+}
+
+/// Traversal state for group-opacity capture (see [`FadeLayer`]).
+///
+/// Exactly one subtree level flattens: the outermost fading node becomes the
+/// layer, and everything beneath it — including further fading descendants —
+/// renders into that layer's content, premultiplying as needed. Without the
+/// [`Inside`](FadeCapture::Inside) suppression, a fading descendant would
+/// become a *sibling* layer and escape its ancestor's group fade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FadeCapture {
+    /// Not inside a capture: a fading node here starts one.
+    #[default]
+    None,
+    /// This node is the capture's root: apply its `NodeTransform` offset and
+    /// scale but treat its own opacity as `1.0` — the group fade is applied
+    /// when the flattened content is composited. Children become
+    /// [`Inside`](FadeCapture::Inside).
+    LiftRoot,
+    /// Somewhere beneath a capture root: fading nodes premultiply into the
+    /// flattened content instead of starting a nested capture.
+    Inside,
 }

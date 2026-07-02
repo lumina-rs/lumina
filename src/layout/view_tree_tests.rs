@@ -9649,7 +9649,11 @@ fn node_transform_scale_scales_rendered_quad() {
 }
 
 #[test]
-fn node_transform_opacity_premultiplies_quad_alpha() {
+fn node_transform_opacity_lifts_subtree_into_fade_layer() {
+    // In an unclipped context a fading node flattens for group opacity: its
+    // content leaves the main scene at full alpha and the fade rides the
+    // layer. (The premultiply semantic survives in clipped contexts — see
+    // presence_fade_in_clipped_context_premultiplies_inline.)
     let root = View::new().key("box").style(
         Style::new()
             .width(100.0)
@@ -9670,34 +9674,52 @@ fn node_transform_opacity_premultiplies_quad_alpha() {
         },
     ));
 
-    let faded_a = nt_quad(&gen_scene(&mut tree), is_red).style.background.a;
+    let scene = gen_scene(&mut tree);
     assert!(
-        (faded_a - base_a * 0.5).abs() < 1e-4,
-        "opacity 0.5 should halve the quad alpha: {base_a} -> {faded_a}"
+        !scene.quad_groups.iter().any(|g| g.quads.iter().any(is_red)),
+        "fading content leaves the main scene"
+    );
+    let layer = scene.fade_layers.first().expect("fade layer");
+    assert!((layer.opacity - 0.5).abs() < 1e-6);
+    let quad = layer.quads.iter().find(|q| is_red(q)).expect("box quad");
+    assert_eq!(
+        quad.style.background.a, base_a,
+        "flattened content keeps full alpha"
     );
 }
 
 #[test]
 fn node_transform_opacity_cascades_to_keyed_child() {
-    // The load-bearing assumption for presence fades: a faded ancestor dims its
-    // whole subtree, INCLUDING separately-keyed children (which otherwise replay
-    // their own scene-cache fragment). Proves both the accumulated_opacity
-    // cascade and that it participates in the cache validity hash.
+    // A faded ancestor dims its whole subtree, INCLUDING separately-keyed
+    // children (which otherwise replay their own scene-cache fragment). Run
+    // in a clipped context so the premultiply fallback applies — in unclipped
+    // contexts the subtree lifts into a FadeLayer instead (asserted by
+    // node_transform_opacity_lifts_subtree_into_fade_layer); the fallback
+    // must produce exactly what the fold cascade always did.
     let root = View::new()
-        .key("card")
-        .style(
-            Style::new()
-                .width(200.0)
-                .height(100.0)
-                .background(Color::RED),
-        )
+        .with_style(|mut s| {
+            s.width = 400.0.into();
+            s.height = 300.0.into();
+            s.overflow = Overflow::Hidden;
+            s
+        })
         .child(
-            View::new().key("label").style(
-                Style::new()
-                    .width(100.0)
-                    .height(50.0)
-                    .background(Color::BLUE),
-            ),
+            View::new()
+                .key("card")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .background(Color::RED),
+                )
+                .child(
+                    View::new().key("label").style(
+                        Style::new()
+                            .width(100.0)
+                            .height(50.0)
+                            .background(Color::BLUE),
+                    ),
+                ),
         );
     let mut tree = ViewTree::new(root).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -9730,6 +9752,9 @@ fn node_transform_opacity_cascades_to_keyed_child() {
 
 #[test]
 fn node_transform_opacity_multiplies_through_nesting() {
+    // Nested fades: the outermost lifts into the FadeLayer (its 0.5 becomes
+    // the layer opacity), the inner premultiplies within the flattened
+    // content — the effective product is still 0.25.
     let root = View::new()
         .key("card")
         .style(
@@ -9766,10 +9791,24 @@ fn node_transform_opacity_multiplies_through_nesting() {
         },
     ));
 
-    let label_a1 = nt_quad(&gen_scene(&mut tree), is_blue).style.background.a;
+    let scene = gen_scene(&mut tree);
+    let layer = scene.fade_layers.first().expect("outer fade layer");
+    assert!((layer.opacity - 0.5).abs() < 1e-6);
+    let label_a1 = layer
+        .quads
+        .iter()
+        .find(|q| is_blue(q))
+        .expect("label quad")
+        .style
+        .background
+        .a;
     assert!(
-        (label_a1 - label_a0 * 0.25).abs() < 1e-4,
-        "nested opacities multiply (0.5 * 0.5): {label_a0} -> {label_a1}"
+        (label_a1 - label_a0 * 0.5).abs() < 1e-4,
+        "inner fade premultiplies within the layer: {label_a0} -> {label_a1}"
+    );
+    assert!(
+        (layer.opacity * label_a1 - label_a0 * 0.25).abs() < 1e-4,
+        "effective nested product is still 0.25"
     );
 }
 
@@ -10396,18 +10435,35 @@ fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
     }
     let progress = tree.presence_ghost_progress("b").unwrap();
     assert!(progress < 1.0);
+    // Mid-exit the fading ghost is lifted into a FadeLayer: its content stays
+    // at full alpha and the fade rides the layer's group opacity.
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    let ghost = find_quad(&scene, is_blue).expect("mid-exit ghost still renders");
     assert!(
-        (ghost.style.background.a - progress).abs() < 1e-4,
-        "ghost alpha {} should track exit progress {progress}",
-        ghost.style.background.a
+        find_quad(&scene, is_blue).is_none(),
+        "fading ghost content is lifted out of the main scene"
+    );
+    let layer = scene
+        .fade_layers
+        .iter()
+        .find(|l| l.key == "b")
+        .expect("mid-exit ghost becomes a fade layer");
+    assert!(
+        (layer.opacity - progress).abs() < 1e-4,
+        "layer opacity {} should track exit progress {progress}",
+        layer.opacity
+    );
+    let ghost = layer.quads.iter().find(|q| is_blue(q)).expect("ghost quad");
+    assert_eq!(ghost.position[0], live_b.position[0]);
+    assert_eq!(
+        ghost.style.background.a, live_b.style.background.a,
+        "flattened content keeps full alpha"
     );
 
     // Expired: the ghost leaves the scene entirely.
     while tree.update_presence_ghosts(PRESENCE_DT) {}
     let scene = tree.generate_clipped_scene(&state, 0.0);
     assert!(find_quad(&scene, is_blue).is_none());
+    assert!(scene.fade_layers.is_empty());
 }
 
 #[test]
@@ -10429,14 +10485,24 @@ fn presence_ghost_slides_toward_the_away_state() {
     let progress = tree.presence_ghost_progress("b").unwrap();
 
     // slide(Right, 40) away-state offsets +40 px at progress 0; mid-exit the
-    // ghost sits at frozen_x + 40·(1 − progress).
+    // ghost sits at frozen_x + 40·(1 − progress). The slide is baked into the
+    // flattened content; the fade rides the layer.
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    let ghost = find_quad(&scene, is_blue).expect("ghost renders");
+    let layer = scene
+        .fade_layers
+        .iter()
+        .find(|l| l.key == "b")
+        .expect("sliding+fading ghost becomes a fade layer");
+    let ghost = layer.quads.iter().find(|q| is_blue(q)).expect("ghost quad");
     let expected_x = frozen_x + 40.0 * (1.0 - progress);
     assert!(
         (ghost.position[0] - expected_x).abs() < 1e-3,
         "ghost x {} should be {expected_x}",
         ghost.position[0]
+    );
+    assert!(
+        (layer.bounds.x - expected_x).abs() < 1e-3,
+        "layer bounds follow the slid content"
     );
 }
 
@@ -10538,6 +10604,7 @@ fn presence_ghost_strips_scroll_and_view_keys() {
         &fragment,
         ViewTransition::fade(),
         Transition::SMOOTH,
+        1.0,
     ));
 
     // The ghost changes every frame, so it must not be routed into a scroll
@@ -10603,33 +10670,174 @@ fn presence_ghost_text_fades_and_sheds_identity() {
 #[test]
 fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
     // An in-place fade never changes position or size — the classic stale
-    // scene-fragment case. The keyed NodeTransform setters invalidate the
-    // fragment each animating frame, so consecutive cached generations must
-    // show the alpha actually advancing.
+    // scene-fragment case. The fade is lifted into a FadeLayer whose opacity
+    // comes fresh from the springs each frame, so consecutive cached
+    // generations must show the fade actually advancing while the flattened
+    // content stays at full alpha.
     let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
     let mut state = InteractionContext::new();
     state.reconcile_presence(&tree, MotionPreference::NoPreference);
 
-    state.update_presence(&mut tree, PRESENCE_DT);
-    let scene = tree.generate_clipped_scene(&state, 0.0);
-    let a1 = find_quad(&scene, is_red)
-        .expect("entering a renders")
-        .style
-        .background
-        .a;
+    let layer_opacity = |scene: &crate::layout::SceneOutput| {
+        let layer = scene
+            .fade_layers
+            .iter()
+            .find(|l| l.key == "a")
+            .expect("entering a becomes a fade layer");
+        let quad = layer.quads.iter().find(|q| is_red(q)).expect("a's quad");
+        assert_eq!(
+            quad.style.background.a, 1.0,
+            "flattened content keeps full alpha"
+        );
+        layer.opacity
+    };
 
     state.update_presence(&mut tree, PRESENCE_DT);
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    let a2 = find_quad(&scene, is_red)
-        .expect("entering a renders")
-        .style
-        .background
-        .a;
-
-    assert!(a1 < 1.0, "first frame is mid-fade, got {a1}");
     assert!(
-        a2 > a1,
-        "cached path replayed a stale fade frame: {a1} → {a2}"
+        find_quad(&scene, is_red).is_none(),
+        "fading content is lifted out of the main scene"
+    );
+    let o1 = layer_opacity(&scene);
+
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let o2 = layer_opacity(&scene);
+
+    assert!(o1 < 1.0, "first frame is mid-fade, got {o1}");
+    assert!(
+        o2 > o1,
+        "cached path replayed a stale fade frame: {o1} → {o2}"
+    );
+
+    // Settled: the layer collapses back into the main scene at full alpha.
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(scene.fade_layers.is_empty());
+    let quad = find_quad(&scene, is_red).expect("settled a renders inline");
+    assert_eq!(quad.style.background.a, 1.0);
+}
+
+#[test]
+fn presence_fade_in_clipped_context_premultiplies_inline() {
+    // A clip is screen-space state that can't ride a blit: a fade inside an
+    // Overflow::Hidden container falls back to per-quad premultiply, exactly
+    // what the opacity fold would have produced.
+    let clipped = |keys: &[&str]| {
+        let mut v = presence_list(keys);
+        v.style.overflow = Overflow::Hidden;
+        v
+    };
+    let mut tree = ViewTree::new(clipped(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    state.update_presence(&mut tree, PRESENCE_DT);
+
+    let id = tree.find_view_by_key("a").unwrap();
+    let opacity = tree.get_node_transform(id).unwrap().opacity;
+    assert!(opacity < 1.0);
+
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(scene.fade_layers.is_empty(), "clipped fades never flatten");
+    let quad = find_quad(&scene, is_red).expect("fading a renders inline");
+    assert!(
+        (quad.style.background.a - opacity).abs() < 1e-6,
+        "inline fallback premultiplies: alpha {} vs opacity {opacity}",
+        quad.style.background.a
+    );
+}
+
+#[test]
+fn presence_nested_fade_premultiplies_inside_the_outer_layer() {
+    // One level of flattening: the outermost fading node becomes the layer;
+    // a fading descendant premultiplies within the flattened content.
+    let child = View::new().key("inner").style(
+        Style::new()
+            .width(50.0)
+            .height(25.0)
+            .background(Color::BLUE),
+    );
+    let root = View::new()
+        .key("outer")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(child);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    tree.set_node_transform_by_key(
+        "outer",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    );
+    tree.set_node_transform_by_key(
+        "inner",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    );
+
+    let state = InteractionContext::new();
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert_eq!(
+        scene.fade_layers.len(),
+        1,
+        "only the outermost fade flattens"
+    );
+    let layer = &scene.fade_layers[0];
+    assert_eq!(layer.key, "outer");
+    assert!((layer.opacity - 0.5).abs() < 1e-6);
+    let outer_quad = layer.quads.iter().find(|q| is_red(q)).expect("outer quad");
+    assert_eq!(outer_quad.style.background.a, 1.0, "outer alpha is lifted");
+    let inner_quad = layer.quads.iter().find(|q| is_blue(q)).expect("inner quad");
+    assert!(
+        (inner_quad.style.background.a - 0.5).abs() < 1e-6,
+        "nested fade premultiplies inside the flattened content"
+    );
+}
+
+#[test]
+fn presence_ghost_captured_mid_fade_starts_from_captured_opacity() {
+    // Scene fragments under a fading key store full-alpha content, so a view
+    // removed mid-enter must ghost from the opacity it actually had, not pop
+    // to full opacity.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    for _ in 0..3 {
+        state.update_presence(&mut tree, PRESENCE_DT);
+    }
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let removed_at = tree.get_node_transform(id_b).unwrap().opacity;
+    assert!(
+        removed_at > 0.0 && removed_at < 1.0,
+        "mid-enter: {removed_at}"
+    );
+    let _ = tree.generate_clipped_scene(&state, 0.0); // warm the fragment
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Freshly captured (exit progress 1.0): the ghost's fade layer starts at
+    // the captured opacity, seamlessly continuing from the live frame.
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let layer = scene
+        .fade_layers
+        .iter()
+        .find(|l| l.key == "b")
+        .expect("mid-fade removal still ghosts");
+    assert!(
+        (layer.opacity - removed_at).abs() < 1e-4,
+        "ghost starts at captured opacity {removed_at}, got {}",
+        layer.opacity
     );
 }

@@ -36,7 +36,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::request::RttComposite;
+use crate::compositor::request::{FadeComposite, RttComposite};
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
@@ -2918,6 +2918,7 @@ impl Compositor {
                                 encoder,
                                 &device,
                                 &crate::backend::pipelines::BlitPositionedParams {
+                                    source_premultiplied: false,
                                     source: &rtt_target.view,
                                     target,
                                     source_rect,
@@ -2954,6 +2955,7 @@ impl Compositor {
                             encoder,
                             &device,
                             &crate::backend::pipelines::BlitPositionedParams {
+                                source_premultiplied: false,
                                 source: view,
                                 target,
                                 source_rect: [0.0, 0.0, 1.0, 1.0],
@@ -3637,6 +3639,7 @@ impl Compositor {
                 encoder,
                 device,
                 &BlitPositionedParams {
+                    source_premultiplied: false,
                     source: &composite.view,
                     target: output,
                     source_rect: [0.0, 0.0, 1.0, 1.0], // Full source texture
@@ -3857,6 +3860,7 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
+        fade_composites: &[FadeComposite],
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
@@ -5297,6 +5301,7 @@ impl Compositor {
                         encoder,
                         &device,
                         &crate::backend::pipelines::BlitPositionedParams {
+                            source_premultiplied: false,
                             source: &rtt.view,
                             target: &scene_view,
                             source_rect: [
@@ -5374,6 +5379,22 @@ impl Compositor {
             );
         }
 
+        // Main-tree fade layers: flattened fading subtrees blit here, after
+        // the main content and text (a fading toast covers what's beneath it,
+        // text included) and before screen transitions and overlays (which
+        // still draw on top).
+        #[cfg(feature = "text")]
+        self.draw_fade_composites(
+            &device,
+            encoder,
+            &scene_view,
+            fade_composites,
+            None,
+            scale,
+            width,
+            height,
+        )?;
+
         // Screen-transition phases: each screen's quads (back to front), then
         // that screen's text. These render after the main phase and before the
         // overlay phases, so the on-top screen occludes the beneath screen's
@@ -5429,6 +5450,20 @@ impl Compositor {
                 &phase_plain_groups[1 + num_screen_layers + overlay_idx],
                 &phase_styled_groups[1 + num_screen_layers + overlay_idx],
                 &phase_vibrant_groups[1 + num_screen_layers + overlay_idx],
+                width,
+                height,
+            )?;
+
+            // This overlay's fade layers blit above its content and text but
+            // beneath any later (higher) overlay.
+            #[cfg(feature = "text")]
+            self.draw_fade_composites(
+                &device,
+                encoder,
+                &scene_view,
+                fade_composites,
+                Some(overlay_idx),
+                scale,
                 width,
                 height,
             )?;
@@ -7819,6 +7854,143 @@ impl Compositor {
     // Render-to-Texture API
     // ==========================================================================
 
+    /// Renders each [`FadeLayer`](crate::layout::FadeLayer) to a pooled
+    /// texture, returning the composites for `render_clipped_quads` to blit
+    /// with group opacity.
+    ///
+    /// When the target pool is exhausted (past `max_active`), a layer falls
+    /// back to per-quad premultiply: its content is folded back into `groups`
+    /// and the queued text — the same output the opacity cascade would have
+    /// produced — so mass simultaneous fades degrade to the cheap
+    /// approximation instead of dropping frames.
+    #[cfg(feature = "text")]
+    pub fn prepare_fade_composites(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
+        groups: &mut Vec<crate::layout::ClippedQuadGroup>,
+    ) -> Vec<FadeComposite> {
+        let mut composites = Vec::new();
+        for (layer, overlay_index) in layers {
+            if layer.opacity <= 0.001 {
+                continue; // invisible this frame; nothing to draw
+            }
+            match self.render_quads_and_text_to_texture(
+                device,
+                queue,
+                encoder,
+                &layer.quads,
+                &layer.text,
+                layer.bounds,
+            ) {
+                Ok(target_index) => composites.push(FadeComposite {
+                    target_index,
+                    dest_rect: [
+                        layer.bounds.x,
+                        layer.bounds.y,
+                        layer.bounds.width,
+                        layer.bounds.height,
+                    ],
+                    opacity: layer.opacity,
+                    content_size: [layer.bounds.width, layer.bounds.height],
+                    z: layer.z,
+                    overlay_index,
+                }),
+                Err(_) => {
+                    // No target available: premultiply the content back into
+                    // the scene (acquire already logged the pool exhaustion).
+                    let premultiply = crate::layout::LayerTransform {
+                        scale: 1.0,
+                        anchor: [0.0, 0.0],
+                        offset: [0.0, 0.0],
+                        opacity: layer.opacity,
+                        z_offset: 0.0,
+                    };
+                    let mut quads = layer.quads;
+                    for quad in &mut quads {
+                        premultiply.apply_quad(quad);
+                    }
+                    groups.push(crate::layout::ClippedQuadGroup {
+                        clip_rect: None,
+                        clip_shapes: Vec::new(),
+                        alpha_mask: None,
+                        quads,
+                        overlay_index,
+                        screen_layer: None,
+                        scroll_container_key: None,
+                    });
+                    let mut text = layer.text;
+                    for item in &mut text {
+                        premultiply.apply_text(item);
+                    }
+                    self.queue_positioned_text(&text);
+                }
+            }
+        }
+        composites
+    }
+
+    /// Blits the fade composites belonging to `slot` into the scene, ordered
+    /// by their content z so overlapping fading siblings stack correctly.
+    #[cfg(feature = "text")]
+    fn draw_fade_composites(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        composites: &[FadeComposite],
+        slot: Option<usize>,
+        scale: f32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        let mut slot_composites: Vec<&FadeComposite> = composites
+            .iter()
+            .filter(|c| c.overlay_index == slot)
+            .collect();
+        if slot_composites.is_empty() {
+            return Ok(());
+        }
+        slot_composites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        for composite in slot_composites {
+            let rtt = resources.view_tree_targets.get(composite.target_index);
+            let source_rect = [
+                0.0,
+                0.0,
+                composite.content_size[0] / rtt.width as f32,
+                composite.content_size[1] / rtt.height as f32,
+            ];
+            resources.blit_pipeline.encode_positioned(
+                encoder,
+                device,
+                &crate::backend::pipelines::BlitPositionedParams {
+                    // RTT over a transparent clear holds premultiplied alpha.
+                    source_premultiplied: true,
+                    source: &rtt.view,
+                    target,
+                    source_rect,
+                    dest_rect: [
+                        composite.dest_rect[0] * scale,
+                        composite.dest_rect[1] * scale,
+                        composite.dest_rect[2] * scale,
+                        composite.dest_rect[3] * scale,
+                    ],
+                    viewport_size: [width as f32, height as f32],
+                    opacity: composite.opacity,
+                    corner_radii: [0.0; 4],
+                    clear: false,
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// Renders quads and text directly to an offscreen texture.
     ///
     /// Takes pre-generated quads and text (in untransformed coordinates) and
@@ -8141,10 +8313,8 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            let buffer = crate::compositor::render::text_helpers::create_text_buffer(
-                text_renderer,
-                text,
-            );
+            let buffer =
+                crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
 
             let instances = text_renderer.prepare_buffer_spaced(
                 &buffer,

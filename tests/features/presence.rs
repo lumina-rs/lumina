@@ -132,3 +132,148 @@ fn presence_exit_ghost_fades_with_exact_linear_blend() {
         "expired ghost must leave only the background"
     );
 }
+
+/// A card with two overlapping translucent children — the case where group
+/// opacity (flatten, then fade) and per-quad premultiply provably differ.
+fn overlap_scene(with_card: bool) -> ViewTree {
+    let mut root = View::new().style(
+        Style::new()
+            .width(TEST_WIDTH as f32)
+            .height(TEST_HEIGHT as f32),
+    );
+    if with_card {
+        let child = |dx: f32| {
+            View::new().with_style(move |mut s| {
+                s.width = 160.0.into();
+                s.height = 120.0.into();
+                s.background = lumina::api::Color::linear(0.85, 0.10, 0.10, 0.5);
+                s.translation = [dx, 0.0];
+                s
+            })
+        };
+        root = root.child(
+            View::new()
+                .key("card")
+                .style(Style::new().width(400.0).height(300.0))
+                // Two 160-wide children at the same flex slot, the second
+                // shifted left so they overlap across x 80..160.
+                .children([child(0.0), child(-80.0)]),
+        );
+    }
+    let mut tree = ViewTree::new(root).expect("Failed to create tree");
+    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+        .expect("Layout failed");
+    tree
+}
+
+/// Sample inside the overlap region (x 80..160, y 0..120).
+fn sample_overlap(pixels: &[u8]) -> [u8; 3] {
+    let idx = ((60 * TEST_WIDTH + 120) * 4) as usize;
+    [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+}
+
+/// The per-quad premultiply prediction at the overlap: each child's 0.5 alpha
+/// is scaled by the fade `p` and the two blend through each other.
+fn premultiply_prediction(content_lin: f32, bg_lin: f32, p: f32) -> f32 {
+    // content-over-bg at full opacity: 0.75·c + 0.25·bg → recover pure c.
+    let c = (content_lin - 0.25 * bg_lin) / 0.75;
+    let a = 0.5 * p;
+    let first = a * c + (1.0 - a) * bg_lin;
+    a * c + (1.0 - a) * first
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn presence_fade_flattens_overlapping_translucency() {
+    const FADE: f32 = 0.5;
+    let bg = wgpu::Color {
+        r: 0.15,
+        g: 0.30,
+        b: 0.05,
+        a: 1.0,
+    };
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let bg_px = sample_overlap(
+        &ctx.render_clipped_view_tree(&overlap_scene(false), bg)
+            .unwrap(),
+    );
+    let mut tree = overlap_scene(true);
+    let content_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    assert_ne!(content_px, bg_px, "sample point must land in the overlap");
+
+    tree.set_node_transform_by_key(
+        "card",
+        lumina::layout::NodeTransform {
+            opacity: FADE,
+            ..Default::default()
+        },
+    );
+    let faded_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+
+    let lin = |px: [u8; 3], ch: usize| srgb_to_linear(px[ch]);
+    for ch in 0..3 {
+        // Group opacity: fading the flattened card is a straight lerp between
+        // the background and the full-opacity composition.
+        let group = FADE * lin(content_px, ch) + (1.0 - FADE) * lin(bg_px, ch);
+        let premultiply = premultiply_prediction(lin(content_px, ch), lin(bg_px, ch), FADE);
+        let actual = lin(faded_px, ch);
+        assert!(
+            (actual - group).abs() < 0.015,
+            "channel {ch}: expected group blend {group}, got {actual} (premultiply would be {premultiply})"
+        );
+    }
+    // The two semantics must actually be distinguishable at this sample point,
+    // or the assertions above prove nothing.
+    let group_r = FADE * lin(content_px, 0) + (1.0 - FADE) * lin(bg_px, 0);
+    let premultiply_r = premultiply_prediction(lin(content_px, 0), lin(bg_px, 0), FADE);
+    assert!(
+        (group_r - premultiply_r).abs() > 0.04,
+        "test scene no longer distinguishes the two semantics"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
+    const FADE: f32 = 0.5;
+    let bg = wgpu::Color {
+        r: 0.15,
+        g: 0.30,
+        b: 0.05,
+        a: 1.0,
+    };
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let bg_px = sample_overlap(
+        &ctx.render_clipped_view_tree(&overlap_scene(false), bg)
+            .unwrap(),
+    );
+    let mut tree = overlap_scene(true);
+    let content_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+
+    // Exhaust the pool: every fade layer must fall back to premultiply.
+    ctx.compositor_mut().set_max_view_tree_targets(0);
+    tree.set_node_transform_by_key(
+        "card",
+        lumina::layout::NodeTransform {
+            opacity: FADE,
+            ..Default::default()
+        },
+    );
+    let faded_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+
+    let lin = |px: [u8; 3], ch: usize| srgb_to_linear(px[ch]);
+    for ch in 0..3 {
+        let premultiply = premultiply_prediction(lin(content_px, ch), lin(bg_px, ch), FADE);
+        let actual = lin(faded_px, ch);
+        assert!(
+            (actual - premultiply).abs() < 0.015,
+            "channel {ch}: expected premultiply fallback {premultiply}, got {actual}"
+        );
+    }
+}

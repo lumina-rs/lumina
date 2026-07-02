@@ -652,8 +652,9 @@ impl ViewTree {
         // Capture exit ghosts for presence-managed children that vanish in
         // this rebuild. Must run before build_layout_tree: its cache cleanup
         // evicts the removed keys' scene fragments — the very primitives the
-        // ghosts freeze.
-        self.capture_presence_exits(&old_root);
+        // ghosts freeze. The saved node transforms seed a mid-fade removal's
+        // ghost from the opacity it actually had.
+        self.capture_presence_exits(&old_root, &old_node_transforms);
 
         self.continuous_animation_count = count_continuous_animations(&self.root);
         self.build_layout_tree()?;

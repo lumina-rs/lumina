@@ -13,9 +13,10 @@ use crate::api::{Color, Quad, Shape, Style, View};
 use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
 
+use super::layer_transform::LayerTransform;
 use super::types::{
-    AlphaMaskRegion, ClipRegion, PositionedText, Rect, SceneOutput, ScrollContainerInfo,
-    TraversalContext, TraversalPosition,
+    AlphaMaskRegion, ClipRegion, FadeCapture, FadeLayer, PositionedText, Rect, SceneOutput,
+    ScrollContainerInfo, TraversalContext, TraversalPosition,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
@@ -55,6 +56,7 @@ pub fn generate_clipped_scene(
     )> = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
+    let mut fade_layers = Vec::new();
 
     let apply_transform = tree.render_transform().is_some();
 
@@ -77,12 +79,14 @@ pub fn generate_clipped_scene(
             apply_transform,
             alpha,
             accumulated_opacity: 1.0,
+            fade_capture: FadeCapture::None,
         },
         cached_scroll_keys,
         &mut raw_quads,
         &mut text_items,
         &mut scroll_containers,
         scene_cache,
+        &mut fade_layers,
     );
 
     // Exit ghosts: frozen primitives of presence-managed views whose keys left
@@ -93,8 +97,49 @@ pub fn generate_clipped_scene(
     // container's bounds. The scroll key is dropped: ghosts change every
     // frame, so baking them into a scroll container's cached content layer
     // would replay stale frames.
+    //
+    // A fading, unclipped ghost is lifted into a FadeLayer for group-opacity
+    // compositing: the frozen content (full alpha, offset/scale applied) is
+    // flattened to a texture and the fade rides the blit — matching the live
+    // side, so a toast fades identically in and out. Clipped ghosts and
+    // opaque (pure-slide) ghosts stay inline: a clip can't follow a blit, and
+    // an opaque ghost has nothing for a texture pass to do.
     for ghost in &tree.presence_ghosts {
         let xform = ghost.layer_transform();
+        let flattenable = xform.opacity < FadeLayer::OPACITY_MAX
+            && ghost.quads.iter().all(|f| {
+                f.clip.is_none()
+                    && f.clip_shapes.is_empty()
+                    && f.alpha_mask.is_none()
+                    && f.scroll_key.is_none()
+            })
+            && ghost.text.iter().all(|t| t.clip_bounds.is_none());
+        if flattenable {
+            let content_xform = LayerTransform {
+                opacity: 1.0,
+                ..xform
+            };
+            let mut layer_quads = Vec::with_capacity(ghost.quads.len());
+            for frozen in &ghost.quads {
+                let mut quad = frozen.quad.clone();
+                content_xform.apply_quad(&mut quad);
+                layer_quads.push(quad);
+            }
+            let mut layer_text = Vec::with_capacity(ghost.text.len());
+            for frozen in &ghost.text {
+                let mut text = frozen.clone();
+                content_xform.apply_text(&mut text);
+                text.scroll_container_key = None;
+                text.view_key = None;
+                layer_text.push(text);
+            }
+            if let Some(layer) =
+                FadeLayer::from_content(ghost.key.clone(), xform.opacity, layer_quads, layer_text)
+            {
+                fade_layers.push(layer);
+            }
+            continue;
+        }
         for frozen in &ghost.quads {
             let mut quad = frozen.quad.clone();
             xform.apply_quad(&mut quad);
@@ -145,6 +190,7 @@ pub fn generate_clipped_scene(
         text: text_items,
         scroll_containers,
         rebuild_counter: tree.rebuild_counter(),
+        fade_layers,
     }
 }
 
@@ -200,6 +246,107 @@ pub fn generate_clipped_scene_uncached(
     scene
 }
 
+/// Captures a fading subtree's output for group-opacity compositing.
+///
+/// Re-enters the walk for `view` with `lift_node_opacity` set and its output
+/// redirected into fresh buffers, so the subtree is produced at full alpha
+/// with offset/scale folded as usual. The captured content is then either:
+///
+/// * **Flattened** into a [`FadeLayer`] — when the incoming context is
+///   unclipped and the content carries no clip, mask, or scroll-cache routing
+///   of its own. The compositor renders it to a texture and fades the blit,
+///   so overlapping translucent children fade as one surface (CSS `opacity`).
+/// * **Premultiplied inline** — otherwise. A clip is screen-space state that
+///   can't ride a blit, so the content falls back to per-quad alpha, exactly
+///   what the opacity fold would have produced.
+///
+/// One level deep: a nested fading descendant premultiplies inside the
+/// captured content (its capture re-entry sees an already-lifted ancestor via
+/// the redirected buffers, and correctness degrades gracefully to per-quad).
+fn capture_fade_subtree(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    view: &View,
+    ctx: TraversalContext,
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    quads: &mut Vec<(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Quad,
+        Option<String>,
+    )>,
+    text_items: &mut Vec<PositionedText>,
+    scroll_containers: &mut Vec<ScrollContainerInfo>,
+    scene_cache: &mut super::scene_cache::SceneCache,
+    fade_layers: &mut Vec<FadeLayer>,
+    opacity: f32,
+) {
+    let mut captured_quads = Vec::new();
+    let mut captured_text = Vec::new();
+    generate_clipped_scene_recursive(
+        tree,
+        state,
+        view,
+        TraversalContext {
+            fade_capture: FadeCapture::LiftRoot,
+            ..ctx
+        },
+        cached_scroll_keys,
+        &mut captured_quads,
+        &mut captured_text,
+        scroll_containers,
+        scene_cache,
+        fade_layers,
+    );
+
+    let flattenable = ctx.clip.is_none()
+        && ctx.clip_shapes.is_empty()
+        && ctx.alpha_mask.is_none()
+        && captured_quads
+            .iter()
+            .all(|(_, clip, shapes, mask, _, scroll_key)| {
+                clip.is_none() && shapes.is_empty() && mask.is_none() && scroll_key.is_none()
+            })
+        && captured_text
+            .iter()
+            .all(|t| t.clip_bounds.is_none() && t.scroll_container_key.is_none());
+
+    if flattenable && let Some(key) = view.get_key() {
+        let layer_quads: Vec<Quad> = captured_quads
+            .into_iter()
+            .map(|(_, _, _, _, q, _)| q)
+            .collect();
+        if let Some(layer) = FadeLayer::from_content(
+            std::borrow::Cow::Owned(key.to_owned()),
+            opacity,
+            layer_quads,
+            captured_text,
+        ) {
+            fade_layers.push(layer);
+        }
+        return;
+    }
+
+    // Fallback: per-quad premultiply, byte-identical to the opacity fold.
+    let premultiply = LayerTransform {
+        scale: 1.0,
+        anchor: [0.0, 0.0],
+        offset: [0.0, 0.0],
+        opacity,
+        z_offset: 0.0,
+    };
+    for (z, clip, shapes, mask, mut quad, scroll_key) in captured_quads {
+        premultiply.apply_quad(&mut quad);
+        quads.push((z, clip, shapes, mask, quad, scroll_key));
+    }
+    for mut text in captured_text {
+        premultiply.apply_text(&mut text);
+        text_items.push(text);
+    }
+}
+
 /// Recursive scene generation producing both quads and text in one walk.
 ///
 /// For keyed views, checks the scene fragment cache before doing any work.
@@ -222,6 +369,7 @@ fn generate_clipped_scene_recursive(
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
     scene_cache: &mut super::scene_cache::SceneCache,
+    fade_layers: &mut Vec<FadeLayer>,
 ) {
     let TraversalPosition {
         parent_x,
@@ -237,6 +385,7 @@ fn generate_clipped_scene_recursive(
     let apply_transform = ctx.apply_transform;
     let alpha = ctx.alpha;
     let incoming_opacity = ctx.accumulated_opacity;
+    let fade_capture = ctx.fade_capture;
     // --- Layout lookup (ONCE, was 2x) ---
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -249,6 +398,34 @@ fn generate_clipped_scene_recursive(
     let base_x = parent_x + layout.location.x * accumulated_scale;
     let base_y = parent_y + layout.location.y * accumulated_scale;
 
+    // --- Group-opacity capture (fading subtrees flatten for compositing) ---
+    // A node fading via `NodeTransform` re-enters this function with
+    // `lift_node_opacity` set and its output redirected into fresh buffers:
+    // the subtree renders at full alpha (offset/scale still folded) and the
+    // fade is applied when the flattened content is composited — CSS group
+    // opacity, where overlapping translucent children fade as one surface.
+    // Content that can't be flattened is premultiplied back inline, which is
+    // byte-identical to what the fold below would have produced.
+    if fade_capture == FadeCapture::None
+        && let Some(nt) = tree.get_node_transform(view.id())
+        && nt.opacity < FadeLayer::OPACITY_MAX
+    {
+        capture_fade_subtree(
+            tree,
+            state,
+            view,
+            ctx,
+            cached_scroll_keys,
+            quads,
+            text_items,
+            scroll_containers,
+            scene_cache,
+            fade_layers,
+            nt.opacity,
+        );
+        return;
+    }
+
     // --- Per-node render transform (offset + scale + opacity, no rebuild) ---
     // Folded at the top of the recursion so the node's own quads AND its entire
     // subtree move/scale/fade together: the offset shifts the base coords, the
@@ -260,13 +437,23 @@ fn generate_clipped_scene_recursive(
     // check (below) means an offset/scale change shifts `(x, y, size)` and so
     // misses the cache and regenerates; a pure opacity change keeps the same
     // position, handled by cache invalidation on `set_node_transform`.
+    //
+    // At a capture root, this node's own opacity stays out of the fold (it
+    // becomes the flattened layer's blit opacity), which also means any scene
+    // fragment cached beneath a fading key stores full-alpha content —
+    // exit-ghost capture accounts for it via the opacity captured at removal.
     let (base_x, base_y, accumulated_scale, accumulated_opacity) =
         if let Some(nt) = tree.get_node_transform(view.id()) {
+            let node_opacity = if fade_capture == FadeCapture::LiftRoot {
+                1.0
+            } else {
+                nt.opacity
+            };
             (
                 base_x + nt.offset.0 * accumulated_scale,
                 base_y + nt.offset.1 * accumulated_scale,
                 accumulated_scale * nt.scale,
-                incoming_opacity * nt.opacity,
+                incoming_opacity * node_opacity,
             )
         } else {
             (base_x, base_y, accumulated_scale, incoming_opacity)
@@ -814,12 +1001,17 @@ fn generate_clipped_scene_recursive(
                 apply_transform,
                 alpha,
                 accumulated_opacity,
+                fade_capture: match fade_capture {
+                    FadeCapture::None => FadeCapture::None,
+                    FadeCapture::LiftRoot | FadeCapture::Inside => FadeCapture::Inside,
+                },
             },
             cached_scroll_keys,
             quads,
             text_items,
             scroll_containers,
             scene_cache,
+            fade_layers,
         );
     }
 

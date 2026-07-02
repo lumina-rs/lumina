@@ -913,6 +913,7 @@ impl Compositor {
                         encoder,
                         device,
                         &crate::backend::pipelines::BlitPositionedParams {
+                            source_premultiplied: false,
                             source: &rtt_target.view,
                             target,
                             source_rect,
@@ -954,6 +955,7 @@ impl Compositor {
                         encoder,
                         device,
                         &crate::backend::pipelines::BlitPositionedParams {
+                            source_premultiplied: false,
                             source: view,
                             target,
                             source_rect: [0.0, 0.0, 1.0, 1.0],
@@ -1163,72 +1165,73 @@ impl Compositor {
                         }
                     };
 
-                let result_in_a = match algorithm {
-                    BlurAlgorithm::Gaussian => {
-                        if let Some(ref blur_pipeline) = resources.blur_pipeline {
-                            blur_pipeline.encode_horizontal_pass(
-                                encoder,
-                                queue,
-                                device,
-                                &BlurPassParams {
-                                    source: blur_a,
-                                    target: blur_b,
-                                    width: blur_width,
-                                    height: blur_height,
-                                    sigma: *radius,
-                                },
-                            );
-                            blur_pipeline.encode_vertical_pass(
-                                encoder,
-                                queue,
-                                device,
-                                &BlurPassParams {
-                                    source: blur_b,
-                                    target: blur_a,
-                                    width: blur_width,
-                                    height: blur_height,
-                                    sigma: *radius,
-                                },
-                            );
-                            true // Gaussian result ends in A (H: A→B, V: B→A)
-                        } else {
-                            // Fall back to Kawase
-                            tracing::debug!(
-                                "Gaussian blur pipeline not available, falling back to Kawase"
-                            );
-                            apply_kawase(encoder, resources)
-                        }
-                    }
-                    BlurAlgorithm::Kawase => apply_kawase(encoder, resources),
-                    BlurAlgorithm::DualFilter => {
-                        // DualFilter blurs the region's scene copy (in blur_a)
-                        // into its own per-region mip pyramid and writes the
-                        // result to blur_b. Falls back to Kawase if the
-                        // DualFilter pipeline is absent or its pyramid can't be
-                        // built for this region's size.
-                        let blurred = resources.dual_filter_pipeline.as_ref().is_some_and(
-                            |dual_filter| {
-                                let levels = DualFilterPipeline::radius_to_levels(*radius);
-                                dual_filter.encode_blur_isolated(
+                let result_in_a =
+                    match algorithm {
+                        BlurAlgorithm::Gaussian => {
+                            if let Some(ref blur_pipeline) = resources.blur_pipeline {
+                                blur_pipeline.encode_horizontal_pass(
                                     encoder,
+                                    queue,
                                     device,
-                                    region_index,
-                                    blur_a,
-                                    blur_b,
-                                    blur_width,
-                                    blur_height,
-                                    levels,
-                                    *linear_space,
-                                )
-                            },
-                        );
-                        if blurred {
-                            false // result written to blur_b
-                        } else {
-                            apply_kawase(encoder, resources)
+                                    &BlurPassParams {
+                                        source: blur_a,
+                                        target: blur_b,
+                                        width: blur_width,
+                                        height: blur_height,
+                                        sigma: *radius,
+                                    },
+                                );
+                                blur_pipeline.encode_vertical_pass(
+                                    encoder,
+                                    queue,
+                                    device,
+                                    &BlurPassParams {
+                                        source: blur_b,
+                                        target: blur_a,
+                                        width: blur_width,
+                                        height: blur_height,
+                                        sigma: *radius,
+                                    },
+                                );
+                                true // Gaussian result ends in A (H: A→B, V: B→A)
+                            } else {
+                                // Fall back to Kawase
+                                tracing::debug!(
+                                    "Gaussian blur pipeline not available, falling back to Kawase"
+                                );
+                                apply_kawase(encoder, resources)
+                            }
                         }
-                    }
-                };
+                        BlurAlgorithm::Kawase => apply_kawase(encoder, resources),
+                        BlurAlgorithm::DualFilter => {
+                            // DualFilter blurs the region's scene copy (in blur_a)
+                            // into its own per-region mip pyramid and writes the
+                            // result to blur_b. Falls back to Kawase if the
+                            // DualFilter pipeline is absent or its pyramid can't be
+                            // built for this region's size.
+                            let blurred = resources.dual_filter_pipeline.as_ref().is_some_and(
+                                |dual_filter| {
+                                    let levels = DualFilterPipeline::radius_to_levels(*radius);
+                                    dual_filter.encode_blur_isolated(
+                                        encoder,
+                                        device,
+                                        region_index,
+                                        blur_a,
+                                        blur_b,
+                                        blur_width,
+                                        blur_height,
+                                        levels,
+                                        *linear_space,
+                                    )
+                                },
+                            );
+                            if blurred {
+                                false // result written to blur_b
+                            } else {
+                                apply_kawase(encoder, resources)
+                            }
+                        }
+                    };
 
                 // Track which buffer has the result for this region
                 self.state

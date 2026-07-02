@@ -248,15 +248,26 @@ pub(crate) struct Ghost {
     pub(crate) away: ViewTransition,
     /// Exit progress: `1.0` = identity (last live frame), `0.0` = fully away.
     spring: Spring1D,
+    /// The view's `NodeTransform` opacity at the moment of removal.
+    ///
+    /// Scene fragments under a fading key store **full-alpha** content (the
+    /// fade is lifted out for group-opacity compositing), so a view removed
+    /// mid-fade would otherwise ghost at full opacity — a visible pop. The
+    /// exit blend starts from here instead.
+    captured_opacity: f32,
 }
 
 impl Ghost {
     /// Freezes a scene-cache fragment into a ghost with an exit spring `1 → 0`.
+    ///
+    /// `captured_opacity` is the view's `NodeTransform` opacity at removal
+    /// (`1.0` when it had none) — see [`Ghost::captured_opacity`].
     pub(super) fn from_fragment(
         key: Cow<'static, str>,
         fragment: &CachedSceneFragment,
         away: ViewTransition,
         spring: Transition,
+        captured_opacity: f32,
     ) -> Self {
         let mut s = Spring1D::new(1.0).configure(spring.stiffness, spring.damping);
         s.set_target(0.0);
@@ -272,14 +283,16 @@ impl Ghost {
             ),
             away,
             spring: s,
+            captured_opacity: captured_opacity.clamp(0.0, 1.0),
         }
     }
 
     /// Realizes the ghost's current exit state as a [`LayerTransform`] over its
     /// frozen primitives: the away-state interpolated at the spring's progress,
-    /// scaling about the anchor point of the last laid-out box. `z_offset` is
-    /// zero — the frozen primitives keep the z they had alive, so the ghost
-    /// composites in the band it lived in.
+    /// scaling about the anchor point of the last laid-out box, dimmed by the
+    /// opacity the view had when it was removed. `z_offset` is zero — the
+    /// frozen primitives keep the z they had alive, so the ghost composites in
+    /// the band it lived in.
     pub(super) fn layer_transform(&self) -> LayerTransform {
         let (opacity, scale, offset_x, offset_y) = self.away.interpolate(self.progress());
         LayerTransform {
@@ -289,7 +302,7 @@ impl Ghost {
                 self.anchor_bounds.y + self.anchor_bounds.height * self.away.scale_anchor[1],
             ],
             offset: [offset_x, offset_y],
-            opacity,
+            opacity: opacity * self.captured_opacity,
             z_offset: 0.0,
         }
     }
@@ -400,7 +413,16 @@ impl ViewTree {
     /// last-frame primitives are frozen from the scene-fragment cache into a
     /// [`Ghost`]. A key whose fragment was never cached snaps (no ghost) —
     /// logged, never a silent freeze.
-    pub(super) fn capture_presence_exits(&mut self, old_root: &View) {
+    ///
+    /// `old_transforms` is the outgoing tree's per-key [`NodeTransform`]s
+    /// (already saved by `set_root` for the by-key restore): a view removed
+    /// mid-fade seeds its ghost from the opacity it actually had, since scene
+    /// fragments under a fading key store full-alpha content.
+    pub(super) fn capture_presence_exits(
+        &mut self,
+        old_root: &View,
+        old_transforms: &[(Cow<'static, str>, NodeTransform)],
+    ) {
         let candidates = collect_presence_children(old_root);
         if candidates.is_empty() {
             return;
@@ -417,11 +439,17 @@ impl ViewTree {
             }
             match self.scene_cache_fragment(&spec.key) {
                 Some(fragment) => {
+                    let captured_opacity = old_transforms
+                        .iter()
+                        .find(|(key, _)| *key == spec.key)
+                        .map(|(_, nt)| nt.opacity)
+                        .unwrap_or(1.0);
                     let ghost = Ghost::from_fragment(
                         spec.key.clone(),
                         fragment,
                         spec.exit_away,
                         spec.spring,
+                        captured_opacity,
                     );
                     self.presence_ghosts.push(ghost);
                 }
@@ -681,6 +709,7 @@ mod tests {
             &fragment,
             ViewTransition::fade(),
             Transition::SMOOTH,
+            1.0,
         );
 
         assert_eq!(ghost.progress(), 1.0, "exit starts at the last live frame");
@@ -709,6 +738,7 @@ mod tests {
             &fragment,
             ViewTransition::scale_and_fade(0.5), // center-anchored by default
             Transition::SMOOTH,
+            1.0,
         );
 
         // At progress 1.0 (last live frame) the transform is identity.

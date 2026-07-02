@@ -26,8 +26,10 @@ struct BlitUniforms {
     // backdrops), while `opacity` scales the final alpha so src-over blending
     // dims the source toward the destination. 1.0 = fully opaque (no change).
     opacity: f32,
-    // Padding for alignment.
-    _padding: f32,
+    // 1.0 when the source holds premultiplied alpha (an RTT rendered over a
+    // transparent clear): fs_copy un-premultiplies after sampling so the
+    // straight-alpha tint/blend math composites true colors.
+    source_premultiplied: f32,
 }
 
 @group(0) @binding(0)
@@ -149,6 +151,11 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     var color = textureSample(source_texture, source_sampler, in.uv);
+    // Un-premultiply RTT sources so translucent flattened content keeps its
+    // true color through the straight-alpha blend below (branchless: the mix
+    // is identity when source_premultiplied is 0.0).
+    let straight = color.rgb / max(color.a, 1e-4);
+    color = vec4(mix(color.rgb, straight, uniforms.source_premultiplied), color.a);
     let raw = color.rgb;
     color = vec4(color.rgb * uniforms.tint.rgb, color.a);
     let final_rgb = mix(raw, color.rgb, uniforms.tint.a);
