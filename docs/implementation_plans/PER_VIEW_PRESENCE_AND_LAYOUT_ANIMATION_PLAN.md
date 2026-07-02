@@ -1,13 +1,19 @@
 # Per-View Presence + Layout Animation (`animate_children` / `ViewTransition`)
 
-> **Status:** **DESIGN APPROVED (2026-06-06) — IMPLEMENTATION PENDING.** The
-> design and all [open decisions](#open-decisions-for-the-lead) are signed off,
-> including opacity = group-opacity-via-RTT with a per-quad-premultiply fallback at
-> the default pool cap (`max_active = 4`). Next steps: report the
-> [API surface](#api-surface) to the lumina-ui toast-host design
-> (`lumina-ui/docs/TOAST_HOST_PLAN.md`, forthcoming) so it conforms, then implement
-> per [phases](#implementation-phases). Mirrors how `SCREEN_TRANSITION_PLAN.md`,
-> `OVERLAY_EXIT_ANIMATION_PLAN.md`, and the navigation work landed.
+> **Status:** **IN PROGRESS (2026-07-02) — controller landed, ghost rendering
+> pending.** Design approved 2026-06-06 with all
+> [open decisions](#open-decisions-for-the-lead) signed off, including opacity =
+> group-opacity-via-RTT with a per-quad-premultiply fallback at the default pool
+> cap (`max_active = 4`). [Phases](#implementation-phases) 1–4 and 6 are
+> committed on branch `presence-layout-animation` (`87e8628`, `0700eab`,
+> `a5463d8`, `1c337ca`): the substrate, `ViewTransition`, and the full
+> reconcile/tick/GC controller + public API, with the reconciliation-lifecycle,
+> persistence/GC, and reduced-motion tests green. Live enter/move already animate
+> through the substrate; exit ghosts are captured, ticked, and GC'd but **not yet
+> drawn** — the ghost render pass + RTT fade compositing (phase 5), redraw-loop
+> wiring (7), visual goldens (8), and the API report (9) remain. As-built
+> deviations from this plan are folded into the relevant sections below and
+> marked "as built".
 >
 > **Problem:** lumina animates presence (mount/unmount) and layout-position only
 > at the **overlay-layer** granularity. There is no **per-view** enter/exit or
@@ -148,7 +154,8 @@ The per-view substrate that bridges these is exactly `NodeTransform`.
   closed (a collapsing list row) needs Taffy size animation — a distinct
   capability, documented as [`ExitMode::Collapse` (deferred)](#exit-layout-treatment-the-graveyard).
 - **Stagger only if free.** A per-index delay falls out of the spring seed
-  trivially; anything more is deferred.
+  trivially; anything more is deferred. (**As built:** the free version shipped —
+  a delay countdown before the enter spring starts, indexed over keyed children.)
 - **Don't fork overlay/screen systems.** Reuse `LayerTransform`, `Spring`,
   `Transition`, `ViewTransition`, and the reconcile/retain/GC pattern.
 
@@ -157,7 +164,11 @@ The per-view substrate that bridges these is exactly `NodeTransform`.
 ## The four-state per-view lifecycle
 
 For each keyed child of an `animate_children` container, across a rebuild, by
-comparing the **previous** presence snapshot to the **current** tree:
+comparing the **previous** presence snapshot to the **current** tree.
+**As built:** only **user-provided** keys participate — an auto-key
+(`__`-prefixed, derived from tree position) names a slot, not an identity, so
+removing one sibling would re-key the rest and misread the whole list as exits
+and enters:
 
 | Transition | Detected when | Seed | Target | Render effect |
 |---|---|---|---|---|
@@ -414,12 +425,19 @@ struct Ghost {
 }
 ```
 
-Capture happens in `set_root` (and `patch_subtree`), where both the old root and
-the still-warm cache are available, *before* the cache prunes the removed key
-(presence runs first, or the prune is made presence-aware). **Invariant:**
-presence-managed children are cacheable so a fragment always exists to freeze; if
-none does (caching disabled / never rendered), the exit **snaps** (graceful
-degradation, logged — never a silent no-op; see CLAUDE.md "no silent caps").
+Capture happens in `set_root`, where both the old root and the still-warm cache
+are available, *before* the cache prunes the removed key. **As built:** capture
+runs before `build_layout_tree` — the rebuild's `finish_rebuild(&live_keys)`
+evicts removed keys' fragments, the very primitives the ghosts freeze — so at
+capture time `key_to_id` is stale and exits are detected by comparing the old
+root's presence children against the **incoming root `View`'s own keys**
+(sufficient because presence identity is explicit keys only; auto-keys aren't
+assigned until build). `patch_subtree` capture is a **named follow-up** — the
+driving use cases (lists, the overlay-resolver toast host) rebuild through
+`set_root`. **Invariant:** presence-managed children are cacheable so a fragment
+always exists to freeze; if none does (caching disabled / never rendered), the
+exit **snaps** (graceful degradation, logged — never a silent no-op; see
+CLAUDE.md "no silent caps").
 
 **Render + GC.** `update_presence_animations(dt)` ticks each ghost's spring toward
 0 and `retain`s `progress >= 0.01` — byte-for-byte the overlay rule
@@ -430,6 +448,13 @@ drop.
 controller removes the ghost and seeds that key's **enter** spring from the
 ghost's current progress (not from 0), so the view reverses from wherever it was.
 Mirrors the overlay `is_closing → declared` cancel (`view_tree.rs:1257`).
+**As built, two subtleties:** (1) the exit-aware prune deliberately keeps the
+exiting key's settled `PresenceState` alive, so reconcile must reseed-from-ghost
+on the *occupied*-entry path too — a live ghost for a live key **is** the
+re-enter signal, whether or not the presence entry survived; (2)
+`update_presence_ghosts` must run **after** `reconcile_presence` each frame,
+since the re-enter seed reads the ghost's progress before the ghost is dropped
+as redundant.
 
 ### Exit layout treatment (the graveyard)
 
@@ -700,6 +725,13 @@ FLIP. No per-widget animation code.
 
 Unit + lifecycle tests in the spirit of the overlay `is_closing` tests; visual
 goldens for the rendered motion (mandatory for visual features, per CLAUDE.md).
+**As built (`1c337ca`):** the substrate, reconciliation-lifecycle,
+persistence/GC, reduced-motion, and continuous-frame groups below are green —
+mechanics as unit tests in `layout/presence.rs`, the lifecycle through the
+public flow in `view_tree_tests.rs`, plus stagger and the no-fragment snap
+path. Still open: the stacked-independent-lifetimes case, hit-test cases
+(blocked on the ghost pass for "a ghost is never hit"), and everything under
+visual goldens.
 
 **Substrate (if implemented here):** `NodeTransform` offset/scale/**opacity** in
 render, hit-test, bounds; opacity accumulates to children; persistence by key
@@ -748,25 +780,51 @@ translucent-children case that distinguishes it from per-quad premultiply.
 
 ## Implementation phases
 
-1. **Substrate.** `NodeTransform { offset, scale, opacity }` + render/hit-test/
-   bounds fold + `accumulated_opacity` in `TraversalContext` + by-key persistence.
-   (Coordinate with `NODE_TRANSFORM_PLAN.md` owner — may already be landing.)
-2. **`ViewTransition`.** Generalize/rename `OverlayTransition`; retype
-   `OverlayLayer`; add `slide`/`Edge`.
-3. **Presence state + sampling.** `PresenceState` in IC; `Ghost` on `ViewTree`;
-   spring→`NodeTransform` sampling incl. anchored-scale decomposition.
-4. **Reconcile + tick + GC.** Enter/move detection post-layout; exit capture in
-   `set_root`/`patch_subtree`; `update_presence`/`update_presence_ghosts`;
-   `prune_animations` exit-aware; `set_overlay` ghost migration; `has_active_presence`.
-5. **Ghost render pass + scene-cache dirty-marking.**
+1. **Substrate.** ✅ `87e8628`. `NodeTransform { offset, scale, opacity }` +
+   render/hit-test fold + `accumulated_opacity` in `TraversalContext` + by-key
+   persistence; `get_bounds` stays layout-space (the FLIP invariant);
+   `accumulated_opacity` added to the scene-cache traversal hash. 14 validation
+   tests.
+2. **`ViewTransition`.** ✅ `0700eab` (generalize/rename `OverlayTransition`,
+   retype `OverlayLayer`, add `slide`/`Edge`); moved from `layout/` to `api/` in
+   `1c337ca` so `ChildAnimation` can name it without an api→layout dependency.
+3. **Presence state + sampling.** ✅ `a5463d8` (`anchored_scale_offset` in
+   `math/transform.rs`, proptested) + `1c337ca` (`PresenceState` in IC; `Ghost`
+   on `ViewTree`; spring→`NodeTransform` sampling).
+4. **Reconcile + tick + GC.** ✅ `1c337ca`. Enter/move detection post-layout;
+   exit capture in `set_root` (**before** `build_layout_tree` — see
+   [Capture](#exit-graveyard--capture-render-gc-re-entry); `patch_subtree`
+   capture is a named follow-up); `update_presence`/`update_presence_ghosts`;
+   `prune_animations` exit-aware; `set_overlay` ghost migration;
+   `has_active_presence`. Stagger implemented here (per-index delay countdown in
+   `PresenceState::tick` with mid-frame dt handoff; skipped on re-enter and
+   reduced motion).
+5. **Ghost render pass + scene-cache dirty-marking.** ⏳ NEXT. Emit each ghost's
+   frozen primitives transformed by a `LayerTransform` from its
+   `away`+`progress`, at its `z_band`, after the live tree (the `Ghost` payload
+   fields carry `#[allow(dead_code)]` until this lands). Note: `update_presence`
+   already invalidates animating fragments per frame via the keyed
+   `NodeTransform` setters, so verify how much dirty-marking remains.
    - **Fade compositing:** route `opacity < 1` subtrees through `ViewTreeTargetPool`
      (render-once-blit-many like `content_layer.rs`) for exact group opacity;
      fall back to per-quad premultiply when `acquire()` returns `None` (past
      `max_active`). MOVE/opaque transitions skip RTT entirely.
-6. **API.** `animate_children`, `ChildAnimation`, per-child overrides.
-7. **Reduced motion + continuous-frame wiring.**
-8. **Tests + goldens** (interleaved with each phase per CLAUDE.md).
-9. **Report final API back; cross-link `lumina-ui/docs/TOAST_HOST_PLAN.md`.**
+6. **API.** ✅ `1c337ca` (folded into phase 4 — reconcile isn't testable without
+   it): `animate_children`, `ChildAnimation`/`ExitMode`, per-child overrides
+   (`transition_in`/`transition_out`/`animate_layout`) on an optional boxed
+   `ViewPresence`; canonical `MotionPreference` moved to `api/` (desktop keeps
+   `detect()`). Remaining: confirm the surface against
+   [API surface](#api-surface) at the phase-9 report.
+7. **Reduced motion + continuous-frame wiring.** ⏳ Live side done in `1c337ca`
+   (enter seeds at identity, FLIP suppressed); remaining: exit-ghost suppression
+   under `Reduce` (capture currently runs unconditionally — `set_root` isn't
+   given the motion pref) and wiring `has_active_presence()` into the redraw
+   decision alongside `has_continuous_animations`.
+8. **Tests + goldens.** ⏳ Reconciliation-lifecycle, persistence/GC, and
+   reduced-motion tests landed with `1c337ca` (21 tests); hit-test cases,
+   visual goldens, and the pixel-sampling fade assertion remain (see
+   [Tests plan](#tests-plan)).
+9. **Report final API back; cross-link `lumina-ui/docs/TOAST_HOST_PLAN.md`.** ⏳
 
 ---
 
@@ -799,4 +857,5 @@ translucent-children case that distinguishes it from per-quad premultiply.
 
 ---
 
-*Awaiting approval before implementation.*
+*Approved 2026-06-06; phases 1–4 + 6 implemented 2026-07-02 (branch
+`presence-layout-animation`). Next: phase 5, the ghost render pass.*
