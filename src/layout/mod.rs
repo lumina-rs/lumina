@@ -38,6 +38,7 @@ mod interaction_state;
 mod layer_transform;
 pub(crate) mod lis;
 mod overlay;
+mod presence;
 mod screen_transition;
 pub(crate) mod scene_cache;
 mod scroll;
@@ -47,7 +48,6 @@ mod text_measurer;
 mod timer;
 pub(crate) mod tree_helpers;
 mod types;
-mod view_transition;
 mod view_tree;
 mod view_tree_events;
 mod view_tree_hit_test;
@@ -82,7 +82,6 @@ pub use types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, NodeTransform,
     PositionedText, Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
 };
-pub use view_transition::ViewTransition;
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
 

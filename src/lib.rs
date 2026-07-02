@@ -87,6 +87,7 @@ pub use api::{
     CapStyle,
     // Text content types
     CaretInfo,
+    ChildAnimation,
     Color,
     Computed,
     ContinuousAnimation,
@@ -111,6 +112,7 @@ pub use api::{
     EventFilterHandler,
     EventHandlers,
     EventResult,
+    ExitMode,
     FileDropHandler,
     FileDropState,
     FilterResult,
@@ -140,6 +142,7 @@ pub use api::{
     MagnifyHandler,
     Modifier,
     Modifiers,
+    MotionPreference,
     Overflow,
     PointerEvent,
     PointerEventKind,
@@ -183,6 +186,7 @@ pub use api::{
     ViewId,
     ViewPool,
     ViewPoolMetrics,
+    ViewTransition,
     batch,
     effect,
     line_boundary_at,
@@ -284,7 +288,7 @@ pub use layout::{
     RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
     ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
-    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTransition, ViewTree,
+    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
 };
 
 // Ripple re-exports (always available)
@@ -331,8 +335,8 @@ pub use platform::ColorScheme;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
     AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
-    FileFilter, MenuEntry, MenuError, MenuItemDef, MotionPreference, SubmenuDef, SystemPreferences,
-    SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
+    FileFilter, MenuEntry, MenuError, MenuItemDef, SubmenuDef, SystemPreferences, SystemTray,
+    TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
 
 // Developer tooling re-exports (requires dev-tools feature)

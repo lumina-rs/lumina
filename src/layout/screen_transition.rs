@@ -34,11 +34,10 @@
 //! Both `ViewTree`s exist only for the ~250 ms of the animation and are dropped
 //! at `clear` — there is no perpetual offscreen cost.
 
-use crate::api::Transition;
+use crate::api::{Transition, ViewTransition};
 use crate::math::Spring1D;
 
 use super::types::Rect;
-use super::view_transition::ViewTransition;
 use super::view_tree::ViewTree;
 
 /// Z-depth band base for screen transitions.

@@ -143,21 +143,12 @@ impl fmt::Display for ColorScheme {
     }
 }
 
-/// The user's motion preference for animations.
+/// Desktop OS detection for the canonical
+/// [`MotionPreference`](crate::api::MotionPreference).
 ///
-/// Users with vestibular motion disorders, epilepsy, or other conditions
-/// may prefer reduced motion. Respecting this preference is an important
-/// accessibility consideration.
-///
-/// # Usage Guidelines
-///
-/// When `MotionPreference::Reduce` is detected:
-///
-/// - Disable or reduce parallax effects
-/// - Use simpler transitions (fade instead of slide)
-/// - Reduce animation duration
-/// - Avoid auto-playing animations
-/// - Consider disabling spring physics (use linear interpolation instead)
+/// The type itself (variants, `prefers_reduced`, `Display`) lives in `api` so
+/// the core engine can consume it without the `desktop` feature; this module
+/// adds [`detect`](MotionPreference::detect), which reads the OS setting.
 ///
 /// # Example
 ///
@@ -170,18 +161,7 @@ impl fmt::Display for ColorScheme {
 ///     println!("User prefers reduced motion");
 /// }
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum MotionPreference {
-    /// No preference specified (default).
-    ///
-    /// Use normal animations and transitions.
-    #[default]
-    NoPreference,
-    /// User prefers reduced motion.
-    ///
-    /// Minimize or eliminate non-essential motion.
-    Reduce,
-}
+pub use crate::api::MotionPreference;
 
 impl MotionPreference {
     /// Detect the current system motion preference.
@@ -195,23 +175,8 @@ impl MotionPreference {
     /// - **Windows**: Checks if client area animations are disabled
     /// - **macOS**: Reads `accessibilityDisplayShouldReduceMotion`
     /// - **Linux**: Queries XDG Desktop Portal or GTK settings
-    /// - **Web**: Uses `prefers-reduced-motion` media query
     pub fn detect() -> Self {
         detect_motion_preference()
-    }
-
-    /// Returns `true` if the user prefers reduced motion.
-    pub fn prefers_reduced(self) -> bool {
-        matches!(self, Self::Reduce)
-    }
-}
-
-impl fmt::Display for MotionPreference {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoPreference => write!(f, "no-preference"),
-            Self::Reduce => write!(f, "reduce"),
-        }
     }
 }
 

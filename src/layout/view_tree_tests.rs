@@ -2803,7 +2803,7 @@ fn overlay_key_event_passes_through_without_focus_trap() {
 
 #[test]
 fn overlay_transition_default_is_fade() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::default();
     assert_eq!(t.opacity, 0.0);
@@ -2814,7 +2814,7 @@ fn overlay_transition_default_is_fade() {
 
 #[test]
 fn overlay_transition_fade_builder() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::fade();
     assert_eq!(t.opacity, 0.0);
@@ -2823,7 +2823,7 @@ fn overlay_transition_fade_builder() {
 
 #[test]
 fn overlay_transition_scale_builder() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::scale(0.9);
     assert_eq!(t.opacity, 1.0); // No opacity change
@@ -2832,7 +2832,7 @@ fn overlay_transition_scale_builder() {
 
 #[test]
 fn overlay_transition_scale_and_fade_builder() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::scale_and_fade(0.95);
     assert_eq!(t.opacity, 0.0); // Fades from transparent
@@ -2841,7 +2841,7 @@ fn overlay_transition_scale_and_fade_builder() {
 
 #[test]
 fn overlay_transition_offset_builder() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::offset(10.0, -20.0);
     assert_eq!(t.opacity, 1.0); // No opacity change
@@ -2850,7 +2850,7 @@ fn overlay_transition_offset_builder() {
 
 #[test]
 fn overlay_transition_with_offset() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::fade().with_offset(0.0, 8.0);
     assert_eq!(t.opacity, 0.0);
@@ -2859,7 +2859,7 @@ fn overlay_transition_with_offset() {
 
 #[test]
 fn overlay_transition_with_anchor() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::scale(0.9).with_anchor(0.0, 1.0);
     assert_eq!(t.scale_anchor, [0.0, 1.0]); // Bottom-left anchor
@@ -2867,7 +2867,7 @@ fn overlay_transition_with_anchor() {
 
 #[test]
 fn overlay_transition_combined() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let fade = ViewTransition::fade();
     let offset = ViewTransition::offset(0.0, 8.0);
@@ -2879,7 +2879,7 @@ fn overlay_transition_combined() {
 
 #[test]
 fn overlay_transition_interpolate_at_zero() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::scale_and_fade(0.9);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(0.0);
@@ -2892,7 +2892,7 @@ fn overlay_transition_interpolate_at_zero() {
 
 #[test]
 fn overlay_transition_interpolate_at_one() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::scale_and_fade(0.9).with_offset(10.0, 20.0);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(1.0);
@@ -2905,7 +2905,7 @@ fn overlay_transition_interpolate_at_one() {
 
 #[test]
 fn overlay_transition_interpolate_at_halfway() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     let t = ViewTransition::fade().with_offset(0.0, 20.0);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(0.5);
@@ -2918,7 +2918,7 @@ fn overlay_transition_interpolate_at_halfway() {
 
 #[test]
 fn overlay_transition_is_identity() {
-    use crate::layout::ViewTransition;
+    use crate::api::ViewTransition;
 
     // Identity transition (no change at progress=0)
     let identity = ViewTransition {
@@ -2987,8 +2987,8 @@ fn overlay_layer_as_dropdown_sets_transition() {
 
 #[test]
 fn overlay_layer_custom_entry_exit_transitions() {
+    use crate::api::ViewTransition;
     use crate::layout::OverlayLayer;
-    use crate::layout::ViewTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("custom", overlay_tree)
@@ -3002,8 +3002,8 @@ fn overlay_layer_custom_entry_exit_transitions() {
 
 #[test]
 fn overlay_layer_current_transition_uses_entry_when_not_closing() {
+    use crate::api::ViewTransition;
     use crate::layout::OverlayLayer;
-    use crate::layout::ViewTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("test", overlay_tree)
@@ -10031,4 +10031,312 @@ fn node_transform_by_key_returns_false_for_unknown_key() {
 
     assert!(!tree.set_node_transform_by_key("nope", NodeTransform::default()));
     assert!(!tree.clear_node_transform_by_key("nope"));
+}
+
+// ==========================================================================
+// Presence + Layout Animation Lifecycle Tests
+//
+// Drive the full enter/exit/move/re-enter lifecycle through the public flow
+// (set_root → compute_layout → reconcile_presence → update_presence /
+// update_presence_ghosts) and assert the NodeTransforms and ghosts the
+// renderer consumes. Mirrors the overlay is_closing lifecycle tests.
+// ==========================================================================
+
+use crate::api::{ChildAnimation, MotionPreference};
+
+const PRESENCE_DT: f32 = 1.0 / 60.0;
+
+/// A row container with `animate_children` and one keyed, colored 100×50
+/// item per key (colored so scene generation caches a fragment per item).
+fn presence_list_with(spec: ChildAnimation, keys: &[&str]) -> View {
+    View::new()
+        .key("list")
+        .animate_children(spec)
+        .style(Style::new().width(600.0).height(100.0))
+        .children(keys.iter().map(|k| {
+            View::new().key(Cow::Owned((*k).to_owned())).style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::RED),
+            )
+        }))
+}
+
+fn presence_list(keys: &[&str]) -> View {
+    presence_list_with(ChildAnimation::new(), keys)
+}
+
+/// Ticks live presence springs until they settle; panics if they never do.
+fn settle_presence(state: &mut InteractionContext, tree: &mut ViewTree) {
+    for _ in 0..600 {
+        if !state.update_presence(tree, PRESENCE_DT) {
+            return;
+        }
+    }
+    panic!("presence springs did not settle in 10s");
+}
+
+#[test]
+fn presence_enter_springs_new_key_to_identity() {
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    assert!(state.has_animating_presence());
+    assert!(tree.has_active_presence(&state));
+
+    // While entering, the child renders faded toward the away-state.
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id = tree.find_view_by_key("a").unwrap();
+    let nt = tree
+        .get_node_transform(id)
+        .expect("entering child has a NodeTransform");
+    assert!(nt.opacity < 1.0);
+
+    // Settled: transform cleared, nothing owes frames.
+    settle_presence(&mut state, &mut tree);
+    assert!(!state.has_animating_presence());
+    assert!(!tree.has_active_presence(&state));
+    assert!(tree.get_node_transform(id).is_none());
+}
+
+#[test]
+fn presence_exit_captures_ghost_that_outlives_removal() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree); // cache the fragments exits freeze from
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.has_presence_ghost("b"));
+    assert!(
+        tree.has_active_presence(&state),
+        "removal owes at least one more rendered frame"
+    );
+
+    let mut frames = 0;
+    while tree.update_presence_ghosts(PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "exit ghost did not settle in 10s");
+    }
+    assert!(frames >= 1);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state));
+}
+
+#[test]
+fn presence_exit_without_cached_fragment_snaps() {
+    // No scene was ever generated, so there is no fragment to freeze:
+    // the exit snaps (graceful degradation) instead of ghosting.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    assert!(!tree.has_presence_ghost("b"));
+}
+
+#[test]
+fn presence_move_glides_survivor_from_old_slot() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let old_b = tree
+        .get_bounds(tree.find_view_by_key("b").unwrap())
+        .unwrap();
+
+    // Removing "a" reflows "b" into the gap.
+    tree.set_root(presence_list(&["b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let new_b = tree.get_bounds(id_b).unwrap();
+    assert!(new_b.x < old_b.x, "survivor moved into the gap");
+
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    assert!(state.has_animating_presence());
+
+    // The glide starts at the old slot: offset ≈ old − new, no fade/scale.
+    state.update_presence(&mut tree, 1e-4);
+    let nt = tree
+        .get_node_transform(id_b)
+        .expect("moving child has a NodeTransform");
+    assert!((nt.offset.0 - (old_b.x - new_b.x)).abs() < 1.0);
+    assert!((nt.opacity - 1.0).abs() < 1e-3, "a move never fades");
+    assert!((nt.scale - 1.0).abs() < 1e-3, "a move never scales");
+
+    // Bounds stay layout-space during the glide (the FLIP invariant).
+    assert_eq!(tree.get_bounds(id_b).unwrap().x, new_b.x);
+
+    settle_presence(&mut state, &mut tree);
+    assert!(tree.get_node_transform(id_b).is_none());
+}
+
+#[test]
+fn presence_reenter_reverses_from_ghost_progress() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    // Remove "b" and let its exit run partway out.
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.prune_animations(&tree);
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+    assert!(
+        progress > 0.05 && progress < 1.0,
+        "exit mid-flight: {progress}"
+    );
+
+    // "b" returns: the enter resumes from the ghost's progress and the
+    // ghost is dropped as redundant.
+    tree.set_root(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    tree.update_presence_ghosts(PRESENCE_DT);
+    assert!(!tree.has_presence_ghost("b"));
+
+    state.update_presence(&mut tree, 1e-4);
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let nt = tree
+        .get_node_transform(id_b)
+        .expect("re-entering child animates");
+    assert!(
+        (nt.opacity - progress).abs() < 0.02,
+        "enter resumed at ghost progress {progress}, got opacity {}",
+        nt.opacity
+    );
+}
+
+#[test]
+fn presence_enter_survives_set_root_by_key() {
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    for _ in 0..3 {
+        state.update_presence(&mut tree, PRESENCE_DT);
+    }
+    let id = tree.find_view_by_key("a").unwrap();
+    let mid_enter = tree.get_node_transform(id).unwrap().opacity;
+    assert!(mid_enter > 0.0 && mid_enter < 1.0);
+
+    // A rebuild with the same keys must continue, not restart, the enter.
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.prune_animations(&tree);
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    state.update_presence(&mut tree, PRESENCE_DT);
+
+    let id = tree.find_view_by_key("a").unwrap();
+    let after_rebuild = tree.get_node_transform(id).unwrap().opacity;
+    assert!(
+        after_rebuild >= mid_enter,
+        "enter restarted: {mid_enter} → {after_rebuild}"
+    );
+}
+
+#[test]
+fn prune_keeps_presence_state_while_ghost_lives() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(tree.has_presence_ghost("b"));
+
+    // Exiting key survives the prune while its ghost animates out…
+    state.prune_animations(&tree);
+    assert!(state.presence.contains_key("b"));
+
+    // …and is collected once the ghost expires.
+    while tree.update_presence_ghosts(PRESENCE_DT) {}
+    state.prune_animations(&tree);
+    assert!(!state.presence.contains_key("b"));
+    assert!(state.presence.contains_key("a"));
+}
+
+#[test]
+fn set_overlay_migrates_presence_ghosts_to_replacement_tree() {
+    use crate::layout::OverlayLayer;
+
+    // An overlay tree with an in-flight exit ghost…
+    let mut inner = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let state = InteractionContext::new();
+    let _ = inner.generate_clipped_scene(&state, 0.0);
+    inner.set_root(presence_list(&["a"])).unwrap();
+    assert!(inner.has_presence_ghost("b"));
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    // …must keep that ghost when a resolver-style rebuild replaces the layer
+    // with a fresh tree.
+    let fresh = ViewTree::new(presence_list(&["a"])).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", fresh));
+
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(layer.tree.has_presence_ghost("b"));
+}
+
+#[test]
+fn presence_reduced_motion_suppresses_enter_and_move() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Enter: appears in place, owes nothing.
+    state.reconcile_presence(&tree, MotionPreference::Reduce);
+    assert!(!state.has_animating_presence());
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    assert!(tree.get_node_transform(id_a).is_none());
+
+    // Move: survivors reflow without a glide.
+    tree.set_root(presence_list(&["b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.reconcile_presence(&tree, MotionPreference::Reduce);
+    assert!(!state.has_animating_presence());
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id_b = tree.find_view_by_key("b").unwrap();
+    assert!(tree.get_node_transform(id_b).is_none());
+}
+
+#[test]
+fn presence_stagger_delays_later_siblings() {
+    let spec = ChildAnimation::new().stagger(0.1);
+    let mut tree = ViewTree::new(presence_list_with(spec.clone(), &["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+
+    // One frame in: "a" is entering, "b" still holds at the away-state.
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    let id_b = tree.find_view_by_key("b").unwrap();
+    assert!(tree.get_node_transform(id_a).unwrap().opacity > 0.0);
+    assert_eq!(tree.get_node_transform(id_b).unwrap().opacity, 0.0);
+
+    // Once its delay elapses, "b" enters too.
+    for _ in 0..12 {
+        state.update_presence(&mut tree, PRESENCE_DT);
+    }
+    assert!(tree.get_node_transform(id_b).unwrap().opacity > 0.0);
 }

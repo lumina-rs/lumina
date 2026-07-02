@@ -299,6 +299,14 @@ pub struct ViewTree {
     /// the RTT is re-rendered at the new scroll position.
     scroll_offsets_changed: bool,
 
+    // === Presence Animation ===
+    /// Exit ghosts: frozen subtrees of presence-managed children whose keys
+    /// left the tree, still animating out. Captured by `set_root` from the
+    /// scene cache, ticked by `update_presence_ghosts`, rendered by the ghost
+    /// pass. They live here (not on [`InteractionContext`]) because they have
+    /// no key in the live tree for the prune to see.
+    pub(super) presence_ghosts: Vec<super::presence::Ghost>,
+
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
     ///
@@ -388,6 +396,7 @@ impl ViewTree {
             scene_cache: super::scene_cache::SceneCache::new(),
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
+            presence_ghosts: Vec::new(),
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -637,8 +646,15 @@ impl ViewTree {
         self.scroll_offsets.clear();
         self.node_transforms.clear();
 
-        // Rebuild with new root
-        self.root = root;
+        // Swap in the new root, keeping the old one alive for exit capture
+        let old_root = std::mem::replace(&mut self.root, root);
+
+        // Capture exit ghosts for presence-managed children that vanish in
+        // this rebuild. Must run before build_layout_tree: its cache cleanup
+        // evicts the removed keys' scene fragments — the very primitives the
+        // ghosts freeze.
+        self.capture_presence_exits(&old_root);
+
         self.continuous_animation_count = count_continuous_animations(&self.root);
         self.build_layout_tree()?;
 
@@ -1596,6 +1612,15 @@ impl ViewTree {
     #[cfg(test)]
     pub fn scene_cache(&self) -> &super::scene_cache::SceneCache {
         &self.scene_cache
+    }
+
+    /// The cached scene fragment for a keyed subtree, if one was generated.
+    /// Exit-ghost capture freezes an exiting view's last frame from this.
+    pub(super) fn scene_cache_fragment(
+        &self,
+        key: &str,
+    ) -> Option<&super::scene_cache::CachedSceneFragment> {
+        self.scene_cache.get(key)
     }
 
     /// Clears all cached scene fragments.
@@ -3053,6 +3078,11 @@ impl ViewTree {
             layer.tree.last_click_time = old_tree.last_click_time;
             layer.tree.last_click_pos = old_tree.last_click_pos;
             layer.tree.last_click_button = old_tree.last_click_button;
+
+            // Migrate in-flight presence exit ghosts so a resolver rebuilding
+            // the overlay tree each frame doesn't drop exits mid-animation.
+            layer.tree.presence_ghosts =
+                std::mem::take(&mut self.overlays[pos].tree.presence_ghosts);
 
             self.overlays[pos] = layer;
         } else {

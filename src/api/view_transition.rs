@@ -7,12 +7,12 @@
 //! away-state at any progress.
 //!
 //! It is the single vocabulary shared by overlay entry/exit
-//! ([`OverlayLayer`](super::OverlayLayer)), whole-screen transitions
-//! ([`ScreenTransition`](super::ScreenTransition)), and per-view presence
+//! ([`OverlayLayer`](crate::layout::OverlayLayer)), whole-screen transitions
+//! ([`ScreenTransition`](crate::layout::ScreenTransition)), and per-view presence
 //! (enter/exit) animation — so a slide-and-fade means the same thing everywhere
-//! and is realized through the same [`LayerTransform`](super::LayerTransform).
+//! and is realized through the same [`LayerTransform`](crate::layout::LayerTransform).
 
-use crate::api::Edge;
+use super::Edge;
 
 /// Defines the "away" state a view animates from (on enter) or to (on exit).
 ///
@@ -22,7 +22,7 @@ use crate::api::Edge;
 /// # Examples
 ///
 /// ```
-/// use lumina::layout::ViewTransition;
+/// use lumina::ViewTransition;
 ///
 /// // Modal: scale up from 95% while fading in
 /// let modal = ViewTransition::scale_and_fade(0.95);

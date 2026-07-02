@@ -23,12 +23,11 @@
 //! tree.compute_layout_with_text(w, h, &mut measurer)?;
 //! ```
 
-use crate::api::Color;
+use crate::api::{Color, ViewTransition};
 use crate::math::Spring1D;
 
 use super::screen_transition::ScreenTransitionResolution;
 use super::text_measurer::TextMeasurer;
-use super::view_transition::ViewTransition;
 use super::view_tree::ViewTree;
 
 /// Backdrop effect rendered behind an overlay.

@@ -46,6 +46,7 @@ use crate::api::{Transition, ViewId};
 use crate::ripple::{RevealState, ViewRipples};
 
 use super::animation::ViewAnimationState;
+use super::presence::PresenceState;
 use super::timer::{TimerHandle, TimerManager};
 use super::view_tree::ViewTree;
 
@@ -85,6 +86,10 @@ pub struct InteractionContext {
 
     /// Animation states for views with interactive styles (by stable key).
     animations: HashMap<Cow<'static, str>, ViewAnimationState>,
+
+    /// Presence (enter/move) springs for children of `animate_children`
+    /// containers (by stable key). Exit ghosts live on the [`ViewTree`].
+    pub(super) presence: HashMap<Cow<'static, str>, PresenceState>,
 
     /// Active ripple instances per view (by stable key).
     ripples: HashMap<Cow<'static, str>, ViewRipples>,
@@ -134,6 +139,7 @@ impl InteractionContext {
             selected: HashSet::new(),
             disabled: HashSet::new(),
             animations: HashMap::new(),
+            presence: HashMap::new(),
             ripples: HashMap::new(),
             reveals: HashMap::new(),
             timers: TimerManager::new(),
@@ -153,6 +159,7 @@ impl InteractionContext {
         self.selected.clear();
         self.disabled.clear();
         self.animations.clear();
+        self.presence.clear();
         self.ripples.clear();
         self.reveals.clear();
         self.timers.clear();
@@ -502,10 +509,14 @@ impl InteractionContext {
     /// Removes animation state for views that no longer exist in the tree.
     ///
     /// Call this periodically (e.g., after tree rebuilds) to clean up stale
-    /// animation state for views that have been removed.
+    /// animation state for views that have been removed. A key whose exit
+    /// ghost is still animating out is kept — dropping it mid-exit would
+    /// discard the progress a re-enter resumes from.
     pub fn prune_animations(&mut self, tree: &ViewTree) {
         self.animations
-            .retain(|key, _| tree.find_view_by_key(key).is_some());
+            .retain(|key, _| tree.find_view_by_key(key).is_some() || tree.has_presence_ghost(key));
+        self.presence
+            .retain(|key, _| tree.find_view_by_key(key).is_some() || tree.has_presence_ghost(key));
     }
 
     /// Initializes animation state for all views with interactive styles.
