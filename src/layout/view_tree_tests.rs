@@ -10047,18 +10047,21 @@ use crate::api::{ChildAnimation, MotionPreference};
 const PRESENCE_DT: f32 = 1.0 / 60.0;
 
 /// A row container with `animate_children` and one keyed, colored 100×50
-/// item per key (colored so scene generation caches a fragment per item).
+/// item per key. Children are colored by index (red, blue, green, …) so a
+/// specific item's quad — live or ghost — is identifiable in scene output,
+/// and scene generation caches a fragment per item.
 fn presence_list_with(spec: ChildAnimation, keys: &[&str]) -> View {
+    const PALETTE: [Color; 3] = [Color::RED, Color::BLUE, Color::GREEN];
     View::new()
         .key("list")
         .animate_children(spec)
         .style(Style::new().width(600.0).height(100.0))
-        .children(keys.iter().map(|k| {
+        .children(keys.iter().enumerate().map(|(i, k)| {
             View::new().key(Cow::Owned((*k).to_owned())).style(
                 Style::new()
                     .width(100.0)
                     .height(50.0)
-                    .background(Color::RED),
+                    .background(PALETTE[i % PALETTE.len()]),
             )
         }))
 }
@@ -10339,4 +10342,294 @@ fn presence_stagger_delays_later_siblings() {
         state.update_presence(&mut tree, PRESENCE_DT);
     }
     assert!(tree.get_node_transform(id_b).unwrap().opacity > 0.0);
+}
+
+// ==========================================================================
+// Presence Ghost Rendering Tests
+//
+// Exit ghosts are frozen scene-cache primitives emitted into the clipped
+// scene after the live walk, transformed each frame by the interpolated exit
+// ViewTransition. These assert the emitted quads/text the compositor
+// consumes — position, premultiplied alpha, clip freezing, key stripping —
+// and that a pure in-place fade stays fresh through the cached scene path.
+// ==========================================================================
+
+/// Finds the first quad in a scene matching a predicate, if any.
+fn find_quad(
+    scene: &crate::layout::SceneOutput,
+    pred: impl Fn(&crate::api::Quad) -> bool,
+) -> Option<crate::api::Quad> {
+    scene
+        .quad_groups
+        .iter()
+        .flat_map(|g| &g.quads)
+        .find(|q| pred(q))
+        .cloned()
+}
+
+#[test]
+fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let live_b = find_quad(&scene, is_blue).expect("live b renders");
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+
+    // Freshly captured (progress 1.0): the ghost replays b's last live frame
+    // exactly — same position, full alpha.
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost = find_quad(&scene, is_blue).expect("ghost renders after removal");
+    assert_eq!(ghost.position[0], live_b.position[0]);
+    assert_eq!(ghost.position[1], live_b.position[1]);
+    assert_eq!(ghost.style.background.a, live_b.style.background.a);
+
+    // Mid-exit: a fade away-state premultiplies the ghost's alpha by the
+    // spring's progress.
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+    assert!(progress < 1.0);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost = find_quad(&scene, is_blue).expect("mid-exit ghost still renders");
+    assert!(
+        (ghost.style.background.a - progress).abs() < 1e-4,
+        "ghost alpha {} should track exit progress {progress}",
+        ghost.style.background.a
+    );
+
+    // Expired: the ghost leaves the scene entirely.
+    while tree.update_presence_ghosts(PRESENCE_DT) {}
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(find_quad(&scene, is_blue).is_none());
+}
+
+#[test]
+fn presence_ghost_slides_toward_the_away_state() {
+    let spec = ChildAnimation::slide(crate::api::Edge::Right, 40.0);
+    let mut tree = ViewTree::new(presence_list_with(spec.clone(), &["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let frozen_x = find_quad(&scene, is_blue).expect("live b renders").position[0];
+
+    tree.set_root(presence_list_with(spec, &["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+
+    // slide(Right, 40) away-state offsets +40 px at progress 0; mid-exit the
+    // ghost sits at frozen_x + 40·(1 − progress).
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost = find_quad(&scene, is_blue).expect("ghost renders");
+    let expected_x = frozen_x + 40.0 * (1.0 - progress);
+    assert!(
+        (ghost.position[0] - expected_x).abs() < 1e-3,
+        "ghost x {} should be {expected_x}",
+        ghost.position[0]
+    );
+}
+
+#[test]
+fn presence_ghost_keeps_ancestor_clip_frozen_while_sliding() {
+    // Same list, but the container clips its children. The exiting ghost must
+    // slide *within* the container's frozen clip, not drag the clip along.
+    let clipped = |keys: &[&str]| {
+        let mut v = presence_list_with(ChildAnimation::slide(crate::api::Edge::Right, 40.0), keys);
+        v.style.overflow = Overflow::Hidden;
+        v
+    };
+    let mut tree = ViewTree::new(clipped(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let live_clip = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_blue))
+        .expect("live b group")
+        .clip_rect
+        .expect("children are clipped");
+
+    tree.set_root(clipped(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost_group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_blue))
+        .expect("ghost group");
+    assert_eq!(
+        ghost_group.clip_rect,
+        Some(live_clip),
+        "the container's clip stays where the live container is"
+    );
+    let ghost = ghost_group.quads.iter().find(|q| is_blue(q)).unwrap();
+    assert!(ghost.position[0] > 100.0, "the quad itself slid right");
+}
+
+#[test]
+fn presence_ghost_is_not_hit_testable() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(tree.has_presence_ghost("b"));
+
+    // The ghost renders at b's old slot (x 100..200), but hit-testing walks
+    // the live tree: the deepest view there is the container.
+    assert_eq!(tree.node_at(150.0, 25.0), tree.find_view_by_key("list"));
+}
+
+#[test]
+fn presence_ghost_strips_scroll_and_view_keys() {
+    use super::super::presence::Ghost;
+    use super::super::scene_cache::{CachedRawQuad, CachedSceneFragment};
+    use crate::api::Transition;
+    use crate::api::{Quad, ViewTransition};
+
+    // A frozen fragment whose primitives carry scroll/content-cache routing
+    // keys, as content inside a scroll container would.
+    let fragment = CachedSceneFragment {
+        raw_quads: vec![CachedRawQuad {
+            z: 1.0,
+            clip: None,
+            clip_shapes: vec![],
+            alpha_mask: None,
+            quad: Quad::new()
+                .at(10.0, 10.0)
+                .size(50.0, 20.0)
+                .with_style(crate::api::Style::new().background(Color::BLUE)),
+            scroll_key: Some("scroller".to_owned()),
+        }],
+        text: vec![],
+        scroll_containers: vec![],
+        position: (10.0, 10.0),
+        size: (50.0, 20.0),
+        context_hash: 0,
+        interaction_hash: 0,
+    };
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    tree.presence_ghosts.push(Ghost::from_fragment(
+        Cow::Borrowed("gone"),
+        &fragment,
+        ViewTransition::fade(),
+        Transition::SMOOTH,
+    ));
+
+    // The ghost changes every frame, so it must not be routed into a scroll
+    // container's cached content layer.
+    let scene = gen_scene(&mut tree);
+    let group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_blue))
+        .expect("ghost group");
+    assert_eq!(group.scroll_container_key, None);
+}
+
+#[cfg(feature = "text")]
+#[test]
+fn presence_ghost_text_fades_and_sheds_identity() {
+    let list = |keys: &[&str]| {
+        View::new()
+            .key("list")
+            .animate_children(ChildAnimation::new())
+            .style(Style::new().width(600.0).height(100.0))
+            .children(keys.iter().map(|k| {
+                View::new()
+                    .key(Cow::Owned((*k).to_owned()))
+                    .text(*k)
+                    .style(Style::new().width(100.0).height(50.0))
+            }))
+    };
+    let mut tree = ViewTree::new(list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(
+        scene.text.iter().any(|t| t.text == "b"),
+        "live b text renders"
+    );
+
+    tree.set_root(list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost_text = scene
+        .text
+        .iter()
+        .find(|t| t.text == "b")
+        .expect("ghost text renders after removal");
+    assert!(
+        (ghost_text.color[3] - progress).abs() < 1e-4,
+        "ghost text alpha {} should track exit progress {progress}",
+        ghost_text.color[3]
+    );
+    // Render-only: no identity for text hit-testing, no content-cache routing.
+    assert_eq!(ghost_text.view_key, None);
+    assert_eq!(ghost_text.scroll_container_key, None);
+}
+
+#[test]
+fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
+    // An in-place fade never changes position or size — the classic stale
+    // scene-fragment case. The keyed NodeTransform setters invalidate the
+    // fragment each animating frame, so consecutive cached generations must
+    // show the alpha actually advancing.
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let a1 = find_quad(&scene, is_red)
+        .expect("entering a renders")
+        .style
+        .background
+        .a;
+
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let a2 = find_quad(&scene, is_red)
+        .expect("entering a renders")
+        .style
+        .background
+        .a;
+
+    assert!(a1 < 1.0, "first frame is mid-fade, got {a1}");
+    assert!(
+        a2 > a1,
+        "cached path replayed a stale fade frame: {a1} → {a2}"
+    );
 }

@@ -28,6 +28,7 @@ use crate::api::{MotionPreference, Transition, View, ViewTransition};
 use crate::math::{Spring, Spring1D, anchored_scale_offset};
 
 use super::interaction_state::InteractionContext;
+use super::layer_transform::LayerTransform;
 use super::scene_cache::{CachedRawQuad, CachedSceneFragment};
 use super::types::{NodeTransform, PositionedText, Rect};
 use super::view_tree::ViewTree;
@@ -234,7 +235,6 @@ impl PresenceState {
 /// scene-fragment cache) plus the exit spring (`1.0` → `0.0`). Lives on the
 /// [`ViewTree`] because it has no key in the tree; rendered by the ghost pass
 /// and dropped once settled or once its key re-enters.
-#[allow(dead_code)] // frozen payload fields are consumed by the ghost render pass, wired next
 pub(crate) struct Ghost {
     /// The exiting view's stable key — matched against re-entries.
     pub(crate) key: Cow<'static, str>,
@@ -248,8 +248,6 @@ pub(crate) struct Ghost {
     pub(crate) away: ViewTransition,
     /// Exit progress: `1.0` = identity (last live frame), `0.0` = fully away.
     spring: Spring1D,
-    /// Owning container's effective z, so the ghost composites where it lived.
-    pub(crate) z_band: f32,
 }
 
 impl Ghost {
@@ -259,7 +257,6 @@ impl Ghost {
         fragment: &CachedSceneFragment,
         away: ViewTransition,
         spring: Transition,
-        z_band: f32,
     ) -> Self {
         let mut s = Spring1D::new(1.0).configure(spring.stiffness, spring.damping);
         s.set_target(0.0);
@@ -275,7 +272,25 @@ impl Ghost {
             ),
             away,
             spring: s,
-            z_band,
+        }
+    }
+
+    /// Realizes the ghost's current exit state as a [`LayerTransform`] over its
+    /// frozen primitives: the away-state interpolated at the spring's progress,
+    /// scaling about the anchor point of the last laid-out box. `z_offset` is
+    /// zero — the frozen primitives keep the z they had alive, so the ghost
+    /// composites in the band it lived in.
+    pub(super) fn layer_transform(&self) -> LayerTransform {
+        let (opacity, scale, offset_x, offset_y) = self.away.interpolate(self.progress());
+        LayerTransform {
+            scale,
+            anchor: [
+                self.anchor_bounds.x + self.anchor_bounds.width * self.away.scale_anchor[0],
+                self.anchor_bounds.y + self.anchor_bounds.height * self.away.scale_anchor[1],
+            ],
+            offset: [offset_x, offset_y],
+            opacity,
+            z_offset: 0.0,
         }
     }
 
@@ -402,17 +417,11 @@ impl ViewTree {
             }
             match self.scene_cache_fragment(&spec.key) {
                 Some(fragment) => {
-                    let z_band = fragment
-                        .raw_quads
-                        .iter()
-                        .map(|q| q.z)
-                        .fold(0.0_f32, f32::max);
                     let ghost = Ghost::from_fragment(
                         spec.key.clone(),
                         fragment,
                         spec.exit_away,
                         spec.spring,
-                        z_band,
                     );
                     self.presence_ghosts.push(ghost);
                 }
@@ -672,7 +681,6 @@ mod tests {
             &fragment,
             ViewTransition::fade(),
             Transition::SMOOTH,
-            3.0,
         );
 
         assert_eq!(ghost.progress(), 1.0, "exit starts at the last live frame");
@@ -691,6 +699,35 @@ mod tests {
         assert!(ticks >= 1, "exit must owe at least one frame");
         assert!(!ghost.is_alive());
         assert!(ghost.progress() < GHOST_DROP_THRESHOLD);
+    }
+
+    #[test]
+    fn ghost_layer_transform_interpolates_away_state_about_anchor() {
+        let fragment = fragment_at(40.0, 20.0, 100.0, 50.0);
+        let mut ghost = Ghost::from_fragment(
+            Cow::Borrowed("t"),
+            &fragment,
+            ViewTransition::scale_and_fade(0.5), // center-anchored by default
+            Transition::SMOOTH,
+        );
+
+        // At progress 1.0 (last live frame) the transform is identity.
+        let xform = ghost.layer_transform();
+        assert_eq!(xform.opacity, 1.0);
+        assert_eq!(xform.scale, 1.0);
+        assert_eq!(xform.offset, [0.0, 0.0]);
+        assert_eq!(xform.z_offset, 0.0);
+        assert_eq!(
+            xform.anchor,
+            [90.0, 45.0],
+            "anchor at the frozen box center"
+        );
+
+        // Mid-exit the transform tracks the interpolated away-state.
+        ghost.spring.current = 0.5;
+        let xform = ghost.layer_transform();
+        assert!((xform.opacity - 0.5).abs() < 1e-6);
+        assert!((xform.scale - 0.75).abs() < 1e-6);
     }
 
     // === collect_presence_children ===
