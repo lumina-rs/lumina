@@ -1,0 +1,260 @@
+# Scroll Content-Layer Cache: Correctness + Blit-Scrolling Plan
+
+**Status:** NOT STARTED (design of record)
+**Worktree:** create as `<workspace>/lumina-scroll-blit-cache` (sibling of `lumina` — relative `path = "../lumina"` deps require it)
+
+## Problem
+
+A code review of the scroll content-layer cache (`src/compositor/content_layer.rs` and its
+integration) found six bugs. The unifying defect: cache validity is **edge-triggered**
+("did something change this frame?") where correctness requires a **level check** ("does the
+cached texture match what this frame should look like?").
+
+1. **The settled frame is never rendered.** The bypass in `renderer.rs:2426`
+   (`is_animating() || has_continuous_animations() || scroll_offsets_changed()`) re-renders the
+   RTT every in-motion frame *and* marks it valid (`mark_rendered`, `compositor.rs:5252`). On the
+   first frame after motion stops all flags are false, so the cache — a snapshot of the *last
+   in-motion frame* — is served forever. Scroll content rests `(1−alpha) × (current−prev)` short
+   of the true offset (worst: fling clamped at scroll bounds, or direct wheel-stepping with alpha
+   near 0). Springs rest at the pre-snap value. `Transition::INSTANT` springs (stiffness > 5000,
+   `spring.rs:326`) snap before `is_animating()` is ever observed true, so instant hover/pressed
+   styles inside cached containers **never** update.
+2. **GPU texture leak.** `evict_stale` only runs when `!scroll_keys.is_empty()`
+   (`compositor.rs:5491`). Removing the last cached container leaves its full-window textures
+   (~14 MB each at 1440p) alive until a resize clears the cache.
+3. **Silent content loss in cached containers** (every frame, not just cache hits): vibrant text
+   accumulated then discarded (`let _ = vg;`, `compositor.rs:5242`); stencil/`clip_shape` groups
+   skipped by the RTT helper (`compositor.rs:8360`) and excluded from Phase 0a — rendered
+   nowhere; alpha-mask groups degraded to scissor-only clipping (rounded clips go square).
+4. **Nested containers lose the inner blit rect on the direct-walk skip path.** The
+   fragment-replay skip emits descendant `ScrollContainerInfo`s (`view_tree_scene.rs:273`); the
+   direct-walk skip pushes only the outer container's and returns (`view_tree_scene.rs:629-638`),
+   so Phase 0c finds no clip rect for the inner container and skips its blit.
+5. **The module docs describe an unimplemented design.** `content_layer.rs` promises
+   overscan blit-scrolling; in reality every offset change re-renders, and `is_valid`,
+   `needs_offset_rerender`, `source_uv_rect`, `overscan`, `rendered_offset` are
+   `#[allow(dead_code)]` — `rendered_offset` is always `(0,0)`. The unit tests test the dead code.
+6. **Scrolling to exactly `(0,0)` snaps.** `set_scroll_offset_raw` removes the
+   `InterpolatedOffset` entry (`view_tree.rs:1591-1595`), discarding `prev`, so the final step of
+   a scroll-to-top doesn't interpolate.
+
+This plan fixes all six, and implements #5's promised design for real: render content once at a
+canonical offset into a container-sized texture with overscan margins, then serve scrolling by
+blitting a moving source rect — no re-render while the offset stays within the overscan.
+
+## Constraint
+
+`cache_scroll_content` must be **visually invisible**: a frame rendered through the cache must be
+indistinguishable from the same frame rendered fresh. That is the master invariant, and every
+phase adds tests that enforce it. No silent content drops, no "renders ≠ done" approximations.
+Web (`wasm32-unknown-unknown`) stays first-class — all WGSL changes follow the WebGPU rules in
+CLAUDE.md.
+
+## Architecture decisions
+
+These are locked in; everything below cascades from them.
+
+1. **Validity is level-based and per-container.** An entry is valid for a frame iff
+   *(a)* its content epoch matches (rebuild counter + descendant-offset snapshot),
+   *(b)* it was rendered on a **quiescent** frame (no animation/interaction/continuous-animation
+   bypass active — guarantees the texture holds settled values), and
+   *(c)* the current interpolated scroll offset is within the texture's recorded coverage.
+   Edge-triggered flags remain only as *bypass* signals during motion; they are never the sole
+   validity gate. This single decision fixes bug #1 in all its variants.
+
+2. **Quiescent-frame marking + settle re-render.** `mark_rendered` gains a `quiescent: bool`;
+   non-quiescent renders produce an entry that serves this frame's blit but is *not* valid for
+   reuse. The first quiescent frame after motion therefore re-renders once with exact settled
+   values, then caches. In Phase 3, scroll motion itself no longer re-renders (that's the point),
+   so a dedicated settle trigger re-renders once when offsets stop moving (see decision 7).
+
+3. **Content-space RTTs via the existing `viewport_offset` primitive.** `SdfFrameUniforms`
+   already has `viewport_offset` applied in the vertex shader (`sdf.wgsl:402`) and proven by the
+   alpha-mask RTT path (`compositor.rs:6217`). Scroll RTTs become container-sized
+   (clip + overscan per side, clamped to content bounds) instead of full-window, rendered with
+   `viewport_offset` = the texture's content-space origin and `viewport_size` = texture size.
+   Quad/text instance data is untouched — the translation is per-pass uniform state. Memory
+   improves as a side effect (≤ 3× viewport per scrolled axis vs full-window per container).
+
+4. **Text uniforms must become per-pass before RTT text can use a different origin.**
+   `TextUniforms` is one shared buffer written via `queue.write_buffer` per phase — writes are
+   immediate, passes are deferred, so two passes needing different values is the classic
+   last-write-wins clobber (CLAUDE.md "wgpu Execution Model"). Convert the text, styled-text, and
+   vibrant-text pipelines to dynamic-offset uniform slots, mirroring
+   `SdfPipeline::write_frame_uniforms`. Today every write is identical (full viewport), which is
+   why the bug is latent; Phase 2 makes it real, so the conversion lands first as a
+   behavior-preserving slice. `TextUniforms._padding` becomes `viewport_offset: [f32; 2]` — this
+   extends the struct's own purpose (per-pass render parameters), not slot-smuggling.
+
+5. **The blit-delta offset is the container view's own scroll offset.** Only a uniform
+   translation of the whole subtree can be served by moving a source rect. Offsets on
+   *descendant* views inside the subtree (nested wrappers, inner non-cached scrollers) are
+   content: the entry records a snapshot of them at render time, and any change → content epoch
+   mismatch → re-render. Strict and exact; no approximation.
+
+6. **Nesting rule.** A container may be skipped only if every descendant cached container is
+   also valid (an outer skip makes inner re-render impossible). The direct-walk skip path emits
+   descendant `ScrollContainerInfo`s via a light collect-only walk, unifying it with the
+   fragment-replay path.
+
+7. **Integer-snapped blits in motion, exact render at rest.** Fractional source rects resample
+   the texture (bilinear blur on glyphs). During motion the blit delta snaps to whole physical
+   pixels — sub-pixel error, imperceptible at scroll speeds. On the first quiescent frame after
+   motion the RTT re-renders at the exact rest offset, so resting content is pixel-perfect,
+   including subpixel-positioned text.
+
+8. **Past-overscan = full re-render at the new canonical offset.** Edge-strip incremental
+   rendering is explicitly rejected for now: it's an optimization on top of a correct design,
+   adds scissored partial-render complexity, and the full re-render already amortizes (one render
+   per ~viewport of travel at the default overscan factor of 1.0).
+
+9. **Full fidelity inside RTTs.** Stencil groups get a stencil attachment on the RTT pass;
+   alpha-mask groups get the real SDF mask path; vibrant text renders into the RTT sampling the
+   RTT's own prior content (same precedent as in-scroll backdrop quads, `compositor.rs:5146`).
+   Nothing inside a cached container is silently dropped or degraded.
+
+## Slices
+
+Each slice is one commit; the full test suite (including `-- --ignored` goldens) passes after
+every slice. Record the golden-suite baseline failure count on `main` before slice 1.1 — any
+change in that count after a slice is a signal. Update this section on every commit: move the
+slice to its phase's checklist with the hash.
+
+### Phase 1 — Fix the validity model (bugs #1, #2, #6, half of #4)
+
+No rendering or architecture changes. Make the cache stop lying under the current full-window
+RTT design. Independently shippable; everything here survives Phases 2–3 intact.
+
+- [ ] **Slice 1.1** — Interaction-change edge detection. `InteractionContext` gains a
+  `state_changed` flag set by hover/pressed/focused/selected/value mutations and cleared after
+  scene generation; the renderer's bypass check (`renderer.rs:2426`) includes it. Unit test: an
+  `INSTANT`-transition hover change inside a cached container produces fresh quad groups on that
+  frame (today it never does).
+- [ ] **Slice 1.2** — Quiescent-frame marking. Thread "any bypass condition active" from the
+  renderer into the compositor; `mark_rendered(offset, rebuild, quiescent)` (the real
+  interpolated offset, not `(0,0)`). `valid_keys` requires `quiescent`. Frame-sequence unit
+  tests: scroll-settle re-renders exactly once with final offset; spring-settle re-renders
+  exactly once; steady state thereafter serves the cache.
+- [ ] **Slice 1.3** — Eviction fix. Gate `evict_stale` on cache non-emptiness instead of this
+  frame's `scroll_keys`; fix the "frames"→rebuilds doc on `evict_stale`; clear the blit
+  pipeline's bind-group cache whenever eviction drops entries (the address-keyed cache can alias
+  a freed texture's address — known hazard class). Test: removing the last cached container
+  empties the cache within the staleness window.
+- [ ] **Slice 1.4** — Zero-offset interpolation. `set_scroll_offset_raw` keeps the
+  `InterpolatedOffset` entry on `(0,0)` and advances it normally; `tick_scroll_offsets`
+  garbage-collects entries where `prev == current == (0,0)`. Test: scroll-to-top interpolates
+  like any other offset; map doesn't grow for never-scrolled views.
+- [ ] **Slice 1.5** — Direct-walk skip emits descendant infos. Add a collect-only recursive walk
+  (scroll containers + bounds, no quads/text/clip work) used by the skip at
+  `view_tree_scene.rs:636`. Test reproducing the inner-blit loss: outer skipped via direct walk
+  (fragment dirty, content-layer valid) must still emit the inner container's info.
+
+### Phase 2 — Content-space RTTs (behavior-preserving)
+
+The structural change, executed with zero visual difference so the existing golden suite proves
+the coordinate transform exact. Refactor rule applies: run goldens before and after every slice.
+
+- [ ] **Slice 2.1** — Per-pass text uniforms. Convert `TextPipeline`, styled, and vibrant
+  pipelines from a single shared uniform buffer to dynamic-offset slots
+  (mirror `SdfPipeline::write_frame_uniforms` / `frame_uniforms_bind_group`, including the
+  per-frame slot reset). Every existing pass writes its own slot with today's values. Goldens
+  pixel-identical.
+- [ ] **Slice 2.2** — Text `viewport_offset`. `TextUniforms._padding` → `viewport_offset:
+  [f32; 2]`; text/styled/vibrant WGSL vertex shaders subtract it before NDC (uniform control
+  flow — vertex stage, no sampling implications). All existing passes pass `[0,0]`. Goldens
+  pixel-identical.
+- [ ] **Slice 2.3** — Container-sized scroll RTTs, overscan 0. `ViewTreeTarget` for scroll
+  containers allocated at the container's physical clip size. Phase 0b passes write a dedicated
+  SDF frame-uniform slot (`viewport_offset` = clip origin in physical px, `viewport_size` =
+  texture size) and the new text slots likewise; translate in-RTT scissor rects, text fragment
+  `clip_rect`s, and the `BackdropCompositeTarget::ScrollRtt` coordinates. Phase 0c blit source
+  rect becomes texture-space. With overscan 0 the blit covers the whole texture, so goldens stay
+  pixel-identical. Unit test first (validate-assumptions rule): one quad rendered via
+  (origin O, viewport V) into a V-sized texture matches the same quad rendered via
+  (origin 0, window viewport) cropped at O.
+- [ ] **Slice 2.4** — Overscan rendering. Scene generation expands the child clip and visibility
+  culling for cached containers by the overscan margins (default factor 1.0 per scrolled axis,
+  clamped to content bounds); textures sized accordingly; `ContentLayerEntry` records the
+  canonical offset and actual per-axis coverage. Still re-render on every offset change
+  (canonical = current), so blits show the same viewport window → goldens pixel-identical.
+  Unit tests: coverage recording at content edges (top of list, bottom of list, unscrollable
+  axis ⇒ zero overscan).
+
+### Phase 3 — Blit-scrolling (bug #5's promised design)
+
+- [ ] **Slice 3.1** — Per-container validity. `ContentLayerEntry::is_valid(current_offset,
+  rebuild)` goes live (offset-within-coverage + epoch + quiescent); the renderer computes each
+  cached container's current interpolated offset (key → ViewId → `get_scroll_offset_interpolated`)
+  and the descendant-offset snapshot (decision 5), replacing the global
+  `scroll_offsets_changed` bypass; nesting rule (decision 6) enforced. Behavioral tests: scroll
+  within overscan ⇒ zero fresh quad groups for that container; past overscan ⇒ re-render at new
+  canonical offset; descendant-offset change ⇒ re-render; inner container invalid ⇒ outer not
+  skipped.
+- [ ] **Slice 3.2** — Moving source rect. `source_uv_rect` goes live in Phase 0c with
+  integer-snapped deltas (decision 7); `debug_assert!` the requested window is inside recorded
+  coverage. **Master invariant golden:** a blit-scrolled frame at integer offset delta is
+  pixel-identical to a fresh-rendered frame at the same offset.
+- [ ] **Slice 3.3** — Settle re-render. Scroll-quiescence edge (offsets moved last frame, not
+  this frame) forces one fresh render at the exact rest offset and re-marks the canonical
+  offset. Golden: fling that rests at a fractional offset matches the fresh render exactly.
+- [ ] **Slice 3.4** — Golden animation test scrolling across the overscan boundary (re-render
+  kicks in seamlessly), plus a frame-scheduling check that blit-only scroll frames still present.
+
+### Phase 4 — Full fidelity in RTTs (bug #3)
+
+Each sub-slice ships with a **cached-vs-uncached equivalence golden**: the same tree rendered
+with and without `cache_scroll_content` must match (SSIM via `compute_ssim`, threshold per the
+glass-parity precedent; exact compare where the path is resample-free).
+
+- [ ] **Slice 4.1** — Stencil groups in RTTs. Stencil attachment on the scroll RTT pass; reuse
+  the existing stencil pipelines. Removes the `has_stencil` skips at `compositor.rs:5017/8360`.
+- [ ] **Slice 4.2** — Real alpha masks in RTTs. Replace the scissor-only approximation with the
+  full SDF mask path (mask pool + masked blit) targeting the RTT; rounded clips inside cached
+  containers render rounded.
+- [ ] **Slice 4.3** — Vibrant text in RTTs. Vibrant pass targets the RTT, sampling a copy of the
+  RTT's prior content (precedent: in-scroll backdrop sub-pass). Delete `let _ = vg;`; fix the
+  stale "no styled text" doc on `render_text_groups_to_target`.
+
+### Phase 5 — Docs and dead-code cleanup
+
+- [ ] **Slice 5.1** — Rewrite the `content_layer.rs` module docs to describe the now-real design
+  (canonical offset, coverage, quiescence, settle re-render, integer-snap blits); remove the
+  `#[allow(dead_code)]`s; replace the dead-machinery unit tests with ones covering the live
+  semantics; full suite + ignored goldens green.
+
+## Testing strategy
+
+- **Frame-sequence unit harness** (Phase 1): drive (rebuild counter, bypass flags, offsets,
+  alpha) through `ContentLayerEntry`/renderer decision logic and assert validity transitions —
+  this is the data-pipeline check the review found missing; the existing tests only exercised
+  dead code.
+- **Pixel-identity through Phase 2**: the entire phase is a refactor; the existing golden suite
+  is the proof. Any golden diff in Phase 2 is a bug in the coordinate transform, full stop.
+- **Master invariant golden** (Slice 3.2) and **equivalence goldens** (Phase 4): cache on vs
+  cache off must match. These are the tests that make "visually invisible" enforceable forever.
+- Spring convergence proptest (`spring_step_converges`) must stay green — Phase 1 touches
+  interaction-state observation, not spring math.
+
+## Risks / notes for anyone picking this up
+
+- **The deferred-write clobber (Slice 2.1) is the load-bearing prerequisite.** If you skip it
+  and give scroll-RTT text passes a different `TextUniforms` value, every text pass in the frame
+  renders with the scroll pass's origin. It will look like a text-positioning bug far from the
+  cause.
+- **Fractional DPI**: coverage, snapping, and source rects are computed in physical pixels;
+  logical-pixel offsets multiply by `scale` before snapping. Watch macOS live-resize
+  (`set_physical_size` without `resize`) — the cache clear on resize (`compositor.rs:1793`)
+  is the protection; don't lose it when target sizing changes in Slice 2.3.
+- **Blit bind-group address aliasing** (see project memory): bind groups keyed by texture-view
+  stack address go stale when `Arc<ViewTreeTarget>`s drop and reallocate. Slice 1.3 clears the
+  cache on eviction; if Slice 2.3 ends up creating per-entry bind groups, own them on the entry
+  beside the texture instead (CLAUDE.md invariant) and delete the clears.
+- **Engine loop ordering** assumed by Phase 1: events → physics ticks (spring `update`) →
+  render. `state_changed` must be observable at render time regardless of whether a tick ran
+  between the event and the render.
+- **Where the scroll offset lives** (decision 5): hit-test/wheel dispatch should set the offset
+  on the `cache_scroll_content` view itself for the blit fast path to engage. Offsets on inner
+  wrappers stay correct (snapshot → re-render) but forfeit the optimization; document this on
+  `Style::cache_scroll_content` in Slice 3.1.
+- The per-frame `valid_keys` `HashSet<String>` clone is measurable overhead with many
+  containers; acceptable now, candidate for a later borrow-based API. Out of scope here.
