@@ -325,6 +325,52 @@ impl Ghost {
 }
 
 impl InteractionContext {
+    /// Drives the complete per-frame presence pipeline for `tree` **and its
+    /// overlay trees**: releases state for keys that exited in a rebuild,
+    /// reconciles enters / moves / re-enters, advances the live springs into
+    /// [`NodeTransform`]s, then ticks the exit ghosts. Call once per frame,
+    /// after layout (bounds must be final) and before rendering — exit capture
+    /// itself already ran inside the rebuild ([`ViewTree::set_root`] /
+    /// [`ViewTree::set_overlay`]).
+    ///
+    /// Returns `true` while any presence animation owes frames; OR it into the
+    /// same redraw decision as [`update_animations`](Self::update_animations)
+    /// and [`ViewTree::update_overlay_animations`].
+    ///
+    /// The internal ordering is load-bearing: ghosts tick *after*
+    /// reconciliation, so a re-entering key reads its ghost's progress before
+    /// the ghost is dropped as redundant.
+    pub fn update_presence_animations(&mut self, tree: &mut ViewTree, dt: f32) -> bool {
+        let motion = tree.motion_preference;
+        let mut animating = self.update_tree_presence(tree, motion, dt);
+        for index in 0..tree.overlays.len() {
+            let overlay_tree = &mut tree.overlays[index].tree;
+            animating |= self.update_tree_presence(overlay_tree, motion, dt);
+        }
+        animating
+    }
+
+    /// One tree's slice of [`update_presence_animations`]: release exited
+    /// keys, reconcile, advance springs, tick ghosts — in that order.
+    fn update_tree_presence(
+        &mut self,
+        tree: &mut ViewTree,
+        motion: MotionPreference,
+        dt: f32,
+    ) -> bool {
+        for key in std::mem::take(&mut tree.presence_exited_keys) {
+            // Guarded: rebuilds can remove and restore a key between ticks
+            // (or re-add a removed overlay wholesale); a key alive anywhere
+            // in this tree family keeps its state despite the stale record.
+            if !tree.contains_presence_key(&key) {
+                self.presence.remove(&key);
+            }
+        }
+        self.reconcile_presence(tree, motion);
+        let animating = self.update_presence(tree, dt);
+        tree.update_presence_ghosts(dt) || animating
+    }
+
     /// Detects enter / move (and re-enter) for every presence-managed child and
     /// seeds or refreshes its spring. Call once per frame **after layout**.
     ///
@@ -418,6 +464,11 @@ impl ViewTree {
     /// (already saved by `set_root` for the by-key restore): a view removed
     /// mid-fade seeds its ghost from the opacity it actually had, since scene
     /// fragments under a fading key store full-alpha content.
+    ///
+    /// Every exit is recorded in `presence_exited_keys` so the interaction
+    /// context releases the key's live springs on its next presence tick.
+    /// Under [`MotionPreference::Reduce`] that record is all that happens —
+    /// exits snap, no ghost is captured.
     pub(super) fn capture_presence_exits(
         &mut self,
         old_root: &View,
@@ -434,6 +485,10 @@ impl ViewTree {
             .filter(|spec| !new_keys.contains(spec.key.as_ref()))
             .collect();
         for spec in exits {
+            self.presence_exited_keys.push(spec.key.clone());
+            if self.motion_preference.prefers_reduced() {
+                continue; // reduced motion: the exit snaps — no ghost
+            }
             if self.presence_ghosts.iter().any(|g| g.key == spec.key) {
                 continue; // already animating out from an earlier rebuild
             }
@@ -463,6 +518,75 @@ impl ViewTree {
         }
     }
 
+    /// Captures exit ghosts for presence-managed children that vanish when
+    /// this tree replaces `old_tree` as an overlay's content
+    /// ([`ViewTree::set_overlay`] with an existing key). The resolver builds
+    /// overlay content into a fresh tree every resolve, so `set_root` — where
+    /// main trees capture exits — never runs on it; the swap itself is the
+    /// rebuild. Fragments are frozen from the outgoing tree's still-warm
+    /// scene cache, and a view removed mid-fade seeds its ghost from the
+    /// opacity it had in the outgoing tree.
+    ///
+    /// Call after migrating `old_tree`'s ghosts onto `self` (a key already
+    /// animating out must not be captured twice). `self.motion_preference`
+    /// must already be synced from the host tree: under
+    /// [`MotionPreference::Reduce`], exits snap here exactly as in `set_root`.
+    pub(super) fn capture_presence_exits_from(&mut self, old_tree: &ViewTree) {
+        for spec in collect_presence_children(old_tree.root()) {
+            if self.find_view_by_key(&spec.key).is_some() {
+                continue; // survived the swap
+            }
+            self.presence_exited_keys.push(spec.key.clone());
+            if self.motion_preference.prefers_reduced() {
+                continue; // reduced motion: the exit snaps — no ghost
+            }
+            if self.presence_ghosts.iter().any(|g| g.key == spec.key) {
+                continue; // migrated ghost, already animating out
+            }
+            match old_tree.scene_cache_fragment(&spec.key) {
+                Some(fragment) => {
+                    let captured_opacity = old_tree
+                        .find_view_by_key(&spec.key)
+                        .and_then(|id| old_tree.node_transforms.get(&id))
+                        .map(|nt| nt.opacity)
+                        .unwrap_or(1.0);
+                    let ghost = Ghost::from_fragment(
+                        spec.key.clone(),
+                        fragment,
+                        spec.exit_away,
+                        spec.spring,
+                        captured_opacity,
+                    );
+                    self.presence_ghosts.push(ghost);
+                }
+                None => {
+                    tracing::debug!(
+                        "presence: no cached fragment for key {:?} exiting across an overlay rebuild; snapping (no exit animation)",
+                        spec.key
+                    );
+                }
+            }
+        }
+    }
+
+    /// Records the presence keys living inside a dropped overlay's tree so the
+    /// interaction context releases their state on its next presence tick.
+    /// The tree dies with its layer — nothing will ever tick or render those
+    /// keys again, and an entry frozen mid-animation would otherwise hold the
+    /// redraw loop open forever. Undrained exit records and in-flight ghost
+    /// keys are absorbed too: their release was pending on the dying tree.
+    pub(super) fn absorb_dropped_overlay_presence(&mut self, dropped: &ViewTree) {
+        self.presence_exited_keys.extend(
+            collect_presence_children(dropped.root())
+                .into_iter()
+                .map(|s| s.key),
+        );
+        self.presence_exited_keys
+            .extend(dropped.presence_exited_keys.iter().cloned());
+        self.presence_exited_keys
+            .extend(dropped.presence_ghosts.iter().map(|g| g.key.clone()));
+    }
+
     /// Advances every exit ghost and drops those that settled or whose key
     /// re-entered the tree (now a live view). Returns true while any ghost lives.
     ///
@@ -486,10 +610,60 @@ impl ViewTree {
         alive
     }
 
-    /// Whether any presence animation is in flight — a live spring or a ghost.
-    /// Joins the redraw decision alongside `has_continuous_animations`.
+    /// Whether any presence animation is in flight — a live spring, or a ghost
+    /// here or in an overlay tree. Joins the redraw decision alongside
+    /// `has_continuous_animations`.
     pub fn has_active_presence(&self, state: &InteractionContext) -> bool {
-        !self.presence_ghosts.is_empty() || state.has_animating_presence()
+        !self.presence_ghosts.is_empty()
+            || state.has_animating_presence()
+            || self
+                .overlays
+                .iter()
+                .any(|o| !o.tree.presence_ghosts.is_empty())
+    }
+
+    /// The user's motion preference, honored by presence animation.
+    pub fn motion_preference(&self) -> MotionPreference {
+        self.motion_preference
+    }
+
+    /// Sets the motion preference for this tree and its overlay trees.
+    ///
+    /// Under [`MotionPreference::Reduce`], presence animation minimizes
+    /// motion: enters appear in place, exits snap without ghosts, and layout
+    /// moves reflow without a glide. Desktop apps can pass
+    /// `MotionPreference::detect()`; web apps the `prefers-reduced-motion`
+    /// media query. Defaults to `NoPreference` (animate normally).
+    ///
+    /// It lives on the tree — not the interaction context — because exit
+    /// suppression must reach the ghost capture inside
+    /// [`set_root`](ViewTree::set_root), which never sees the context.
+    pub fn set_motion_preference(&mut self, preference: MotionPreference) {
+        self.motion_preference = preference;
+        for overlay in &mut self.overlays {
+            overlay.tree.motion_preference = preference;
+        }
+    }
+
+    /// Whether `key` names a live view in this tree or any of its overlay
+    /// trees. Guards the release of exit-recorded presence state: a key alive
+    /// anywhere in the family (restored by a later rebuild, or inside a
+    /// re-added overlay) keeps its springs despite a stale exit record.
+    pub(super) fn contains_presence_key(&self, key: &str) -> bool {
+        self.find_view_by_key(key).is_some()
+            || self
+                .overlays
+                .iter()
+                .any(|o| o.tree.find_view_by_key(key).is_some())
+    }
+
+    /// Whether `key` still has presence-relevant life in this tree family — a
+    /// live view or an exit ghost, here or in an overlay tree. The
+    /// interaction-state prune keeps per-key state for such keys.
+    pub(super) fn presence_key_alive(&self, key: &str) -> bool {
+        self.contains_presence_key(key)
+            || self.has_presence_ghost(key)
+            || self.overlays.iter().any(|o| o.tree.has_presence_ghost(key))
     }
 
     /// The exit progress of a live ghost for `key`, if one exists (the re-enter

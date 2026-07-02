@@ -506,7 +506,10 @@ impl InteractionContext {
             .any(ViewAnimationState::is_animating)
     }
 
-    /// Removes animation state for views that no longer exist in the tree.
+    /// Removes animation state for views that no longer exist in the tree —
+    /// or in any of its overlay trees, whose interactive views share this
+    /// context (a hovered button inside a modal must not lose its springs to
+    /// a main-tree prune).
     ///
     /// Call this periodically (e.g., after tree rebuilds) to clean up stale
     /// animation state for views that have been removed. A key whose exit
@@ -514,9 +517,8 @@ impl InteractionContext {
     /// discard the progress a re-enter resumes from.
     pub fn prune_animations(&mut self, tree: &ViewTree) {
         self.animations
-            .retain(|key, _| tree.find_view_by_key(key).is_some() || tree.has_presence_ghost(key));
-        self.presence
-            .retain(|key, _| tree.find_view_by_key(key).is_some() || tree.has_presence_ghost(key));
+            .retain(|key, _| tree.presence_key_alive(key));
+        self.presence.retain(|key, _| tree.presence_key_alive(key));
     }
 
     /// Initializes animation state for all views with interactive styles.

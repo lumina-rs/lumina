@@ -10841,3 +10841,302 @@ fn presence_ghost_captured_mid_fade_starts_from_captured_opacity() {
         layer.opacity
     );
 }
+
+// ==========================================================================
+// Presence Frame-Loop Wiring
+//
+// The per-frame pipeline (`InteractionContext::update_presence_animations`)
+// and the tree-owned motion preference: everything an app runner touches is
+// one tick call whose return value joins the redraw decision, plus
+// `set_motion_preference`. These tests drive whole lifecycles through that
+// single entry point and assert the loop reaches idle — the property the
+// wiring exists to guarantee.
+// ==========================================================================
+
+/// Drives the full presence pipeline until it settles; panics if it never
+/// does (the redraw loop would spin forever).
+fn settle_pipeline(state: &mut InteractionContext, tree: &mut ViewTree) -> usize {
+    let mut frames = 0;
+    while state.update_presence_animations(tree, PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "presence pipeline did not settle in 10s");
+    }
+    frames
+}
+
+#[test]
+fn presence_pipeline_animates_enter_then_settles_to_idle() {
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // First tick reconciles (seeding the enter) and advances it one frame.
+    assert!(state.update_presence_animations(&mut tree, PRESENCE_DT));
+    assert!(tree.has_active_presence(&state));
+    let id = tree.find_view_by_key("a").unwrap();
+    assert!(tree.get_node_transform(id).unwrap().opacity < 1.0);
+
+    assert!(settle_pipeline(&mut state, &mut tree) >= 1);
+    assert!(!tree.has_active_presence(&state), "the loop idles");
+    assert!(tree.get_node_transform(id).is_none());
+}
+
+#[test]
+fn presence_pipeline_drives_exit_ghost_to_expiry() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    settle_pipeline(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree); // warm the fragments exits freeze from
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.has_presence_ghost("b"));
+    assert!(
+        tree.has_active_presence(&state),
+        "removal owes more rendered frames"
+    );
+    assert!(settle_pipeline(&mut state, &mut tree) >= 1);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn presence_pipeline_releases_key_removed_mid_enter() {
+    // A key that exits while its enter spring is mid-flight leaves a live
+    // state entry nothing will ever tick again (the key is in no tree). The
+    // exit record must release it, or `has_active_presence` — and the redraw
+    // loop — would stay open forever.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    for _ in 0..3 {
+        state.update_presence_animations(&mut tree, PRESENCE_DT);
+    }
+    assert!(state.has_animating_presence(), "b is mid-enter");
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    settle_pipeline(&mut state, &mut tree);
+    assert!(
+        !state.has_animating_presence(),
+        "the mid-enter spring of the removed key was released"
+    );
+    assert!(!tree.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn presence_pipeline_release_spares_a_restored_key() {
+    // Two rebuilds between ticks: the key leaves and returns before the
+    // pipeline drains its exit record. The stale record must not clobber the
+    // restored key's live state.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    settle_pipeline(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    tree.set_root(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let nt = tree.get_node_transform(id_b);
+    assert!(
+        nt.is_none() || nt.unwrap().opacity > 0.0,
+        "restored key resumed from its ghost, not a from-scratch enter"
+    );
+    settle_pipeline(&mut state, &mut tree);
+    assert!(!tree.has_active_presence(&state));
+}
+
+#[test]
+fn presence_reduced_motion_end_to_end_through_tree_preference() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.set_motion_preference(MotionPreference::Reduce);
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Enter: in place, owing nothing — the pipeline is idle from frame one.
+    assert!(!state.update_presence_animations(&mut tree, PRESENCE_DT));
+    let id_a = tree.find_view_by_key("a").unwrap();
+    assert!(tree.get_node_transform(id_a).is_none());
+    let _ = gen_scene(&mut tree); // fragments exist, yet exits must not ghost
+
+    // Exit: snaps — no ghost despite a warm fragment cache.
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state));
+
+    // Move: "a" reflowed into b's slot without a glide.
+    assert!(!state.update_presence_animations(&mut tree, PRESENCE_DT));
+    assert!(tree.get_node_transform(id_a).is_none());
+}
+
+#[test]
+fn set_overlay_replace_captures_exit_ghost_from_outgoing_tree() {
+    use crate::layout::OverlayLayer;
+
+    // The resolver flow: overlay content is rebuilt into a fresh tree every
+    // resolve, so the swap in `set_overlay` is where a dismissed toast's exit
+    // must be detected — frozen from the outgoing tree's warm scene cache.
+    let mut inner = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let _ = gen_scene(&mut inner);
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut fresh = ViewTree::new(presence_list(&["a"])).unwrap();
+    fresh.compute_layout(400.0, 300.0).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", fresh));
+
+    let mut state = InteractionContext::new();
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(
+        layer.tree.has_presence_ghost("b"),
+        "exit captured across the swap"
+    );
+    assert!(
+        host.has_active_presence(&state),
+        "an overlay ghost keeps the host's redraw decision live"
+    );
+
+    assert!(settle_pipeline(&mut state, &mut host) >= 1);
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(!layer.tree.has_presence_ghost("b"));
+    assert!(!host.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn set_overlay_replace_under_reduced_motion_snaps() {
+    use crate::layout::OverlayLayer;
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_motion_preference(MotionPreference::Reduce);
+
+    let mut inner = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let _ = gen_scene(&mut inner);
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut fresh = ViewTree::new(presence_list(&["a"])).unwrap();
+    fresh.compute_layout(400.0, 300.0).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", fresh));
+
+    let state = InteractionContext::new();
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(
+        !layer.tree.has_presence_ghost("b"),
+        "reduced motion: the exit snaps despite a warm fragment cache"
+    );
+    assert!(!host.has_active_presence(&state));
+}
+
+#[test]
+fn dropped_overlay_releases_mid_enter_presence_state() {
+    use crate::layout::OverlayLayer;
+
+    let mut inner = ViewTree::new(presence_list(&["b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    // One pipeline tick reconciles the overlay tree and starts b's enter.
+    let mut state = InteractionContext::new();
+    assert!(state.update_presence_animations(&mut host, PRESENCE_DT));
+    assert!(state.has_animating_presence(), "b is mid-enter");
+
+    // The overlay is removed wholesale — its tree, and b, die with it.
+    assert!(host.remove_overlay("toasts").is_some());
+    state.update_presence_animations(&mut host, PRESENCE_DT);
+    assert!(
+        !state.has_animating_presence(),
+        "the dying overlay's presence state was released"
+    );
+    assert!(!host.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn closed_overlay_releases_mid_enter_presence_state() {
+    use crate::layout::OverlayLayer;
+
+    let mut inner = ViewTree::new(presence_list(&["b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut state = InteractionContext::new();
+    assert!(state.update_presence_animations(&mut host, PRESENCE_DT));
+    assert!(state.has_animating_presence(), "b is mid-enter");
+
+    // The animated dismissal path: close, tick the overlay spring until the
+    // settled layer is dropped.
+    assert!(host.close_overlay("toasts"));
+    let mut frames = 0;
+    while host.update_overlay_animations(PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "overlay close did not settle in 10s");
+    }
+    assert_eq!(host.overlay_count(), 0);
+
+    state.update_presence_animations(&mut host, PRESENCE_DT);
+    assert!(
+        !state.has_animating_presence(),
+        "the dying overlay's presence state was released"
+    );
+    assert!(!host.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn motion_preference_propagates_to_overlay_trees() {
+    use crate::layout::OverlayLayer;
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    let inner = ViewTree::new(View::new()).unwrap();
+    assert_eq!(inner.motion_preference(), MotionPreference::NoPreference);
+
+    // Existing overlays pick up a change…
+    host.set_overlay(OverlayLayer::new("a", inner));
+    host.set_motion_preference(MotionPreference::Reduce);
+    assert_eq!(
+        host.overlay("a").unwrap().tree.motion_preference(),
+        MotionPreference::Reduce
+    );
+
+    // …and overlays added afterward inherit it.
+    let late = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("b", late));
+    assert_eq!(
+        host.overlay("b").unwrap().tree.motion_preference(),
+        MotionPreference::Reduce
+    );
+}
+
+#[test]
+fn prune_animations_keeps_overlay_tree_keys() {
+    use crate::layout::OverlayLayer;
+
+    let mut inner = ViewTree::new(presence_list(&["b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut state = InteractionContext::new();
+    state.update_presence_animations(&mut host, PRESENCE_DT);
+    assert!(state.has_animating_presence(), "b is entering");
+
+    // A prune against the host must see through to the overlay's live view —
+    // b's springs belong to a view that still exists.
+    state.prune_animations(&host);
+    assert!(
+        state.has_animating_presence(),
+        "prune spared the overlay-resident key"
+    );
+}

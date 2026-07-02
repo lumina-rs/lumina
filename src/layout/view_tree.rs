@@ -27,7 +27,7 @@ use super::view_tree_hit_test;
 use super::view_tree_render;
 use super::view_tree_text;
 use crate::api::events::{Modifiers, ScrollPhase};
-use crate::api::{Overflow, Quad, Style, View, ViewId};
+use crate::api::{MotionPreference, Overflow, Quad, Style, View, ViewId};
 
 // ==========================================================================
 // Platform Defaults
@@ -307,6 +307,22 @@ pub struct ViewTree {
     /// no key in the live tree for the prune to see.
     pub(super) presence_ghosts: Vec<super::presence::Ghost>,
 
+    /// Presence keys whose views left this tree in a rebuild, not yet released
+    /// from the [`InteractionContext`]. Exit detection runs where the context
+    /// isn't reachable (`set_root`, `set_overlay`, overlay removal), so the
+    /// keys are recorded here and drained by the context's next presence tick.
+    /// Without the release, a key removed mid-enter would hold its frozen
+    /// spring — and the redraw loop — open forever.
+    pub(super) presence_exited_keys: Vec<Cow<'static, str>>,
+
+    /// The user's motion preference, honored by presence animation (under
+    /// [`Reduce`](MotionPreference::Reduce): enters appear in place, exits
+    /// snap without ghosts, moves reflow without a glide). It lives on the
+    /// tree — not the interaction context — because exit suppression must
+    /// reach `set_root`'s ghost capture, which the context never sees.
+    /// Propagated to overlay trees. Defaults to `NoPreference`.
+    pub(super) motion_preference: MotionPreference,
+
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
     ///
@@ -397,6 +413,8 @@ impl ViewTree {
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
             presence_ghosts: Vec::new(),
+            presence_exited_keys: Vec::new(),
+            motion_preference: MotionPreference::default(),
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -2767,9 +2785,20 @@ impl ViewTree {
             // spring animations.
         }
 
-        // Remove overlays that finished closing
-        self.overlays
-            .retain(|o| !(o.is_closing && o.animation_progress < 0.01));
+        // Remove overlays that finished closing. Their trees die with them, so
+        // any presence state living under their keys is reported for release —
+        // otherwise a toast still entering when its host overlay settles closed
+        // would hold its frozen spring (and the redraw loop) open forever.
+        let mut index = 0;
+        while index < self.overlays.len() {
+            let overlay = &self.overlays[index];
+            if overlay.is_closing && overlay.animation_progress < 0.01 {
+                let layer = self.overlays.remove(index);
+                self.absorb_dropped_overlay_presence(&layer.tree);
+            } else {
+                index += 1;
+            }
+        }
 
         any_animating
     }
@@ -2821,6 +2850,24 @@ impl ViewTree {
         alpha: f32,
     ) -> super::SceneOutput {
         super::view_tree_scene::generate_clipped_scene_uncached(self, state, alpha)
+    }
+
+    /// Generates the complete scene for this tree rendered as overlay content:
+    /// the cached walk of
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache)
+    /// (so exit-ghost capture has warm fragments to freeze when a rebuild
+    /// removes a presence-managed child), with the scroll-container keys
+    /// stripped from the quad groups — overlay trees never join the main
+    /// tree's scroll content-layer cache.
+    pub(crate) fn generate_clipped_scene_for_overlay(
+        &mut self,
+        state: &super::InteractionContext,
+        alpha: f32,
+    ) -> super::SceneOutput {
+        let mut scene =
+            self.generate_clipped_scene_with_cache(state, alpha, &std::collections::HashSet::new());
+        super::view_tree_scene::strip_scroll_container_keys(&mut scene);
+        scene
     }
 
     /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -3081,12 +3128,27 @@ impl ViewTree {
             layer.tree.last_click_button = old_tree.last_click_button;
 
             // Migrate in-flight presence exit ghosts so a resolver rebuilding
-            // the overlay tree each frame doesn't drop exits mid-animation.
+            // the overlay tree each frame doesn't drop exits mid-animation,
+            // along with any exit records the interaction context hasn't
+            // drained yet.
             layer.tree.presence_ghosts =
                 std::mem::take(&mut self.overlays[pos].tree.presence_ghosts);
+            layer.tree.presence_exited_keys =
+                std::mem::take(&mut self.overlays[pos].tree.presence_exited_keys);
+            layer.tree.motion_preference = self.motion_preference;
+
+            // A replacement tree is this overlay's rebuild — the resolver
+            // builds fresh content every resolve, so `set_root` (where main
+            // trees capture exits) never runs here. Detect presence children
+            // that vanish across the swap and freeze their ghosts from the
+            // outgoing tree's still-warm scene cache.
+            layer
+                .tree
+                .capture_presence_exits_from(&self.overlays[pos].tree);
 
             self.overlays[pos] = layer;
         } else {
+            layer.tree.motion_preference = self.motion_preference;
             // Insert sorted by z_index (stable: equal z_index preserves insertion order)
             let z = layer.z_index;
             let insert_pos = self
@@ -3138,7 +3200,9 @@ impl ViewTree {
     /// ```
     pub fn remove_overlay(&mut self, key: &str) -> Option<OverlayLayer> {
         if let Some(pos) = self.overlays.iter().position(|o| o.key == key) {
-            Some(self.overlays.remove(pos))
+            let layer = self.overlays.remove(pos);
+            self.absorb_dropped_overlay_presence(&layer.tree);
+            Some(layer)
         } else {
             None
         }
@@ -3181,6 +3245,14 @@ impl ViewTree {
         self.overlays.iter()
     }
 
+    /// Mutable iterator over overlay layers in render order.
+    ///
+    /// The renderer walks this to generate each overlay tree's scene through
+    /// the tree's own persistent scene cache (which needs `&mut`).
+    pub(crate) fn overlays_mut(&mut self) -> impl Iterator<Item = &mut OverlayLayer> {
+        self.overlays.iter_mut()
+    }
+
     /// Returns the number of active overlay layers.
     pub fn overlay_count(&self) -> usize {
         self.overlays.len()
@@ -3188,7 +3260,9 @@ impl ViewTree {
 
     /// Removes all overlay layers.
     pub fn clear_overlays(&mut self) {
-        self.overlays.clear();
+        for layer in std::mem::take(&mut self.overlays) {
+            self.absorb_dropped_overlay_presence(&layer.tree);
+        }
     }
 
     // ==========================================================================

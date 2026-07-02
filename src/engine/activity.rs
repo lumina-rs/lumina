@@ -134,7 +134,10 @@ impl ActivityState {
     /// # Arguments
     ///
     /// * `animations_active` — `true` if `Engine::tick_animations()` returned `true`
-    ///   (springs still moving or timers pending).
+    ///   (springs still moving or timers pending). OR in the other per-frame
+    ///   tick results here too: `ViewTree::update_overlay_animations()` and
+    ///   `InteractionContext::update_presence_animations()` (enter/exit/FLIP
+    ///   springs and exit ghosts still owe frames while they return `true`).
     /// * `has_continuous_animations` — `true` if `ViewTree::has_continuous_animations()`
     ///   returned `true` (time-dependent rotate/pulse/breathe animations).
     pub fn needs_frame(&self, animations_active: bool, has_continuous_animations: bool) -> bool {

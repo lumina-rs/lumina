@@ -226,12 +226,20 @@ pub fn generate_clipped_scene_uncached(
         &std::collections::HashSet::new(),
         &mut scene_cache,
     );
+    strip_scroll_container_keys(&mut scene);
+    scene
+}
 
-    // Strip the scroll-container keys the walk tags onto quad groups and re-merge:
-    // a transient tree never participates in scroll content-layer caching, and the
-    // legacy quad walk left these keys `None`, so a `cache_scroll_content` container
-    // inside an overlay must not split groups or get mis-routed. Text scroll keys
-    // are left intact — the standalone text walk set them identically.
+/// Strips the scroll-container keys the walk tags onto quad groups and
+/// re-merges the groups.
+///
+/// Overlay and screen-transition trees never join the main tree's scroll
+/// content-layer cache (it is keyed on persistent main-tree containers), so a
+/// `cache_scroll_content` container inside one must not split groups or get
+/// mis-routed — the quad output then matches the legacy clipped-quad walk,
+/// which left those keys `None`. Text scroll keys are left intact — the
+/// standalone text walk set them identically.
+pub(super) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
     if scene
         .quad_groups
         .iter()
@@ -242,8 +250,6 @@ pub fn generate_clipped_scene_uncached(
         }
         scene.quad_groups = merge_clip_groups(std::mem::take(&mut scene.quad_groups));
     }
-
-    scene
 }
 
 /// Captures a fading subtree's output for group-opacity compositing.
