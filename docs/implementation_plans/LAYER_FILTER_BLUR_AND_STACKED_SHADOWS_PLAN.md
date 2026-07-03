@@ -11,8 +11,8 @@ filtered element renders + blurs once, then composites from a cached texture), a
 **colour `filter()` family** (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast as
 premult-aware chain stages, alone or interleaved with blur), and **Phase C — `drop-shadow`**
 (blurred-coverage shadow, offset, tinted, composited under the content). **§5 is feature-complete**;
-what remains on the branch's ledger are the tracked deferrals in §7.2 (alpha-mask-arm text,
-filter-over-backdrop stratum, vibrant text in filters).
+everything still open — deferrals, unvalidated design claims, capstone, merge — is consolidated
+in **§7.3, the single outstanding ledger**.
 **Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
 2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`;
 GPU dispatch arm — `filter: blur()` renders); 2026-06-06 (text-in-filter); 2026-07-02 (Phase C —
@@ -317,7 +317,8 @@ the pool must budget for one window-sized target when a root/full-screen filter 
   authors who need to match a specific legacy-browser look can opt into gamma-space ops.
 - **Clamp-to-transparent** at the padded RTT edge so the Gaussian fades to nothing.
 - **Physical-pixel RTT** (HiDPI), with premultiply/unpremultiply discipline at boundaries.
-- **Nesting** composes via the bounds walk + depth stack.
+- **Nesting** composes via the bounds walk + depth stack. *(As-designed; the as-built
+  arm uses per-region groups instead and nesting is unvalidated — see §7.3 item 5.)*
 - **Interaction with backdrop blur:** an element's backdrop effect resolves into its
   backdrop first; the element + content (including that result) is the `filter` input.
   Define and test this ordering explicitly.
@@ -778,8 +779,51 @@ premultiplied-linear.
   (`tests/golden/layer_filter/drop_shadow_layer.png`), visually inspected.
 
 **Remaining under §5:** none — the chain executor runs Blur, Color, and DropShadow segments.
-Tracked deferrals (deliberate, logged, not mis-rendered): alpha-mask-arm text (above),
-filter-over-backdrop stratum (§5.5), vibrant text in filters.
+Everything still open lives in §7.3, the single ledger.
+
+### 7.3 Outstanding ledger (post-C — the one place to look)
+
+Everything not finished by this plan's work, consolidated so nothing survives only as design
+prose or a session memory. Two kinds of item: **deferrals** (deliberate scope cuts, logged at
+the render site, not mis-rendered) and **unvalidated design claims** (§5 states them in design
+voice; no as-built code or test backs them — treat each as unknown until verified).
+
+**Deferrals (deliberate, logged):**
+1. **Filter over a backdrop region (§5.5).** A filtered group that also carries a backdrop
+   effect renders without its backdrop (`tracing::warn!` in the dispatch arm). The design
+   ordering — backdrop resolves first, then the element + that result is the filter input — is
+   specified in §5.5 but unbuilt. The largest capability gap left: frosted glass *plus* a
+   content filter.
+2. **Alpha-mask-arm text.** Text in an `overflow:hidden` + rounded container clips to the
+   bounding rect only; glyphs reaching a corner overflow the arc. Two sized options above
+   (text-in-filter block); (B) fragment shape-clip likely right for the common case. No current
+   consumer.
+3. **Vibrant text inside filters.** Stays unfiltered (it samples the live backdrop); logged in
+   the text-in-filter block.
+4. **DualFilter pyramid for large σ (§5.8 decision table).** The separable Gaussian is exact
+   but O(σ) taps per pixel; the fast pyramid path needs a 4-channel-premult rewrite of its
+   `_linear` variants first. Performance, not correctness.
+
+**Unvalidated design claims (verify before relying on them):**
+5. **Nested filter layers.** §5.5 says "Nesting composes via the bounds walk + depth stack" —
+   design voice; no depth stack was built. As-built, the isolation tag gives a descendant with
+   its *own* filter a distinct `FilterRegion` → a separate group, so nothing verifies the inner
+   filtered result feeds the outer chain rather than rendering as an independent sibling.
+   **Verify first among these** — it is a correctness question, and §5.7 already lists the test.
+6. **Root/window-level filter (§5.4, §8 item 4).** Allowed by construction (the root is an
+   element) but never exercised; the pool has no budget test for one window-sized target.
+7. **Per-op `color-interpolation-filters` override (§5.5, §9).** The `linearRGB | sRGB`
+   legacy-match escape hatch is design-mentioned, unbuilt. All ops currently run linearRGB
+   (the spec default) only.
+
+**Capstone + consumers (the point of the plan):**
+8. **Reassemble the gel (§6).** Every row of the parity table now has its primitive; the
+   end-to-end gel button (example + golden) has not been built. Also the open `text-shadow`
+   audit row in that table.
+9. **`lumina-ui` consumer work.** Widgets gaining `box_shadow` + `filter` (header "Repos
+   touched") — not started; nothing outside the engine's tests exercises the primitives yet.
+10. **Merge.** The branch (30 commits) is unpushed and unmerged; `main` was wholesale-rustfmt'd
+    (`13b9c0f`) since the branch's last merge-in, so expect formatting-only conflicts.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
 `c193487` (drop-shadow arm + tests + golden), `7e9c15a` (padding fix), `e842eb9` (drop-shadow
