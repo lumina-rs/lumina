@@ -445,21 +445,39 @@ attachment (both existing RTT paths do); (2) `Rgba16Float` is renderable + filte
 the test adapter; (3) a golden of blur over a hard alpha edge shows a symmetric fade with
 no dark fringe — the one test that proves premult correctness.
 
-## 6. The gel, reassembled (end-to-end parity proof)
+## 6. The gel, reassembled (end-to-end parity proof) — ✅ BUILT (2026-07-03)
 
-| CSS | Lumina primitive | Status after this plan |
+The reassembled gel exists: `tests/visual/gel.rs` builds the whole button from the public
+`View`/`Style` API (no hand-built quads) at the reference's own scale (1em = 48px), walks it
+through the real scene generation (`compute_layout_with_text` for shaped-width label
+centring), and renders it through the compositor — pinstripe body, four stacked shadows,
+blurred shine/glow bands clipped by the pill, black tracked label with the blue text-shadow.
+Two stored goldens pin it — `tests/golden/gel/gel_button.png` (resting) and
+`gel_button_focus.png` (`:focus` = the same stack plus the fifth shadow, nothing else) —
+both visually inspected against the reference screenshot.
+
+**Named deviations from the browser render** (mechanisms identified, ledgered — not
+mysteries): the gel reads lighter/less saturated because Lumina composites and interpolates
+in linear light while browsers do both in gamma sRGB (§7.3 item 11 — e.g.
+`rgba(0,65,184,.625)` over white is `(96,136,211)` in a browser, `(168,174,215)` linear);
+the shine's CSS radii `2em 2em .5em .5em` scale to arcs taller than half its band, which the
+quadrant rounded-box SDF cannot express — the goldens saturate them at half-height (§7.3
+item 12); and the `.025em` text stroke is omitted — imperceptible at 1.2px, and sub-pixel
+outlines currently render as a soft halo (§7.3 item 13).
+
+| CSS | Lumina primitive | Status |
 |---|---|---|
-| body `linear-gradient` 3-stop | `inline_gradient` | exists |
-| `border-radius: 1000px` (pill) | `corner_radii` | exists |
-| `box-shadow:` 2 outer + 2 inset (+ spread) | `Style::box_shadow(vec![…])` | **§4** |
-| `:focus` adds a 5th shadow | push one more `Shadow` | **§4** |
-| `overflow: hidden` clips pseudo-elements | `overflow(Hidden)` + radius → alpha mask | exists |
-| `:before` top shine: gradient + `filter: blur(1px)` | child quad, `inline_gradient` + `Style::filter([Blur(1.0)])` | **§5** |
-| `:after` bottom glow: gradient + `filter: blur(3px)` | child quad, `inline_gradient` + `Style::filter([Blur(3.0)])` | **§5** |
-| `2em 2em .5em .5em` asymmetric radii on shine | `corner_radii` per-corner | exists |
-| `text-shadow` on the label | text shadow path (audit — may exist) | track in audit |
+| body `linear-gradient` 3-stop | `inline_gradient` | ✅ in the golden |
+| `border-radius: 1000px` (pill) | `corner_radii` | ✅ in the golden |
+| `box-shadow:` 2 outer + 2 inset (+ spread) | `Style::box_shadow(vec![…])` | ✅ §4, in the golden |
+| `:focus` adds a 5th shadow | push one more `Shadow` | ✅ §4, `gel_button_focus` |
+| `overflow: hidden` clips pseudo-elements | `overflow(Hidden)` + radius → alpha mask | ✅ clips the *blurred* shine — filter first, clip second |
+| `:before` top shine: gradient + `filter: blur(1px)` | child view, `inline_gradient` + `.filter(Blur(1.0))` | ✅ §5, in the golden |
+| `:after` bottom glow: gradient + `filter: blur(3px)` | child view, `inline_gradient` + `.filter(Blur(3.0))` | ✅ §5, in the golden |
+| `2em 2em .5em .5em` asymmetric radii on shine | `corner_radii` per-corner | ✅ in the golden |
+| `text-shadow` on the label | `View::text_blur_shadow` → `TextShadow` | ✅ audit resolved: exists, in the golden |
 
-Every layer is an instanced quad or one cached filter RTT; nothing requires a hack.
+Every layer is an instanced quad or one cached filter RTT; nothing required a hack.
 
 ## 7. Phasing
 
@@ -822,13 +840,32 @@ voice; no as-built code or test backs them — treat each as unknown until verif
    (the spec default) only.
 
 **Capstone + consumers (the point of the plan):**
-8. **Reassemble the gel (§6).** Every row of the parity table now has its primitive; the
-   end-to-end gel button (example + golden) has not been built. Also the open `text-shadow`
-   audit row in that table.
+8. **Reassemble the gel (§6) — ✅ DONE (2026-07-03).** `tests/visual/gel.rs` + two goldens
+   (resting and `:focus`), built entirely from the public `View`/`Style` API. The
+   `text-shadow` audit row resolved: the path exists (`View::text_blur_shadow`) and the
+   golden exercises it.
 9. **`lumina-ui` consumer work.** Widgets gaining `box_shadow` + `filter` (header "Repos
    touched") — not started; nothing outside the engine's tests exercises the primitives yet.
-10. **Merge.** The branch (30 commits) is unpushed and unmerged; `main` was wholesale-rustfmt'd
+10. **Merge.** The branch is unpushed and unmerged; `main` was wholesale-rustfmt'd
     (`13b9c0f`) since the branch's last merge-in, so expect formatting-only conflicts.
+
+**Browser-parity gaps surfaced by the gel reassembly (engine-wide, beyond this plan's §5):**
+11. **Gamma-sRGB compositing/interpolation option.** Lumina blends translucent layers and
+    interpolates gradients in linear light (physically correct, HDR-consistent); browsers do
+    both on gamma-encoded values, so faithful CSS recreations render lighter/less saturated
+    (`rgba(0,65,184,.625)` over white: browser `(96,136,211)`, linear `(168,174,215)`). The
+    biggest visible delta in the gel. Same family as item 7's `color-interpolation-filters`
+    override — the fix is a deliberate opt-in gamma-space story (gradient `ColorSpace::Srgb`
+    is the easy half; blend-space is the real decision), not per-demo colour tuning.
+12. **Corner arcs taller than half the box.** CSS border-radius lets adjacent radii share a
+    full edge (the gel shine: `[22.2, 22.2, 5.5, 5.5]` on a 27.7px band — top arcs cross the
+    box midline). The quadrant `sd_rounded_box` SDF caps each arc at half the box dimension
+    and **distorts** (not clamps) beyond it. Needs a generalized rounded-box SDF plus CSS
+    radius normalization (scale by overflow factor) at the API boundary; today callers must
+    pre-clamp to half-size themselves.
+13. **Sub-pixel text outlines render as a soft halo.** The styled-text outline path turns a
+    <1px stroke (`-webkit-text-stroke: .025em`) into a translucent fringe around the glyphs
+    instead of a crisp fattening; the gel omits its stroke because of this.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
 `c193487` (drop-shadow arm + tests + golden), `7e9c15a` (padding fix), `e842eb9` (drop-shadow
