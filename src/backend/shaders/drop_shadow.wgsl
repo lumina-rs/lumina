@@ -1,0 +1,75 @@
+// Drop-shadow composite — the one genuinely new pass of a layer-filter
+// `drop-shadow` segment (the shadow's blur reuses the shared Gaussian).
+//
+// CSS `drop-shadow(x y blur color)` paints a blurred, offset, tinted copy of the
+// content's alpha UNDER the content. By the time this pass runs, the segment has
+// already Gaussian-blurred the layer's premultiplied working buffer, so that
+// buffer's alpha channel *is* the blurred coverage `a_blur`. This pass samples:
+//   - `blurred_texture` at `uv - offset_uv` (the shadow appears shifted BY
+//     +offset, so its value at a pixel comes from the coverage at -offset),
+//   - `content_texture` at `uv` (the untouched layer content),
+// tints the coverage, and emits content-over-shadow in one REPLACE write:
+//
+//   shadow = (color.rgb·color.a, color.a) · a_blur     premultiplied by construction
+//   out    = content + shadow · (1 - content.a)        Porter–Duff OVER, premult
+//
+// Everything stays premultiplied-linear (§5.8); `color` arrives straight linear
+// and is premultiplied here, scaled by the blurred coverage.
+//
+// Both `textureSample`s are unconditional (WebGPU uniform control flow). The
+// offset lookup can step outside [0, 1]; a branchless `step()` mask zeroes those
+// taps exactly. With the chain's spatial padding the clamped edge texels are
+// already ~transparent, so the mask is cheap hardening that also keeps the pass
+// correct for any caller — it never relies on how generously the source was padded.
+
+struct ShadowUniforms {
+    // Shadow offset in UV units of the working buffer (physical px / buffer size).
+    offset_uv: vec2<f32>,
+    _pad: vec2<f32>,
+    // Shadow tint, straight linear RGBA.
+    color: vec4<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> shadow: ShadowUniforms;
+
+@group(1) @binding(0)
+var blurred_texture: texture_2d<f32>;
+
+@group(1) @binding(1)
+var content_texture: texture_2d<f32>;
+
+@group(1) @binding(2)
+var source_sampler: sampler;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+// Fullscreen triangle, matching the blit shader's UV convention (y-down, so a
+// positive offset_uv.y moves the shadow down, like CSS).
+@vertex
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    var out: VertexOutput;
+    let x = f32(i32(vertex_index) / 2) * 4.0 - 1.0;
+    let y = f32(i32(vertex_index) % 2) * 4.0 - 1.0;
+    out.position = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let content = textureSample(content_texture, source_sampler, in.uv);
+    let shadow_uv = in.uv - shadow.offset_uv;
+    let blurred = textureSample(blurred_texture, source_sampler, shadow_uv);
+
+    // Zero any tap that stepped outside the buffer, branchlessly.
+    let in_bounds = step(0.0, shadow_uv.x) * step(shadow_uv.x, 1.0)
+        * step(0.0, shadow_uv.y) * step(shadow_uv.y, 1.0);
+    let coverage = blurred.a * in_bounds;
+
+    let tinted = vec4<f32>(shadow.color.rgb * shadow.color.a, shadow.color.a) * coverage;
+    return content + tinted * (1.0 - content.a);
+}

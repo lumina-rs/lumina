@@ -51,6 +51,9 @@ mod premult_composite;
 #[path = "visual/premult_color_matrix.rs"]
 mod premult_color_matrix;
 
+#[path = "visual/premult_drop_shadow.rs"]
+mod premult_drop_shadow;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
