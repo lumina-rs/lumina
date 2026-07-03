@@ -11140,3 +11140,76 @@ fn prune_animations_keeps_overlay_tree_keys() {
         "prune spared the overlay-resident key"
     );
 }
+
+#[test]
+fn presence_stacked_lifetimes_are_independent() {
+    // The middle of three exits: the first sibling never moves, the third
+    // FLIPs into the gap while the ghost animates out — three lifecycles in
+    // flight without interference, settling to the reflowed layout.
+    let mut tree = ViewTree::new(presence_list(&["a", "b", "c"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    settle_pipeline(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a", "c"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(tree.has_presence_ghost("b"));
+
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    let id_c = tree.find_view_by_key("c").unwrap();
+    assert!(
+        tree.get_node_transform(id_a).is_none(),
+        "the first sibling is untouched by its neighbor's exit"
+    );
+    let c_nt = tree.get_node_transform(id_c).unwrap();
+    assert!(
+        c_nt.offset.0 > 0.0,
+        "the third renders toward its old slot, gliding into the gap"
+    );
+    assert_eq!(c_nt.opacity, 1.0, "a FLIP move never fades");
+
+    settle_pipeline(&mut state, &mut tree);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(tree.get_node_transform(id_c).is_none());
+    assert_eq!(
+        tree.get_bounds(id_c).unwrap().x,
+        100.0,
+        "c settled exactly into b's old slot"
+    );
+}
+
+#[test]
+fn presence_entering_view_is_hit_at_rendered_position() {
+    use crate::api::Edge;
+
+    // An enter sliding in from 80 px to the right: mid-slide, clicks land
+    // where the view is drawn, not where layout will put it.
+    let spec = ChildAnimation::slide(Edge::Right, 80.0);
+    let mut tree = ViewTree::new(presence_list_with(spec, &["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Seed and advance barely, so the view sits near its away-state.
+    state.update_presence_animations(&mut tree, 1e-4);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    let nt = tree.get_node_transform(id_a).unwrap();
+    assert!(nt.offset.0 > 70.0, "still near the away-state");
+    assert!(
+        nt.opacity < 0.1,
+        "a slide enter fades in — and opacity must not gate hits"
+    );
+
+    // Layout slot: x 0..100 at y 0..50. Rendered: shifted right by the offset.
+    assert_eq!(
+        tree.node_at(50.0 + nt.offset.0, 25.0),
+        Some(id_a),
+        "hit at the rendered position"
+    );
+    assert_ne!(
+        tree.node_at(10.0, 25.0),
+        Some(id_a),
+        "the vacated layout slot no longer hits the entering view"
+    );
+}

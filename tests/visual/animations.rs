@@ -13,10 +13,13 @@
 //! UPDATE_GOLDEN=1 cargo test --features testing --test visual animations -- --ignored
 //! ```
 
-use lumina::api::{Color, ContinuousAnimation, Quad, Style, StyleOverride, Transition, View};
+use lumina::api::{
+    ChildAnimation, Color, ContinuousAnimation, Edge, Quad, Style, StyleOverride, Transition, View,
+};
+use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::math::{KeyframeAnimation, RepeatMode, Spring1D, TimingFunction};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, GoldenTest};
 
 /// Number of frames to capture per animation test.
 /// 10 frames is enough to verify motion without bloating golden storage.
@@ -601,4 +604,193 @@ fn golden_value_spring_width() {
             result.diff_percentage()
         );
     }
+}
+
+// ============================================================================
+// Presence: enter / exit / FLIP animation (animate_children)
+// ============================================================================
+//
+// These render through `HeadlessContext::render_clipped_view_tree` — the
+// clipped-scene path is the one that renders exit ghosts and group-opacity
+// fades — while `update_presence_animations` drives the springs, exactly as
+// the production frame loop does.
+
+const PRESENCE_W: u32 = 240;
+const PRESENCE_H: u32 = 220;
+const PRESENCE_CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.08,
+    g: 0.09,
+    b: 0.11,
+    a: 1.0,
+};
+
+/// A vertical "toast stack": one keyed, solid row per key, colored by
+/// identity (a = red, b = blue, c = green, d = amber) so each row stays
+/// recognizable across enters, exits, and reorders.
+fn presence_stack(spec: ChildAnimation, keys: &[&str]) -> View {
+    fn color_for(key: &str) -> Color {
+        match key {
+            "a" => Color::srgb(0.85, 0.25, 0.25),
+            "b" => Color::srgb(0.25, 0.45, 0.85),
+            "c" => Color::srgb(0.25, 0.70, 0.40),
+            _ => Color::srgb(0.90, 0.65, 0.20),
+        }
+    }
+    let mut stack = View::new().key("stack").animate_children(spec).style(
+        Style::new()
+            .width(PRESENCE_W as f32)
+            .height(PRESENCE_H as f32)
+            .column()
+            .gap(8.0)
+            .padding(16.0),
+    );
+    for key in keys {
+        stack = stack.child(
+            View::new().key((*key).to_owned()).style(
+                Style::new()
+                    .height(36.0)
+                    .background(color_for(key))
+                    .corner_radius(8.0),
+            ),
+        );
+    }
+    stack
+}
+
+fn presence_tree(spec: ChildAnimation, keys: &[&str]) -> ViewTree {
+    let mut tree = ViewTree::new(presence_stack(spec, keys)).expect("Failed to create tree");
+    tree.compute_layout(PRESENCE_W as f32, PRESENCE_H as f32)
+        .expect("Layout failed");
+    tree
+}
+
+/// Drives the presence pipeline until it settles (initial enters are not the
+/// subject of every test), then warms the scene-fragment cache so a
+/// subsequent removal has fragments to freeze its exit ghost from.
+fn settle_and_warm(ctx: &mut HeadlessContext, tree: &mut ViewTree) {
+    let dt = 1.0 / FPS;
+    for _ in 0..600 {
+        if !ctx
+            .interaction_state_mut()
+            .update_presence_animations(tree, dt)
+        {
+            let _ = tree.generate_clipped_scene(ctx.interaction_state(), 0.0);
+            return;
+        }
+    }
+    panic!("presence did not settle in 30s of simulated time");
+}
+
+/// Ticks presence and renders `FRAME_COUNT` frames, comparing each against
+/// its committed baseline.
+fn compare_presence_frames(ctx: &mut HeadlessContext, tree: &mut ViewTree, name: &str) {
+    let dt = 1.0 / FPS;
+    for frame in 0..FRAME_COUNT {
+        ctx.interaction_state_mut()
+            .update_presence_animations(tree, dt);
+        let pixels = ctx
+            .render_clipped_view_tree(tree, PRESENCE_CLEAR)
+            .expect("Render failed");
+        let result = GoldenTest::new("tests/golden/animations")
+            .with_tolerance(2)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .compare(
+                &format!("{name}_{frame:02}"),
+                &pixels,
+                PRESENCE_W,
+                PRESENCE_H,
+            )
+            .expect("Golden comparison failed");
+        assert!(
+            result.matches,
+            "{name} frame {frame}: {} differing pixels ({:.2}%)",
+            result.differing_pixels,
+            result.diff_percentage()
+        );
+    }
+}
+
+/// Golden test: toasts entering — staggered slide-in from the right + fade.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_presence_toast_enter() {
+    let config = HeadlessConfig::new(PRESENCE_W, PRESENCE_H);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let spec = ChildAnimation::slide(Edge::Right, 32.0).stagger(0.08);
+    let mut tree = presence_tree(spec, &["a", "b", "c"]);
+
+    compare_presence_frames(&mut ctx, &mut tree, "presence_toast_enter");
+}
+
+/// Golden test: the middle toast dismisses — its ghost slides out to the
+/// right and fades while the toast below FLIP-glides up into the gap.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_presence_middle_dismiss_flip() {
+    let config = HeadlessConfig::new(PRESENCE_W, PRESENCE_H);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let spec = ChildAnimation::slide(Edge::Right, 32.0);
+    let mut tree = presence_tree(spec.clone(), &["a", "b", "c"]);
+    settle_and_warm(&mut ctx, &mut tree);
+
+    tree.set_root(presence_stack(spec, &["a", "c"]))
+        .expect("set_root failed");
+    tree.compute_layout(PRESENCE_W as f32, PRESENCE_H as f32)
+        .expect("Layout failed");
+    assert!(
+        tree.has_active_presence(ctx.interaction_state()),
+        "the dismissal must leave an exit ghost in flight"
+    );
+
+    compare_presence_frames(&mut ctx, &mut tree, "presence_middle_dismiss_flip");
+}
+
+/// Golden test: filtering a list — two rows fade out in place as ghosts
+/// while the two survivors FLIP up to close the gaps.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_presence_list_filter() {
+    let config = HeadlessConfig::new(PRESENCE_W, PRESENCE_H);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let spec = ChildAnimation::new(); // fade enter/exit, FLIP on
+    let mut tree = presence_tree(spec.clone(), &["a", "b", "c", "d"]);
+    settle_and_warm(&mut ctx, &mut tree);
+
+    tree.set_root(presence_stack(spec, &["b", "d"]))
+        .expect("set_root failed");
+    tree.compute_layout(PRESENCE_W as f32, PRESENCE_H as f32)
+        .expect("Layout failed");
+    assert!(
+        tree.has_active_presence(ctx.interaction_state()),
+        "the filtered rows must leave exit ghosts in flight"
+    );
+
+    compare_presence_frames(&mut ctx, &mut tree, "presence_list_filter");
+}
+
+/// Golden test: reordering — every moved row FLIP-glides to its new slot,
+/// with no fades and no ghosts.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_presence_reorder() {
+    let config = HeadlessConfig::new(PRESENCE_W, PRESENCE_H);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let spec = ChildAnimation::new();
+    let mut tree = presence_tree(spec.clone(), &["a", "b", "c"]);
+    settle_and_warm(&mut ctx, &mut tree);
+
+    tree.set_root(presence_stack(spec, &["c", "a", "b"]))
+        .expect("set_root failed");
+    tree.compute_layout(PRESENCE_W as f32, PRESENCE_H as f32)
+        .expect("Layout failed");
+
+    compare_presence_frames(&mut ctx, &mut tree, "presence_reorder");
 }
