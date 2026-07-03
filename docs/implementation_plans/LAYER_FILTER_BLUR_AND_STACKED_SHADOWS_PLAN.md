@@ -318,7 +318,8 @@ the pool must budget for one window-sized target when a root/full-screen filter 
 - **Clamp-to-transparent** at the padded RTT edge so the Gaussian fades to nothing.
 - **Physical-pixel RTT** (HiDPI), with premultiply/unpremultiply discipline at boundaries.
 - **Nesting** composes via the bounds walk + depth stack. *(As-designed; the as-built
-  arm uses per-region groups instead and nesting is unvalidated — see §7.3 item 5.)*
+  arm renders nested filters as independent sibling layers instead — verified, warned,
+  and pinned; see §7.3 item 5.)*
 - **Interaction with backdrop blur:** an element's backdrop effect resolves into its
   backdrop first; the element + content (including that result) is the `filter` input.
   Define and test this ordering explicitly.
@@ -805,11 +806,15 @@ voice; no as-built code or test backs them — treat each as unknown until verif
    `_linear` variants first. Performance, not correctness.
 
 **Unvalidated design claims (verify before relying on them):**
-5. **Nested filter layers.** §5.5 says "Nesting composes via the bounds walk + depth stack" —
-   design voice; no depth stack was built. As-built, the isolation tag gives a descendant with
-   its *own* filter a distinct `FilterRegion` → a separate group, so nothing verifies the inner
-   filtered result feeds the outer chain rather than rendering as an independent sibling.
-   **Verify first among these** — it is a correctness question, and §5.7 already lists the test.
+5. **Nested filter layers — VERIFIED (2026-07-03): independent sibling layers, not composed.**
+   A filtered descendant *replaces* the inherited tag (`view_tree_scene.rs`), so its subtree is
+   its own isolation layer beside the ancestor's: each chain runs over exactly its own subtree
+   (isolation correct), but the ancestor's chain never processes the inner element's filtered
+   result — a blurred parent leaves a filtered child sharp (composition incomplete). The scene
+   walk warns at the tagging site; `nested_filter_splits_into_independent_sibling_layers`
+   (`view_tree_tests.rs`) pins the split as the contract. Closing it needs a **layer-in-layer
+   composition primitive** — render the inner layer first, feed its composite into the outer
+   chain's RTT (the §5.4 "depth stack", never built). Now a tracked deferral, not an unknown.
 6. **Root/window-level filter (§5.4, §8 item 4).** Allowed by construction (the root is an
    element) but never exercised; the pool has no budget test for one window-sized target.
 7. **Per-op `color-interpolation-filters` override (§5.5, §9).** The `linearRGB | sRGB`

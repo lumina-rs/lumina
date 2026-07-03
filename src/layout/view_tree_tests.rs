@@ -298,6 +298,91 @@ fn filter_makes_group_non_mergeable() {
 }
 
 #[test]
+fn nested_filter_splits_into_independent_sibling_layers() {
+    use crate::api::{Filter, FilterChain};
+
+    // Pins the VERIFIED nesting behavior, not the CSS ideal: a filtered element
+    // inside a filtered ancestor REPLACES the inherited tag, so its subtree forms
+    // its own isolation layer beside the ancestor's. Isolation is correct — each
+    // chain runs over exactly its own subtree — but composition is incomplete:
+    // the ancestor's chain never processes the inner element's filtered result
+    // (a blurred parent leaves a filtered child sharp). Closing that needs a
+    // layer-in-layer composition primitive: render the inner layer first, then
+    // feed its composite into the outer chain's RTT. Until it exists, the scene
+    // walk warns and this split is the contract the arm renders.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(300.0))
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(120.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(4.0)),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(Color::WHITE),
+                    ),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(Color::RED)
+                            .filter(Filter::Grayscale(1.0)),
+                    ),
+                ),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    let filtered: Vec<_> = groups.iter().filter(|g| g.filter.is_some()).collect();
+    assert_eq!(filtered.len(), 2, "outer and inner form separate layers");
+
+    let outer = filtered
+        .iter()
+        .find(|g| g.filter.as_ref().unwrap().chain == FilterChain::from(Filter::Blur(4.0)))
+        .expect("outer blur layer exists");
+    let inner = filtered
+        .iter()
+        .find(|g| g.filter.as_ref().unwrap().chain == FilterChain::from(Filter::Grayscale(1.0)))
+        .expect("inner grayscale layer exists");
+
+    // The outer layer keeps the container and its unfiltered child; the inner
+    // element left it — its quad lives in the inner layer alone.
+    assert_eq!(
+        outer.quads.len(),
+        2,
+        "outer layer holds the container + its unfiltered child only"
+    );
+    assert_eq!(inner.quads.len(), 1, "inner layer holds its own quad");
+
+    // Each layer's bounds are its own element's box — the inner region is not
+    // some intersection or union with the ancestor's.
+    assert_eq!(
+        [
+            outer.filter.as_ref().unwrap().bounds[2],
+            outer.filter.as_ref().unwrap().bounds[3]
+        ],
+        [120.0, 120.0]
+    );
+    assert_eq!(
+        [
+            inner.filter.as_ref().unwrap().bounds[2],
+            inner.filter.as_ref().unwrap().bounds[3]
+        ],
+        [40.0, 40.0]
+    );
+}
+
+#[test]
 fn filter_tags_text_with_layer_identity() {
     use crate::api::Filter;
 

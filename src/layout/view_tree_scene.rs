@@ -383,6 +383,18 @@ fn generate_clipped_scene_recursive(
             chain: effective_style.filter.clone(),
             bounds: [x, y, width, height],
         });
+    if effective_filter_owned.is_some() && current_filter.is_some() {
+        // An element's own filter replaces the inherited tag, so this subtree
+        // becomes its own isolation layer beside the ancestor's — the ancestor's
+        // chain runs over its remaining quads but never over this element's
+        // filtered result. True layer-in-layer composition (render the inner
+        // layer, feed it into the outer chain's RTT) is not supported yet;
+        // rendering as independent sibling layers is the best available shape.
+        tracing::warn!(
+            "a filtered element inside a filtered ancestor renders as an \
+             independent layer; the ancestor's filter will not apply to it"
+        );
+    }
     let effective_filter: Option<&FilterRegion> =
         effective_filter_owned.as_ref().or(current_filter);
 
