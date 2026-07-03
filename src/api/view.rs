@@ -4,7 +4,7 @@ use std::any::Any;
 use std::borrow::Cow;
 
 #[cfg(feature = "a11y")]
-use crate::a11y::{AccessibilityAttrs, Role};
+use crate::a11y::{AccessibilityAttrs, Live, Role};
 use crate::api::events::{
     Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent,
 };
@@ -1481,6 +1481,20 @@ impl View {
     #[inline]
     pub fn a11y_hidden(mut self, hidden: bool) -> Self {
         self.a11y.hidden = hidden;
+        self
+    }
+
+    /// Sets live-region behavior, so assistive technologies announce changes
+    /// to this view's content (maps to AccessKit's live property and
+    /// `aria-live` on web).
+    ///
+    /// Use [`Live::Polite`] for status updates that can wait for a pause
+    /// (toasts, progress) and [`Live::Assertive`] for updates the user must
+    /// hear immediately (errors).
+    #[cfg(feature = "a11y")]
+    #[inline]
+    pub fn live(mut self, live: Live) -> Self {
+        self.a11y.live = live;
         self
     }
 
@@ -3266,6 +3280,15 @@ mod tests {
         fn view_a11y_hidden_sets_hidden() {
             let view = View::new().a11y_hidden(true);
             assert!(view.a11y().hidden);
+        }
+
+        #[test]
+        fn view_live_sets_live_region() {
+            assert_eq!(View::new().a11y().live, Live::Off);
+            let view = View::new().live(Live::Polite);
+            assert_eq!(view.a11y().live, Live::Polite);
+            let view = View::new().live(Live::Assertive);
+            assert_eq!(view.a11y().live, Live::Assertive);
         }
 
         #[test]
