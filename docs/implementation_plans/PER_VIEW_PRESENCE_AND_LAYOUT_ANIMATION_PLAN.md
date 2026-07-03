@@ -1,18 +1,18 @@
 # Per-View Presence + Layout Animation (`animate_children` / `ViewTransition`)
 
-> **Status:** **IN PROGRESS (2026-07-02) — rendering complete; redraw wiring
-> and goldens pending.** Design approved 2026-06-06 with all
+> **Status:** **COMPLETE (2026-07-02).** Design approved 2026-06-06 with all
 > [open decisions](#open-decisions-for-the-lead) signed off, including opacity =
 > group-opacity-via-RTT with a per-quad-premultiply fallback at the default pool
-> cap (`max_active = 4`). [Phases](#implementation-phases) 1–6 are committed
-> on branch `presence-layout-animation` (`87e8628`, `0700eab`, `a5463d8`,
-> `1c337ca`, `9fdeaa3`, `6a697ed`): substrate, `ViewTransition`, the full
-> reconcile/tick/GC controller + public API, the ghost render pass, and
-> group-opacity fade compositing (pooled RTT with automatic premultiply
-> fallback), verified down to GPU pixel-sampling tests. Remaining:
-> reduced-motion exit suppression + redraw-loop wiring (phase 7), visual
-> goldens (8), and the API report (9). As-built deviations from this plan are
-> folded into the relevant sections below and marked "as built".
+> cap (`max_active = 4`). All [phases](#implementation-phases) are committed on
+> branch `presence-layout-animation` (`87e8628`, `0700eab`, `a5463d8`,
+> `1c337ca`, `9fdeaa3`, `6a697ed`, `91bffb0`, `22fcccb`, `702b733`): substrate,
+> `ViewTransition`, the full reconcile/tick/GC controller + public API, the
+> ghost render pass, group-opacity fade compositing (pooled RTT with automatic
+> premultiply fallback), frame-loop wiring with reduced-motion exit
+> suppression, overlay-rebuild exit capture, and four frame-series goldens —
+> verified down to GPU pixel-sampling tests. As-built deviations from this
+> plan are folded into the relevant sections below and marked "as built";
+> deferred follow-ups are listed in the footer.
 >
 > **Problem:** lumina animates presence (mount/unmount) and layout-position only
 > at the **overlay-layer** granularity. There is no **per-view** enter/exit or
@@ -516,6 +516,18 @@ splits cleanly because of where state lives:
   `presence_ghosts` onto the freshly built one. Same shape as the overlay
   spring/pointer migrations already there.
 
+**As built (phase 7), migration alone wasn't enough — capture had to move
+too.** Ghost *capture* lived only in `set_root`, which never runs on a
+resolver-rebuilt tree, and the renderer generated overlay scenes through the
+uncached walk, so no fragments existed to freeze even for a persistent overlay
+tree driven via `overlay_mut().set_root()`. Two additions close it:
+`set_overlay`'s replace branch diffs the outgoing tree's presence children
+against the incoming tree and captures ghosts from the outgoing tree's warm
+scene cache (with the same reduced-motion snap and already-ghosted dedup as
+`set_root`), and the renderer's overlay pass generates each overlay tree's
+scene through its own persistent cache. Dropped overlay layers also hand their
+presence keys to the host tree so the interaction context can release them.
+
 The result is **uniform**: presence works for any tree — main or overlay — and
 toasts are not special-cased. (Option (b), requiring the consumer to drive a
 persistent inner tree, is rejected: it special-cases the consumer and contradicts
@@ -547,13 +559,26 @@ non-empty ∥ any presence spring animating) joins `has_continuous_animations`
 (`view_tree.rs:2795`) in the redraw decision. When the last spring settles and the
 last ghost drops, all flags read `false` and the loop idles — no spin.
 
+**As built (phase 7):** `update_presence_animations` lives on
+`InteractionContext` taking `(&mut ViewTree, dt)`, covers the tree's overlay
+trees, and first drains the tree's exit records to release state for departed
+keys — the piece that makes "the loop idles" true for a key removed
+mid-animation (its frozen spring would otherwise report `is_animating()`
+forever). `has_active_presence` also counts overlay-tree ghosts, and the
+clipped frame path bypasses scroll content-layer caches while presence
+animates, alongside the other per-frame animation sources.
+
 ### Reduced motion
 
 No global motion plumbing exists (`MotionPreference` lives in
 `platform/desktop/preferences.rs`; nothing in `src` consumes it outside that
 file). Screen transitions honor it consumer-side via `ScreenTransitionStyle::None`
 → snap. Presence mirrors that: `reconcile` takes a `MotionPreference` (the app
-sets it; default `NoPreference`). Under `Reduce`:
+sets it; default `NoPreference`). **As built (phase 7):** the preference is
+stored on the `ViewTree` (`set_motion_preference`, propagated to overlay trees)
+because exit suppression must reach `set_root`'s ghost capture, which never
+sees the interaction context; the renderer and the per-frame composite read it
+from the tree. Under `Reduce`:
 
 - ENTER seeds **at identity** (no away-state) — appears instantly in place.
 - EXIT **drops immediately** (no ghost) — disappears instantly.
@@ -649,6 +674,13 @@ impl View {
 
 ```rust
 impl InteractionContext {
+    /// The per-frame composite (as built, phase 7): release exited keys,
+    /// reconcile, advance springs, tick ghosts — for `tree` AND its overlay
+    /// trees, in the load-bearing order. Call once per frame after layout;
+    /// OR the return into the redraw decision.
+    pub fn update_presence_animations(&mut self, tree: &mut ViewTree, dt: f32) -> bool;
+
+    // Fine-grained entry points the composite is built from:
     /// Detect enter/move, seed springs, refresh prev_bounds. After layout.
     pub fn reconcile_presence(&mut self, tree: &ViewTree, motion: MotionPreference);
     /// Advance live springs; write NodeTransforms; returns true while animating.
@@ -657,12 +689,20 @@ impl InteractionContext {
 impl ViewTree {
     /// Tick exit ghosts, drop settled. Returns true while any ghost lives.
     pub fn update_presence_ghosts(&mut self, dt: f32) -> bool;
+    /// Live spring, or ghost here or in an overlay tree (as built).
     pub fn has_active_presence(&self, state: &InteractionContext) -> bool;
+    /// Motion preference, honored by presence; propagated to overlay trees.
+    /// On the tree so exit suppression reaches `set_root` (as built, phase 7).
+    pub fn set_motion_preference(&mut self, preference: MotionPreference);
+    pub fn motion_preference(&self) -> MotionPreference;
 }
 ```
 
 (Exit detection + ghost capture hook inside `set_root`/`patch_subtree`, where the
-old tree + warm cache are available — not a public call.)
+old tree + warm cache are available — not a public call. As built, `set_overlay`'s
+replace branch is the same hook for resolver-rebuilt overlay trees.
+`Renderer::layout_view_tree` auto-reconciles after layout, so a Renderer app's
+only new per-frame call is `update_presence_animations`.)
 
 ---
 
@@ -724,13 +764,16 @@ FLIP. No per-widget animation code.
 
 Unit + lifecycle tests in the spirit of the overlay `is_closing` tests; visual
 goldens for the rendered motion (mandatory for visual features, per CLAUDE.md).
-**As built (`1c337ca`):** the substrate, reconciliation-lifecycle,
-persistence/GC, reduced-motion, and continuous-frame groups below are green —
-mechanics as unit tests in `layout/presence.rs`, the lifecycle through the
-public flow in `view_tree_tests.rs`, plus stagger and the no-fragment snap
-path. Still open: the stacked-independent-lifetimes case, hit-test cases
-(blocked on the ghost pass for "a ghost is never hit"), and everything under
-visual goldens.
+**As built:** every group below is green. Mechanics as unit tests in
+`layout/presence_tests.rs` (split out when `presence.rs` crossed the module
+size limit); the lifecycle through the public flow — including the phase-7
+pipeline (`update_presence_animations` settling to idle, mid-enter-removal
+release, restored-key survival, reduced motion end-to-end via the tree
+preference, `set_overlay` exit capture and reduce-snap, dropped/closed
+overlay release, overlay-aware prune), the stacked-independent-lifetimes
+case, and both hit-test cases — in `view_tree_tests.rs`; pixel exactness and
+the multi-RTT clobber regressions in `tests/features/presence.rs`; the four
+frame-series goldens in `tests/visual/animations.rs`.
 
 **Substrate (if implemented here):** `NodeTransform` offset/scale/**opacity** in
 render, hit-test, bounds; opacity accumulates to children; persistence by key
@@ -839,16 +882,71 @@ translucent-children case that distinguishes it from per-quad premultiply.
    `ViewPresence`; canonical `MotionPreference` moved to `api/` (desktop keeps
    `detect()`). Remaining: confirm the surface against
    [API surface](#api-surface) at the phase-9 report.
-7. **Reduced motion + continuous-frame wiring.** ⏳ Live side done in `1c337ca`
-   (enter seeds at identity, FLIP suppressed); remaining: exit-ghost suppression
-   under `Reduce` (capture currently runs unconditionally — `set_root` isn't
-   given the motion pref) and wiring `has_active_presence()` into the redraw
-   decision alongside `has_continuous_animations`.
-8. **Tests + goldens.** ⏳ Reconciliation-lifecycle, persistence/GC, and
-   reduced-motion tests landed with `1c337ca` (21 tests); hit-test cases,
-   visual goldens, and the pixel-sampling fade assertion remain (see
-   [Tests plan](#tests-plan)).
-9. **Report final API back; cross-link `lumina-ui/docs/TOAST_HOST_PLAN.md`.** ⏳
+7. **Reduced motion + continuous-frame wiring.** ✅ `91bffb0`.
+   - **One per-frame entry point:**
+     `InteractionContext::update_presence_animations(&mut tree, dt) -> bool`
+     drives release-exited-keys → reconcile → advance springs → tick ghosts,
+     for the tree **and its overlay trees**; its return joins
+     `update_animations` / `update_overlay_animations` in the redraw decision.
+     `Renderer::layout_view_tree` additionally auto-reconciles after layout
+     (main + overlays) so `has_active_presence` — now overlay-ghost-aware —
+     is truthful immediately after a rebuild. The clipped frame path bypasses
+     content-layer caches while presence animates.
+   - **Motion preference lives on the tree** (`ViewTree::set_motion_preference`,
+     propagated to overlay trees), not the interaction context, because exit
+     suppression must reach `set_root`'s ghost capture, which never sees the
+     context. Under `Reduce`, exits snap: the capture records the departure
+     but freezes no ghost.
+   - **Exits release their interaction state** (as-built addition): exit
+     detection runs where the IC isn't reachable, so trees record departed
+     keys (`presence_exited_keys`) and the IC drains them on its next
+     presence tick, guarded by liveness anywhere in the tree family. Without
+     this, a key removed mid-enter froze its spring with
+     `is_animating() == true` forever and held the redraw loop open. Dropped
+     overlays (settled close / `remove_overlay` / `clear_overlays`) absorb
+     their tree's keys into the host record; `prune_animations` now sees
+     overlay-resident views instead of GC'ing their state against the main
+     tree only.
+   - **Overlay rebuilds capture exits** (as-built addition, completing the
+     [overlay-content integration](#overlay-content-integration-constraint-4)
+     contract): the resolver builds overlay content into a fresh tree every
+     resolve, so `set_root` never runs on it — `set_overlay`'s replace **is**
+     that tree's rebuild. It now diffs the outgoing tree's presence children
+     against the incoming tree and freezes ghosts from the outgoing tree's
+     scene cache; to keep those fragments warm, the renderer generates
+     overlay scenes through each overlay tree's own persistent cache
+     (`generate_clipped_scene_for_overlay`, same scroll-key stripping as the
+     uncached path). Before this, no production path left fragments for
+     overlay exit capture to freeze — a dismissed toast could only snap.
+8. **Tests + goldens.** ✅ `702b733` (+ `22fcccb`). Four frame-series goldens
+   (10 frames each, 20 fps) through the headless clipped path driven by
+   `update_presence_animations`: toast enter (staggered slide+fade),
+   middle-dismiss + FLIP glide, list filter (two simultaneous in-place fade
+   ghosts), reorder (pure FLIP). The stacked-independent-lifetimes and
+   mid-slide hit-test cases landed as unit tests. The list-filter golden —
+   the first frame ever holding **two** fade composites — exposed a
+   pre-existing RTT deferred-write clobber (every
+   `render_quads_and_text_to_texture` call wrote the shared rtt instance
+   buffer, RTT text buffer, and RTT text viewport uniform at offset 0);
+   fixed in `22fcccb` via the append-cursor pattern + per-pass uniform bind
+   groups, with two GPU regression tests. The pixel-sampling fade-exactness
+   assertions had already landed in phase 5's `tests/features/presence.rs`.
+   **Discovered limitation (pre-existing, by the phase-5 flattenable rule):**
+   text always carries its local overflow clip, and clip-carrying content
+   premultiplies inline — so text-bearing subtrees take the per-quad fade
+   path, never the group-opacity RTT flatten. Correct rendering, but group
+   fade semantics currently apply only to text-free content; lifting local
+   text clips into the flatten pass (the RTT text path already translates
+   `clip_bounds`, but drops them when preparing instances) is a named
+   follow-up.
+9. **Report final API back; cross-link `lumina-ui/docs/TOAST_HOST_PLAN.md`.**
+   ✅ Surface confirmed against [API surface](#api-surface); as-built
+   additions: `InteractionContext::update_presence_animations`,
+   `ViewTree::{set_motion_preference, motion_preference}`, and
+   `has_active_presence` covering overlay ghosts. `reconcile_presence` /
+   `update_presence` / `update_presence_ghosts` remain public as the
+   fine-grained entry points the composite is built from. Downstream
+   cross-link is lumina-ui's to make when the toast host lands.
 
 ---
 
@@ -881,6 +979,11 @@ translucent-children case that distinguishes it from per-quad premultiply.
 
 ---
 
-*Approved 2026-06-06; phases 1–6 implemented 2026-07-02 (branch
-`presence-layout-animation`). Next: phase 7 — reduced-motion exit suppression
-and wiring `has_active_presence()` into the redraw decision.*
+*Approved 2026-06-06; all phases (1–9) implemented 2026-07-02 (branch
+`presence-layout-animation`). Named follow-ups, deliberately deferred:
+`patch_subtree` exit capture (both driving use cases rebuild through
+`set_root` / `set_overlay`); cross-frame ghost texture cache (ghosts
+re-render into a pooled target per frame — correct, pool-bounded);
+`source_premultiplied` for the whole-tree RTT and scroll blits; group-opacity
+flattening for text-bearing content (text's local overflow clip currently
+routes it to the per-quad premultiply fade); `ExitMode::Collapse`.*
