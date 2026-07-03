@@ -61,6 +61,7 @@ fn clipped_backdrop_stencil_ellipse() {
 
     // Stencil-clipped group: ellipse clip shape encompassing most of the viewport
     let groups = vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![ClipRegion {
             shape: Shape::Ellipse,

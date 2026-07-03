@@ -1165,6 +1165,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         }

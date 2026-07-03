@@ -48,12 +48,85 @@ impl Compositor {
         quads.iter().flat_map(|q| q.to_instances(self)).collect()
     }
 
+    /// Renders instances to `output`, applying the whole-frame output filter
+    /// when one is active.
+    ///
+    /// This is the choke point for the non-clipped render family: both
+    /// [`render_instances`](Self::render_instances) and
+    /// [`render_with_auto_backdrop`](Self::render_with_auto_backdrop) funnel
+    /// through here. When
+    /// [`set_output_filter`](crate::Compositor::set_output_filter) is set, the
+    /// scene is composited to an offscreen target and a single colour-matrix
+    /// pass writes the graded result to `output`; with no filter it is a thin
+    /// pass-through. (The clipped path applies the filter in its own finalize;
+    /// the low-level `render_to_view` does not yet.)
+    #[allow(clippy::too_many_arguments)]
+    fn render_with_instances(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        instances: &[QuadInstance],
+        clear_color: wgpu::Color,
+        time: f32,
+        damage: Option<&crate::engine::DamageRegion>,
+        texture: Option<&wgpu::BindGroup>,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        backdrop: Option<(
+            &[crate::compositor::backdrop::BackdropRegion],
+            &[QuadInstance],
+        )>,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let filter_target: Option<wgpu::TextureView> =
+            if self.active_output_filter_matrix().is_some() {
+                Some(self.ensure_output_filter_target(device, width, height)?)
+            } else {
+                None
+            };
+        let render_output = filter_target.as_ref().unwrap_or(output);
+        let result = self.render_with_instances_inner(
+            device,
+            queue,
+            encoder,
+            render_output,
+            instances,
+            clear_color,
+            time,
+            damage,
+            texture,
+            textures,
+            backdrop,
+            cursor,
+        );
+        match result {
+            Ok(()) => {
+                if let Some(scene_view) = filter_target {
+                    self.finalize_scene_to_target(
+                        encoder,
+                        device,
+                        queue,
+                        &scene_view,
+                        output,
+                        width,
+                        height,
+                    )
+                } else {
+                    Ok(())
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Internal render method that works with pre-converted QuadInstances.
     ///
     /// This is used by both `render()` (after converting Quads) and
     /// `render_with_auto_backdrop()` (which already works with QuadInstances).
     #[allow(clippy::too_many_arguments)]
-    fn render_with_instances(
+    fn render_with_instances_inner(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,

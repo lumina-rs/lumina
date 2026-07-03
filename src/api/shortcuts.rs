@@ -28,8 +28,6 @@
 //! }
 //! ```
 
-use std::collections::HashMap;
-
 /// A keyboard modifier key.
 ///
 /// The `Primary` modifier automatically maps to Ctrl on Windows/Linux
@@ -678,34 +676,46 @@ impl Shortcut {
 /// registry.register(Shortcut::undo(), Action::Undo);
 /// ```
 pub struct ShortcutRegistry<T: Clone> {
-    shortcuts: HashMap<Shortcut, T>,
+    /// Entries in registration order. A `Vec` rather than a `HashMap`:
+    /// `check()` has to scan linearly anyway (it matches on key + modifier
+    /// state, not on a hashable lookup key), registries hold tens of entries
+    /// at most, and UI that lists shortcuts (help overlays, menus) needs a
+    /// deterministic order.
+    shortcuts: Vec<(Shortcut, T)>,
 }
 
 impl<T: Clone> ShortcutRegistry<T> {
     /// Create a new empty registry.
     pub fn new() -> Self {
         Self {
-            shortcuts: HashMap::new(),
+            shortcuts: Vec::new(),
         }
     }
 
     /// Register a shortcut for an action.
     ///
-    /// If the shortcut was already registered, the old action is replaced.
+    /// If the shortcut was already registered, the old action is replaced
+    /// and the shortcut keeps its original position.
     pub fn register(&mut self, shortcut: Shortcut, action: T) {
-        self.shortcuts.insert(shortcut, action);
+        if let Some((_, existing)) = self.shortcuts.iter_mut().find(|(s, _)| *s == shortcut) {
+            *existing = action;
+        } else {
+            self.shortcuts.push((shortcut, action));
+        }
     }
 
     /// Remove a shortcut from the registry.
     ///
     /// Returns the action that was registered, if any.
     pub fn unregister(&mut self, shortcut: &Shortcut) -> Option<T> {
-        self.shortcuts.remove(shortcut)
+        let index = self.shortcuts.iter().position(|(s, _)| s == shortcut)?;
+        Some(self.shortcuts.remove(index).1)
     }
 
     /// Check if a key event matches any registered shortcut.
     ///
     /// Returns the action if a match is found, or `None` otherwise.
+    /// Shortcuts are checked in registration order.
     pub fn check(&self, key: Key, ctrl: bool, shift: bool, alt: bool, cmd: bool) -> Option<T> {
         for (shortcut, action) in &self.shortcuts {
             if shortcut.matches(key, ctrl, shift, alt, cmd) {
@@ -717,12 +727,15 @@ impl<T: Clone> ShortcutRegistry<T> {
 
     /// Get the action registered for a shortcut, if any.
     pub fn get(&self, shortcut: &Shortcut) -> Option<&T> {
-        self.shortcuts.get(shortcut)
+        self.shortcuts
+            .iter()
+            .find(|(s, _)| s == shortcut)
+            .map(|(_, action)| action)
     }
 
     /// Check if a shortcut is registered.
     pub fn contains(&self, shortcut: &Shortcut) -> bool {
-        self.shortcuts.contains_key(shortcut)
+        self.shortcuts.iter().any(|(s, _)| s == shortcut)
     }
 
     /// Get the number of registered shortcuts.
@@ -740,9 +753,10 @@ impl<T: Clone> ShortcutRegistry<T> {
         self.shortcuts.clear();
     }
 
-    /// Iterate over all registered shortcuts and their actions.
+    /// Iterate over all registered shortcuts and their actions,
+    /// in registration order.
     pub fn iter(&self) -> impl Iterator<Item = (&Shortcut, &T)> {
-        self.shortcuts.iter()
+        self.shortcuts.iter().map(|(s, action)| (s, action))
     }
 }
 
@@ -1076,5 +1090,20 @@ mod tests {
 
         assert_eq!(registry.get(&Shortcut::save()), Some(&"new_action"));
         assert_eq!(registry.len(), 1);
+    }
+
+    #[test]
+    fn test_registry_iterates_in_registration_order() {
+        let mut registry = ShortcutRegistry::new();
+        registry.register(Shortcut::save(), "save");
+        registry.register(Shortcut::open(), "open");
+        registry.register(Shortcut::copy(), "copy");
+        registry.register(Shortcut::paste(), "paste");
+
+        // Re-registering must keep the original position.
+        registry.register(Shortcut::open(), "open2");
+
+        let actions: Vec<_> = registry.iter().map(|(_, a)| *a).collect();
+        assert_eq!(actions, ["save", "open2", "copy", "paste"]);
     }
 }

@@ -10,6 +10,7 @@ use super::enums::{
     AlignItems, Dimension, FlexDirection, ImageFit, JustifyContent, Overflow, Position, TextureId,
 };
 use super::style_override::{StyleOverride, lerp_array, lerp_f32};
+use crate::api::filter::{Filter, FilterChain};
 
 /// Style properties for a view.
 ///
@@ -146,6 +147,10 @@ pub struct Style {
     /// CSS `box-shadow` list: stacked outer and inset shadows, in paint order.
     /// Empty = no shadow.
     pub box_shadows: Vec<Shadow>,
+
+    /// CSS `filter`: an ordered, per-element post-process chain — colour grading
+    /// now, plus `blur`/`drop-shadow` via the layer-filter pipeline. Empty = none.
+    pub filter: FilterChain,
 
     /// Opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque).
     ///
@@ -480,6 +485,7 @@ impl Style {
             border_bottom: None,
             border_left: None,
             box_shadows: Vec::new(),
+            filter: FilterChain::empty(),
             opacity: 1.0,
             padding: [0.0; 4],
             overflow: Overflow::Visible,
@@ -1201,6 +1207,15 @@ impl Style {
     #[inline]
     pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
         self.box_shadows = shadows.into();
+        self
+    }
+
+    /// Sets the CSS `filter` chain (per-element post-processing). Replaces any
+    /// existing filter. Accepts a single [`Filter`], a [`FilterChain`], or a
+    /// `Vec<Filter>`.
+    #[inline]
+    pub fn filter(mut self, chain: impl Into<FilterChain>) -> Self {
+        self.filter = chain.into();
         self
     }
 
@@ -2199,6 +2214,9 @@ impl Style {
         if let Some(ref target) = override_style.box_shadows {
             result.box_shadows = lerp_shadows(&result.box_shadows, target, t);
         }
+        if let Some(ref target) = override_style.filter {
+            result.filter = lerp_filter_chain(&result.filter, target, t);
+        }
         if let Some(cr) = override_style.corner_radii {
             result.corner_radii = lerp_array(result.corner_radii, cr, t);
         }
@@ -2401,6 +2419,10 @@ impl Style {
         self.box_shadows.len().hash(&mut hasher);
         for s in &self.box_shadows {
             hash_shadow(s, &mut hasher);
+        }
+        self.filter.filters().len().hash(&mut hasher);
+        for f in self.filter.filters() {
+            hash_filter(f, &mut hasher);
         }
         self.opacity.to_bits().hash(&mut hasher);
         self.backdrop.hash(&mut hasher);
@@ -2608,6 +2630,53 @@ pub(crate) fn lerp_shadows(from: &[Shadow], to: &[Shadow], t: f32) -> Vec<Shadow
             inset: if t < 0.5 { a.inset } else { b.inset },
         })
         .collect()
+}
+
+/// Interpolates two filter chains. A chain is an ordered mix of colour and
+/// spatial ops whose lengths and variants need not align, so there is no general
+/// element-wise blend; it swaps discretely at the midpoint. (Per-op
+/// interpolation — e.g. a single `Blur` σ — is a future refinement.)
+pub(crate) fn lerp_filter_chain(from: &FilterChain, to: &FilterChain, t: f32) -> FilterChain {
+    if t < 0.5 { from.clone() } else { to.clone() }
+}
+
+/// Hashes a filter into the visual hash so a filter change re-renders (and, with
+/// Phase B, invalidates the layer cache). Variants are distinguished by
+/// discriminant; floats hash by bit pattern, matching the other visual fields.
+fn hash_filter(f: &Filter, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    use std::mem::discriminant;
+    discriminant(f).hash(hasher);
+    match *f {
+        Filter::Brightness(v)
+        | Filter::Contrast(v)
+        | Filter::Saturate(v)
+        | Filter::Grayscale(v)
+        | Filter::Sepia(v)
+        | Filter::HueRotate(v)
+        | Filter::Invert(v)
+        | Filter::Blur(v) => v.to_bits().hash(hasher),
+        Filter::ColorMatrix(m) => {
+            for row in m.matrix {
+                for c in row {
+                    c.to_bits().hash(hasher);
+                }
+            }
+            for o in m.offset {
+                o.to_bits().hash(hasher);
+            }
+        }
+        Filter::DropShadow {
+            offset,
+            blur,
+            color,
+        } => {
+            offset[0].to_bits().hash(hasher);
+            offset[1].to_bits().hash(hasher);
+            blur.to_bits().hash(hasher);
+            hash_color(&color, hasher);
+        }
+    }
 }
 
 fn hash_opt_border(b: &Option<(f32, Color)>, hasher: &mut impl std::hash::Hasher) {

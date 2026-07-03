@@ -10,7 +10,9 @@
 use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect, TraversalPosition};
+use super::types::{
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, Rect, TraversalPosition,
+};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -804,7 +806,7 @@ pub(crate) fn add_quad_to_group(
     alpha_mask: Option<AlphaMaskRegion>,
     quad: Quad,
 ) {
-    add_quad_to_group_with_scroll_key(groups, clip_rect, clip_shapes, alpha_mask, quad, None);
+    add_quad_to_group_with_scroll_key(groups, clip_rect, clip_shapes, alpha_mask, None, quad, None);
 }
 
 /// Adds a quad to the appropriate group, including scroll container key matching.
@@ -816,16 +818,21 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
     clip_rect: Option<[f32; 4]>,
     clip_shapes: Vec<ClipRegion>,
     alpha_mask: Option<AlphaMaskRegion>,
+    filter: Option<FilterRegion>,
     quad: Quad,
     scroll_container_key: Option<String>,
 ) {
     // Only check the last group — coalescing across clip-state boundaries
-    // would break z-sorted paint order between groups.
+    // would break z-sorted paint order between groups. A filter never coalesces
+    // with a different one: every filtered subtree is its own isolation layer,
+    // and all quads within one subtree carry a byte-identical `FilterRegion`, so
+    // exact equality both joins a subtree and separates distinct filters.
     if let Some(last) = groups.last_mut()
         && last.clip_rect == clip_rect
         && last.scroll_container_key == scroll_container_key
         && clip_shapes_match(&last.clip_shapes, &clip_shapes)
         && alpha_masks_match(&last.alpha_mask, &alpha_mask)
+        && last.filter == filter
     {
         last.quads.push(quad);
         return;
@@ -835,6 +842,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         clip_rect,
         clip_shapes,
         alpha_mask,
+        filter,
         quads: vec![quad],
         overlay_index: None,
         screen_layer: None,
@@ -901,6 +909,7 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
                 && last.scroll_container_key == group.scroll_container_key
                 && clip_shapes_match(&last.clip_shapes, &group.clip_shapes)
                 && alpha_masks_match(&last.alpha_mask, &group.alpha_mask)
+                && last.filter == group.filter
         } else {
             false
         };
@@ -1442,6 +1451,7 @@ mod tests {
                 clip_rect: None,
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [0.0, 0.0, 0.0],
                     size: [100.0, 50.0],
@@ -1456,6 +1466,7 @@ mod tests {
                 clip_rect: Some([0.0, 0.0, 100.0, 100.0]),
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [10.0, 10.0, 0.0],
                     size: [50.0, 50.0],
@@ -1478,6 +1489,7 @@ mod tests {
                 clip_rect: None,
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [0.0, 0.0, 0.0],
                     size: [100.0, 50.0],
@@ -1492,6 +1504,7 @@ mod tests {
                 clip_rect: None,
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [10.0, 10.0, 0.0],
                     size: [50.0, 50.0],
@@ -1517,6 +1530,7 @@ mod tests {
                 clip_rect: None,
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [0.0, 0.0, 0.0],
                     size: [100.0, 50.0],
@@ -1531,6 +1545,7 @@ mod tests {
                 clip_rect: Some([0.0, 0.0, 50.0, 50.0]),
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [10.0, 10.0, 0.0],
                     size: [30.0, 30.0],
@@ -1545,6 +1560,7 @@ mod tests {
                 clip_rect: None,
                 clip_shapes: vec![],
                 alpha_mask: None,
+                filter: None,
                 quads: vec![Quad {
                     position: [20.0, 20.0, 0.0],
                     size: [60.0, 60.0],

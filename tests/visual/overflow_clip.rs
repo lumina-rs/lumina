@@ -20,6 +20,7 @@ fn stencil_group(
     quads: Vec<Quad>,
 ) -> ClippedQuadGroup {
     ClippedQuadGroup {
+        filter: None,
         clip_rect: Some(bounds),
         clip_shapes: vec![ClipRegion {
             shape: clip_shape,

@@ -30,6 +30,8 @@
 
 mod blit;
 mod blur;
+mod color_matrix;
+mod drop_shadow;
 mod dual_filter;
 mod feedback;
 mod kawase;
@@ -48,9 +50,11 @@ mod sdf_text;
 
 pub use blit::{
     BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams,
-    MaskedBlitPipeline,
+    MaskedBlitPipeline, PremultCompositeParams, PremultCompositePipeline,
 };
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
+pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
+pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};
 pub use dual_filter::{DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};

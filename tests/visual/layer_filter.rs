@@ -1,0 +1,1389 @@
+//! Layer-filter integration — `filter: blur()` rendered through the **real
+//! compositor** (`render_clipped_quads` → the filter dispatch arm), the proof that
+//! Chunk 2's GPU arm renders a filtered element correctly end to end.
+//!
+//! A filtered group renders its subtree into an isolated `Rgba16Float`/render-format
+//! RTT, blurs it (premultiplied by construction — see `LAYER_FILTER..._PLAN.md` §5.8),
+//! and composites the result back over the scene with `PREMULTIPLIED_ALPHA_BLENDING`.
+//!
+//! Coverage is twofold, following the project's house style: relationship-based
+//! pixel assertions that state *what the filter must do* (an edge that softened, a
+//! halo that only ever brightens its background, a fade with no dark ring) — robust
+//! and self-documenting — plus a stored golden that pins the exact composited bytes
+//! against regression. The unit-level premultiplied-blur and premult-composite proofs
+//! (`premultiplied_blur.rs`, `premult_composite.rs`) gate the pieces; this gates them
+//! wired together through the compositor.
+//!
+//! Scope: a quad/gradient subtree, and — in the "Text inside a layer filter" block
+//! below — a filtered subtree's text, which renders into the layer RTT and blurs
+//! *with* it (plain + styled), is cache-folded, and stays correct across multiple
+//! filtered layers in one frame.
+
+use lumina::api::{Color, Filter, FilterChain, Quad};
+use lumina::layout::{ClippedQuadGroup, FilterRegion};
+use lumina::testing::CompositorTestHarness;
+
+#[cfg(feature = "text")]
+use lumina::layout::PositionedText;
+
+const W: u32 = 80;
+const H: u32 = 80;
+/// Centred 32×32 element (`x, y, w, h`), so its edges sit at 24 and 56.
+const SQ: [f32; 4] = [24.0, 24.0, 32.0, 32.0];
+const SIGMA: f32 = 4.0;
+const CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
+/// Background fill (opaque teal): every channel is below white, so a blurred white
+/// halo over it can only *brighten* it — a dark fringe would dip a channel below
+/// these values. Read back as `Rgba8UnormSrgb`, so the bytes echo these sRGB inputs.
+fn bg() -> Color {
+    Color::srgb(0.0, 0.30, 0.40)
+}
+
+/// `(r, g, b, a)` bytes at `(x, y)` of an `Rgba8` readback row buffer.
+fn px(buf: &[u8], x: u32, y: u32) -> (u8, u8, u8, u8) {
+    let i = ((y * W + x) * 4) as usize;
+    (buf[i], buf[i + 1], buf[i + 2], buf[i + 3])
+}
+
+fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
+    ClippedQuadGroup {
+        filter: None,
+        clip_rect: None,
+        clip_shapes: vec![],
+        alpha_mask: None,
+        quads,
+        overlay_index: None,
+        screen_layer: None,
+        scroll_container_key: None,
+    }
+}
+
+/// A full-canvas opaque background, drawn first so the filter composites over it.
+fn background_group() -> ClippedQuadGroup {
+    plain(vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(W as f32, H as f32)
+            .color(bg()),
+    ])
+}
+
+/// The centred white element as one group, optionally tagged with a filter chain.
+fn square_group(filter: Option<FilterChain>) -> ClippedQuadGroup {
+    let [x, y, w, h] = SQ;
+    let quad = Quad::new().at(x, y).size(w, h).color(Color::WHITE);
+    let mut group = plain(vec![quad]);
+    group.filter = filter.map(|chain| FilterRegion { chain, bounds: SQ });
+    group
+}
+
+/// A hard-edged element becomes a soft ramp: outside its geometric edge the filtered
+/// render gains the blur's halo (brighter than the unfiltered baseline, which is flat
+/// background there), and just inside the edge it loses energy to the spread (dimmer
+/// than the baseline's solid fill). Together: the edge softened. The element core,
+/// 4σ from any edge, is untouched in both.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_softens_a_hard_edge() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                square_group(Some(FilterChain::new(Filter::Blur(SIGMA)))),
+            ],
+            CLEAR,
+        )
+        .expect("render filtered");
+    let baseline = harness
+        .render_clipped_groups(&[background_group(), square_group(None)], CLEAR)
+        .expect("render baseline");
+
+    // Core (centre, 16px = 4σ from every edge) is full white in both renders.
+    for (label, buf) in [("filtered", &filtered), ("baseline", &baseline)] {
+        let (r, g, b, _) = px(buf, 40, 40);
+        assert!(
+            r > 230 && g > 230 && b > 230,
+            "{label} core should stay white, got ({r},{g},{b})"
+        );
+    }
+
+    // 2px OUTSIDE the bottom edge (y=58, edge at 56): the baseline is flat background
+    // (the square stops at 56); the filtered render has the blur's halo. Compare the
+    // red channel — background red is 0, so any halo is unambiguous.
+    let (fr_out, _, _, _) = px(&filtered, 40, 58);
+    let (br_out, _, _, _) = px(&baseline, 40, 58);
+    assert!(
+        fr_out > br_out + 30,
+        "outside the edge the blur should bleed a halo: filtered R {fr_out} vs baseline R {br_out}"
+    );
+
+    // 2px INSIDE the bottom edge (y=54): the baseline is solid white; the filtered
+    // render has spread some of that energy outward, so it is measurably dimmer.
+    let (fr_in, _, _, _) = px(&filtered, 40, 54);
+    let (br_in, _, _, _) = px(&baseline, 40, 54);
+    assert!(
+        fr_in + 15 < br_in,
+        "inside the edge the blur should soften the solid fill: filtered R {fr_in} vs baseline R {br_in}"
+    );
+}
+
+/// Premultiplied correctness through the compositor: the blurred white halo only ever
+/// *adds* light to the background (no straight-alpha dark fringe), and the radial fade
+/// from the white core out to the background is monotonic — no dark ring between the
+/// shape and its glow, which is the straight-alpha failure mode.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_is_premultiplied_no_dark_fringe() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let out = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                square_group(Some(FilterChain::new(Filter::Blur(SIGMA)))),
+            ],
+            CLEAR,
+        )
+        .expect("render");
+
+    // Core stays white.
+    let (cr, cg, cb, _) = px(&out, 40, 40);
+    assert!(
+        cr > 230 && cg > 230 && cb > 230,
+        "core should stay white, got ({cr},{cg},{cb})"
+    );
+
+    // The deep background (corner, far from any halo) is the input teal — the
+    // reference the halo must never dip below.
+    let (_, bg_g, bb, _) = px(&out, 4, 4);
+
+    // A ring 2px outside the element's edges: a white halo blends *toward* white, so
+    // every channel must be >= the background. A straight-alpha blur would average in
+    // the transparent texels' black and pull the halo below the background — a fringe.
+    for (x, y) in [(40, 58), (58, 40), (40, 22), (22, 40)] {
+        let (r, g, b, _) = px(&out, x, y);
+        assert!(
+            g + 4 >= bg_g && b + 4 >= bb,
+            "halo at ({x},{y}) = ({r},{g},{b}) darkened below background G={bg_g} B={bb} — a dark fringe"
+        );
+    }
+
+    // Radial profile straight down from the core (y = 40..72): brightness must be
+    // monotonically non-increasing (white core → fading halo → teal). A dark fringe
+    // shows up here as a dip — green rising again after it fell.
+    let mut prev = 256i32;
+    for y in 40..=72 {
+        let g = px(&out, 40, y).1 as i32;
+        assert!(
+            g <= prev + 3,
+            "vertical fade should not brighten again at y={y}: G={g} after running min {prev} (dark-ring fringe)"
+        );
+        prev = prev.min(g);
+    }
+}
+
+/// Stored golden + viewable artifact: a gel-style gloss — a semi-transparent
+/// white→faint gradient lozenge with `filter: blur` — composited over a deep-blue
+/// surface through the real compositor. Graduates the synthetic-disc
+/// `premult_vs_straight.png` proof to actual UI: the soft, premultiplied gloss the gel
+/// button needs. Pins the exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_gel_gloss_blur() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Deep-blue surface.
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(Color::srgb(0.04, 0.10, 0.24));
+
+    // The gloss: a rounded gradient lozenge, bright translucent white at the top
+    // fading downward — the gel's `:before` shine (CSS `linear-gradient` defaults to
+    // "to bottom"; Lumina's 90° is top→bottom). Bounds padded by the chain so the
+    // blur halo is not clipped.
+    let gloss_bounds = [16.0, 22.0, 48.0, 22.0];
+    let [gx, gy, gw, gh] = gloss_bounds;
+    let gloss = Quad::new()
+        .at(gx, gy)
+        .size(gw, gh)
+        .corner_radii([14.0, 14.0, 8.0, 8.0])
+        .gradient(
+            Color::srgba(1.0, 1.0, 1.0, 0.9),
+            Color::srgba(1.0, 1.0, 1.0, 0.25),
+        )
+        .gradient_angle_degrees(90.0);
+
+    let mut gloss_group = plain(vec![gloss]);
+    gloss_group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::Blur(3.0)),
+        bounds: gloss_bounds,
+    });
+
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/gel_gloss_blur",
+            &[plain(vec![surface]), gloss_group],
+            CLEAR,
+        )
+        .expect("render gloss");
+
+    assert!(
+        result.matches,
+        "gel gloss blur regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
+/// A 32×32 filtered square at `origin` filled with `color`, as one filtered group.
+fn filtered_square(origin: [f32; 2], color: Color) -> ClippedQuadGroup {
+    let [x, y] = origin;
+    let bounds = [x, y, 32.0, 32.0];
+    let mut group = plain(vec![Quad::new().at(x, y).size(32.0, 32.0).color(color)]);
+    group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::Blur(SIGMA)),
+        bounds,
+    });
+    group
+}
+
+/// The cross-frame cache: a static filtered element is rendered + blurred once (a
+/// miss), then composited straight from the cached texture on the next frame (a hit)
+/// with byte-identical output. Changing the content invalidates the key.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_is_cached_across_frames() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let origin = [24.0, 24.0];
+
+    // Frame 1: first sight of this filtered layer → a miss (renders + blurs).
+    let frame1 = harness
+        .render_clipped_groups(
+            &[background_group(), filtered_square(origin, Color::WHITE)],
+            CLEAR,
+        )
+        .expect("frame 1");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame should miss"
+    );
+
+    // Frame 2: identical content → a hit, composited from cache, same pixels.
+    let frame2 = harness
+        .render_clipped_groups(
+            &[background_group(), filtered_square(origin, Color::WHITE)],
+            CLEAR,
+        )
+        .expect("frame 2");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged second frame should hit"
+    );
+    assert_eq!(
+        frame1, frame2,
+        "a cache hit must reproduce the rendered blur exactly"
+    );
+
+    // Frame 3: changed colour → a different fingerprint → a miss, different result.
+    let frame3 = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                filtered_square(origin, Color::srgb(0.9, 0.2, 0.2)),
+            ],
+            CLEAR,
+        )
+        .expect("frame 3");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "changed content should miss"
+    );
+    assert_ne!(
+        frame2, frame3,
+        "changed content must re-blur to a different result"
+    );
+}
+
+/// The cache key is translation-invariant: moving a static filtered element reuses
+/// the cached blur (a hit) and just re-composites it at the new position — the blur
+/// of identical content is the same wherever it lands.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_cache_is_translation_invariant() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Frame 1: the element at its first position → a miss.
+    harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                filtered_square([24.0, 24.0], Color::WHITE),
+            ],
+            CLEAR,
+        )
+        .expect("frame 1");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats().1,
+        1,
+        "first position should miss"
+    );
+
+    // Frame 2: same element, translated down 16px → same fingerprint → a hit.
+    let moved = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                filtered_square([24.0, 40.0], Color::WHITE),
+            ],
+            CLEAR,
+        )
+        .expect("frame 2");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "a pure translation should reuse the cached blur"
+    );
+
+    // ...and the cached blur was composited at the NEW centre (40, 56), not the old.
+    let (r, g, b, _) = px(&moved, 40, 56);
+    assert!(
+        r > 230 && g > 230 && b > 230,
+        "translated layer's white core should land at the new position, got ({r},{g},{b})"
+    );
+}
+
+// === Colour-matrix segments on a layer ===
+//
+// A chain's colour run (grayscale / saturate / invert / sepia / …) folds to one
+// `FilterSegment::Color` matrix and runs as a premult-aware ping-pong pass over the
+// layer RTT (unpremultiply → matrix → re-premultiply, §5.8). These drive the real
+// compositor: tag a coloured square, render through the arm, read back, and assert
+// the colour relationship the filter must produce. Pixel sampling, not stored bytes,
+// so the checks are GPU-environment independent.
+
+/// A saturated red so a desaturating or inverting filter has an unambiguous effect:
+/// the red channel dominates, the others are low.
+fn saturated() -> Color {
+    Color::srgb(0.85, 0.12, 0.12)
+}
+
+/// The centred 32×32 square filled with `color`, tagged with `chain` (or plain when
+/// `None`) as one filtered group over the element bounds `SQ`.
+fn colour_square(color: Color, chain: Option<FilterChain>) -> ClippedQuadGroup {
+    let [x, y, w, h] = SQ;
+    let mut group = plain(vec![Quad::new().at(x, y).size(w, h).color(color)]);
+    group.filter = chain.map(|chain| FilterRegion { chain, bounds: SQ });
+    group
+}
+
+/// `filter: grayscale(1)` desaturates the layer: the saturated-red core, which reads
+/// red-dominant unfiltered, comes back neutral (R ≈ G ≈ B) — the luminance projection.
+/// The matrix runs in linear light and the readback is per-channel sRGB-encoded, but
+/// equal linear channels stay equal under any per-channel encoding, so the neutrality
+/// check is colour-space independent.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_grayscale_desaturates_a_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(saturated(), Some(FilterChain::new(Filter::Grayscale(1.0)))),
+            ],
+            CLEAR,
+        )
+        .expect("render grayscale");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // Baseline core is saturated red: the red channel clearly leads.
+    let (br, bgn, bb, _) = px(&baseline, 40, 40);
+    assert!(
+        br as i32 > bgn as i32 + 60 && br as i32 > bb as i32 + 60,
+        "baseline core should read saturated red, got ({br},{bgn},{bb})"
+    );
+
+    // Filtered core is neutral: the three channels collapse together.
+    let (fr, fg, fb, _) = px(&filtered, 40, 40);
+    let spread = fr.max(fg).max(fb) as i32 - fr.min(fg).min(fb) as i32;
+    assert!(
+        spread <= 8,
+        "grayscale core should read neutral (R≈G≈B), got ({fr},{fg},{fb}) spread {spread}"
+    );
+}
+
+/// `filter: invert(1)` flips the layer about mid-grey: a red core (R high, G/B low)
+/// comes back cyan (R low, G/B high). Asserts the channel swap against the unfiltered
+/// baseline — a relationship robust to the linear-matrix / sRGB-readback round-trip.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_invert_shifts_a_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(saturated(), Some(FilterChain::new(Filter::Invert(1.0)))),
+            ],
+            CLEAR,
+        )
+        .expect("render invert");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    let (fr, fg, fb, _) = px(&filtered, 40, 40);
+    let (br, bgn, bb, _) = px(&baseline, 40, 40);
+    assert!(
+        (fr as i32) < br as i32 - 30,
+        "invert should drop the red channel: filtered R {fr} vs baseline R {br}"
+    );
+    assert!(
+        fg as i32 > bgn as i32 + 40 && fb as i32 > bb as i32 + 40,
+        "invert should lift green and blue (red→cyan): filtered ({fr},{fg},{fb}) \
+         vs baseline ({br},{bgn},{bb})"
+    );
+}
+
+/// A mixed chain — `blur(σ) grayscale(1)` — must run **both** segments through the
+/// ping-pong: the result is desaturated (the colour segment ran) *and* soft-edged
+/// (the blur segment ran). This is the integration proof that segmentation +
+/// ping-pong execute an interleaved colour/spatial chain end to end.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_then_grayscale_runs_both_segments() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let chain = FilterChain::new(Filter::Blur(SIGMA)).then(Filter::Grayscale(1.0));
+    let filtered = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), Some(chain))],
+            CLEAR,
+        )
+        .expect("render blur+grayscale");
+    let sharp_red = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(saturated(), None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // The colour segment ran: the core is neutral, not red.
+    let (fr, fg, fb, _) = px(&filtered, 40, 40);
+    let spread = fr.max(fg).max(fb) as i32 - fr.min(fg).min(fb) as i32;
+    assert!(
+        spread <= 10,
+        "mixed chain core should be desaturated (R≈G≈B), got ({fr},{fg},{fb}) spread {spread}"
+    );
+
+    // The blur segment ran: 2px outside the bottom edge (y=58, edge at 56) the sharp
+    // baseline is flat background, while the blurred grey layer bleeds a halo there.
+    // The halo is neutral, so it lifts the background's empty red channel above zero.
+    let (halo_r, _, _, _) = px(&filtered, 40, 58);
+    let (base_r, _, _, _) = px(&sharp_red, 40, 58);
+    assert!(
+        halo_r as i32 > base_r as i32 + 12,
+        "blur should bleed a halo past the edge: filtered R {halo_r} vs sharp baseline R {base_r}"
+    );
+}
+
+/// Blur and a named colour op **commute** in premultiplied-linear space: a colour
+/// matrix is pointwise-linear on premultiplied RGBA (its CSS offset folds into the
+/// alpha column), and a separable blur is a per-channel spatial average, so the two
+/// act on orthogonal axes — `blur ∘ grayscale == grayscale ∘ blur`. Pinning that
+/// equality is a premult-correctness probe through the whole compositor: a colour
+/// pass that forgot to unpremultiply (or to re-premultiply) would make the orders
+/// diverge across the layer's soft alpha edge. CSS order is still honoured — it is
+/// verified structurally by the `segments()` unit tests; this records that *this
+/// particular* pair is genuinely order-free, so the difference stays at the float /
+/// readback-quantisation floor rather than a visible shift.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_and_grayscale_commute_in_premultiplied_linear() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let blur_then_grey = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    saturated(),
+                    Some(FilterChain::new(Filter::Blur(SIGMA)).then(Filter::Grayscale(1.0))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render blur→grayscale");
+    let grey_then_blur = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    saturated(),
+                    Some(FilterChain::new(Filter::Grayscale(1.0)).then(Filter::Blur(SIGMA))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render grayscale→blur");
+
+    // Largest single-channel difference anywhere, and how many pixels differ by more
+    // than a quantisation step. They must agree to within the float/8-bit floor.
+    let mut max_diff = 0i32;
+    let mut differing = 0usize;
+    for (a, b) in blur_then_grey.iter().zip(grey_then_blur.iter()) {
+        let d = (*a as i32 - *b as i32).abs();
+        max_diff = max_diff.max(d);
+        if d > 2 {
+            differing += 1;
+        }
+    }
+    assert!(
+        max_diff <= 6,
+        "blur and grayscale should commute: max channel difference {max_diff} is too large \
+         to be quantisation — a premult round-trip bug makes the orders diverge"
+    );
+    assert!(
+        differing < (W * H) as usize / 8,
+        "blur and grayscale should commute across the layer: {differing} channels differ by >2"
+    );
+}
+
+/// The layer cache folds the chain's colour params: an unchanged colour filter hits
+/// (composited from the cached result, byte-identical), and changing the colour op —
+/// `grayscale(1)` → `sepia(1)` — changes the fingerprint, so it misses and re-renders.
+/// Without the chain in the key a re-tinted layer would show its stale cached colour.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_colour_param_change_invalidates_cache() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let render = |h: &mut CompositorTestHarness, filter: Filter| {
+        h.render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(saturated(), Some(FilterChain::new(filter))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    // Frame 1: first sight of grayscale → a miss (renders + grades).
+    let f1 = render(&mut harness, Filter::Grayscale(1.0));
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+
+    // Frame 2: identical grayscale → a hit, composited from cache, same pixels.
+    let f2 = render(&mut harness, Filter::Grayscale(1.0));
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged colour filter hits"
+    );
+    assert_eq!(f1, f2, "a hit reproduces the cached grade exactly");
+
+    // Frame 3: switch to sepia → a different fingerprint → a miss, different result.
+    let f3 = render(&mut harness, Filter::Sepia(1.0));
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "a changed colour op misses"
+    );
+    assert_ne!(
+        f2, f3,
+        "grayscale and sepia must grade to different results"
+    );
+}
+
+/// Stored golden + viewable artifact: a colourful gradient lozenge with
+/// `filter: grayscale(1)`, composited over a blue surface through the real compositor.
+/// The lozenge reads as a neutral gradient while the surface stays blue — the layer
+/// filter is scoped to its own subtree, the parity property that matters. Pins the
+/// exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_grayscale_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Saturated blue surface, so a correctly-scoped grey lozenge is unmistakable.
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(Color::srgb(0.10, 0.20, 0.55));
+
+    // A rounded red→yellow gradient lozenge — vivid hues so grayscale visibly flattens
+    // them — tagged `grayscale(1)` over its own bounds.
+    let bounds = [16.0, 24.0, 48.0, 32.0];
+    let [lx, ly, lw, lh] = bounds;
+    let lozenge = Quad::new()
+        .at(lx, ly)
+        .size(lw, lh)
+        .corner_radii([16.0; 4])
+        .gradient(Color::srgb(0.90, 0.10, 0.10), Color::srgb(0.95, 0.85, 0.10))
+        .gradient_angle_degrees(90.0);
+
+    let mut lozenge_group = plain(vec![lozenge]);
+    lozenge_group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::Grayscale(1.0)),
+        bounds,
+    });
+
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/grayscale_layer",
+            &[plain(vec![surface]), lozenge_group],
+            CLEAR,
+        )
+        .expect("render grayscale layer");
+
+    assert!(
+        result.matches,
+        "grayscale layer golden regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
+// === Drop-shadow segments on a layer ===
+//
+// A `FilterSegment::DropShadow` blurs the layer's premultiplied working buffer
+// (its alpha channel becomes the blurred coverage), then runs the composite-under
+// pass: sample the blurred buffer at `uv − offset`, tint with the shadow colour,
+// and put the untouched content OVER it. These drive the real compositor through
+// the segment ping-pong; the pass itself is pinned in isolation by
+// `premult_drop_shadow.rs`.
+
+/// The house drop-shadow for these tests: down-right, σ = 2 (blur 4), opaque
+/// black — every property (offset side, under-ness, tint) reads unambiguously
+/// against the teal background.
+fn shadow_filter(offset: [f32; 2]) -> Filter {
+    Filter::DropShadow {
+        offset,
+        blur: 4.0,
+        color: Color::BLACK,
+    }
+}
+
+/// `filter: drop-shadow(10px 10px 4px black)` paints a dark copy below-right of
+/// the element and **under** it: the down-right region outside the square
+/// darkens versus the unfiltered baseline, the up-left region is untouched (a
+/// drop-shadow is one-sided, unlike a blur halo), and the content core stays
+/// pure white — a shadow composited *over* the content would darken it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_paints_an_offset_shadow_under_the_content() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    Color::WHITE,
+                    Some(FilterChain::new(shadow_filter([10.0, 10.0]))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render drop-shadow");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(Color::WHITE, None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // The content core stays pure white: the shadow went under, not over.
+    let (r, g, b, _) = px(&filtered, 40, 40);
+    assert!(
+        r > 230 && g > 230 && b > 230,
+        "core must stay white — the shadow composites under the content, got ({r},{g},{b})"
+    );
+
+    // Below the content's bottom edge (56), deep inside the shifted coverage
+    // (the sample maps 4px+ inside the content on both axes — near-full
+    // coverage; a corner-diagonal point would be attenuated on both axes):
+    // an opaque black shadow over teal darkens it decisively.
+    let (_, fg, fb, _) = px(&filtered, 40, 62);
+    let (_, bgn, bb, _) = px(&baseline, 40, 62);
+    assert!(
+        fg + 40 < bgn && fb + 40 < bb,
+        "below-right of the element the shadow should darken the background: \
+         filtered ({fg},{fb}) vs baseline ({bgn},{bb})"
+    );
+
+    // Above-left the shadow never reaches (it moved away): identical to baseline.
+    let (fr2, fg2, fb2, _) = px(&filtered, 20, 20);
+    let (br2, bg2, bb2, _) = px(&baseline, 20, 20);
+    assert!(
+        (fr2 as i32 - br2 as i32).abs() <= 2
+            && (fg2 as i32 - bg2 as i32).abs() <= 2
+            && (fb2 as i32 - bb2 as i32).abs() <= 2,
+        "a drop-shadow is one-sided: up-left must match the baseline, \
+         filtered ({fr2},{fg2},{fb2}) vs baseline ({br2},{bg2},{bb2})"
+    );
+}
+
+/// A `drop-shadow(…) blur(σ)` chain runs **both** spatial segments through the
+/// ping-pong: the shadow is present (below-right darkens) *and* the content's
+/// own edge softened (the blur bled a white halo past the sharp baseline's
+/// edge on the shadow-free side).
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_then_blur_runs_both_segments() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let chain = FilterChain::new(shadow_filter([10.0, 10.0])).then(Filter::Blur(2.0));
+    let filtered = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(Color::WHITE, Some(chain))],
+            CLEAR,
+        )
+        .expect("render drop-shadow + blur");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(Color::WHITE, None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // The shadow segment ran: below the element, deep in the shadow, it
+    // darkens versus baseline.
+    let (_, fg, _, _) = px(&filtered, 40, 62);
+    let (_, bgn, _, _) = px(&baseline, 40, 62);
+    assert!(
+        fg + 30 < bgn,
+        "shadow should darken below-right: filtered G {fg} vs baseline G {bgn}"
+    );
+
+    // The blur segment ran: 2px past the TOP edge (shadow-free side) the white
+    // content bled a halo — the background's empty red channel lifts.
+    let (fr, _, _, _) = px(&filtered, 40, 22);
+    let (br, _, _, _) = px(&baseline, 40, 22);
+    assert!(
+        fr > br + 20,
+        "blur should bleed a white halo past the top edge: filtered R {fr} vs baseline R {br}"
+    );
+}
+
+/// Drop-shadow does **not** commute with colour ops — the ordering test that
+/// matters (blur/colour genuinely commute; that pair is pinned above). A red
+/// shadow added *before* `grayscale(1)` is graded away to neutral grey; added
+/// *after*, it keeps its red. Both orders keep the white content white, so the
+/// shadow region is the whole difference — CSS left-to-right order, honoured
+/// per pixel.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_does_not_commute_with_colour_ops() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let red_shadow = Filter::DropShadow {
+        offset: [0.0, 12.0],
+        blur: 4.0,
+        color: Color::linear(1.0, 0.0, 0.0, 1.0),
+    };
+    let shadow_then_grey = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    Color::WHITE,
+                    Some(FilterChain::new(red_shadow).then(Filter::Grayscale(1.0))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render drop-shadow → grayscale");
+    let grey_then_shadow = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(Color::WHITE, Some(Filter::Grayscale(1.0).then(red_shadow))),
+            ],
+            CLEAR,
+        )
+        .expect("render grayscale → drop-shadow");
+
+    // Shadow interior: below the content (edge 56), deep inside the shifted
+    // coverage, where the opaque shadow's own colour shows.
+    let (ar, ag, ab, _) = px(&shadow_then_grey, 40, 62);
+    let (br, bgn, bb, _) = px(&grey_then_shadow, 40, 62);
+
+    // drop-shadow → grayscale: the grade ran over the shadow too — neutral.
+    let spread = ar.max(ag).max(ab) as i32 - ar.min(ag).min(ab) as i32;
+    assert!(
+        spread <= 8,
+        "grading after the shadow must desaturate it: got ({ar},{ag},{ab}) spread {spread}"
+    );
+
+    // grayscale → drop-shadow: the shadow was added after the grade — still red.
+    assert!(
+        br as i32 > bgn as i32 + 60 && br as i32 > bb as i32 + 60,
+        "a shadow added after the grade keeps its tint: got ({br},{bgn},{bb})"
+    );
+}
+
+/// The layer cache folds the shadow params, and — the regression this bakes in —
+/// two *consecutive misses* with different params each render their own result:
+/// the second miss must not replay the first's texture (the stale bind-group
+/// aliasing bug fixed in `encode_copy_opaque_isolated`). Then an unchanged
+/// chain hits byte-identically.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_param_change_misses_and_rerenders() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let render = |h: &mut CompositorTestHarness, offset: [f32; 2]| {
+        h.render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(Color::WHITE, Some(FilterChain::new(shadow_filter(offset)))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    // Frame 1: shadow to the right → miss.
+    let right = render(&mut harness, [10.0, 0.0]);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+
+    // Frame 2: shadow to the LEFT → a second consecutive miss with different
+    // params. Its pixels must be the left-shadow render, not frame 1's texture.
+    let left = render(&mut harness, [-10.0, 0.0]);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "a changed offset misses"
+    );
+    let (_, lg, _, _) = px(&left, 16, 40); // left of the element (edge 24)
+    let (_, rg, _, _) = px(&right, 16, 40);
+    assert!(
+        lg + 40 < rg,
+        "frame 2 must render ITS shadow (left side dark): left-shadow G {lg} \
+         vs right-shadow G {rg} — equal values mean a stale texture replayed"
+    );
+    let (_, lg_r, _, _) = px(&left, 64, 40); // right of the element (edge 56)
+    let (_, rg_r, _, _) = px(&right, 64, 40);
+    assert!(
+        rg_r + 30 < lg_r,
+        "and no shadow on its right side: left-shadow G {lg_r} vs right-shadow G {rg_r}"
+    );
+
+    // Frame 3: identical to frame 2 → a hit, byte-identical.
+    let again = render(&mut harness, [-10.0, 0.0]);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged shadow params hit"
+    );
+    assert_eq!(left, again, "a hit reproduces the cached shadow exactly");
+}
+
+/// Stored golden + viewable artifact: a rounded coral lozenge floating on a soft
+/// off-white surface with `drop-shadow(4px 6px 8px 55%-black)` — the material
+/// "card" look the parity bar needs. Pins the exact composited bytes
+/// (regenerate with `UPDATE_GOLDEN=1`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_drop_shadow_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Light surface, so the soft dark shadow reads like a floating card.
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(Color::srgb(0.93, 0.94, 0.96));
+
+    let bounds = [18.0, 16.0, 44.0, 30.0];
+    let [lx, ly, lw, lh] = bounds;
+    let lozenge = Quad::new()
+        .at(lx, ly)
+        .size(lw, lh)
+        .corner_radii([10.0; 4])
+        .color(Color::srgb(0.94, 0.42, 0.36));
+
+    let mut card = plain(vec![lozenge]);
+    card.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::DropShadow {
+            offset: [4.0, 6.0],
+            blur: 8.0,
+            color: Color::srgba(0.0, 0.0, 0.0, 0.55),
+        }),
+        bounds,
+    });
+
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/drop_shadow_layer",
+            &[plain(vec![surface]), card],
+            CLEAR,
+        )
+        .expect("render drop-shadow layer");
+
+    assert!(
+        result.matches,
+        "drop-shadow layer golden regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
+// === Text inside a layer filter ===
+//
+// A filtered subtree's glyphs must render INTO the layer RTT — in RTT-local space,
+// before the chain — so they blur *with* the layer, instead of drawing sharp on
+// top. These drive the real compositor: queue tagged `PositionedText`, render the
+// matching filtered group, read back. Coverage mirrors the quad cases: a
+// relationship pixel assertion (edges that softened), the cache (a text edit
+// re-blurs), and a viewable golden.
+
+/// Canvas for the text cases — roomy enough that a blurred glyph's halo and the
+/// padded RTT both stay inside it.
+#[cfg(feature = "text")]
+const TW: u32 = 140;
+#[cfg(feature = "text")]
+const TH: u32 = 72;
+
+/// A white single-line label at `(x, y)`, optionally tagged for `filter`'s layer
+/// so the compositor routes its glyphs into that layer's RTT.
+#[cfg(feature = "text")]
+fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> PositionedText {
+    use lumina::api::{TextOverflow, ViewId};
+    PositionedText {
+        view_id: ViewId(0),
+        text: text.to_string(),
+        x,
+        y,
+        z_index: 1.0,
+        width: TW as f32,
+        height: 48.0,
+        font_size: 36.0,
+        line_height: 42.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        filter_layer: filter.map(|f| f.identity()),
+        view_key: None,
+        edit_info: None,
+    }
+}
+
+/// A filtered text layer: a group carrying `chain` over `bounds` with no quads of
+/// its own, so the only thing in the RTT is the routed text — isolating the text
+/// blur from any backing fill.
+#[cfg(feature = "text")]
+fn filtered_text_layer(bounds: [f32; 4], chain: FilterChain) -> ClippedQuadGroup {
+    let mut group = plain(vec![]);
+    group.filter = Some(FilterRegion { chain, bounds });
+    group
+}
+
+/// Count of pixels whose brightest channel falls in the half-open band `[lo, hi)`.
+/// The dark background sits below ~30, solid white text at 255; the in-between
+/// band is the glyph-edge ramp — a thin AA rim for sharp text, a wide gradient
+/// once blurred.
+#[cfg(feature = "text")]
+fn band_count(buf: &[u8], lo: u16, hi: u16) -> usize {
+    buf.chunks_exact(4)
+        .filter(|p| {
+            let l = p[0].max(p[1]).max(p[2]) as u16;
+            l >= lo && l < hi
+        })
+        .count()
+}
+
+/// A dark surface covering the whole canvas (so white glyphs read as bright ink).
+#[cfg(feature = "text")]
+fn text_surface() -> ClippedQuadGroup {
+    plain(vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(TW as f32, TH as f32)
+            .color(Color::srgb(0.03, 0.05, 0.10)),
+    ])
+}
+
+/// `filter: blur` over a text label softens its glyph edges: the filtered render's
+/// edge ramp is far wider than the sharp baseline's AA rim, and its solid cores
+/// lose energy to the spread. Proves the glyphs actually went *through* the blur,
+/// not over it.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_softens_text() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let chain = FilterChain::new(Filter::Blur(3.0));
+    let region = FilterRegion {
+        chain: chain.clone(),
+        bounds,
+    };
+
+    // Filtered: the label tagged into the layer, drawn through the filter arm.
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[label("Blur", 24.0, 16.0, Some(&region))]);
+    let filtered = harness
+        .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
+        .expect("render filtered text");
+
+    // Baseline: the same label, untagged — renders sharp, in the normal text pass.
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[label("Blur", 24.0, 16.0, None)]);
+    let baseline = harness
+        .render_clipped_groups(&[text_surface()], CLEAR)
+        .expect("render baseline text");
+
+    // Both actually rendered glyphs.
+    assert!(
+        band_count(&filtered, 60, 256) > 30,
+        "filtered text should render glyphs"
+    );
+    assert!(
+        band_count(&baseline, 60, 256) > 30,
+        "baseline text should render glyphs"
+    );
+
+    // Decisive: a blur turns crisp glyph edges into wide soft ramps, so the count
+    // of partially-lit edge pixels dwarfs sharp text's thin AA rim.
+    let soft_filtered = band_count(&filtered, 40, 210);
+    let soft_baseline = band_count(&baseline, 40, 210);
+    assert!(
+        soft_filtered > soft_baseline * 2,
+        "blurred glyph edges should be much softer: filtered soft-band {soft_filtered} \
+         vs sharp baseline {soft_baseline}"
+    );
+
+    // ...and the blur drains the solid cores, so fewer pixels stay fully lit.
+    let solid_filtered = band_count(&filtered, 235, 256);
+    let solid_baseline = band_count(&baseline, 235, 256);
+    assert!(
+        solid_filtered < solid_baseline,
+        "blur should reduce fully-lit glyph coverage: filtered {solid_filtered} \
+         vs sharp {solid_baseline}"
+    );
+}
+
+/// The layer cache folds in the text: an unchanged label hits (composited from the
+/// cached blur, byte-identical); editing the text changes the fingerprint, so it
+/// misses and re-blurs. Without the text in the key, a relabelled layer would show
+/// its stale cached glyphs.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_text_change_invalidates_cache() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let region = FilterRegion {
+        chain: FilterChain::new(Filter::Blur(3.0)),
+        bounds,
+    };
+
+    let frame = |h: &mut CompositorTestHarness, text: &str| {
+        h.compositor_mut()
+            .queue_positioned_text(&[label(text, 24.0, 16.0, Some(&region))]);
+        h.render_clipped_groups(
+            &[
+                text_surface(),
+                filtered_text_layer(bounds, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    // Frame 1: first sight of this filtered label → a miss (renders + blurs).
+    let f1 = frame(&mut harness, "Alpha");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+
+    // Frame 2: identical label → a hit, composited from cache, same pixels.
+    let f2 = frame(&mut harness, "Alpha");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged label hits"
+    );
+    assert_eq!(f1, f2, "a hit reproduces the cached blurred text exactly");
+
+    // Frame 3: changed text → folded into the key → a miss, different result.
+    let f3 = frame(&mut harness, "Bravo");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "changed text misses"
+    );
+    assert_ne!(f2, f3, "changed text must re-blur to a different result");
+}
+
+/// Stored golden + viewable artifact: a blurred label composited over a deep
+/// surface through the real compositor — the frosted-text the parity bar needs.
+/// Pins the exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_filter_blur_text() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let chain = FilterChain::new(Filter::Blur(2.0));
+    let region = FilterRegion {
+        chain: chain.clone(),
+        bounds,
+    };
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[label("Frost", 22.0, 16.0, Some(&region))]);
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/blur_text",
+            &[text_surface(), filtered_text_layer(bounds, chain)],
+            CLEAR,
+        )
+        .expect("render");
+    assert!(
+        result.matches,
+        "filtered text golden regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
+/// Styled text (outline) inside a filter takes the styled-pipeline RTT path, not
+/// the plain one. It must blur too: the outlined label's edges soften versus a
+/// sharp styled baseline — proving the styled branch of `render_text_ranges_to_rtt`
+/// (its own pipeline + per-layer uniform) actually runs.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_softens_styled_text() {
+    use lumina::api::{TextOutline, TextOverflow, ViewId};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let chain = FilterChain::new(Filter::Blur(3.0));
+    let region = FilterRegion {
+        chain: chain.clone(),
+        bounds,
+    };
+
+    // A label carrying an outline → routed through the styled pipeline.
+    let styled = |filter: Option<&FilterRegion>| PositionedText {
+        outline: Some(TextOutline {
+            color: Color::srgb(0.2, 0.5, 1.0),
+            width: 2.0,
+        }),
+        view_id: ViewId(0),
+        text: "Glow".to_string(),
+        x: 24.0,
+        y: 16.0,
+        z_index: 1.0,
+        width: TW as f32,
+        height: 48.0,
+        font_size: 36.0,
+        line_height: 42.0,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        vibrant: None,
+        font_family: None,
+        letter_spacing: 0.0,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: None,
+        filter_layer: filter.map(|f| f.identity()),
+        view_key: None,
+        edit_info: None,
+    };
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[styled(Some(&region))]);
+    let filtered = harness
+        .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
+        .expect("render filtered styled text");
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[styled(None)]);
+    let baseline = harness
+        .render_clipped_groups(&[text_surface()], CLEAR)
+        .expect("render baseline styled text");
+
+    assert!(
+        band_count(&filtered, 60, 256) > 30,
+        "styled text should render glyphs through the filter"
+    );
+    let soft_filtered = band_count(&filtered, 40, 210);
+    let soft_baseline = band_count(&baseline, 40, 210);
+    assert!(
+        soft_filtered > soft_baseline * 2,
+        "blurred styled glyph edges should be much softer: filtered {soft_filtered} \
+         vs sharp baseline {soft_baseline}"
+    );
+}
+
+/// Two filtered text layers of **different sizes** in one frame must each blur in
+/// their own RTT-local space. This is the guard for per-layer uniforms: the RTT
+/// viewport differs per layer, and buffer writes are immediate while passes are
+/// deferred — a single shared text uniform would let the last layer's viewport win
+/// for both, misprojecting the other. Decisive check: each layer's region in the
+/// combined render is byte-identical to that layer rendered alone (a clobber would
+/// perturb the first layer when the second's uniform overwrote it).
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn multiple_filtered_text_layers_each_blur_independently() {
+    const MW: u32 = 160;
+    const MH: u32 = 128;
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(MW, MH)).expect("harness");
+
+    // Distinct sizes → distinct RTT viewports → exercises uniform isolation.
+    let bounds_a = [12.0, 8.0, 100.0, 40.0];
+    let bounds_b = [12.0, 72.0, 136.0, 44.0];
+    let region = |b: [f32; 4]| FilterRegion {
+        chain: FilterChain::new(Filter::Blur(3.0)),
+        bounds: b,
+    };
+    let surface = || {
+        plain(vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(MW as f32, MH as f32)
+                .color(Color::srgb(0.03, 0.05, 0.10)),
+        ])
+    };
+
+    // Layer A alone.
+    harness.compositor_mut().queue_positioned_text(&[label(
+        "AVA",
+        18.0,
+        12.0,
+        Some(&region(bounds_a)),
+    )]);
+    let solo_a = harness
+        .render_clipped_groups(
+            &[
+                surface(),
+                filtered_text_layer(bounds_a, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render solo A");
+
+    // Layer B alone.
+    harness.compositor_mut().queue_positioned_text(&[label(
+        "WMW",
+        18.0,
+        76.0,
+        Some(&region(bounds_b)),
+    )]);
+    let solo_b = harness
+        .render_clipped_groups(
+            &[
+                surface(),
+                filtered_text_layer(bounds_b, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render solo B");
+
+    // Both together, in one frame (two RTTs, two uniforms).
+    harness.compositor_mut().queue_positioned_text(&[
+        label("AVA", 18.0, 12.0, Some(&region(bounds_a))),
+        label("WMW", 18.0, 76.0, Some(&region(bounds_b))),
+    ]);
+    let combined = harness
+        .render_clipped_groups(
+            &[
+                surface(),
+                filtered_text_layer(bounds_a, FilterChain::new(Filter::Blur(3.0))),
+                filtered_text_layer(bounds_b, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render combined");
+
+    // Differing pixels between two buffers within rows `[y0, y1)`.
+    let region_diff = |a: &[u8], b: &[u8], y0: u32, y1: u32| -> usize {
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in 0..MW {
+                let i = ((y * MW + x) * 4) as usize;
+                if a[i..i + 4] != b[i..i + 4] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    // A's region (well above B's RTT, which starts at y≈63) is identical whether B
+    // is present or not; likewise B's region. Sanity: each actually drew ink.
+    assert!(
+        band_count(&solo_a, 60, 256) > 20 && band_count(&solo_b, 60, 256) > 20,
+        "each layer alone should render glyphs"
+    );
+    assert_eq!(
+        region_diff(&combined, &solo_a, 0, 50),
+        0,
+        "layer A's region must be unaffected by layer B — a shared uniform would clobber it"
+    );
+    assert_eq!(
+        region_diff(&combined, &solo_b, 70, MH),
+        0,
+        "layer B's region must be unaffected by layer A — a shared uniform would clobber it"
+    );
+}

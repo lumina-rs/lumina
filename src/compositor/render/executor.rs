@@ -1171,7 +1171,6 @@ impl Compositor {
                             if let Some(ref blur_pipeline) = resources.blur_pipeline {
                                 blur_pipeline.encode_horizontal_pass(
                                     encoder,
-                                    queue,
                                     device,
                                     &BlurPassParams {
                                         source: blur_a,
@@ -1183,7 +1182,6 @@ impl Compositor {
                                 );
                                 blur_pipeline.encode_vertical_pass(
                                     encoder,
-                                    queue,
                                     device,
                                     &BlurPassParams {
                                         source: blur_b,

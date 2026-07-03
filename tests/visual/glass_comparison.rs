@@ -405,6 +405,7 @@ fn glass_parity_auto_vs_clipped() {
 
     // Under test: clipped path (single unclipped group)
     let groups = vec![ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,

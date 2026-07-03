@@ -970,6 +970,12 @@ pub struct QueuedText {
     pub overflow: crate::api::TextOverflow,
     /// Key of the scroll container this text belongs to, if any.
     pub scroll_container_key: Option<String>,
+    /// Identity of the `filter` layer this text belongs to, if any
+    /// ([`crate::layout::FilterRegion::identity`]). When set, the compositor
+    /// renders this glyph into that filter layer's offscreen RTT (before the
+    /// chain) so it blurs with the layer's quads. Carried over from
+    /// [`crate::layout::PositionedText::filter_layer`].
+    pub filter_layer: Option<u64>,
     /// The view's own key, if set. Used as the preferred cache key for
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
@@ -1285,6 +1291,12 @@ pub struct CompositorState {
     /// Whether backdrop blur effects are enabled
     pub backdrop_enabled: bool,
 
+    /// Active whole-frame colour filter, applied as a final post-process over
+    /// the composited output (CSS `filter`-style grading: grayscale, sepia,
+    /// brightness, …). `None` means no filter. Set via
+    /// [`Compositor::set_output_filter`](crate::Compositor::set_output_filter).
+    pub output_filter: Option<crate::api::FilterChain>,
+
     /// GPU instance buffer capacity for background/foreground (number of quads)
     pub buffer_capacity: usize,
 
@@ -1467,6 +1479,7 @@ impl CompositorState {
             surface_format: None,
             backdrop_config: BackdropConfig::default(),
             backdrop_enabled: true,
+            output_filter: None,
             buffer_capacity,
             #[cfg(feature = "text")]
             text_buffer_capacity: buffer_capacity,
@@ -2063,6 +2076,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2117,6 +2131,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2170,6 +2185,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2552,6 +2568,7 @@ mod tests {
             text_scale: 1.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         };

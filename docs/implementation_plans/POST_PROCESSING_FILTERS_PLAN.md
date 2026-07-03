@@ -1,12 +1,59 @@
 # Post-Processing Filters Implementation Plan
 
-> **Status**: NOT STARTED — Medium priority. CSS-parity color filters.
+> **Status**: **Phase 1 implemented & merged** to `lumina` (2026-06-03, commit
+> `57c2b25`) — see "Phase 1 — As-Built" below. **Phase 2 is superseded** by
+> `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §5 (per-element filters ride the
+> layer-filter pipeline, not a separate `filter_cache.rs`). **Phase 3** (blend
+> modes + convolution) not started.
 > **Created**: December 2025
 > **Estimated effort**: ~1400 lines total across 3 phases
 
 ## Overview
 
 Add comprehensive post-processing filters to Lumina, matching the filter capabilities of CSS, Core Animation, Windows.UI.Composition, and Flutter. This is **not optional**—every major platform provides these features, and users expect them.
+
+## Phase 1 — As-Built (2026-06-03)
+
+Phase 1 landed as the colour-matrix foundation the layer-filter plan's Phase B
+builds on. What shipped, including deviations from the design below:
+
+- **Public API in `src/api/filter.rs` (as planned):** `Filter` (the colour ops),
+  `ColorMatrix`, `FilterChain`, re-exported at the crate root. One correction to
+  the design: `ColorMatrix` composition is a single `then(&self, next)` ("apply
+  self first, then next"). The draft's `multiply` + `fold` pseudocode composed in
+  the wrong order for CSS's left-to-right semantics; the order is now pinned by a
+  non-commuting unit test. The luminance basis is unified to Rec.601
+  `(0.213, 0.715, 0.072)` across saturate/grayscale/hue-rotate (the draft mixed
+  BT.709 into saturate only).
+- **Pipeline named `ColorMatrixPipeline` (`backend/pipelines/color_matrix.rs`),
+  not `FilterPipeline`/`filter.rs`.** The layer-filter plan (§5) distinguishes the
+  *colour-matrix pass* (a chain stage) from the *layer-filter pipeline* (Phase B);
+  precise names avoid a later collision. Shader `shaders/color_matrix.wgsl`,
+  single folded 4×4+bias pass, REPLACE blend, fresh per-encode bind groups (no
+  pointer-keyed cache). Registered as `Pipeline::ColorMatrix` in the registry /
+  `PipelineSet` / `CompositorResources`.
+- **Whole-output integration is `Compositor::set_output_filter`, not
+  `RenderRequest.filter`.** The live compositor has no single `RenderRequest`
+  entry — apps render via `render_instances` / `render_with_auto_backdrop` /
+  `render_clipped_quads`, each writing directly to the output. So the whole-frame
+  filter is persistent compositor state
+  (`set_output_filter(impl Into<FilterChain>)` / `clear_output_filter` / `output_filter`)
+  applied at the real choke points: a wrapper over `render_with_instances` (covers
+  `render_instances` + auto-backdrop) and the `render_clipped_quads` finalize. The
+  scene is composited to an offscreen target, then one colour-matrix pass writes
+  the graded result to the output. Format-safe (reuses `surface_format`, correct
+  under HDR), zero-cost when unset.
+- **Tests:** colour-matrix maths is unit-tested in `api/filter.rs`; the whole-frame
+  pass has pixel-sampling GPU tests in `tests/visual/output_filter.rs` (grayscale
+  neutralise + round-trip, invert per-channel linear-sum-to-1, the clipped path),
+  chosen over stored-PNG goldens, which are GPU-environment sensitive here.
+- **Not covered:** the low-level `render_to_view` entry (used by
+  `OverlayCompositor`) does not yet apply the output filter; HDR is correct by
+  construction but untested.
+- **Superseded / corrected:** Phase 2 (`filter_cache.rs`, per-element filters) is
+  replaced by the layer-filter pipeline (LAYER plan §5). The "Target Filters"
+  table's `blur()` / `drop-shadow()` "already implemented" rows were wrong and are
+  corrected below.
 
 ## Platform Comparison
 
@@ -48,8 +95,8 @@ All three phases are **required** for platform parity.
 | `hue-rotate()` | `filter: hue-rotate(90deg)` | Color matrix: rotation |
 | `invert()` | `filter: invert(1.0)` | Color matrix: 1.0 - color |
 | `opacity()` | `filter: opacity(0.5)` | Alpha multiply (already have) |
-| `blur()` | `filter: blur(5px)` | Already implemented |
-| `drop-shadow()` | `filter: drop-shadow(...)` | Already implemented (SDF) |
+| `blur()` | `filter: blur(5px)` | ❌ Spatial, not a colour matrix — content blur via the layer pipeline (LAYER plan §5 / Phase B) |
+| `drop-shadow()` | `filter: drop-shadow(...)` | ❌ Spatial, not the geometric SDF shadow — content drop-shadow via the layer pipeline (LAYER plan §5 / Phase C) |
 
 ### Per-Element Filters (Phase 2)
 

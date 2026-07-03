@@ -39,6 +39,24 @@ mod simple;
 #[path = "visual/box_shadow.rs"]
 mod box_shadow;
 
+#[path = "visual/output_filter.rs"]
+mod output_filter;
+
+#[path = "visual/premultiplied_blur.rs"]
+mod premultiplied_blur;
+
+#[path = "visual/premult_composite.rs"]
+mod premult_composite;
+
+#[path = "visual/premult_color_matrix.rs"]
+mod premult_color_matrix;
+
+#[path = "visual/premult_drop_shadow.rs"]
+mod premult_drop_shadow;
+
+#[path = "visual/gel.rs"]
+mod gel;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
@@ -125,3 +143,6 @@ mod clipped_backdrop_overlay;
 
 #[path = "visual/clipped_backdrop_cascade_groups.rs"]
 mod clipped_backdrop_cascade_groups;
+
+#[path = "visual/layer_filter.rs"]
+mod layer_filter;

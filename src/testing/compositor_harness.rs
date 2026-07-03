@@ -107,6 +107,23 @@ impl CompositorTestHarness {
         config: HeadlessConfig,
         golden_dir: impl AsRef<Path>,
     ) -> Result<Self, CompositorHarnessError> {
+        Self::with_config_impl(config, golden_dir, false).await
+    }
+
+    /// Like [`new`](Self::new) but with text rendering enabled, for tests that
+    /// queue glyphs through the clipped path — e.g. text inside a layer filter.
+    /// Queue text with [`compositor_mut().queue_positioned_text`] before calling
+    /// [`render_clipped_groups`](Self::render_clipped_groups).
+    #[cfg(feature = "text")]
+    pub async fn new_with_text(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
+        Self::with_config_impl(HeadlessConfig::new(width, height), "tests/golden", true).await
+    }
+
+    async fn with_config_impl(
+        config: HeadlessConfig,
+        golden_dir: impl AsRef<Path>,
+        enable_text: bool,
+    ) -> Result<Self, CompositorHarnessError> {
         let width = config.width;
         let height = config.height;
         let format = config.format;
@@ -115,12 +132,20 @@ impl CompositorTestHarness {
 
         // Use rich pipeline set to include Material pipeline for backdrop blur
         // and increase max backdrop regions for multi-region tests
-        let compositor = Compositor::builder()
+        let builder = Compositor::builder()
             .size(width, height)
             .scale(1.0) // Tests use scale factor 1.0 for predictable results
             .prewarm(PipelineSet::rich())
-            .max_backdrop_regions(16)
-            .build(ctx.device_arc(), ctx.queue_arc(), format)?;
+            .max_backdrop_regions(16);
+        #[cfg(feature = "text")]
+        let builder = if enable_text {
+            builder.with_text()
+        } else {
+            builder
+        };
+        #[cfg(not(feature = "text"))]
+        let _ = enable_text;
+        let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
         let golden = GoldenTest::new(golden_dir)
             .with_tolerance(2)

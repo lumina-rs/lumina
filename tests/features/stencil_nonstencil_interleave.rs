@@ -14,6 +14,7 @@ use lumina::testing::CompositorTestHarness;
 /// Helper: a non-stencil group with a single colored quad.
 fn plain_group(x: f32, y: f32, w: f32, h: f32, color: Color) -> ClippedQuadGroup {
     ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,
@@ -27,6 +28,7 @@ fn plain_group(x: f32, y: f32, w: f32, h: f32, color: Color) -> ClippedQuadGroup
 /// Helper: a stencil-clipped group (simulates overflow:hidden + border-radius).
 fn stencil_group(bounds: [f32; 4], corner_radii: [f32; 4], quads: Vec<Quad>) -> ClippedQuadGroup {
     ClippedQuadGroup {
+        filter: None,
         clip_rect: Some(bounds),
         clip_shapes: vec![ClipRegion {
             shape: Shape::RoundedRect,

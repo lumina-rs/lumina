@@ -179,6 +179,358 @@ fn view_tree_generate_clipped_quads() {
     assert!(!groups.is_empty());
 }
 
+// === Filter Isolation Tests ===
+
+#[test]
+fn filter_tags_element_as_isolated_group() {
+    use crate::api::{Filter, FilterChain};
+
+    // A filtered leaf forms its own group carrying the FilterRegion — the chain
+    // it was given and the element's box as bounds.
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(80.0)
+                    .height(40.0)
+                    .background(Color::BLUE)
+                    .filter(Filter::Blur(3.0)),
+            ),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    let filtered: Vec<_> = groups.iter().filter(|g| g.filter.is_some()).collect();
+    assert_eq!(filtered.len(), 1, "exactly one group carries a filter");
+    let region = filtered[0].filter.as_ref().unwrap();
+    assert_eq!(region.chain, FilterChain::from(Filter::Blur(3.0)));
+    // bounds = the element's box; width/height are the styled size in logical px.
+    assert_eq!([region.bounds[2], region.bounds[3]], [80.0, 40.0]);
+    assert_eq!(
+        filtered[0].quads.len(),
+        1,
+        "the filtered element's own quad"
+    );
+}
+
+#[test]
+fn filter_subtree_isolates_into_one_group() {
+    use crate::api::Filter;
+
+    // A filtered container and its children share one FilterRegion and group
+    // together — the whole subtree is one isolation layer.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(300.0))
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(120.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(2.0)),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(Color::WHITE),
+                    ),
+                )
+                .child(
+                    View::new().style(Style::new().width(40.0).height(40.0).background(Color::RED)),
+                ),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    let filtered: Vec<_> = groups.iter().filter(|g| g.filter.is_some()).collect();
+    assert_eq!(filtered.len(), 1, "the subtree isolates into one group");
+    assert_eq!(
+        filtered[0].quads.len(),
+        3,
+        "container + two children share the filter layer"
+    );
+    let region = filtered[0].filter.as_ref().unwrap();
+    assert_eq!([region.bounds[2], region.bounds[3]], [120.0, 120.0]);
+}
+
+#[test]
+fn filter_makes_group_non_mergeable() {
+    use crate::api::Filter;
+
+    // Unfiltered | filtered | unfiltered siblings: the filtered one is its own
+    // group, and its unfiltered neighbours cannot coalesce across it.
+    let leaf = |c: Color| View::new().style(Style::new().width(50.0).height(50.0).background(c));
+    let root = View::new()
+        .style(Style::new().width(300.0).height(100.0))
+        .child(leaf(Color::RED))
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::BLUE)
+                    .filter(Filter::Blur(2.0)),
+            ),
+        )
+        .child(leaf(Color::GREEN));
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    assert_eq!(
+        groups.iter().filter(|g| g.filter.is_some()).count(),
+        1,
+        "one filtered group"
+    );
+    // Three separate groups: the filter splits its identically-clipped neighbours.
+    assert_eq!(
+        groups.len(),
+        3,
+        "filter is a non-mergeable boundary, got {} groups",
+        groups.len()
+    );
+}
+
+#[test]
+fn nested_filter_splits_into_independent_sibling_layers() {
+    use crate::api::{Filter, FilterChain};
+
+    // Pins the VERIFIED nesting behavior, not the CSS ideal: a filtered element
+    // inside a filtered ancestor REPLACES the inherited tag, so its subtree forms
+    // its own isolation layer beside the ancestor's. Isolation is correct — each
+    // chain runs over exactly its own subtree — but composition is incomplete:
+    // the ancestor's chain never processes the inner element's filtered result
+    // (a blurred parent leaves a filtered child sharp). Closing that needs a
+    // layer-in-layer composition primitive: render the inner layer first, then
+    // feed its composite into the outer chain's RTT. Until it exists, the scene
+    // walk warns and this split is the contract the arm renders.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(300.0))
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(120.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(4.0)),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(Color::WHITE),
+                    ),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(40.0)
+                            .height(40.0)
+                            .background(Color::RED)
+                            .filter(Filter::Grayscale(1.0)),
+                    ),
+                ),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let groups = tree.generate_clipped_quads();
+
+    let filtered: Vec<_> = groups.iter().filter(|g| g.filter.is_some()).collect();
+    assert_eq!(filtered.len(), 2, "outer and inner form separate layers");
+
+    let outer = filtered
+        .iter()
+        .find(|g| g.filter.as_ref().unwrap().chain == FilterChain::from(Filter::Blur(4.0)))
+        .expect("outer blur layer exists");
+    let inner = filtered
+        .iter()
+        .find(|g| g.filter.as_ref().unwrap().chain == FilterChain::from(Filter::Grayscale(1.0)))
+        .expect("inner grayscale layer exists");
+
+    // The outer layer keeps the container and its unfiltered child; the inner
+    // element left it — its quad lives in the inner layer alone.
+    assert_eq!(
+        outer.quads.len(),
+        2,
+        "outer layer holds the container + its unfiltered child only"
+    );
+    assert_eq!(inner.quads.len(), 1, "inner layer holds its own quad");
+
+    // Each layer's bounds are its own element's box — the inner region is not
+    // some intersection or union with the ancestor's.
+    assert_eq!(
+        [
+            outer.filter.as_ref().unwrap().bounds[2],
+            outer.filter.as_ref().unwrap().bounds[3]
+        ],
+        [120.0, 120.0]
+    );
+    assert_eq!(
+        [
+            inner.filter.as_ref().unwrap().bounds[2],
+            inner.filter.as_ref().unwrap().bounds[3]
+        ],
+        [40.0, 40.0]
+    );
+}
+
+#[test]
+fn filter_tags_text_with_layer_identity() {
+    use crate::api::Filter;
+
+    // A filtered container with a text child, beside an unfiltered text sibling.
+    // The filtered subtree's text must carry its layer's identity (so the
+    // compositor routes the glyphs into that layer's RTT to blur with the quads);
+    // the sibling's text must carry none.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(200.0))
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(3.0)),
+                )
+                .text("Frosted"),
+        )
+        .child(
+            View::new()
+                .style(Style::new().width(120.0).height(60.0))
+                .text("Plain"),
+        );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let state = InteractionContext::new();
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+
+    let region = scene
+        .quad_groups
+        .iter()
+        .find_map(|g| g.filter.as_ref())
+        .expect("a filtered group exists");
+    let layer_id = region.identity();
+
+    let frosted = scene
+        .text
+        .iter()
+        .find(|t| t.text == "Frosted")
+        .expect("filtered text emitted");
+    assert_eq!(
+        frosted.filter_layer,
+        Some(layer_id),
+        "filtered text must carry its layer's identity, matching the quads' group"
+    );
+
+    let plain = scene
+        .text
+        .iter()
+        .find(|t| t.text == "Plain")
+        .expect("unfiltered text emitted");
+    assert_eq!(
+        plain.filter_layer, None,
+        "unfiltered text carries no filter layer"
+    );
+}
+
+#[test]
+fn filtered_text_keeps_tag_on_cache_replay() {
+    use crate::api::Filter;
+
+    // A keyed filtered subtree with text. The scene-fragment cache replays the
+    // whole subtree on the second walk (its dirty flag is cleared after the
+    // first); the replayed text must keep its filter-layer tag, or it would draw
+    // unfiltered on top. The tag rides through because text is cached/replayed
+    // wholesale and `hash_traversal_context` gates replay on the inherited filter.
+    let root = View::new()
+        .style(Style::new().width(300.0).height(200.0))
+        .child(
+            View::new()
+                .key("frosted-card")
+                .style(
+                    Style::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .background(Color::BLUE)
+                        .filter(Filter::Blur(3.0)),
+                )
+                .text("Frosted"),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let state = InteractionContext::new();
+
+    let first = tree.generate_clipped_scene(&state, 0.0);
+    let expected = first
+        .quad_groups
+        .iter()
+        .find_map(|g| g.filter.as_ref())
+        .map(|r| r.identity())
+        .expect("filtered group on first walk");
+
+    // Second walk: the keyed subtree replays from the fragment cache.
+    let replayed = tree.generate_clipped_scene(&state, 0.0);
+    let frosted = replayed
+        .text
+        .iter()
+        .find(|t| t.text == "Frosted")
+        .expect("replayed filtered text");
+    assert_eq!(
+        frosted.filter_layer,
+        Some(expected),
+        "cache replay must preserve the filtered text's layer tag"
+    );
+}
+
+#[test]
+fn filter_region_identity_is_stable_and_distinguishing() {
+    use crate::api::{Filter, FilterChain};
+    use crate::layout::FilterRegion;
+
+    let region = |chain, bounds| FilterRegion { chain, bounds };
+    let a = region(
+        FilterChain::new(Filter::Blur(3.0)),
+        [10.0, 20.0, 30.0, 40.0],
+    );
+    let same = region(
+        FilterChain::new(Filter::Blur(3.0)),
+        [10.0, 20.0, 30.0, 40.0],
+    );
+    let moved = region(
+        FilterChain::new(Filter::Blur(3.0)),
+        [11.0, 20.0, 30.0, 40.0],
+    );
+    let restyled = region(
+        FilterChain::new(Filter::Blur(4.0)),
+        [10.0, 20.0, 30.0, 40.0],
+    );
+
+    assert_eq!(
+        a.identity(),
+        same.identity(),
+        "identical layers share an id"
+    );
+    assert_ne!(
+        a.identity(),
+        moved.identity(),
+        "a different element box is a different layer"
+    );
+    assert_ne!(
+        a.identity(),
+        restyled.identity(),
+        "a different chain is a different layer"
+    );
+}
+
 // === Hit Testing Tests ===
 
 #[test]
@@ -10583,6 +10935,7 @@ fn presence_ghost_strips_scroll_and_view_keys() {
             clip: None,
             clip_shapes: vec![],
             alpha_mask: None,
+            filter: None,
             quad: Quad::new()
                 .at(10.0, 10.0)
                 .size(50.0, 20.0)

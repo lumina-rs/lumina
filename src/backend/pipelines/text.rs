@@ -358,6 +358,9 @@ pub struct StyledTextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// Kept so RTT passes can mint their own viewport uniform bind group (see
+    /// [`StyledTextPipeline::create_rtt_uniform_resources`]).
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Cached atlas bind groups keyed by texture view pointer address.
@@ -509,6 +512,7 @@ impl StyledTextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
+            uniform_bind_group_layout,
             atlas_bind_group_layout,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
@@ -623,6 +627,37 @@ impl StyledTextPipeline {
     /// Updates the uniform buffer with new values.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    }
+
+    /// Creates a fresh uniform buffer and bind group for rendering into an
+    /// offscreen target with its own viewport size.
+    ///
+    /// Same rationale as the plain pipeline's
+    /// [`TextPipeline::create_rtt_uniform_resources`]: buffer writes are immediate
+    /// but render passes are deferred, so an RTT pass whose viewport differs from
+    /// the main pass needs its own uniform — sharing one would let the last write
+    /// win for both. Layer-filter text uses one of these per filtered group.
+    pub fn create_rtt_uniform_resources(
+        &self,
+        device: &wgpu::Device,
+    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("RTT Styled Text Uniform Buffer"),
+            size: std::mem::size_of::<TextUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RTT Styled Text Uniform Bind Group"),
+            layout: &self.uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+
+        (buffer, bind_group)
     }
 }
 

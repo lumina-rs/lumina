@@ -20,6 +20,7 @@ const BAR_H: f32 = 24.0;
 /// Direct SDF path: corner_radius on the quad itself.
 fn direct_sdf_group() -> ClippedQuadGroup {
     ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,
@@ -41,6 +42,7 @@ fn alpha_mask_group() -> ClippedQuadGroup {
     let x = 160.0;
     let y = (H as f32 - BAR_H) / 2.0;
     ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: Some(AlphaMaskRegion {
@@ -142,6 +144,7 @@ fn corner_radius_matches_between_paths() {
         };
 
         let sdf_group = ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: None,
@@ -159,6 +162,7 @@ fn corner_radius_matches_between_paths() {
         let sdf = harness.render_clipped_groups(&[sdf_group], bg).unwrap();
 
         let mask_group = ClippedQuadGroup {
+            filter: None,
             clip_rect: None,
             clip_shapes: vec![],
             alpha_mask: Some(AlphaMaskRegion {
@@ -282,6 +286,7 @@ fn corner_pixels_match_between_paths() {
     .expect("Failed to create harness");
 
     let sdf_group = ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: None,
@@ -309,6 +314,7 @@ fn corner_pixels_match_between_paths() {
 
     // Render alpha mask bar alone (same position)
     let mask_group = ClippedQuadGroup {
+        filter: None,
         clip_rect: None,
         clip_shapes: vec![],
         alpha_mask: Some(AlphaMaskRegion {

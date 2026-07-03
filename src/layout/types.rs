@@ -12,7 +12,7 @@
 use taffy::NodeId;
 
 use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
-use crate::api::{Color, Quad, Shape, ViewId};
+use crate::api::{Color, FilterChain, Quad, Shape, ViewId};
 use crate::compositor::VibrantTextConfig;
 
 /// A positioned clip shape for stencil-based clipping.
@@ -46,6 +46,57 @@ pub struct AlphaMaskRegion {
     pub corner_radii: [f32; 4],
     /// Feather width in logical pixels (edge softness).
     pub feather: f32,
+}
+
+/// A CSS `filter` chain applied to an element's own rendered subtree.
+///
+/// Unlike [`AlphaMaskRegion`] (which clips an element's *children*), a filter is
+/// a **stacking-context isolation**: the element *and* its entire subtree render
+/// into one offscreen layer, the chain runs over that layer, and the result is
+/// composited back. So every quad in a filtered subtree — the element's own and
+/// all descendants' — carries the same `FilterRegion`, which is what groups them
+/// into one non-mergeable layer (see `filters_match` / `add_quad_to_group`).
+///
+/// `bounds` is the filtered element's box in the same logical-pixel space as
+/// [`AlphaMaskRegion::bounds`]; the compositor scales it to physical pixels and
+/// expands by the chain's spatial padding to size the layer RTT.
+///
+/// All quads in a subtree share a byte-identical clone of this region, so exact
+/// equality (the derived `PartialEq`) is the correct grouping test — no float
+/// tolerance is needed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterRegion {
+    /// The filter chain (colour ops + spatial `blur`/`drop-shadow`).
+    pub chain: FilterChain,
+    /// The filtered element's box `[x, y, width, height]` in logical pixels.
+    pub bounds: [f32; 4],
+}
+
+impl FilterRegion {
+    /// A stable per-frame identity for this filter layer: the same `u64` for every
+    /// quad and every glyph of one filtered subtree, and distinct for a different
+    /// subtree.
+    ///
+    /// The compositor renders a filtered subtree's quads as one isolation group but
+    /// its text travels separately (see [`PositionedText`]); this identity is the
+    /// handle that routes a glyph back to *its* layer — the same role
+    /// [`PositionedText::scroll_container_key`] plays for scroll RTTs. It folds the
+    /// exact grouping key used for the quads (the chain's params plus the element
+    /// bounds), so text and quads of the same subtree agree by construction, and two
+    /// distinct filtered elements — which differ in `bounds` — get distinct ids.
+    ///
+    /// This is identity for routing, not a content fingerprint: the layer-filter
+    /// *cache* keys on rendered content (see `layer_filter_cache_key`), which is a
+    /// different question.
+    pub fn identity(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.chain.hash_params(&mut hasher);
+        for v in self.bounds {
+            v.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
 }
 
 /// A group of quads that share the same clip region.
@@ -183,6 +234,12 @@ pub struct ClippedQuadGroup {
     /// When present, quads in this group are rendered to an offscreen texture,
     /// the mask shape is rendered to an R8 texture, and the two are composited.
     pub alpha_mask: Option<AlphaMaskRegion>,
+    /// CSS `filter` isolation for this group. When present, the group's quads are
+    /// the rendered content of one filtered subtree: the compositor renders them
+    /// to an offscreen layer, runs the chain (blur / colour) over it, and
+    /// composites the result back. A filter makes the group non-mergeable with
+    /// any other (each filtered subtree is its own isolated layer).
+    pub filter: Option<FilterRegion>,
     /// Quads that should be rendered with this clip rect.
     pub quads: Vec<Quad>,
     /// Overlay index for phased rendering. `None` = main tree content,
@@ -604,6 +661,13 @@ pub struct PositionedText {
     /// When set, the compositor can route this text through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
     pub scroll_container_key: Option<String>,
+    /// Identity of the `filter` layer this text belongs to, if any
+    /// ([`FilterRegion::identity`]). When set, this glyph is part of a filtered
+    /// subtree: the compositor renders it into that layer's offscreen RTT (in
+    /// RTT-local coords, before the chain) so it blurs *with* the layer's quads,
+    /// instead of drawing it unfiltered on top. The handle mirrors
+    /// [`scroll_container_key`](Self::scroll_container_key)'s RTT-routing role.
+    pub filter_layer: Option<u64>,
     /// The view's own key, if set. Used as the cache key for text hit-testing
     /// so widgets can look up click-to-position results by their view key.
     pub view_key: Option<String>,
@@ -1046,6 +1110,7 @@ mod tests {
             render_layer: Default::default(),
             text_scale: 1.0,
             scroll_container_key: None,
+            filter_layer: None,
             view_key: None,
             edit_info: None,
         };
@@ -1104,6 +1169,9 @@ pub struct TraversalContext<'a> {
     pub clip_shapes: &'a [ClipRegion],
     /// Alpha mask for antialiased rounded clipping.
     pub alpha_mask: Option<&'a AlphaMaskRegion>,
+    /// Inherited CSS `filter` from the nearest filtered ancestor. Tags the whole
+    /// subtree so it groups into one isolation layer (see [`FilterRegion`]).
+    pub filter: Option<&'a FilterRegion>,
     /// Inherited text color cascading through ancestors.
     pub inherited_text_color: Option<Color>,
     /// Key of the nearest `Overflow::Scroll` ancestor.

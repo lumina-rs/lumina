@@ -198,8 +198,8 @@ impl ViewTreeTargetPool {
     /// Acquires a render target at the exact requested dimensions (no power-of-2 rounding).
     ///
     /// Use this when the render target must match the viewport exactly — e.g., content
-    /// layers where the SDF shader's viewport uniform must agree with the texture size.
-    #[allow(dead_code)]
+    /// layers where the SDF shader's viewport uniform must agree with the texture size,
+    /// or the layer-filter arm's subtree RTT and blur ping-pongs.
     pub fn acquire_exact(
         &mut self,
         device: &wgpu::Device,
@@ -443,9 +443,10 @@ impl AlphaMaskTargetPool {
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, DualFilterPipeline, FeedbackPipeline, KawasePipeline,
-    MaskedBlitPipeline, MaterialPipeline, Pipeline, SdfMaskWritePipeline, SdfPipeline,
-    SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, ColorMatrixPipeline, DropShadowPipeline, DualFilterPipeline,
+    FeedbackPipeline, KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline,
+    PremultCompositePipeline, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline,
+    StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
@@ -1177,6 +1178,36 @@ pub struct CompositorResources {
     /// Lazily created alongside sdf_mask_write and masked_blit pipelines.
     pub alpha_mask_pool: Option<AlphaMaskTargetPool>,
 
+    /// Pool of `Rgba16Float`/render-format targets for the layer-filter arm.
+    /// Each filtered element needs three exact-size targets (the subtree RTT plus
+    /// two blur ping-pongs), so this is a `ViewTreeTargetPool` (which hands out
+    /// exact-size targets via `acquire_exact`, matching each RTT viewport to its
+    /// texture). Lazily created in the filter dispatch arm at the compositor
+    /// render format — the format the SDF/text pipelines already target, so the
+    /// subtree pass validates and the premult composite reads it back correctly.
+    pub layer_filter_pool: Option<ViewTreeTargetPool>,
+
+    /// Premultiplied-alpha composite for the layer-filter arm: blends a filtered
+    /// layer's RTT back into the scene with `PREMULTIPLIED_ALPHA_BLENDING`, scaling
+    /// all four channels by the inherited ancestor clip ("filter first, ancestor
+    /// clip second"). Lazily built for the composite-target (scene) format.
+    pub layer_filter_composite: Option<PremultCompositePipeline>,
+
+    /// Premultiplied colour-matrix pass for a layer-filter chain's `Color` segments
+    /// (`grayscale`/`saturate`/`invert`/…). The layer working buffer is premultiplied,
+    /// so this is [`ColorMatrixPipeline::new_premultiplied`] — it unpremultiplies,
+    /// applies the matrix, and re-premultiplies by the output alpha (§5.8), unlike the
+    /// straight whole-frame `color_matrix_pipeline`. Lazily built at the compositor
+    /// render format (the layer RTT format), beside `layer_filter_composite`.
+    pub layer_filter_color: Option<ColorMatrixPipeline>,
+
+    /// Drop-shadow composite pass for a layer-filter chain's `DropShadow`
+    /// segments: samples the Gaussian-blurred working buffer at `uv − offset`
+    /// (its premultiplied alpha is the blurred coverage), tints it with the
+    /// shadow colour, and composites the untouched content OVER it. Lazily
+    /// built at the compositor render format, beside `layer_filter_color`.
+    pub layer_filter_shadow: Option<DropShadowPipeline>,
+
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.
     // Requires the `text` feature.
@@ -1261,6 +1292,19 @@ pub struct CompositorResources {
     /// View for feedback texture B.
     pub feedback_view_b: Option<wgpu::TextureView>,
 
+    // === Post-processing filter resources ===
+    /// Colour-matrix filter pipeline for whole-output / per-element colour
+    /// filters (brightness, grayscale, sepia, hue-rotate, …). `None` until a
+    /// [`PipelineSet`] containing [`Pipeline::ColorMatrix`] is pre-warmed.
+    pub color_matrix_pipeline: Option<ColorMatrixPipeline>,
+
+    /// Offscreen scene target for the whole-frame output filter. The frame is
+    /// composited here (exact viewport size, surface format), then one
+    /// colour-matrix pass writes the filtered result to the real output. `None`
+    /// until a frame renders with an active output filter; recreated on
+    /// size/format change, mirroring `clipped_scene_target`.
+    pub output_filter_target: Option<crate::backend::render_targets::RenderTarget>,
+
     // === Render-to-Texture resources ===
     /// Pool of offscreen render targets for RTT ViewTrees.
     ///
@@ -1310,6 +1354,7 @@ impl CompositorResources {
             Pipeline::StyledText => self.styled_text_pipeline.is_some(),
             Pipeline::VibrantText => self.vibrant_text_pipeline.is_some(),
             Pipeline::Feedback => self.feedback_pipeline.is_some(),
+            Pipeline::ColorMatrix => self.color_matrix_pipeline.is_some(),
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText => self.sdf_text_pipeline.is_some(),
         }
