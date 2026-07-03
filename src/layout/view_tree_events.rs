@@ -346,6 +346,15 @@ impl ViewTree {
                 local_bounds.contains(event.x, event.y)
             };
 
+            // A content-hit-tested layer (e.g. a corner toast stack laid out
+            // at the full viewport) consumes events only where one of its
+            // views actually is; its empty regions pass through to the layers
+            // and main tree below. `node_at` applies the tree's inverse
+            // transform itself, so it takes screen coordinates.
+            let hit = hit
+                && (!self.overlays[i].hit_test_content
+                    || self.overlays[i].tree.node_at(event.x, event.y).is_some());
+
             if hit {
                 // Pass screen coordinates directly to the overlay tree.
                 // The overlay tree's node_at() already applies inverse_transform
@@ -730,6 +739,12 @@ impl ViewTree {
                 local_bounds.contains(event.x, event.y)
             };
 
+            // Content-hit-tested layers consume only where a view actually is
+            // (see the pointer routing above).
+            let hit = hit
+                && (!self.overlays[i].hit_test_content
+                    || self.overlays[i].tree.node_at(event.x, event.y).is_some());
+
             if hit {
                 // Pass screen coordinates directly — the overlay tree's
                 // internal hit testing already applies inverse_transform.
@@ -775,6 +790,12 @@ impl ViewTree {
             } else {
                 local_bounds.contains(event.x, event.y)
             };
+
+            // Content-hit-tested layers consume only where a view actually is
+            // (see the pointer routing above).
+            let hit = hit
+                && (!self.overlays[i].hit_test_content
+                    || self.overlays[i].tree.node_at(event.x, event.y).is_some());
 
             if hit {
                 self.overlays[i].tree.handle_magnify_event(state, event);
@@ -4213,6 +4234,154 @@ mod tests {
 
             assert!(!consumed, "without a resolver Escape behaves as before");
             assert_eq!(tree.overlay_count(), 1);
+        }
+    }
+
+    // ======================================================================
+    // Content-hit-tested overlays (hit_test_content)
+    // ======================================================================
+    mod content_hit_test {
+        use super::*;
+        use crate::layout::OverlayLayer;
+
+        /// Main tree: a 400×300 root with a full-size click target so any
+        /// event that falls through the overlay is observable.
+        fn main_tree_with_click(fired: &Arc<AtomicBool>) -> ViewTree {
+            let flag = fired.clone();
+            let root = View::new()
+                .key("main-target")
+                .style(Style::new().width(400.0).height(300.0))
+                .on_click_event(move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                    EventResult::Consume
+                });
+            let mut tree = ViewTree::new(root).expect("main tree");
+            tree.compute_layout(400.0, 300.0).expect("main layout");
+            tree
+        }
+
+        /// A full-viewport overlay tree whose root passes pointer events and
+        /// whose only real content is an 80×80 card at the top-left corner.
+        fn sparse_overlay(card_fired: &Arc<AtomicBool>) -> OverlayLayer {
+            let flag = card_fired.clone();
+            let card = View::new()
+                .key("card")
+                .style(Style::new().width(80.0).height(80.0))
+                .on_click_event(move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                    EventResult::Consume
+                });
+            let root = View::new()
+                .style(
+                    Style::new()
+                        .width(400.0)
+                        .height(300.0)
+                        .pointer_events(false),
+                )
+                .child(card);
+            let mut tree = ViewTree::new(root).expect("overlay tree");
+            tree.compute_layout(400.0, 300.0).expect("overlay layout");
+            OverlayLayer::new("toasts", tree)
+                .blocks_pointer(false)
+                .hit_test_content(true)
+        }
+
+        fn click(tree: &mut ViewTree, state: &mut InteractionContext, x: f32, y: f32) {
+            tree.handle_pointer_event(state, PointerEvent::new(x, y), PointerEventKind::Down);
+            tree.handle_pointer_event(state, PointerEvent::new(x, y), PointerEventKind::Up);
+        }
+
+        #[test]
+        fn empty_regions_pass_through_to_the_main_tree() {
+            let main_fired = Arc::new(AtomicBool::new(false));
+            let card_fired = Arc::new(AtomicBool::new(false));
+            let mut tree = main_tree_with_click(&main_fired);
+            tree.set_overlay(sparse_overlay(&card_fired));
+            let mut state = InteractionContext::new();
+
+            // Click well outside the 80×80 card but inside the overlay's
+            // full-viewport bounds.
+            click(&mut tree, &mut state, 300.0, 200.0);
+
+            assert!(
+                main_fired.load(Ordering::SeqCst),
+                "a click over the overlay's empty region reaches the main tree"
+            );
+            assert!(!card_fired.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn events_over_content_are_consumed_by_the_overlay() {
+            let main_fired = Arc::new(AtomicBool::new(false));
+            let card_fired = Arc::new(AtomicBool::new(false));
+            let mut tree = main_tree_with_click(&main_fired);
+            tree.set_overlay(sparse_overlay(&card_fired));
+            let mut state = InteractionContext::new();
+
+            click(&mut tree, &mut state, 40.0, 40.0);
+
+            assert!(
+                card_fired.load(Ordering::SeqCst),
+                "a click over the card lands on the card"
+            );
+            assert!(
+                !main_fired.load(Ordering::SeqCst),
+                "the card click does not leak to the main tree"
+            );
+        }
+
+        #[test]
+        fn without_the_flag_the_bounding_box_still_consumes() {
+            // The default (bounds-based) routing is unchanged: a full-viewport
+            // non-blocking overlay swallows events over its empty regions.
+            let main_fired = Arc::new(AtomicBool::new(false));
+            let card_fired = Arc::new(AtomicBool::new(false));
+            let mut tree = main_tree_with_click(&main_fired);
+            let mut layer = sparse_overlay(&card_fired);
+            layer.hit_test_content = false;
+            tree.set_overlay(layer);
+            let mut state = InteractionContext::new();
+
+            click(&mut tree, &mut state, 300.0, 200.0);
+
+            assert!(
+                !main_fired.load(Ordering::SeqCst),
+                "bounds-based routing consumes events inside the overlay box"
+            );
+        }
+
+        #[test]
+        fn scroll_over_empty_regions_passes_through() {
+            let scrolled = Arc::new(AtomicBool::new(false));
+            let flag = scrolled.clone();
+            let root = View::new()
+                .style(Style::new().width(400.0).height(300.0))
+                .on_scroll(move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                    EventResult::Consume
+                });
+            let mut tree = ViewTree::new(root).expect("main tree");
+            tree.compute_layout(400.0, 300.0).expect("main layout");
+            let card_fired = Arc::new(AtomicBool::new(false));
+            tree.set_overlay(sparse_overlay(&card_fired));
+            let mut state = InteractionContext::new();
+
+            let event = ScrollEvent {
+                x: 300.0,
+                y: 200.0,
+                delta_x: 0.0,
+                delta_y: 10.0,
+                precise: false,
+                phase: ScrollPhase::Unknown,
+                momentum: false,
+                modifiers: Modifiers::default(),
+            };
+            tree.handle_scroll_event(&mut state, event);
+
+            assert!(
+                scrolled.load(Ordering::SeqCst),
+                "a scroll over the overlay's empty region reaches the main tree"
+            );
         }
     }
 }

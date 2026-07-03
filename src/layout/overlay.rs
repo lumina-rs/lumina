@@ -231,6 +231,21 @@ pub struct OverlayLayer {
     /// - Dropdown: `true`
     pub traps_focus: bool,
 
+    /// Whether pointer/scroll/magnify routing hit-tests this overlay's actual
+    /// views instead of its bounding box.
+    ///
+    /// By default an overlay consumes every event inside its tree's root
+    /// bounds. A layer laid out at the full viewport but only sparsely
+    /// occupied — a corner toast stack, a floating indicator with interactive
+    /// bits — would swallow all input that way. With this set, an event is
+    /// routed to the overlay only where [`ViewTree::node_at`] finds a view
+    /// (respecting `pointer_events(false)` and per-view transforms); events
+    /// over empty regions fall through to the layers and main tree below.
+    ///
+    /// Only meaningful with `blocks_pointer == false`; a blocking overlay
+    /// consumes everything regardless.
+    pub hit_test_content: bool,
+
     /// Z-index for ordering overlays relative to each other.
     ///
     /// Higher values render on top and receive pointer events first.
@@ -277,6 +292,7 @@ impl std::fmt::Debug for OverlayLayer {
             .field("backdrop", &self.backdrop)
             .field("blocks_pointer", &self.blocks_pointer)
             .field("traps_focus", &self.traps_focus)
+            .field("hit_test_content", &self.hit_test_content)
             .field("z_index", &self.z_index)
             .field("layout_size", &self.layout_size)
             .field("animation_progress", &self.animation_progress)
@@ -308,6 +324,7 @@ impl OverlayLayer {
             backdrop: None,
             blocks_pointer: false,
             traps_focus: false,
+            hit_test_content: false,
             z_index: 0,
             entry_transition: ViewTransition::default(),
             exit_transition: None,
@@ -353,6 +370,13 @@ impl OverlayLayer {
     /// Sets whether this overlay traps focus.
     pub fn traps_focus(mut self, traps: bool) -> Self {
         self.traps_focus = traps;
+        self
+    }
+
+    /// Sets whether event routing hit-tests this overlay's views instead of
+    /// its bounding box (see [`hit_test_content`](Self::hit_test_content)).
+    pub fn hit_test_content(mut self, content: bool) -> Self {
+        self.hit_test_content = content;
         self
     }
 
