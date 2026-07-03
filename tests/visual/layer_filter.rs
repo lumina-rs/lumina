@@ -668,6 +668,294 @@ fn golden_grayscale_layer() {
     );
 }
 
+// === Drop-shadow segments on a layer ===
+//
+// A `FilterSegment::DropShadow` blurs the layer's premultiplied working buffer
+// (its alpha channel becomes the blurred coverage), then runs the composite-under
+// pass: sample the blurred buffer at `uv − offset`, tint with the shadow colour,
+// and put the untouched content OVER it. These drive the real compositor through
+// the segment ping-pong; the pass itself is pinned in isolation by
+// `premult_drop_shadow.rs`.
+
+/// The house drop-shadow for these tests: down-right, σ = 2 (blur 4), opaque
+/// black — every property (offset side, under-ness, tint) reads unambiguously
+/// against the teal background.
+fn shadow_filter(offset: [f32; 2]) -> Filter {
+    Filter::DropShadow {
+        offset,
+        blur: 4.0,
+        color: Color::BLACK,
+    }
+}
+
+/// `filter: drop-shadow(10px 10px 4px black)` paints a dark copy below-right of
+/// the element and **under** it: the down-right region outside the square
+/// darkens versus the unfiltered baseline, the up-left region is untouched (a
+/// drop-shadow is one-sided, unlike a blur halo), and the content core stays
+/// pure white — a shadow composited *over* the content would darken it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_paints_an_offset_shadow_under_the_content() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    Color::WHITE,
+                    Some(FilterChain::new(shadow_filter([10.0, 10.0]))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render drop-shadow");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(Color::WHITE, None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // The content core stays pure white: the shadow went under, not over.
+    let (r, g, b, _) = px(&filtered, 40, 40);
+    assert!(
+        r > 230 && g > 230 && b > 230,
+        "core must stay white — the shadow composites under the content, got ({r},{g},{b})"
+    );
+
+    // Below the content's bottom edge (56), deep inside the shifted coverage
+    // (the sample maps 4px+ inside the content on both axes — near-full
+    // coverage; a corner-diagonal point would be attenuated on both axes):
+    // an opaque black shadow over teal darkens it decisively.
+    let (_, fg, fb, _) = px(&filtered, 40, 62);
+    let (_, bgn, bb, _) = px(&baseline, 40, 62);
+    assert!(
+        fg + 40 < bgn && fb + 40 < bb,
+        "below-right of the element the shadow should darken the background: \
+         filtered ({fg},{fb}) vs baseline ({bgn},{bb})"
+    );
+
+    // Above-left the shadow never reaches (it moved away): identical to baseline.
+    let (fr2, fg2, fb2, _) = px(&filtered, 20, 20);
+    let (br2, bg2, bb2, _) = px(&baseline, 20, 20);
+    assert!(
+        (fr2 as i32 - br2 as i32).abs() <= 2
+            && (fg2 as i32 - bg2 as i32).abs() <= 2
+            && (fb2 as i32 - bb2 as i32).abs() <= 2,
+        "a drop-shadow is one-sided: up-left must match the baseline, \
+         filtered ({fr2},{fg2},{fb2}) vs baseline ({br2},{bg2},{bb2})"
+    );
+}
+
+/// A `drop-shadow(…) blur(σ)` chain runs **both** spatial segments through the
+/// ping-pong: the shadow is present (below-right darkens) *and* the content's
+/// own edge softened (the blur bled a white halo past the sharp baseline's
+/// edge on the shadow-free side).
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_then_blur_runs_both_segments() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let chain = FilterChain::new(shadow_filter([10.0, 10.0])).then(Filter::Blur(2.0));
+    let filtered = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(Color::WHITE, Some(chain))],
+            CLEAR,
+        )
+        .expect("render drop-shadow + blur");
+    let baseline = harness
+        .render_clipped_groups(
+            &[background_group(), colour_square(Color::WHITE, None)],
+            CLEAR,
+        )
+        .expect("render baseline");
+
+    // The shadow segment ran: below the element, deep in the shadow, it
+    // darkens versus baseline.
+    let (_, fg, _, _) = px(&filtered, 40, 62);
+    let (_, bgn, _, _) = px(&baseline, 40, 62);
+    assert!(
+        fg + 30 < bgn,
+        "shadow should darken below-right: filtered G {fg} vs baseline G {bgn}"
+    );
+
+    // The blur segment ran: 2px past the TOP edge (shadow-free side) the white
+    // content bled a halo — the background's empty red channel lifts.
+    let (fr, _, _, _) = px(&filtered, 40, 22);
+    let (br, _, _, _) = px(&baseline, 40, 22);
+    assert!(
+        fr > br + 20,
+        "blur should bleed a white halo past the top edge: filtered R {fr} vs baseline R {br}"
+    );
+}
+
+/// Drop-shadow does **not** commute with colour ops — the ordering test that
+/// matters (blur/colour genuinely commute; that pair is pinned above). A red
+/// shadow added *before* `grayscale(1)` is graded away to neutral grey; added
+/// *after*, it keeps its red. Both orders keep the white content white, so the
+/// shadow region is the whole difference — CSS left-to-right order, honoured
+/// per pixel.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_does_not_commute_with_colour_ops() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let red_shadow = Filter::DropShadow {
+        offset: [0.0, 12.0],
+        blur: 4.0,
+        color: Color::linear(1.0, 0.0, 0.0, 1.0),
+    };
+    let shadow_then_grey = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(
+                    Color::WHITE,
+                    Some(FilterChain::new(red_shadow).then(Filter::Grayscale(1.0))),
+                ),
+            ],
+            CLEAR,
+        )
+        .expect("render drop-shadow → grayscale");
+    let grey_then_shadow = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(Color::WHITE, Some(Filter::Grayscale(1.0).then(red_shadow))),
+            ],
+            CLEAR,
+        )
+        .expect("render grayscale → drop-shadow");
+
+    // Shadow interior: below the content (edge 56), deep inside the shifted
+    // coverage, where the opaque shadow's own colour shows.
+    let (ar, ag, ab, _) = px(&shadow_then_grey, 40, 62);
+    let (br, bgn, bb, _) = px(&grey_then_shadow, 40, 62);
+
+    // drop-shadow → grayscale: the grade ran over the shadow too — neutral.
+    let spread = ar.max(ag).max(ab) as i32 - ar.min(ag).min(ab) as i32;
+    assert!(
+        spread <= 8,
+        "grading after the shadow must desaturate it: got ({ar},{ag},{ab}) spread {spread}"
+    );
+
+    // grayscale → drop-shadow: the shadow was added after the grade — still red.
+    assert!(
+        br as i32 > bgn as i32 + 60 && br as i32 > bb as i32 + 60,
+        "a shadow added after the grade keeps its tint: got ({br},{bgn},{bb})"
+    );
+}
+
+/// The layer cache folds the shadow params, and — the regression this bakes in —
+/// two *consecutive misses* with different params each render their own result:
+/// the second miss must not replay the first's texture (the stale bind-group
+/// aliasing bug fixed in `encode_copy_opaque_isolated`). Then an unchanged
+/// chain hits byte-identically.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_drop_shadow_param_change_misses_and_rerenders() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let render = |h: &mut CompositorTestHarness, offset: [f32; 2]| {
+        h.render_clipped_groups(
+            &[
+                background_group(),
+                colour_square(Color::WHITE, Some(FilterChain::new(shadow_filter(offset)))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    // Frame 1: shadow to the right → miss.
+    let right = render(&mut harness, [10.0, 0.0]);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+
+    // Frame 2: shadow to the LEFT → a second consecutive miss with different
+    // params. Its pixels must be the left-shadow render, not frame 1's texture.
+    let left = render(&mut harness, [-10.0, 0.0]);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "a changed offset misses"
+    );
+    let (_, lg, _, _) = px(&left, 16, 40); // left of the element (edge 24)
+    let (_, rg, _, _) = px(&right, 16, 40);
+    assert!(
+        lg + 40 < rg,
+        "frame 2 must render ITS shadow (left side dark): left-shadow G {lg} \
+         vs right-shadow G {rg} — equal values mean a stale texture replayed"
+    );
+    let (_, lg_r, _, _) = px(&left, 64, 40); // right of the element (edge 56)
+    let (_, rg_r, _, _) = px(&right, 64, 40);
+    assert!(
+        rg_r + 30 < lg_r,
+        "and no shadow on its right side: left-shadow G {lg_r} vs right-shadow G {rg_r}"
+    );
+
+    // Frame 3: identical to frame 2 → a hit, byte-identical.
+    let again = render(&mut harness, [-10.0, 0.0]);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged shadow params hit"
+    );
+    assert_eq!(left, again, "a hit reproduces the cached shadow exactly");
+}
+
+/// Stored golden + viewable artifact: a rounded coral lozenge floating on a soft
+/// off-white surface with `drop-shadow(4px 6px 8px 55%-black)` — the material
+/// "card" look the parity bar needs. Pins the exact composited bytes
+/// (regenerate with `UPDATE_GOLDEN=1`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_drop_shadow_layer() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    // Light surface, so the soft dark shadow reads like a floating card.
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(Color::srgb(0.93, 0.94, 0.96));
+
+    let bounds = [18.0, 16.0, 44.0, 30.0];
+    let [lx, ly, lw, lh] = bounds;
+    let lozenge = Quad::new()
+        .at(lx, ly)
+        .size(lw, lh)
+        .corner_radii([10.0; 4])
+        .color(Color::srgb(0.94, 0.42, 0.36));
+
+    let mut card = plain(vec![lozenge]);
+    card.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::DropShadow {
+            offset: [4.0, 6.0],
+            blur: 8.0,
+            color: Color::srgba(0.0, 0.0, 0.0, 0.55),
+        }),
+        bounds,
+    });
+
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/drop_shadow_layer",
+            &[plain(vec![surface]), card],
+            CLEAR,
+        )
+        .expect("render drop-shadow layer");
+
+    assert!(
+        result.matches,
+        "drop-shadow layer golden regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
 // === Text inside a layer filter ===
 //
 // A filtered subtree's glyphs must render INTO the layer RTT — in RTT-local space,

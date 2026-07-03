@@ -443,10 +443,10 @@ impl AlphaMaskTargetPool {
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, ColorMatrixPipeline, DualFilterPipeline, FeedbackPipeline,
-    KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline, PremultCompositePipeline,
-    SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StyledTextPipeline, TextPipeline,
-    VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, ColorMatrixPipeline, DropShadowPipeline, DualFilterPipeline,
+    FeedbackPipeline, KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline,
+    PremultCompositePipeline, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline,
+    StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
@@ -1200,6 +1200,13 @@ pub struct CompositorResources {
     /// straight whole-frame `color_matrix_pipeline`. Lazily built at the compositor
     /// render format (the layer RTT format), beside `layer_filter_composite`.
     pub layer_filter_color: Option<ColorMatrixPipeline>,
+
+    /// Drop-shadow composite pass for a layer-filter chain's `DropShadow`
+    /// segments: samples the Gaussian-blurred working buffer at `uv − offset`
+    /// (its premultiplied alpha is the blurred coverage), tints it with the
+    /// shadow colour, and composites the untouched content OVER it. Lazily
+    /// built at the compositor render format, beside `layer_filter_color`.
+    pub layer_filter_shadow: Option<DropShadowPipeline>,
 
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.

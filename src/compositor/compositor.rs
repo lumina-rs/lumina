@@ -848,6 +848,7 @@ impl Compositor {
                 layer_filter_pool: None,
                 layer_filter_composite: None,
                 layer_filter_color: None,
+                layer_filter_shadow: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -1032,6 +1033,7 @@ impl Compositor {
                 layer_filter_pool: None,
                 layer_filter_composite: None,
                 layer_filter_color: None,
+                layer_filter_shadow: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -1355,6 +1357,7 @@ impl Compositor {
             layer_filter_pool: None,
             layer_filter_composite: None,
             layer_filter_color: None,
+            layer_filter_shadow: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1849,6 +1852,7 @@ impl Compositor {
             layer_filter_pool: None,
             layer_filter_composite: None,
             layer_filter_color: None,
+            layer_filter_shadow: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -6286,10 +6290,10 @@ impl Compositor {
                 //
                 // v1 scope (honest, documented boundaries): the subtree's quads,
                 // gradients, and text all render into the layer RTT; the chain runs
-                // Blur and Color segments (the colour family — grayscale/saturate/
-                // invert/… — via the premult-aware colour pass). Remaining boundaries:
-                // a single stratum — a filter over a backdrop region (§5.5) is deferred
-                // and logged; and DropShadow segments are logged and skipped (Phase C).
+                // Blur, Color (the colour family — grayscale/saturate/invert/… — via
+                // the premult-aware colour pass), and DropShadow segments. Remaining
+                // boundary: a single stratum — a filter over a backdrop region (§5.5)
+                // is deferred and logged.
 
                 // Up to this many filtered groups per frame (×3 targets each: the
                 // subtree RTT plus two blur ping-pongs). Beyond it the group is skipped
@@ -6361,6 +6365,14 @@ impl Compositor {
                     if resources.layer_filter_color.is_none() {
                         resources.layer_filter_color = Some(
                             crate::backend::pipelines::ColorMatrixPipeline::new_premultiplied(
+                                &device,
+                                render_format,
+                            ),
+                        );
+                    }
+                    if resources.layer_filter_shadow.is_none() {
+                        resources.layer_filter_shadow = Some(
+                            crate::backend::pipelines::DropShadowPipeline::new(
                                 &device,
                                 render_format,
                             ),
@@ -6513,8 +6525,9 @@ impl Compositor {
                     // `cur` indexes the buffer holding the latest result; every pass
                     // reads it and writes a *different* free target — you can't sample
                     // and render the same texture — rotating `(i + 1) % 3` so any
-                    // Blur/Color ordering stays valid (a Blur is two passes, H then V;
-                    // a Color is one premult-aware matrix pass). A single Blur still
+                    // Blur/Color/DropShadow ordering stays valid (a Blur is two passes,
+                    // H then V; a Color is one premult-aware matrix pass; a DropShadow
+                    // is a Blur plus one composite-under pass). A single Blur still
                     // walks rtt → ping → pong exactly as before. The per-encode uniform
                     // isolation lets multiple stages (and multiple filtered groups) in
                     // one frame keep their own params under wgpu's deferred writes.
@@ -6590,11 +6603,88 @@ impl Compositor {
                                 );
                                 cur = target;
                             }
-                            crate::api::FilterSegment::DropShadow { .. } => {
-                                tracing::debug!(
-                                    "drop-shadow segment in a layer filter is deferred \
-                                 (Phase C); skipping"
+                            crate::api::FilterSegment::DropShadow {
+                                offset,
+                                blur,
+                                color,
+                            } => {
+                                // Blur the working buffer's alpha (σ = blur/2, the
+                                // box-shadow convention drop-shadow inherits), offset
+                                // it, tint it, and composite the content OVER it. The
+                                // Gaussian runs on the whole premultiplied buffer, so
+                                // its alpha channel *is* the blurred coverage — the
+                                // content at `cur` survives untouched because the H/V
+                                // passes write the other two targets. Three scratch
+                                // buffers therefore suffice: by composite time the H
+                                // intermediate is dead (the V pass consumed it), so it
+                                // becomes the composite target — distinct from both
+                                // sources (content at `cur`, blurred at `out`). A
+                                // zero-blur (hard) shadow skips the Gaussian and cuts
+                                // the shadow from the content's own alpha.
+                                let target = (cur + 1) % bufs.len();
+                                let sigma_px = (blur.max(0.0) / 2.0) * scale;
+                                let blurred = if sigma_px > 0.0 {
+                                    let out = (target + 1) % bufs.len();
+                                    let resources = self
+                                        .resources
+                                        .as_ref()
+                                        .ok_or(CompositorError::NotInitialized)?;
+                                    let blur_pipeline =
+                                        resources.blur_pipeline.as_ref().ok_or_else(|| {
+                                            CompositorError::RenderFailed(
+                                                "blur pipeline not initialized".into(),
+                                            )
+                                        })?;
+                                    blur_pipeline.encode_horizontal_pass(
+                                        encoder,
+                                        &device,
+                                        &crate::backend::pipelines::BlurPassParams {
+                                            source: &bufs[cur],
+                                            target: &bufs[target],
+                                            width: rtt_w,
+                                            height: rtt_h,
+                                            sigma: sigma_px,
+                                        },
+                                    );
+                                    blur_pipeline.encode_vertical_pass(
+                                        encoder,
+                                        &device,
+                                        &crate::backend::pipelines::BlurPassParams {
+                                            source: &bufs[target],
+                                            target: &bufs[out],
+                                            width: rtt_w,
+                                            height: rtt_h,
+                                            sigma: sigma_px,
+                                        },
+                                    );
+                                    out
+                                } else {
+                                    cur
+                                };
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let shadow =
+                                    resources.layer_filter_shadow.as_ref().ok_or_else(|| {
+                                        CompositorError::RenderFailed(
+                                            "layer filter shadow pipeline not initialized".into(),
+                                        )
+                                    })?;
+                                shadow.encode(
+                                    encoder,
+                                    &device,
+                                    &crate::backend::pipelines::DropShadowParams {
+                                        blurred: &bufs[blurred],
+                                        content: &bufs[cur],
+                                        target: &bufs[target],
+                                        width: rtt_w,
+                                        height: rtt_h,
+                                        offset: [offset[0] * scale, offset[1] * scale],
+                                        color: [color.r, color.g, color.b, color.a],
+                                    },
                                 );
+                                cur = target;
                             }
                         }
                     }
