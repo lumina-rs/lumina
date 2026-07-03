@@ -1697,6 +1697,76 @@ impl CompositorState {
         (count, sync)
     }
 
+    /// Scales and style-extracts quads like
+    /// [`scale_and_upload_to_buffer_with_z_range`](Self::scale_and_upload_to_buffer_with_z_range),
+    /// but **appends** them at the buffer's per-frame cursor instead of
+    /// writing at offset 0.
+    ///
+    /// For buffers that serve several deferred render passes in one frame —
+    /// the RTT loop encodes one pass per fade layer / transformed tree, and
+    /// buffer writes execute at submit time, so a later offset-0 write would
+    /// clobber an earlier pass's instances before the GPU reads them.
+    ///
+    /// Returns `(base, count)`: the caller's draw range is
+    /// `base..base + count`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scale_and_append_to_buffer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
+        quads: &[QuadInstance],
+        global_min_z: Option<f32>,
+        global_max_z: Option<f32>,
+    ) -> (u32, u32) {
+        if quads.is_empty() {
+            return (0, 0);
+        }
+
+        let min_z = global_min_z.unwrap_or_else(|| {
+            quads
+                .iter()
+                .map(|q| q.position[2])
+                .fold(f32::INFINITY, |acc, z| acc.min(z))
+        });
+        let max_z = global_max_z.unwrap_or_else(|| {
+            quads
+                .iter()
+                .map(|q| q.position[2])
+                .fold(f32::NEG_INFINITY, |acc, z| acc.max(z))
+        });
+        let min_z = if min_z.is_infinite() { 0.0 } else { min_z };
+        let max_z = if max_z.is_infinite() { 0.0 } else { max_z };
+
+        let needs_scaling = self.needs_scaling();
+        let scale_factor = self.scale_factor;
+
+        self.scaled_quad_buffer.clear();
+        self.scaled_quad_buffer.extend(quads.iter().map(|q| {
+            let mut scaled = if needs_scaling {
+                q.scaled(scale_factor)
+            } else {
+                *q
+            };
+            scaled.position[2] = normalize_z(q.position[2], min_z, max_z);
+            scaled
+        }));
+
+        self.compact_instance_buffer.clear();
+        self.compact_instance_buffer
+            .extend(self.scaled_quad_buffer.iter().map(|q| {
+                let style = InstanceStyle::from_quad(q);
+                let style_id = styles.add_or_get(style);
+                CompactInstance::from_quad(q, style_id)
+            }));
+
+        let base = buffer
+            .append_writer(device)
+            .write(queue, &self.compact_instance_buffer);
+        (base, self.compact_instance_buffer.len() as u32)
+    }
+
     /// Scales text instances for HiDPI and uploads to the GPU buffer.
     ///
     /// Returns the number of instances uploaded. Clamps to `text_buffer_capacity`

@@ -277,3 +277,225 @@ fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
         );
     }
 }
+
+/// Two toasts with differently-colored text, both mid-fade in one frame.
+///
+/// Text carries its local overflow clip, and clip-carrying content
+/// premultiplies inline instead of flattening (a clip can't ride a blit) —
+/// so this locks the premultiply side: each toast must keep its own glyphs
+/// at its own position with the fade folded into the text alpha, with no
+/// cross-contamination between the two simultaneously fading subtrees.
+#[test]
+#[ignore = "requires GPU backend"]
+fn presence_two_simultaneous_text_fades_keep_their_own_content() {
+    use lumina::layout::NodeTransform;
+
+    const FADE: f32 = 0.6;
+    let bg = wgpu::Color {
+        r: 0.02,
+        g: 0.02,
+        b: 0.03,
+        a: 1.0,
+    };
+
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    // Two keyed toasts under an animate_children container: 60 px and 120 px
+    // tall (different RTT content sizes), "RED TOAST" in red and "BLUE TOAST"
+    // in blue, both oversized so glyph pixels are easy to find.
+    let toast = |key: &'static str, height: f32, label: &'static str, color: Color| {
+        View::new()
+            .key(key)
+            .style(Style::new().height(height))
+            .child(
+                View::new()
+                    .text(label)
+                    .font_size(30.0)
+                    .text_color(color)
+                    .with_style(|s| s.padding(8.0)),
+            )
+    };
+    let root = View::new()
+        .animate_children(ChildAnimation::new())
+        .style(
+            Style::new()
+                .width(TEST_WIDTH as f32)
+                .height(TEST_HEIGHT as f32)
+                .column(),
+        )
+        .child(toast("red", 60.0, "RED TOAST", Color::srgb(1.0, 0.1, 0.1)))
+        .child(toast(
+            "blue",
+            120.0,
+            "BLUE TOAST",
+            Color::srgb(0.2, 0.4, 1.0),
+        ));
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    {
+        let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+        tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, measurer)
+            .expect("layout");
+    }
+
+    // Put both toasts mid-fade directly: each lifts into its own fade layer.
+    assert!(tree.set_node_transform_by_key(
+        "red",
+        NodeTransform {
+            opacity: FADE,
+            ..Default::default()
+        }
+    ));
+    assert!(tree.set_node_transform_by_key(
+        "blue",
+        NodeTransform {
+            opacity: FADE,
+            ..Default::default()
+        }
+    ));
+
+    let pixels = ctx.render_clipped_view_tree(&tree, bg).expect("render");
+
+    // Count red-ish / blue-ish pixels per toast's row band. Text at 60%
+    // opacity over a near-black background keeps its channel dominance.
+    let count_in_band = |y0: u32, y1: u32, is_match: &dyn Fn(u8, u8, u8) -> bool| {
+        let mut n = 0usize;
+        for y in y0..y1 {
+            for x in 0..TEST_WIDTH {
+                let idx = ((y * TEST_WIDTH + x) * 4) as usize;
+                if is_match(pixels[idx], pixels[idx + 1], pixels[idx + 2]) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let reddish =
+        |r: u8, g: u8, b: u8| r > 90 && r > g.saturating_mul(2) && r > b.saturating_mul(2);
+    let bluish = |r: u8, _g: u8, b: u8| b > 90 && b > r.saturating_mul(2);
+
+    let red_in_red_band = count_in_band(0, 60, &reddish);
+    let blue_in_red_band = count_in_band(0, 60, &bluish);
+    let blue_in_blue_band = count_in_band(60, 180, &bluish);
+
+    assert!(
+        red_in_red_band > 50,
+        "the red toast must render its own red glyphs (found {red_in_red_band} red pixels)"
+    );
+    assert!(
+        blue_in_blue_band > 50,
+        "the blue toast must render its own blue glyphs (found {blue_in_blue_band} blue pixels)"
+    );
+    assert_eq!(
+        blue_in_red_band, 0,
+        "the red toast's flattened layer must not contain the blue toast's glyphs"
+    );
+}
+
+/// Two whole-tree RTT composites with text in one frame — the multi-pass
+/// case for the shared RTT instance/text buffers and the per-pass viewport
+/// uniforms.
+///
+/// Regression test for the deferred-write clobber: buffer writes execute
+/// immediately but render passes run at submit, so a second RTT pass
+/// writing the shared buffers at offset 0 (or rewriting a shared viewport
+/// uniform with its own content size) corrupts the first pass — the red
+/// tree's texture would show the blue tree's quads and glyphs, mis-scaled.
+#[test]
+#[ignore = "requires GPU backend"]
+fn two_transformed_text_trees_composite_independently() {
+    use lumina::layout::RenderTransform;
+
+    let bg = wgpu::Color {
+        r: 0.02,
+        g: 0.02,
+        b: 0.03,
+        a: 1.0,
+    };
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    // Two independent trees, each faded via a whole-tree RenderTransform
+    // (opacity < 1 forces the RTT path): a red-labeled card in the top band
+    // and a taller blue-labeled card in the bottom band.
+    let card = |label: &'static str, text_color: Color, w: f32, h: f32| {
+        View::new()
+            .style(
+                Style::new()
+                    .width(w)
+                    .height(h)
+                    .background(Color::srgb(0.10, 0.10, 0.12)),
+            )
+            .child(
+                View::new()
+                    .text(label)
+                    .font_size(30.0)
+                    .text_color(text_color)
+                    .with_style(|s| s.padding(8.0)),
+            )
+    };
+
+    let mut red_tree =
+        ViewTree::new(card("RED CARD", Color::srgb(1.0, 0.1, 0.1), 300.0, 60.0)).expect("red tree");
+    let mut blue_tree = ViewTree::new(card("BLUE CARD", Color::srgb(0.2, 0.4, 1.0), 380.0, 120.0))
+        .expect("blue tree");
+    {
+        let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+        red_tree
+            .compute_layout_with_text(300.0, 60.0, measurer)
+            .expect("layout red");
+        blue_tree
+            .compute_layout_with_text(380.0, 120.0, measurer)
+            .expect("layout blue");
+    }
+    red_tree.set_transform(RenderTransform {
+        opacity: 0.7,
+        ..Default::default()
+    });
+    blue_tree.set_transform(RenderTransform {
+        offset: (0.0, 100.0),
+        opacity: 0.7,
+        ..Default::default()
+    });
+
+    let pixels = ctx
+        .render_frame_api_path(&[&red_tree, &blue_tree], &[], bg)
+        .expect("render");
+
+    let count_in_band = |y0: u32, y1: u32, is_match: &dyn Fn(u8, u8, u8) -> bool| {
+        let mut n = 0usize;
+        for y in y0..y1 {
+            for x in 0..TEST_WIDTH {
+                let idx = ((y * TEST_WIDTH + x) * 4) as usize;
+                if is_match(pixels[idx], pixels[idx + 1], pixels[idx + 2]) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let reddish =
+        |r: u8, g: u8, b: u8| r > 90 && r > g.saturating_mul(2) && r > b.saturating_mul(2);
+    let bluish = |r: u8, _g: u8, b: u8| b > 90 && b > r.saturating_mul(2);
+
+    // Red card occupies y 0..60; blue card y 100..220.
+    let red_in_red_band = count_in_band(0, 60, &reddish);
+    let blue_in_red_band = count_in_band(0, 60, &bluish);
+    let blue_in_blue_band = count_in_band(100, 220, &bluish);
+
+    assert!(
+        red_in_red_band > 50,
+        "the red tree's texture must hold its own red glyphs (found {red_in_red_band})"
+    );
+    assert!(
+        blue_in_blue_band > 50,
+        "the blue tree's texture must hold its own blue glyphs (found {blue_in_blue_band})"
+    );
+    assert_eq!(
+        blue_in_red_band, 0,
+        "the red tree's texture must not contain the blue tree's content"
+    );
+}

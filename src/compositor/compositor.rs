@@ -503,16 +503,6 @@ impl Compositor {
                 None
             };
 
-            // Create RTT uniform resources (separate from main to avoid overwriting during deferred rendering)
-            #[cfg(feature = "text")]
-            let (rtt_text_uniform_buffer, rtt_text_uniform_bind_group) =
-                if let Some(ref tp) = text_pipeline {
-                    let (buf, bg) = tp.create_rtt_uniform_resources(&device);
-                    (Some(buf), Some(bg))
-                } else {
-                    (None, None)
-                };
-
             // Create styled text pipeline when text is enabled (for shadow/outline effects)
             #[cfg(feature = "text")]
             let styled_text_pipeline = if enable_text || set.contains(Pipeline::StyledText) {
@@ -751,9 +741,7 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 rtt_text_instance_buffer,
                 #[cfg(feature = "text")]
-                rtt_text_uniform_buffer,
-                #[cfg(feature = "text")]
-                rtt_text_uniform_bind_group,
+                rtt_text_append_cursor: 0,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
                 #[cfg(feature = "text-sdf")]
@@ -928,9 +916,7 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 rtt_text_instance_buffer: None,
                 #[cfg(feature = "text")]
-                rtt_text_uniform_buffer: None,
-                #[cfg(feature = "text")]
-                rtt_text_uniform_bind_group: None,
+                rtt_text_append_cursor: 0,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline: None,
@@ -1241,9 +1227,7 @@ impl Compositor {
             #[cfg(feature = "text")]
             rtt_text_instance_buffer: None,
             #[cfg(feature = "text")]
-            rtt_text_uniform_buffer: None,
-            #[cfg(feature = "text")]
-            rtt_text_uniform_bind_group: None,
+            rtt_text_append_cursor: 0,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1734,9 +1718,7 @@ impl Compositor {
             #[cfg(feature = "text")]
             rtt_text_instance_buffer: None,
             #[cfg(feature = "text")]
-            rtt_text_uniform_buffer: None,
-            #[cfg(feature = "text")]
-            rtt_text_uniform_bind_group: None,
+            rtt_text_append_cursor: 0,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -8120,19 +8102,24 @@ impl Compositor {
         // Store queue reference for text rendering
         self.state.stored_queue = Some(Arc::new(queue.clone()));
 
-        // Upload quads to rtt_buffer via the style-indexed instancing path
-        // (Phase 15). `scale_and_upload_to_buffer_with_z_range` converts each
-        // QuadInstance into the CompactInstance format the SDF pipeline's vertex
-        // layout expects, populates the shared style buffer, and z-normalizes to
-        // [0,1] to avoid GPU clipping. Then sync the material/gradient/polygon/
-        // style caches (the quads registered materials via `to_instance`) so the
-        // bind group reflects this RTT pass's data.
+        // Append quads to rtt_buffer via the style-indexed instancing path
+        // (Phase 15). `scale_and_append_to_buffer` converts each QuadInstance
+        // into the CompactInstance format the SDF pipeline's vertex layout
+        // expects, populates the shared style buffer, and z-normalizes to
+        // [0,1] to avoid GPU clipping. It appends at the buffer's per-frame
+        // cursor — this function runs once per fade layer / transformed tree,
+        // and its render passes execute at submit time, so a second call
+        // writing at offset 0 would clobber the first pass's instances. Then
+        // sync the material/gradient/polygon/style caches (the quads
+        // registered materials via `to_instance`) so the bind group reflects
+        // this RTT pass's data.
+        let mut rtt_instance_base = 0u32;
         if !render_data.sorted_quads.is_empty() {
             let resources = self
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
+            let (base, _count) = self.state.scale_and_append_to_buffer(
                 device,
                 queue,
                 &mut resources.rtt_buffer,
@@ -8141,6 +8128,7 @@ impl Compositor {
                 Some(render_data.min_z),
                 Some(render_data.max_z),
             );
+            rtt_instance_base = base;
 
             let mat_sync = resources
                 .materials
@@ -8247,7 +8235,12 @@ impl Compositor {
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     render_pass.set_vertex_buffer(1, resources.rtt_buffer.slice());
-                    render_pass.draw(0..6, *start..(*start + *count));
+                    // Batch ranges are relative to this call's upload; offset
+                    // by where this pass's instances were appended.
+                    render_pass.draw(
+                        0..6,
+                        (rtt_instance_base + *start)..(rtt_instance_base + *start + *count),
+                    );
                     is_first = false;
                 }
                 RenderBatch::Text(texts) => {
@@ -8369,45 +8362,50 @@ impl Compositor {
             .rtt_text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        // Use dedicated RTT uniform buffer to avoid viewport_size overwrite during deferred execution
-        let rtt_text_uniform_buffer = resources
-            .rtt_text_uniform_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let rtt_text_uniform_bind_group = resources
-            .rtt_text_uniform_bind_group
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Upload text instances to RTT-specific buffer (with capacity check)
+        // Append text instances after any earlier RTT text pass this frame
+        // (one pass per fade layer / transformed tree — an offset-0 write here
+        // would clobber the earlier pass's glyphs before the GPU reads them),
+        // truncating to what fits and scheduling growth for next frame.
+        let rtt_base = resources.rtt_text_append_cursor;
         let rtt_cap = self.state.text_buffer_capacity;
-        let rtt_count = if text_instances.len() > rtt_cap {
+        let available = rtt_cap.saturating_sub(rtt_base);
+        let rtt_count = if text_instances.len() > available {
             if rtt_cap < self.state.max_text_buffer_capacity {
                 self.state.text_buffer_needs_growth = true;
                 tracing::debug!(
-                    needed = text_instances.len(),
+                    needed = rtt_base + text_instances.len(),
                     capacity = rtt_cap,
                     buffer = "rtt",
                     "Text instance buffer overflow — growth scheduled for next frame"
                 );
             }
-            rtt_cap
+            available
         } else {
             text_instances.len()
         };
+        if rtt_count == 0 {
+            return Ok(());
+        }
         trace_text_upload(rtt_count as u32, "rtt-plain");
         queue.write_buffer(
             rtt_text_instance_buffer,
-            0,
+            (rtt_base * std::mem::size_of::<crate::backend::buffers::TextInstance>()) as u64,
             bytemuck::cast_slice(&text_instances[..rtt_count]),
         );
 
-        // Update RTT-specific uniform buffer (NOT the shared one that main pass will overwrite)
+        // Viewport uniforms are per-pass (each fade layer renders at its own
+        // content size) and render passes execute at submit time, so a shared
+        // uniform buffer would carry only the last pass's size. Build the
+        // buffer + bind group fresh per use; the encoded pass keeps them
+        // alive.
+        let (rtt_text_uniform_buffer, rtt_text_uniform_bind_group) =
+            text_pipeline.create_rtt_uniform_resources(&device);
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        queue.write_buffer(rtt_text_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        queue.write_buffer(&rtt_text_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -8448,8 +8446,8 @@ impl Compositor {
         render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        // Use RTT-specific uniform bind group (bound to RTT uniform buffer, not shared one)
-        render_pass.set_bind_group(0, rtt_text_uniform_bind_group, &[]);
+        // Per-pass uniform bind group (each pass has its own viewport size)
+        render_pass.set_bind_group(0, &rtt_text_uniform_bind_group, &[]);
         let Some(atlas_bind_group) =
             text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
         else {
@@ -8458,7 +8456,15 @@ impl Compositor {
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..rtt_count as u32);
+        render_pass.draw(0..6, rtt_base as u32..(rtt_base + rtt_count) as u32);
+        drop(render_pass);
+        drop(atlas_bind_group); // Ref<'_> guard borrowing self.resources
+
+        // Advance the per-frame cursor past this pass's instances.
+        self.resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?
+            .rtt_text_append_cursor = rtt_base + rtt_count;
 
         Ok(())
     }
