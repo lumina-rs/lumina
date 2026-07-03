@@ -2,6 +2,7 @@
 //!
 //! This module contains logic that can be tested in isolation:
 //! - Gaussian blur weight calculation
+//! - CSS corner-radius normalization
 //! - Color space conversions
 //! - Spring physics simulation (1D and 2D)
 //! - Timing functions (easing curves, cubic bezier)
@@ -13,6 +14,7 @@
 
 pub mod animation_events;
 mod blur;
+pub mod corner_radius;
 pub mod keyframe;
 pub mod material;
 pub mod projection;
@@ -26,6 +28,7 @@ pub use animation_events::{
     AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks, animation_signal,
 };
 pub use blur::{calculate_gaussian_weights, gaussian_radius};
+pub use corner_radius::normalize_corner_radii;
 pub use keyframe::{Interpolate, Keyframe, KeyframeAnimation, RepeatMode, keyframes};
 pub use projection::{distance_scale, world_to_screen};
 pub use spring::{Spring, Spring1D, spring_step};
