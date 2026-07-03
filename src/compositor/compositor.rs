@@ -8141,10 +8141,8 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            let buffer = crate::compositor::render::text_helpers::create_text_buffer(
-                text_renderer,
-                text,
-            );
+            let buffer =
+                crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
 
             let instances = text_renderer.prepare_buffer_spaced(
                 &buffer,

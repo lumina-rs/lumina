@@ -612,5 +612,10 @@ fn golden_text_with_explicit_backdrop() {
         "Text should be at least partially visible through glass: {through_glass} bright pixels"
     );
 
-    compare_golden("text_with_explicit_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(
+        "text_with_explicit_backdrop",
+        &pixels,
+        TEST_WIDTH,
+        TEST_HEIGHT,
+    );
 }

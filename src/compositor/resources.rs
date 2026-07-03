@@ -765,8 +765,7 @@ impl InstanceBuffer {
 
         let count = instances.len();
         if count > 0 {
-            self.buffer
-                .write(queue, 0, bytemuck::cast_slice(instances));
+            self.buffer.write(queue, 0, bytemuck::cast_slice(instances));
         }
 
         self.len = count;

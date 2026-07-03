@@ -8,10 +8,10 @@
 //! ([`HeadlessContext::render_view_tree_with_screen_transition`]) and the shared
 //! `collect_screen_transition_render_data` the renderer also uses.
 
+use lumina::Transition;
 use lumina::api::{Color, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle, ViewTree};
-use lumina::Transition;
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -31,8 +31,11 @@ fn green() -> Color {
 
 /// A screen that fills the viewport with a solid color.
 fn solid_screen(color: Color) -> ViewTree {
-    let view = View::new()
-        .with_style(|s| s.background(color).width_percent(100.0).height_percent(100.0));
+    let view = View::new().with_style(|s| {
+        s.background(color)
+            .width_percent(100.0)
+            .height_percent(100.0)
+    });
     ViewTree::new(view).expect("screen tree")
 }
 
@@ -134,8 +137,13 @@ fn push_midpoint_composites_both_screens() {
     // Mid-transition push. At progress 0.5 (LTR, vw = 400):
     //   incoming (green, on top) offset_x = +200 → spans [200, 600]
     //   outgoing (red, beneath)  offset_x = -60  → spans [-60, 340]
-    let mut st =
-        ScreenTransition::new(outgoing, incoming, ScreenTransitionStyle::slide(), NavDirection::Push, Transition::SMOOTH);
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
@@ -174,8 +182,13 @@ fn push_incoming_occludes_outgoing_text() {
     let mut incoming = solid_screen(green()); // opaque green, no text
     layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
 
-    let mut st =
-        ScreenTransition::new(outgoing, incoming, ScreenTransitionStyle::slide(), NavDirection::Push, Transition::SMOOTH);
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
@@ -224,7 +237,10 @@ fn push_endpoints_show_single_screen() {
             .render_view_tree_with_screen_transition(&main, BG)
             .expect("render");
         let (r, g, b) = px(&pixels, 200, 150);
-        assert!(r > 120 && r > g && r > b, "progress 0 should be all red, got ({r},{g},{b})");
+        assert!(
+            r > 120 && r > g && r > b,
+            "progress 0 should be all red, got ({r},{g},{b})"
+        );
     }
 
     // progress 1.0 → incoming at identity fills the viewport.
@@ -246,7 +262,10 @@ fn push_endpoints_show_single_screen() {
             .render_view_tree_with_screen_transition(&main, BG)
             .expect("render");
         let (r, g, b) = px(&pixels, 200, 150);
-        assert!(g > 120 && g > r && g > b, "progress 1 should be all green, got ({r},{g},{b})");
+        assert!(
+            g > 120 && g > r && g > b,
+            "progress 1 should be all green, got ({r},{g},{b})"
+        );
     }
 }
 
@@ -265,8 +284,13 @@ fn pop_midpoint_outgoing_on_top() {
 
     // Pop at progress 0.5: outgoing (red, on top) offset_x = +200 → [200,600];
     // incoming (green, beneath) offset_x = -60 → [-60,340].
-    let mut st =
-        ScreenTransition::new(outgoing, incoming, ScreenTransitionStyle::slide(), NavDirection::Pop, Transition::SMOOTH);
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Pop,
+        Transition::SMOOTH,
+    );
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
@@ -276,11 +300,17 @@ fn pop_midpoint_outgoing_on_top() {
 
     // Left: incoming only (green).
     let (r, g, b) = px(&pixels, 40, 150);
-    assert!(g > 120 && g > r && g > b, "left should be incoming green, got ({r},{g},{b})");
+    assert!(
+        g > 120 && g > r && g > b,
+        "left should be incoming green, got ({r},{g},{b})"
+    );
 
     // Overlap (x=300): outgoing on top occludes incoming → red.
     let (r, g, b) = px(&pixels, 300, 150);
-    assert!(r > 120 && r > g && r > b, "overlap should be outgoing red (on top), got ({r},{g},{b})");
+    assert!(
+        r > 120 && r > g && r > b,
+        "overlap should be outgoing red (on top), got ({r},{g},{b})"
+    );
 }
 
 // =============================================================================
@@ -312,14 +342,20 @@ fn clipped_push_midpoint_composites_both_screens() {
     let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
 
     let (r, g, b) = px(&pixels, 40, 150);
-    assert!(r > 120 && r > g && r > b, "left should be outgoing red, got ({r},{g},{b})");
+    assert!(
+        r > 120 && r > g && r > b,
+        "left should be outgoing red, got ({r},{g},{b})"
+    );
     let (r, g, b) = px(&pixels, 300, 150);
     assert!(
         g > 120 && g > r && g > b,
         "overlap should be incoming green (occludes outgoing), got ({r},{g},{b})"
     );
     let (r, g, b) = px(&pixels, 370, 150);
-    assert!(g > 120 && g > r && g > b, "right should be incoming green, got ({r},{g},{b})");
+    assert!(
+        g > 120 && g > r && g > b,
+        "right should be incoming green, got ({r},{g},{b})"
+    );
 }
 
 #[test]
@@ -382,9 +418,15 @@ fn clipped_pop_midpoint_outgoing_on_top() {
     let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
 
     let (r, g, b) = px(&pixels, 40, 150);
-    assert!(g > 120 && g > r && g > b, "left should be incoming green, got ({r},{g},{b})");
+    assert!(
+        g > 120 && g > r && g > b,
+        "left should be incoming green, got ({r},{g},{b})"
+    );
     let (r, g, b) = px(&pixels, 300, 150);
-    assert!(r > 120 && r > g && r > b, "overlap should be outgoing red (on top), got ({r},{g},{b})");
+    assert!(
+        r > 120 && r > g && r > b,
+        "overlap should be outgoing red (on top), got ({r},{g},{b})"
+    );
 }
 
 // =============================================================================
@@ -406,7 +448,10 @@ fn assert_no_back_text_bleed(pixels: &[u8]) {
             }
         }
     }
-    assert_eq!(white, 0, "high-z back-screen text bled over the front screen ({white} white px)");
+    assert_eq!(
+        white, 0,
+        "high-z back-screen text bled over the front screen ({white} white px)"
+    );
 }
 
 #[test]
@@ -432,7 +477,8 @@ fn high_z_back_text_stays_in_layer_both_paths() {
         let pixels = if clipped {
             ctx.render_clipped_view_tree(&main, BG).expect("render")
         } else {
-            ctx.render_view_tree_with_screen_transition(&main, BG).expect("render")
+            ctx.render_view_tree_with_screen_transition(&main, BG)
+                .expect("render")
         };
         assert_no_back_text_bleed(&pixels);
     }

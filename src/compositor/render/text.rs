@@ -703,9 +703,7 @@ fn render_sdf_text(
         // (font size, line height, and any wrap/ellipsize width) are expressed in
         // that layout space, then the shared overflow decision is applied.
         let base_size = 24.0; // Fixed layout size for metric calculation
-        let layout_max_width = text
-            .max_width
-            .map(|w| w * (base_size / text.font_size));
+        let layout_max_width = text.max_width.map(|w| w * (base_size / text.font_size));
         let buffer = super::text_helpers::create_buffer_for_overflow(
             text_renderer,
             &text.content,

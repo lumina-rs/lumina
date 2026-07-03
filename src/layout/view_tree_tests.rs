@@ -3156,7 +3156,10 @@ fn update_screen_transition_advances_and_completes() {
         crate::Transition::SNAPPY,
     );
     tree.begin_screen_transition(st);
-    assert_eq!(tree.screen_transition().unwrap().state, TransitionState::Running);
+    assert_eq!(
+        tree.screen_transition().unwrap().state,
+        TransitionState::Running
+    );
 
     let mut animating = true;
     for _ in 0..600 {
@@ -3260,7 +3263,8 @@ fn default_resolver_clears_manual_transition_on_layout() {
     assert!(tree.screen_transition().is_some());
 
     let mut measurer = MockMeasurer;
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     assert!(
         tree.screen_transition().is_none(),
         "default resolver should clear the slot during layout"
@@ -3315,7 +3319,8 @@ fn resolver_begin_then_keep_preserves_spring() {
     let mut measurer = MockMeasurer;
 
     // First layout: Begin installs a transition at rest.
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     assert!(tree.screen_transition().is_some());
     assert_eq!(tree.screen_transition().unwrap().progress, 0.0);
 
@@ -3326,9 +3331,13 @@ fn resolver_begin_then_keep_preserves_spring() {
     let advanced = tree.screen_transition().unwrap().progress;
     assert!(advanced > 0.0, "spring should have advanced");
 
-    tree.compute_layout_with_text(800.0, 600.0, &mut measurer).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     let after_keep = tree.screen_transition().unwrap().progress;
-    assert_eq!(after_keep, advanced, "Keep must preserve the running spring");
+    assert_eq!(
+        after_keep, advanced,
+        "Keep must preserve the running spring"
+    );
 }
 
 #[test]
@@ -5883,8 +5892,7 @@ fn scene_walk_text_matches_standalone_text_walk() {
             "text content mismatch at index {i}"
         );
         assert!(
-            (scene_t.x - standalone_t.x).abs() < 0.1
-                && (scene_t.y - standalone_t.y).abs() < 0.1,
+            (scene_t.x - standalone_t.x).abs() < 0.1 && (scene_t.y - standalone_t.y).abs() < 0.1,
             "text position mismatch at index {i}: scene=({}, {}), standalone=({}, {})",
             scene_t.x,
             scene_t.y,
@@ -8937,7 +8945,11 @@ fn patch_subtree_keeps_drag_capture_alive() {
     let mut state = InteractionContext::new();
 
     // Press: the capture layer takes pointer capture.
-    tree.handle_pointer_event(&mut state, pointer_event_at(50.0, 50.0, 1), PointerEventKind::Down);
+    tree.handle_pointer_event(
+        &mut state,
+        pointer_event_at(50.0, 50.0, 1),
+        PointerEventKind::Down,
+    );
     assert!(tree.captured_view.is_some(), "pointer down should capture");
 
     // The signal-driven rebuild lands as a subtree patch mid-gesture, then the
@@ -8948,7 +8960,11 @@ fn patch_subtree_keeps_drag_capture_alive() {
 
     // The move must still reach a live handler — whether capture was remapped
     // to the rebuilt layer or cleared so dispatch falls back to hit testing.
-    tree.handle_pointer_event(&mut state, pointer_event_at(60.0, 60.0, 1), PointerEventKind::Move);
+    tree.handle_pointer_event(
+        &mut state,
+        pointer_event_at(60.0, 60.0, 1),
+        PointerEventKind::Move,
+    );
     assert_eq!(
         moves.get(),
         1,
@@ -8975,12 +8991,21 @@ fn patch_subtree_clears_stranded_capture() {
     tree.compute_layout(100.0, 100.0).unwrap();
     let mut state = InteractionContext::new();
 
-    tree.handle_pointer_event(&mut state, pointer_event_at(50.0, 50.0, 1), PointerEventKind::Down);
+    tree.handle_pointer_event(
+        &mut state,
+        pointer_event_at(50.0, 50.0, 1),
+        PointerEventKind::Down,
+    );
     let captured = tree.captured_view.expect("pointer down should capture");
 
     // Patch the panel down to nothing — the capturing child is gone.
-    tree.patch_subtree("panel", View::new().key("panel").style(Style::new().width(100.0).height(100.0)))
-        .unwrap();
+    tree.patch_subtree(
+        "panel",
+        View::new()
+            .key("panel")
+            .style(Style::new().width(100.0).height(100.0)),
+    )
+    .unwrap();
 
     assert!(
         tree.captured_view.is_none(),

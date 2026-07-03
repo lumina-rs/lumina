@@ -10,9 +10,7 @@
 use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Style, View};
 
 use super::interaction_state::InteractionContext;
-use super::types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect, TraversalPosition,
-};
+use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect, TraversalPosition};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -118,7 +116,10 @@ mod shake_tests {
         };
         let mut style = Style::default();
         apply_continuous_animation(&mut style, &anim, 0.0);
-        assert!(style.translation[0].abs() < 1e-4, "translation starts at rest");
+        assert!(
+            style.translation[0].abs() < 1e-4,
+            "translation starts at rest"
+        );
         assert!(
             (style.rotation - 8.0_f32.to_radians()).abs() < 1e-4,
             "rotation starts at its peak"

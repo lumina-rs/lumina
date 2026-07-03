@@ -432,12 +432,27 @@ impl DualFilterPipeline {
         // Downsample phase: source -> mip[0], then mip[i] -> mip[i + 1].
         let m0 = &pyramid.levels[0];
         self.encode_pass_isolated(
-            encoder, device, true, linear_space, source, &m0.view, m0.width, m0.height, offset,
+            encoder,
+            device,
+            true,
+            linear_space,
+            source,
+            &m0.view,
+            m0.width,
+            m0.height,
+            offset,
         );
         for i in 0..levels - 1 {
             let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i + 1]);
             self.encode_pass_isolated(
-                encoder, device, true, linear_space, &src.view, &dst.view, dst.width, dst.height,
+                encoder,
+                device,
+                true,
+                linear_space,
+                &src.view,
+                &dst.view,
+                dst.width,
+                dst.height,
                 offset,
             );
         }
@@ -446,13 +461,28 @@ impl DualFilterPipeline {
         for i in (1..levels).rev() {
             let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i - 1]);
             self.encode_pass_isolated(
-                encoder, device, false, linear_space, &src.view, &dst.view, dst.width, dst.height,
+                encoder,
+                device,
+                false,
+                linear_space,
+                &src.view,
+                &dst.view,
+                dst.width,
+                dst.height,
                 offset,
             );
         }
         let m0 = &pyramid.levels[0];
         self.encode_pass_isolated(
-            encoder, device, false, linear_space, &m0.view, target, width, height, offset,
+            encoder,
+            device,
+            false,
+            linear_space,
+            &m0.view,
+            target,
+            width,
+            height,
+            offset,
         );
 
         true
