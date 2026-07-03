@@ -291,9 +291,14 @@ impl FilterChain {
     /// Per-side padding `[left, top, right, bottom]` (px) the chain's spatial ops
     /// add around the content box, so a layer RTT reserves halo room and nothing
     /// is clipped by its own edge. Colour ops add none; spatial ops compound in
-    /// order — a blur grows every side by 3σ, a drop-shadow grows by its offset
-    /// plus 3σ on the sides it reaches. The pixel allocator rounds up and adds a
-    /// small bilinear-sampling guard on top (see the GPU `ExpandedRect`).
+    /// order — a blur grows every side by 3σ, and a drop-shadow grows every side
+    /// by 3σ plus its offset on the side the shadow moves toward. The blurred
+    /// coverage the shadow samples is computed in the same RTT, so even the side
+    /// the shadow moves *away* from needs the full 3σ of blur working room —
+    /// padding it by only `3σ − offset` truncates the shadow's near-edge soft
+    /// ramp into a hard cut (visible wherever the content above it is
+    /// translucent). The pixel allocator rounds up and adds a small
+    /// bilinear-sampling guard on top (see the GPU `ExpandedRect`).
     pub fn spatial_padding(&self) -> [f32; 4] {
         let (mut l, mut t, mut r, mut b) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for &f in &self.filters {
@@ -308,10 +313,10 @@ impl FilterChain {
                 Filter::DropShadow { offset, blur, .. } => {
                     let h = 3.0 * (blur.max(0.0) / 2.0);
                     let [ox, oy] = offset;
-                    l += (h - ox).max(0.0);
-                    r += (h + ox).max(0.0);
-                    t += (h - oy).max(0.0);
-                    b += (h + oy).max(0.0);
+                    l += h + (-ox).max(0.0);
+                    r += h + ox.max(0.0);
+                    t += h + (-oy).max(0.0);
+                    b += h + oy.max(0.0);
                 }
                 _ => {}
             }
@@ -894,14 +899,16 @@ mod tests {
             Filter::Blur(3.0).then(Filter::Blur(1.0)).spatial_padding(),
             [12.0, 12.0, 12.0, 12.0]
         );
-        // drop-shadow offset (10,0), blur 4 → σ=2, 3σ=6: left max(0,6-10)=0,
-        // right max(0,6+10)=16, top/bottom 6. Order is [left, top, right, bottom].
+        // drop-shadow offset (10,0), blur 4 → σ=2, 3σ=6: every side keeps the
+        // full 3σ of blur working room (the blurred coverage is computed in the
+        // same RTT), and the offset adds only to the side the shadow moves
+        // toward: right 6+10=16, left/top/bottom 6. Order is [l, t, r, b].
         let ds = FilterChain::new(Filter::DropShadow {
             offset: [10.0, 0.0],
             blur: 4.0,
             color: Color::srgb(0.0, 0.0, 0.0),
         });
-        assert_eq!(ds.spatial_padding(), [0.0, 6.0, 16.0, 6.0]);
+        assert_eq!(ds.spatial_padding(), [6.0, 6.0, 16.0, 6.0]);
         // A zero-offset drop-shadow expands symmetrically, like a blur of σ=blur/2.
         let centered = FilterChain::new(Filter::DropShadow {
             offset: [0.0, 0.0],
