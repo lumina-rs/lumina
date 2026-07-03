@@ -46,7 +46,7 @@
 | [`SCREEN_TRANSITION_PLAN.md`](SCREEN_TRANSITION_PLAN.md) | Sibling generalization of overlay presence (two-tree). Source of `LayerTransform` (the shared transform helper this plan reuses). |
 | [`AUTOMATIC_SCENE_CACHING_AND_GRANULAR_REBUILD_PLAN.md`](AUTOMATIC_SCENE_CACHING_AND_GRANULAR_REBUILD_PLAN.md) | Scene-fragment cache that presence must stay correct against. See [Scene-cache correctness](#scene-cache-correctness). |
 | [`CSS_VISUAL_PARITY_AUDIT.md`](CSS_VISUAL_PARITY_AUDIT.md) | North star. This is the lumina answer to CSS `@starting-style` / Web Animations / FLIP / "magic move within a list." |
-| `lumina-ui/docs/TOAST_HOST_PLAN.md` | **Downstream reader (forthcoming).** Conforms to the [API surface](#api-surface) below. Tracked there (not here): keeping the event loop awake until a toast's auto-dismiss timer fires. |
+| `lumina-ui/docs/TOAST_HOST_PLAN.md` | **Downstream reader (authored 2026-07-03).** Conforms to the [API surface](#api-surface) below; blocked on this branch merging. Tracked there (not here): keeping the event loop awake until a toast's auto-dismiss timer fires. |
 
 ---
 
@@ -945,8 +945,10 @@ translucent-children case that distinguishes it from per-quad premultiply.
    `ViewTree::{set_motion_preference, motion_preference}`, and
    `has_active_presence` covering overlay ghosts. `reconcile_presence` /
    `update_presence` / `update_presence_ghosts` remain public as the
-   fine-grained entry points the composite is built from. Downstream
-   cross-link is lumina-ui's to make when the toast host lands.
+   fine-grained entry points the composite is built from.
+   `lumina-ui/docs/TOAST_HOST_PLAN.md` is authored against this surface
+   (host structure, frame-loop wiring, auto-dismiss keep-awake) and waits
+   on this branch merging.
 
 ---
 
