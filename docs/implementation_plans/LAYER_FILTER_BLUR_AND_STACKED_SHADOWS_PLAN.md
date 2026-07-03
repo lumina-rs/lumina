@@ -9,11 +9,14 @@ composite), proven by an integration golden of the gel gloss — **cross-frame c
 filtered element renders + blurs once, then composites from a cached texture), and **text-in-filter**
 (a filtered subtree's text renders into the layer RTT and blurs *with* it, cache-folded), and the
 **colour `filter()` family** (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast as
-premult-aware chain stages, alone or interleaved with blur). **Remaining:** Phase C (drop-shadow) — see
-§7.2. Not started.
+premult-aware chain stages, alone or interleaved with blur), and **Phase C — `drop-shadow`**
+(blurred-coverage shadow, offset, tinted, composited under the content). **§5 is feature-complete**;
+what remains on the branch's ledger are the tracked deferrals in §7.2 (alpha-mask-arm text,
+filter-over-backdrop stratum, vibrant text in filters).
 **Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
 2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`;
-GPU dispatch arm — `filter: blur()` renders); 2026-06-06 (text-in-filter)
+GPU dispatch arm — `filter: blur()` renders); 2026-06-06 (text-in-filter); 2026-07-02 (Phase C —
+drop-shadow segments)
 **Repos touched:** `lumina` (engine — both primitives), `lumina-ui` (consumer — gains `box_shadow` + `filter` on its widgets)
 
 > Two missing visual primitives, surfaced by reverse-engineering a Mac OS X "Aqua"
@@ -461,8 +464,8 @@ Every layer is an instanced quad or one cached filter RTT; nothing requires a ha
 | Phase | Status | Scope | Depends on | Unblocks |
 |---|---|---|---|---|
 | **A** | ✅ **done** | `box_shadow`: `ShadowBuffer` + VS expansion loop + FS shadow loop + `erf`/closed-form in `sdf.wgsl`/`math/sdf.rs`; remove flat shadow fields | — | the gel's shadows; better single shadows everywhere |
-| **B** | ✅ **done** | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching + text-in-filter + colour-matrix segments** — `filter: blur()` and the colour `filter()` family (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast) render end to end on quads, gradients, and text, cached across frames (§7.2). Only `DropShadow` (Phase C) remains under §5 | scene cache, blur pipelines | the colour `filter()` family + blur on anything; the gel's gloss/glow |
-| **C** | ⬜ not started | `DropShadow` op (alpha blur → offset → tint → under) | B | content drop-shadow parity |
+| **B** | ✅ **done** | **B0 + blur + premult composite + isolation tag + GPU dispatch arm + caching + text-in-filter + colour-matrix segments** — `filter: blur()` and the colour `filter()` family (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast) render end to end on quads, gradients, and text, cached across frames (§7.2). `DropShadow` landed as Phase C (below) | scene cache, blur pipelines | the colour `filter()` family + blur on anything; the gel's gloss/glow |
+| **C** | ✅ **done** | `DropShadow` op (alpha blur → offset → tint → under; §7.2) | B | content drop-shadow parity |
 | — | ✅ **done** | color-matrix ops as chain stages (premult-aware pass; §7.2) | B (the colour pass itself is done — POST Phase 1, `57c2b25`) | full `filter` color family |
 
 A is independent of B/C and shipped first. Caching is **inside B's definition of done**,
@@ -517,7 +520,7 @@ The full sequence across both:
 3. **Phase B — filter-layer pipeline core + `Blur` + caching (§5).** Depends on the
    scene-cache auto-keys + blur pipelines (both done) and the enum from step 2.
 4. **Color-matrix ops as chain stages** — fold step 2's pass into B's executor (§5.2).
-5. **Phase C — `DropShadow` op (§5).** Depends on B.
+5. **Phase C — `DropShadow` op (§5).** Depends on B. **Done** (§7.2).
 6. **`POST_PROCESSING_FILTERS_PLAN` Phase 3 — blend modes + convolution.** Independent,
    lowest priority.
 
@@ -536,7 +539,7 @@ GPU tests, not a stored golden (those are GPU-env sensitive here). The estimate 
 lines; the live render flow made it larger. **Not covered:** the low-level `render_to_view`
 entry (used by `OverlayCompositor`); HDR is correct by construction but untested.
 
-### 7.2 Phase B — as-built so far (2026-06-05, branch `filter-pipeline`)
+### 7.2 Phases B & C — as-built (2026-06-05 → 2026-07-02, branch `filter-pipeline`)
 
 On `filter-pipeline` (worktree `../lumina-filter-pipeline`); **not pushed**. `main` — including the
 clipped-traversal consolidation (below) — is merged in (`4fb22c6`).
@@ -735,16 +738,58 @@ no new maths.
   structurally — `segments()` unit tests fix the order; the named colour ops genuinely commute with blur,
   so no pixel-distinguishable order-swap exists for that pair.
 
-**Remaining for B:** none. Then Phase C (`DropShadow`: alpha-blur → offset → tint → under; the arm logs +
-skips `DropShadow`), under §5 — independent of the above. Tracked deferral: alpha-mask-arm text (above).
+**Drop-shadow segments — Phase C, DONE (2026-07-02: `e842eb9` pass primitive, `7e9c15a` padding
+fix, `c193487` arm + tests + golden).** `filter: drop-shadow(x y blur color)` now runs on a layer:
+blur the content's alpha, offset it, tint it, composite the content **over** it — all
+premultiplied-linear.
+- **One genuinely new pass, half reuse.** The blur half is the shared Gaussian unchanged: the
+  premultiplied working buffer's alpha channel *is* coverage, so `BlurPipeline` H/V over the whole
+  buffer yields the blurred coverage `a_blur` for free (σ = blur/2, the box-shadow convention —
+  `Filter::sigma()` pins it). The new piece is `DropShadowPipeline` (`drop_shadow.wgsl`): one
+  fullscreen pass sampling the blurred buffer at `uv − offset` and the untouched content at `uv`,
+  emitting `content + tint·(1 − content.a)` with REPLACE, where
+  `tint = (color.rgb·color.a, color.a)·a_blur` — premultiplied by construction. Both samples
+  unconditional (WebGPU uniform control flow); out-of-range offset taps zeroed by a branchless
+  `step()` mask, so the pass never depends on how generously its source was padded. Isolated
+  uniform + fresh bind groups per encode (the `ColorMatrixPipeline` discipline). A zero-blur
+  (hard) shadow skips the Gaussian and cuts the shadow from the content's own alpha.
+- **Three scratch buffers still suffice — no pool growth.** The H/V blur writes the two
+  non-content targets (content at `cur` survives), and by composite time the H intermediate is
+  dead (the V pass consumed it), so it becomes the composite target — distinct from both sources.
+  Either way the segment lands on `(cur + 1) % 3`, so the generalized rotation holds for any
+  Blur/Color/DropShadow interleaving.
+- **Adjacent load-bearing fix (`7e9c15a`):** `spatial_padding()` gave the shadow's *away* side only
+  `max(0, 3σ − offset)`, but the blurred coverage is computed in the same RTT, so that side needs
+  the full 3σ of blur working room — the old padding truncated the shadow's near-edge soft ramp
+  into a hard cut (visible under translucent content). Every side now keeps 3σ; the offset adds
+  only to the side the shadow moves toward.
+- **Cache: no changes needed** — `chain.hash_params` already folds offset/blur/colour, so a shadow
+  param change misses correctly (verified behaviorally).
+- **Tests.** Pass-level pixel proofs in `tests/visual/premult_drop_shadow.rs` (banked before
+  integration, house pattern): shadow lands at `+offset` only, tint is the premultiplied product,
+  opaque content hides the shadow, translucent content blends OVER it, out-of-range band is exactly
+  zero (not a ClampToEdge smear). Integration in `tests/visual/layer_filter.rs` through the real
+  compositor: offset one-sided shadow with the core untouched (under, not over); `drop-shadow(…)
+  blur(σ)` runs both segments; **drop-shadow does NOT commute with colour ops** (a red shadow
+  before `grayscale(1)` grades neutral, after it stays red) — the meaningful ordering probe, since
+  blur/colour genuinely commute; two *consecutive misses* with different params each render their
+  own shadow (regression guard for the stale bind-group aliasing class) then an unchanged chain
+  hits byte-identically; and a stored golden of a coral card with a soft down-right shadow
+  (`tests/golden/layer_filter/drop_shadow_layer.png`), visually inspected.
+
+**Remaining under §5:** none — the chain executor runs Blur, Color, and DropShadow segments.
+Tracked deferrals (deliberate, logged, not mis-rendered): alpha-mask-arm text (above),
+filter-over-backdrop stratum (§5.5), vibrant text in filters.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
-`ab9f5a1` (colour-matrix arm + tests + golden), `a998045` (bind-group isolation fix), `6e98e69`
-(premult-aware colour pass), `581a55b`/`b353f49` (text-in-filter GPU + CPU), `f46646f` (caching),
-`27e5861`/`71661f1` (GPU arm + fixtures), `3609655`/`b76c1c7` (blur isolation), `c0f9476` (visual
-fixtures), `32481da` (merge of `main`, incl. RTT alpha-readback + text-wrap fixes), the isolation tag,
-`8f1ab33` (premult composite), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0), `57c2b25` (whole-frame
-Phase 1). Lib green (3294); visual green (209 = 201 + 8 colour); features green (59 + 69); fmt clean.
+`c193487` (drop-shadow arm + tests + golden), `7e9c15a` (padding fix), `e842eb9` (drop-shadow
+composite pass), `ab9f5a1` (colour-matrix arm + tests + golden), `a998045` (bind-group isolation
+fix), `6e98e69` (premult-aware colour pass), `581a55b`/`b353f49` (text-in-filter GPU + CPU),
+`f46646f` (caching), `27e5861`/`71661f1` (GPU arm + fixtures), `3609655`/`b76c1c7` (blur isolation),
+`c0f9476` (visual fixtures), `32481da` (merge of `main`, incl. RTT alpha-readback + text-wrap fixes),
+the isolation tag, `8f1ab33` (premult composite), `71ea6a2`/`70f2ae9` (blur goldens), `bcd60c9` (B0),
+`57c2b25` (whole-frame Phase 1). Lib green (3297 = 3294 + 3 shadow-uniform); visual green
+(219 = 209 + 5 pass-level + 5 integration); features green (59 + 69); fmt clean.
 
 ## 8. Breaking changes (pre-1.0, no shims)
 
