@@ -1755,6 +1755,16 @@ impl Material {
         self.inner.displacement_shape != 0
     }
 
+    /// Returns the backdrop blur radius in pixels, or `0.0` when backdrop
+    /// blur is disabled.
+    pub fn backdrop_blur_radius(&self) -> f32 {
+        if self.inner.backdrop_blur_enabled != 0 {
+            self.inner.backdrop_blur_radius
+        } else {
+            0.0
+        }
+    }
+
     /// Converts the builder to the bare GPU representation.
     ///
     /// Box-shadows are interned into a shadow buffer, which requires a
