@@ -14,6 +14,7 @@
 //! - [`PointerEvent`], [`KeyEvent`], [`ScrollEvent`], [`ImeEvent`]: Input event types
 //! - [`EventResult`]: Event propagation control
 
+mod child_animation;
 mod color;
 mod cursor;
 mod display;
@@ -22,6 +23,7 @@ pub mod events;
 pub mod file_drop;
 mod foreign_texture;
 pub mod ime;
+mod motion;
 pub mod platform_keys;
 mod platform_output;
 mod quad;
@@ -36,10 +38,13 @@ pub mod text_edit;
 mod transition;
 mod view;
 mod view_pool;
+mod view_transition;
 
 #[cfg(feature = "hdr")]
 mod hdr;
 
+pub(crate) use child_animation::ViewPresence;
+pub use child_animation::{ChildAnimation, ExitMode};
 pub use color::{Color, srgb_u8_to_linear};
 pub use cursor::CursorStyle;
 pub use display::DisplayConfig;
@@ -55,6 +60,7 @@ pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
 pub use ime::{ImeEvent, ImeState, PreeditStyle};
+pub use motion::MotionPreference;
 pub use platform_output::PlatformOutput;
 pub use quad::Quad;
 pub use rotation3d::Rotation3D;
@@ -83,6 +89,7 @@ pub use view::{
     View, ViewId,
 };
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
+pub use view_transition::ViewTransition;
 
 #[cfg(feature = "hdr")]
 pub use hdr::{HdrConfig, ToneMapOperator};

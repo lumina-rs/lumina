@@ -35,8 +35,12 @@ pub struct BlitUniforms {
     /// scales the final alpha so src-over blending dims the source toward the
     /// destination. 1.0 = fully opaque (no change).
     pub opacity: f32,
-    /// Padding for 16-byte alignment.
-    pub _padding: f32,
+    /// `1.0` when the source texture holds premultiplied alpha — the natural
+    /// state of an RTT rendered over a transparent clear — so the shader
+    /// un-premultiplies before the straight-alpha blend math. Without this,
+    /// translucent flattened content composites darker than its true color.
+    /// `0.0` (default) treats the source as straight alpha.
+    pub source_premultiplied: f32,
 }
 
 impl Default for BlitUniforms {
@@ -49,7 +53,7 @@ impl Default for BlitUniforms {
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
             opacity: 1.0,
-            _padding: 0.0,
+            source_premultiplied: 0.0,
         }
     }
 }
@@ -105,6 +109,11 @@ pub struct BlitPositionedParams<'a> {
     pub corner_radii: [f32; 4],
     /// Whether to clear the target before blitting.
     pub clear: bool,
+    /// Whether the source texture holds premultiplied alpha (an RTT rendered
+    /// over a transparent clear). Required for translucent content to blit at
+    /// its true color; harmless for opaque content, where the two encodings
+    /// coincide.
+    pub source_premultiplied: bool,
 }
 
 /// Parameters for a masked blit operation.
@@ -460,7 +469,7 @@ impl BlitPipeline {
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
             opacity: 1.0,
-            _padding: 0.0,
+            source_premultiplied: 0.0,
         };
         self.update_uniforms(queue, &uniforms);
 
@@ -552,7 +561,7 @@ impl BlitPipeline {
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
             opacity: 1.0,
-            _padding: 0.0,
+            source_premultiplied: 0.0,
         };
 
         // Create a temporary uniform buffer for this specific blit
@@ -682,7 +691,7 @@ impl BlitPipeline {
             dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
             viewport_size: [0.0, 0.0],
             opacity: 1.0,
-            _padding: 0.0,
+            source_premultiplied: 0.0,
         };
 
         let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -779,7 +788,11 @@ impl BlitPipeline {
             dest_rect: params.dest_rect,
             viewport_size: params.viewport_size,
             opacity: params.opacity,
-            _padding: 0.0,
+            source_premultiplied: if params.source_premultiplied {
+                1.0
+            } else {
+                0.0
+            },
         };
 
         // Create isolated uniform buffer for this blit
@@ -1002,7 +1015,7 @@ impl MaskedBlitPipeline {
             dest_rect: params.dest_rect,
             viewport_size: params.viewport_size,
             opacity: params.opacity,
-            _padding: 0.0,
+            source_premultiplied: 0.0,
         };
 
         // Isolated uniform buffer (avoids GPU race conditions with multiple blits)

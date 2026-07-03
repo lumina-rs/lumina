@@ -14,7 +14,7 @@
 //! main content and the overlays, with a seamless hand-off so the incoming
 //! screen becomes ordinary main-tree content once the animation settles. So a
 //! screen transition is a *generalization* of the overlay compositor to two
-//! trees and two transform roles — it reuses [`OverlayTransition`]'s
+//! trees and two transform roles — it reuses [`ViewTransition`]'s
 //! interpolation math, [`Spring1D`], and the same per-element transform
 //! application ([`LayerTransform`](super::LayerTransform)).
 //!
@@ -34,10 +34,9 @@
 //! Both `ViewTree`s exist only for the ~250 ms of the animation and are dropped
 //! at `clear` — there is no perpetual offscreen cost.
 
-use crate::api::Transition;
+use crate::api::{Transition, ViewTransition};
 use crate::math::Spring1D;
 
-use super::overlay::OverlayTransition;
 use super::types::Rect;
 use super::view_tree::ViewTree;
 
@@ -102,8 +101,8 @@ pub enum NavDirection {
 /// How the two screens animate.
 ///
 /// Each variant maps `(role, direction, region width, trailing_sign)` to the
-/// "away state" [`OverlayTransition`] for that screen — the state at the screen's
-/// own progress `0`, which [`OverlayTransition::interpolate`] then animates to
+/// "away state" [`ViewTransition`] for that screen — the state at the screen's
+/// own progress `0`, which [`ViewTransition::interpolate`] then animates to
 /// identity at progress `1`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScreenTransitionStyle {
@@ -125,12 +124,12 @@ pub enum ScreenTransitionStyle {
     /// Caller-supplied away-states per role — the escape hatch for fully custom
     /// slide/scale/fade curves. Each away-state reuses the same interpolation
     /// path as the built-in styles. (This is why the enum is `Clone`, not
-    /// `Copy`: [`OverlayTransition`] is `Clone`.)
+    /// `Copy`: [`ViewTransition`] is `Clone`.)
     Custom {
         /// Away-state for the incoming screen (animates away → identity).
-        incoming: OverlayTransition,
+        incoming: ViewTransition,
         /// Away-state for the outgoing screen (animates identity → away).
-        outgoing: OverlayTransition,
+        outgoing: ViewTransition,
     },
 }
 
@@ -149,7 +148,7 @@ impl ScreenTransitionStyle {
         }
     }
 
-    /// Returns the away-state [`OverlayTransition`] for `role`.
+    /// Returns the away-state [`ViewTransition`] for `role`.
     ///
     /// The away-state is the transform at the screen's *own* progress `0`;
     /// `interpolate(role_progress)` animates it toward identity at progress `1`.
@@ -167,7 +166,7 @@ impl ScreenTransitionStyle {
         dir: NavDirection,
         vw: f32,
         trailing_sign: f32,
-    ) -> OverlayTransition {
+    ) -> ViewTransition {
         use NavDirection::{Pop, Push};
         use ScreenRole::{Incoming, Outgoing};
 
@@ -175,21 +174,19 @@ impl ScreenTransitionStyle {
             // The on-top screen slides along the trailing edge.
             (ScreenTransitionStyle::Slide { .. }, Push, Incoming)
             | (ScreenTransitionStyle::Slide { .. }, Pop, Outgoing) => {
-                OverlayTransition::offset(trailing_sign * vw, 0.0)
+                ViewTransition::offset(trailing_sign * vw, 0.0)
             }
             // The beneath screen parallaxes toward the leading edge and dims.
             (ScreenTransitionStyle::Slide { parallax, dim }, Push, Outgoing)
-            | (ScreenTransitionStyle::Slide { parallax, dim }, Pop, Incoming) => {
-                OverlayTransition {
-                    opacity: 1.0 - dim,
-                    scale: 1.0,
-                    scale_anchor: [0.5, 0.5],
-                    offset: [-trailing_sign * vw * parallax, 0.0],
-                }
-            }
-            (ScreenTransitionStyle::Fade, _, _) => OverlayTransition::fade(),
+            | (ScreenTransitionStyle::Slide { parallax, dim }, Pop, Incoming) => ViewTransition {
+                opacity: 1.0 - dim,
+                scale: 1.0,
+                scale_anchor: [0.5, 0.5],
+                offset: [-trailing_sign * vw * parallax, 0.0],
+            },
+            (ScreenTransitionStyle::Fade, _, _) => ViewTransition::fade(),
             // Identity: instant swap, no transform.
-            (ScreenTransitionStyle::None, _, _) => OverlayTransition {
+            (ScreenTransitionStyle::None, _, _) => ViewTransition {
                 opacity: 1.0,
                 scale: 1.0,
                 scale_anchor: [0.5, 0.5],
@@ -672,8 +669,8 @@ mod tests {
 
     #[test]
     fn custom_passes_through_per_role() {
-        let inc = OverlayTransition::scale_and_fade(0.8);
-        let out = OverlayTransition::offset(10.0, 20.0);
+        let inc = ViewTransition::scale_and_fade(0.8);
+        let out = ViewTransition::offset(10.0, 20.0);
         let style = ScreenTransitionStyle::Custom {
             incoming: inc.clone(),
             outgoing: out.clone(),

@@ -38,6 +38,7 @@ mod interaction_state;
 mod layer_transform;
 pub(crate) mod lis;
 mod overlay;
+mod presence;
 pub(crate) mod scene_cache;
 mod screen_transition;
 mod scroll;
@@ -60,7 +61,7 @@ pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use interaction_state::InteractionContext;
 pub use layer_transform::LayerTransform;
-pub use overlay::{Backdrop, OverlayLayer, OverlayResolver, OverlayTransition};
+pub use overlay::{Backdrop, OverlayLayer, OverlayResolver};
 pub use screen_transition::{
     NavDirection, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
     ScreenTransitionResolution, ScreenTransitionStyle, TransitionState,
@@ -78,8 +79,8 @@ pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
 pub use types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FocusDirection, LayoutError, PositionedText,
-    Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FadeLayer, FocusDirection, LayoutError,
+    NodeTransform, PositionedText, Rect, RenderTransform, SceneOutput, ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;

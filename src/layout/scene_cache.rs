@@ -89,6 +89,7 @@ pub(super) fn hash_traversal_context(
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
     accumulated_scale: f32,
+    accumulated_opacity: f32,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -126,6 +127,14 @@ pub(super) fn hash_traversal_context(
     }
 
     accumulated_scale.to_bits().hash(&mut hasher);
+
+    // Inherited opacity is a cached-output input just like accumulated_scale: a
+    // node's quad/text alpha is `style.alpha * opacity_mult`, and `opacity_mult`
+    // folds in this cascade. Omitting it would let a keyed child replay a
+    // stale-alpha fragment when only an ancestor's NodeTransform opacity changed
+    // (same position/size/scale → no other key shifts). 1.0 for all unfaded
+    // content, so steady-state hashes are unchanged.
+    accumulated_opacity.to_bits().hash(&mut hasher);
 
     hasher.finish()
 }

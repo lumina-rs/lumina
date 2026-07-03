@@ -1612,6 +1612,8 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "text")]
             rebuild_counter: 0,
             #[cfg(feature = "text")]
+            fade_layers: Vec::new(),
+            #[cfg(feature = "text")]
             platform_cursor: None,
             #[cfg(feature = "text")]
             platform_ime_allowed: false,
@@ -1702,6 +1704,22 @@ impl<'window> Renderer<'window> {
         // ensures animated layout properties affect Taffy node dimensions.
         if tree.apply_value_overrides_to_layout(&self.interaction_state) {
             tree.compute_layout(width, height)?;
+        }
+
+        // Reconcile presence (enter/move/re-enter detection) against the final
+        // laid-out bounds, for the main tree and every overlay tree. Seeding
+        // here — not in the per-frame presence tick — makes
+        // `has_active_presence` truthful immediately after layout, so a
+        // rebuild that starts an animation forces the next frame even in loops
+        // that decided their redraw flags before layout ran. The tick
+        // (`InteractionContext::update_presence_animations`) re-reconciles
+        // idempotently and must still run after this, since ghosts may only
+        // be dropped once a re-entering key has read their progress.
+        let motion = tree.motion_preference();
+        self.interaction_state.reconcile_presence(tree, motion);
+        for overlay in tree.overlays() {
+            self.interaction_state
+                .reconcile_presence(&overlay.tree, motion);
         }
 
         Ok(())
@@ -2022,6 +2040,10 @@ pub struct Frame<'r, 'window> {
     /// ViewTree rebuild counter for content layer cache validity.
     #[cfg(feature = "text")]
     rebuild_counter: u64,
+    /// Fading subtrees lifted out of the clipped scene for group-opacity
+    /// compositing, with the overlay phase (`None` = main tree) each belongs to.
+    #[cfg(feature = "text")]
+    fade_layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
@@ -2420,11 +2442,13 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Bypass content layer caches when any per-frame update is needed:
         // - Interaction springs (hover/pressed in motion) change effective styles
         // - ContinuousAnimation (rotate/pulse/breathe) changes every frame by time
+        // - Presence animation (enter/exit/FLIP) moves content every frame
         // - Scroll offset changes require re-rendering at the new position
         // Phase 0a in the compositor re-renders the RTT when fresh groups exist.
         let rebuild = tree.rebuild_counter();
         let cached_keys = if self.renderer.interaction_state.is_animating()
             || tree.has_continuous_animations()
+            || tree.has_active_presence(&self.renderer.interaction_state)
             || tree.scroll_offsets_changed()
         {
             std::collections::HashSet::new()
@@ -2443,6 +2467,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.clipped_groups = Some(scene.quad_groups);
         self.scroll_containers = scene.scroll_containers;
         self.rebuild_counter = rebuild;
+        self.fade_layers
+            .extend(scene.fade_layers.into_iter().map(|l| (l, None)));
 
         // Render overlays as separate per-overlay clipped groups.
         // Each overlay gets its own group with overlay_index set, so that
@@ -2599,7 +2625,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[cfg(feature = "text")]
     fn render_overlay_groups(
         &mut self,
-        tree: &crate::layout::ViewTree,
+        tree: &mut crate::layout::ViewTree,
         viewport_w: f32,
         viewport_h: f32,
     ) {
@@ -2624,7 +2650,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.queue_positioned_text(&st_text);
         }
 
-        for (i, overlay) in tree.overlays().enumerate() {
+        for (i, overlay) in tree.overlays_mut().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
             let transition = overlay.current_transition();
@@ -2670,12 +2696,15 @@ impl<'r, 'window> Frame<'r, 'window> {
                 }
             }
 
-            // 2. Generate the overlay tree's clipped quads + text in one walk.
-            //    Overlay trees are borrowed immutably from the parent, so they use
-            //    the uncached `&self` scene path (the cached one needs `&mut self`).
+            // 2. Generate the overlay tree's clipped quads + text in one walk,
+            //    through the tree's own persistent scene cache. Warm fragments
+            //    are what exit-ghost capture freezes when a rebuild removes a
+            //    presence-managed child (a dismissed toast), whether the
+            //    rebuild is a `set_root` on a persistent overlay tree or a
+            //    resolver's whole-tree swap through `set_overlay`.
             let scene = overlay
                 .tree
-                .generate_clipped_scene_uncached(&self.renderer.interaction_state, 1.0);
+                .generate_clipped_scene_for_overlay(&self.renderer.interaction_state, 1.0);
             let content_groups = scene.quad_groups;
             let content_text = scene.text;
 
@@ -2716,6 +2745,33 @@ impl<'r, 'window> Frame<'r, 'window> {
                 })
                 .collect();
             self.renderer.compositor.queue_positioned_text(&offset_text);
+
+            // 5. Fade layers from the overlay's scene (a toast host's fading
+            // children live here). The overlay's own transform applies to the
+            // flattened content — except its opacity, which multiplies into
+            // the layer's group fade so the blit carries the combined value.
+            for layer in scene.fade_layers {
+                let content_xform = LayerTransform {
+                    opacity: 1.0,
+                    ..xform
+                };
+                let mut layer_quads = layer.quads;
+                for quad in &mut layer_quads {
+                    content_xform.apply_quad(quad);
+                }
+                let mut layer_text = layer.text;
+                for text in &mut layer_text {
+                    content_xform.apply_text(text);
+                }
+                if let Some(layer) = crate::layout::FadeLayer::from_content(
+                    layer.key,
+                    layer.opacity * opacity,
+                    layer_quads,
+                    layer_text,
+                ) {
+                    self.fade_layers.push((layer, Some(i)));
+                }
+            }
 
             // Capture cursor
             let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
@@ -3220,7 +3276,18 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Check if we're using clipped rendering (for Overflow::Hidden support)
         #[cfg(feature = "text")]
-        if let Some(ref groups) = self.clipped_groups {
+        if let Some(ref mut groups) = self.clipped_groups {
+            // Flatten fading subtrees to pooled textures first (their blits
+            // are drawn inside render_clipped_quads); layers that don't get a
+            // target fall back into `groups` premultiplied.
+            let fade_composites = self.renderer.compositor.prepare_fade_composites(
+                &self.renderer.device,
+                &self.renderer.queue,
+                &mut encoder,
+                std::mem::take(&mut self.fade_layers),
+                groups,
+            );
+
             // Use scissor-based clipped rendering
             let clear = crate::api::Color {
                 r: self.clear_color.r as f32,
@@ -3237,6 +3304,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 Some(&self.renderer.textures),
                 self.rebuild_counter,
                 &self.scroll_containers,
+                &fade_composites,
             )?;
         } else {
             // Collect foreign composites for z-ordered inline rendering

@@ -28,7 +28,7 @@ use super::types::{ClippedQuadGroup, PositionedText};
 ///
 /// Construct one per layer (or per screen, for a screen transition) from the
 /// interpolated `(opacity, scale, offset)` of an
-/// [`OverlayTransition`](super::OverlayTransition), then apply it to every
+/// [`ViewTransition`](crate::api::ViewTransition), then apply it to every
 /// quad, text run, and clip region the layer produced.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerTransform {

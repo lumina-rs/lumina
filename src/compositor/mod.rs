@@ -86,8 +86,8 @@ pub use profiler::{
 };
 pub use region_blur_pool::{DEFAULT_MAX_REGIONS, ExpandedRect, MAX_REGIONS_LIMIT, RegionBlurPool};
 pub use request::{
-    AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
-    RenderRequest, RttComposite,
+    AutoBackdropRequest, BackdropRequest, FadeComposite, InstanceBackdropRequest,
+    InstanceRenderRequest, RenderRequest, RttComposite,
 };
 #[cfg(feature = "text")]
 pub use state::TextHitCache;

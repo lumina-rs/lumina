@@ -20,12 +20,14 @@ use super::tree_helpers::{
     DiffStats, PersistentNode, build_node_recursive_with_reuse,
     build_node_with_text_recursive_with_reuse, collect_text_info_with_keys_recursive,
 };
-use super::types::{ClippedQuadGroup, LayoutError, PositionedText, Rect, RenderTransform};
+use super::types::{
+    ClippedQuadGroup, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform,
+};
 use super::view_tree_hit_test;
 use super::view_tree_render;
 use super::view_tree_text;
 use crate::api::events::{Modifiers, ScrollPhase};
-use crate::api::{Overflow, Quad, Style, View, ViewId};
+use crate::api::{MotionPreference, Overflow, Quad, Style, View, ViewId};
 
 // ==========================================================================
 // Platform Defaults
@@ -219,6 +221,15 @@ pub struct ViewTree {
     /// during quad/text generation without requiring a layout rebuild.
     pub(super) scroll_offsets: HashMap<ViewId, InterpolatedOffset>,
 
+    // === Node Transforms ===
+    /// Per-node render transforms (offset + scale + opacity) applied at render
+    /// time without a rebuild. Unlike `scroll_offsets` (which shift a node's
+    /// *children*), a `NodeTransform` moves/scales/fades the node *itself* and
+    /// cascades to its subtree. This is the substrate the per-view presence and
+    /// layout-animation primitive writes each frame from its springs; it is also
+    /// directly useful for pan/zoom and drag positioning.
+    pub(super) node_transforms: HashMap<ViewId, NodeTransform>,
+
     // === Double-click Tracking ===
     /// When the last click occurred
     pub(super) last_click_time: Instant,
@@ -287,6 +298,30 @@ pub struct ViewTree {
     /// generation. Used by the renderer to bypass content layer caches so
     /// the RTT is re-rendered at the new scroll position.
     scroll_offsets_changed: bool,
+
+    // === Presence Animation ===
+    /// Exit ghosts: frozen subtrees of presence-managed children whose keys
+    /// left the tree, still animating out. Captured by `set_root` from the
+    /// scene cache, ticked by `update_presence_ghosts`, rendered by the ghost
+    /// pass. They live here (not on [`InteractionContext`]) because they have
+    /// no key in the live tree for the prune to see.
+    pub(super) presence_ghosts: Vec<super::presence::Ghost>,
+
+    /// Presence keys whose views left this tree in a rebuild, not yet released
+    /// from the [`InteractionContext`]. Exit detection runs where the context
+    /// isn't reachable (`set_root`, `set_overlay`, overlay removal), so the
+    /// keys are recorded here and drained by the context's next presence tick.
+    /// Without the release, a key removed mid-enter would hold its frozen
+    /// spring — and the redraw loop — open forever.
+    pub(super) presence_exited_keys: Vec<Cow<'static, str>>,
+
+    /// The user's motion preference, honored by presence animation (under
+    /// [`Reduce`](MotionPreference::Reduce): enters appear in place, exits
+    /// snap without ghosts, moves reflow without a glide). It lives on the
+    /// tree — not the interaction context — because exit suppression must
+    /// reach `set_root`'s ghost capture, which the context never sees.
+    /// Propagated to overlay trees. Defaults to `NoPreference`.
+    pub(super) motion_preference: MotionPreference,
 
     // === Overlay System ===
     /// Overlay layers rendered above the main tree.
@@ -357,6 +392,7 @@ impl ViewTree {
             cached_root_bounds: None,
             // Scroll transform
             scroll_offsets: HashMap::new(),
+            node_transforms: HashMap::new(),
             // Double-click tracking
             last_click_time: now,
             last_click_pos: (0.0, 0.0),
@@ -376,6 +412,9 @@ impl ViewTree {
             scene_cache: super::scene_cache::SceneCache::new(),
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
+            presence_ghosts: Vec::new(),
+            presence_exited_keys: Vec::new(),
+            motion_preference: MotionPreference::default(),
             // Overlay system
             overlays: Vec::new(),
             overlay_resolver: None,
@@ -608,13 +647,33 @@ impl ViewTree {
             })
             .collect();
 
+        // Save node transforms keyed by stable key before clearing (same as
+        // scroll offsets — a live view keeps its transform across the rebuild).
+        let old_node_transforms: Vec<_> = self
+            .node_transforms
+            .iter()
+            .filter_map(|(id, nt)| {
+                let key = Self::find_key_for_id(&old_key_to_id, *id)?;
+                Some((key, *nt))
+            })
+            .collect();
+
         // Clear transient state (ViewIds are about to become invalid)
         self.captured_view = None;
         self.pointer_down_view = None;
         self.scroll_offsets.clear();
+        self.node_transforms.clear();
 
-        // Rebuild with new root
-        self.root = root;
+        // Swap in the new root, keeping the old one alive for exit capture
+        let old_root = std::mem::replace(&mut self.root, root);
+
+        // Capture exit ghosts for presence-managed children that vanish in
+        // this rebuild. Must run before build_layout_tree: its cache cleanup
+        // evicts the removed keys' scene fragments — the very primitives the
+        // ghosts freeze. The saved node transforms seed a mid-fade removal's
+        // ghost from the opacity it actually had.
+        self.capture_presence_exits(&old_root, &old_node_transforms);
+
         self.continuous_animation_count = count_continuous_animations(&self.root);
         self.build_layout_tree()?;
 
@@ -636,6 +695,13 @@ impl ViewTree {
         for (key, offset) in old_scroll_offsets {
             if let Some(&new_id) = self.key_to_id.get(&key) {
                 self.scroll_offsets.insert(new_id, offset);
+            }
+        }
+
+        // Restore node transforms by key
+        for (key, nt) in old_node_transforms {
+            if let Some(&new_id) = self.key_to_id.get(&key) {
+                self.node_transforms.insert(new_id, nt);
             }
         }
 
@@ -1567,6 +1633,15 @@ impl ViewTree {
         &self.scene_cache
     }
 
+    /// The cached scene fragment for a keyed subtree, if one was generated.
+    /// Exit-ghost capture freezes an exiting view's last frame from this.
+    pub(super) fn scene_cache_fragment(
+        &self,
+        key: &str,
+    ) -> Option<&super::scene_cache::CachedSceneFragment> {
+        self.scene_cache.get(key)
+    }
+
     /// Clears all cached scene fragments.
     ///
     /// Call after window resize: layout positions change but visual hashes
@@ -1752,6 +1827,53 @@ impl ViewTree {
     /// Clears all scroll offsets.
     pub fn clear_all_scroll_offsets(&mut self) {
         self.scroll_offsets.clear();
+    }
+
+    // ======================================================================
+    // Node Transforms
+    // ======================================================================
+
+    /// Sets a per-node render transform (offset + scale + opacity) on a keyed
+    /// node. No rebuild required — the transform is applied during the next
+    /// scene generation and cascades to the node's descendants.
+    ///
+    /// Returns `true` if the key resolved to a live node, `false` otherwise.
+    pub fn set_node_transform_by_key(&mut self, key: &str, transform: NodeTransform) -> bool {
+        if let Some(&id) = self.key_to_id.get(key) {
+            self.node_transforms.insert(id, transform);
+            // The transform changes the subtree's rendered position/scale/opacity,
+            // none of which are part of the scene-cache validity key beyond
+            // position. Invalidate so a pure opacity/scale change (same position)
+            // regenerates rather than replaying a stale fragment.
+            self.scene_cache.invalidate_key(key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears the render transform on a keyed node.
+    ///
+    /// Returns `true` if the key resolved to a live node, `false` otherwise.
+    pub fn clear_node_transform_by_key(&mut self, key: &str) -> bool {
+        if let Some(&id) = self.key_to_id.get(key) {
+            if self.node_transforms.remove(&id).is_some() {
+                self.scene_cache.invalidate_key(key);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Gets the current render transform for a node, if one is set.
+    pub fn get_node_transform(&self, id: ViewId) -> Option<&NodeTransform> {
+        self.node_transforms.get(&id)
+    }
+
+    /// Clears all node transforms.
+    pub fn clear_all_node_transforms(&mut self) {
+        self.node_transforms.clear();
     }
 
     /// Returns the current scroll offset for a view, if any.
@@ -2663,9 +2785,20 @@ impl ViewTree {
             // spring animations.
         }
 
-        // Remove overlays that finished closing
-        self.overlays
-            .retain(|o| !(o.is_closing && o.animation_progress < 0.01));
+        // Remove overlays that finished closing. Their trees die with them, so
+        // any presence state living under their keys is reported for release —
+        // otherwise a toast still entering when its host overlay settles closed
+        // would hold its frozen spring (and the redraw loop) open forever.
+        let mut index = 0;
+        while index < self.overlays.len() {
+            let overlay = &self.overlays[index];
+            if overlay.is_closing && overlay.animation_progress < 0.01 {
+                let layer = self.overlays.remove(index);
+                self.absorb_dropped_overlay_presence(&layer.tree);
+            } else {
+                index += 1;
+            }
+        }
 
         any_animating
     }
@@ -2717,6 +2850,24 @@ impl ViewTree {
         alpha: f32,
     ) -> super::SceneOutput {
         super::view_tree_scene::generate_clipped_scene_uncached(self, state, alpha)
+    }
+
+    /// Generates the complete scene for this tree rendered as overlay content:
+    /// the cached walk of
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache)
+    /// (so exit-ghost capture has warm fragments to freeze when a rebuild
+    /// removes a presence-managed child), with the scroll-container keys
+    /// stripped from the quad groups — overlay trees never join the main
+    /// tree's scroll content-layer cache.
+    pub(crate) fn generate_clipped_scene_for_overlay(
+        &mut self,
+        state: &super::InteractionContext,
+        alpha: f32,
+    ) -> super::SceneOutput {
+        let mut scene =
+            self.generate_clipped_scene_with_cache(state, alpha, &std::collections::HashSet::new());
+        super::view_tree_scene::strip_scroll_container_keys(&mut scene);
+        scene
     }
 
     /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -2976,8 +3127,28 @@ impl ViewTree {
             layer.tree.last_click_pos = old_tree.last_click_pos;
             layer.tree.last_click_button = old_tree.last_click_button;
 
+            // Migrate in-flight presence exit ghosts so a resolver rebuilding
+            // the overlay tree each frame doesn't drop exits mid-animation,
+            // along with any exit records the interaction context hasn't
+            // drained yet.
+            layer.tree.presence_ghosts =
+                std::mem::take(&mut self.overlays[pos].tree.presence_ghosts);
+            layer.tree.presence_exited_keys =
+                std::mem::take(&mut self.overlays[pos].tree.presence_exited_keys);
+            layer.tree.motion_preference = self.motion_preference;
+
+            // A replacement tree is this overlay's rebuild — the resolver
+            // builds fresh content every resolve, so `set_root` (where main
+            // trees capture exits) never runs here. Detect presence children
+            // that vanish across the swap and freeze their ghosts from the
+            // outgoing tree's still-warm scene cache.
+            layer
+                .tree
+                .capture_presence_exits_from(&self.overlays[pos].tree);
+
             self.overlays[pos] = layer;
         } else {
+            layer.tree.motion_preference = self.motion_preference;
             // Insert sorted by z_index (stable: equal z_index preserves insertion order)
             let z = layer.z_index;
             let insert_pos = self
@@ -3029,7 +3200,9 @@ impl ViewTree {
     /// ```
     pub fn remove_overlay(&mut self, key: &str) -> Option<OverlayLayer> {
         if let Some(pos) = self.overlays.iter().position(|o| o.key == key) {
-            Some(self.overlays.remove(pos))
+            let layer = self.overlays.remove(pos);
+            self.absorb_dropped_overlay_presence(&layer.tree);
+            Some(layer)
         } else {
             None
         }
@@ -3072,6 +3245,14 @@ impl ViewTree {
         self.overlays.iter()
     }
 
+    /// Mutable iterator over overlay layers in render order.
+    ///
+    /// The renderer walks this to generate each overlay tree's scene through
+    /// the tree's own persistent scene cache (which needs `&mut`).
+    pub(crate) fn overlays_mut(&mut self) -> impl Iterator<Item = &mut OverlayLayer> {
+        self.overlays.iter_mut()
+    }
+
     /// Returns the number of active overlay layers.
     pub fn overlay_count(&self) -> usize {
         self.overlays.len()
@@ -3079,7 +3260,9 @@ impl ViewTree {
 
     /// Removes all overlay layers.
     pub fn clear_overlays(&mut self) {
-        self.overlays.clear();
+        for layer in std::mem::take(&mut self.overlays) {
+            self.absorb_dropped_overlay_presence(&layer.tree);
+        }
     }
 
     // ==========================================================================

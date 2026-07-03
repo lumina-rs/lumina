@@ -2803,9 +2803,9 @@ fn overlay_key_event_passes_through_without_focus_trap() {
 
 #[test]
 fn overlay_transition_default_is_fade() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::default();
+    let t = ViewTransition::default();
     assert_eq!(t.opacity, 0.0);
     assert_eq!(t.scale, 1.0);
     assert_eq!(t.offset, [0.0, 0.0]);
@@ -2814,63 +2814,63 @@ fn overlay_transition_default_is_fade() {
 
 #[test]
 fn overlay_transition_fade_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::fade();
+    let t = ViewTransition::fade();
     assert_eq!(t.opacity, 0.0);
     assert_eq!(t.scale, 1.0);
 }
 
 #[test]
 fn overlay_transition_scale_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::scale(0.9);
+    let t = ViewTransition::scale(0.9);
     assert_eq!(t.opacity, 1.0); // No opacity change
     assert_eq!(t.scale, 0.9);
 }
 
 #[test]
 fn overlay_transition_scale_and_fade_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::scale_and_fade(0.95);
+    let t = ViewTransition::scale_and_fade(0.95);
     assert_eq!(t.opacity, 0.0); // Fades from transparent
     assert_eq!(t.scale, 0.95);
 }
 
 #[test]
 fn overlay_transition_offset_builder() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::offset(10.0, -20.0);
+    let t = ViewTransition::offset(10.0, -20.0);
     assert_eq!(t.opacity, 1.0); // No opacity change
     assert_eq!(t.offset, [10.0, -20.0]);
 }
 
 #[test]
 fn overlay_transition_with_offset() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::fade().with_offset(0.0, 8.0);
+    let t = ViewTransition::fade().with_offset(0.0, 8.0);
     assert_eq!(t.opacity, 0.0);
     assert_eq!(t.offset, [0.0, 8.0]);
 }
 
 #[test]
 fn overlay_transition_with_anchor() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::scale(0.9).with_anchor(0.0, 1.0);
+    let t = ViewTransition::scale(0.9).with_anchor(0.0, 1.0);
     assert_eq!(t.scale_anchor, [0.0, 1.0]); // Bottom-left anchor
 }
 
 #[test]
 fn overlay_transition_combined() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let fade = OverlayTransition::fade();
-    let offset = OverlayTransition::offset(0.0, 8.0);
+    let fade = ViewTransition::fade();
+    let offset = ViewTransition::offset(0.0, 8.0);
     let combined = fade.combined(&offset);
 
     assert_eq!(combined.opacity, 0.0); // 0.0 * 1.0 = 0.0
@@ -2879,9 +2879,9 @@ fn overlay_transition_combined() {
 
 #[test]
 fn overlay_transition_interpolate_at_zero() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::scale_and_fade(0.9);
+    let t = ViewTransition::scale_and_fade(0.9);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(0.0);
 
     assert_eq!(opacity, 0.0); // Fully transparent
@@ -2892,9 +2892,9 @@ fn overlay_transition_interpolate_at_zero() {
 
 #[test]
 fn overlay_transition_interpolate_at_one() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::scale_and_fade(0.9).with_offset(10.0, 20.0);
+    let t = ViewTransition::scale_and_fade(0.9).with_offset(10.0, 20.0);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(1.0);
 
     assert_eq!(opacity, 1.0); // Fully opaque
@@ -2905,9 +2905,9 @@ fn overlay_transition_interpolate_at_one() {
 
 #[test]
 fn overlay_transition_interpolate_at_halfway() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
-    let t = OverlayTransition::fade().with_offset(0.0, 20.0);
+    let t = ViewTransition::fade().with_offset(0.0, 20.0);
     let (opacity, scale, offset_x, offset_y) = t.interpolate(0.5);
 
     assert_eq!(opacity, 0.5);
@@ -2918,10 +2918,10 @@ fn overlay_transition_interpolate_at_halfway() {
 
 #[test]
 fn overlay_transition_is_identity() {
-    use crate::layout::OverlayTransition;
+    use crate::api::ViewTransition;
 
     // Identity transition (no change at progress=0)
-    let identity = OverlayTransition {
+    let identity = ViewTransition {
         opacity: 1.0,
         scale: 1.0,
         scale_anchor: [0.5, 0.5],
@@ -2930,9 +2930,9 @@ fn overlay_transition_is_identity() {
     assert!(identity.is_identity());
 
     // Non-identity
-    assert!(!OverlayTransition::fade().is_identity());
-    assert!(!OverlayTransition::scale(0.9).is_identity());
-    assert!(!OverlayTransition::offset(0.0, 5.0).is_identity());
+    assert!(!ViewTransition::fade().is_identity());
+    assert!(!ViewTransition::scale(0.9).is_identity());
+    assert!(!ViewTransition::offset(0.0, 5.0).is_identity());
 }
 
 #[test]
@@ -2987,13 +2987,13 @@ fn overlay_layer_as_dropdown_sets_transition() {
 
 #[test]
 fn overlay_layer_custom_entry_exit_transitions() {
+    use crate::api::ViewTransition;
     use crate::layout::OverlayLayer;
-    use crate::layout::OverlayTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("custom", overlay_tree)
-        .entry(OverlayTransition::scale_and_fade(0.8))
-        .exit(OverlayTransition::offset(0.0, -50.0));
+        .entry(ViewTransition::scale_and_fade(0.8))
+        .exit(ViewTransition::offset(0.0, -50.0));
 
     assert_eq!(layer.entry_transition.scale, 0.8);
     assert!(layer.exit_transition.is_some());
@@ -3002,13 +3002,13 @@ fn overlay_layer_custom_entry_exit_transitions() {
 
 #[test]
 fn overlay_layer_current_transition_uses_entry_when_not_closing() {
+    use crate::api::ViewTransition;
     use crate::layout::OverlayLayer;
-    use crate::layout::OverlayTransition;
 
     let overlay_tree = ViewTree::new(View::new()).unwrap();
     let layer = OverlayLayer::new("test", overlay_tree)
-        .entry(OverlayTransition::scale(0.9))
-        .exit(OverlayTransition::offset(0.0, -20.0));
+        .entry(ViewTransition::scale(0.9))
+        .exit(ViewTransition::offset(0.0, -20.0));
 
     // Not closing - should use entry transition
     let t = layer.current_transition();
@@ -9557,4 +9557,1659 @@ fn view_paths_patch_root_replaces_entire_index() {
     assert_eq!(tree.view_paths, canonical_view_paths(tree.root()));
     assert!(tree.key_to_id.contains_key("new_child"));
     assert!(!tree.key_to_id.contains_key("child"));
+}
+
+// ==========================================================================
+// NodeTransform Substrate Tests
+//
+// Validate the per-view render-transform substrate BEFORE the presence/layout
+// animation primitive is built on it (CLAUDE.md: "validate assumptions with
+// unit tests first"). The load-bearing assumption is that `NodeTransform`'s
+// offset/scale/opacity apply in the render path, cascade to descendants, are
+// mirrored by hit-testing at the rendered position, and survive a keyed
+// rebuild — while bounds stay in layout space (the FLIP invariant).
+// ==========================================================================
+
+/// Finds the first quad in a scene matching a background-color predicate.
+/// Opacity premultiplies alpha (not RGB), so an RGB predicate is opacity-stable.
+fn nt_quad(
+    scene: &crate::layout::SceneOutput,
+    pred: impl Fn(&crate::api::Quad) -> bool,
+) -> crate::api::Quad {
+    scene
+        .quad_groups
+        .iter()
+        .flat_map(|g| &g.quads)
+        .find(|q| pred(q))
+        .cloned()
+        .expect("no quad matched the predicate")
+}
+
+fn is_red(q: &crate::api::Quad) -> bool {
+    q.style.background.r > 0.5 && q.style.background.g < 0.3 && q.style.background.b < 0.3
+}
+
+fn is_blue(q: &crate::api::Quad) -> bool {
+    q.style.background.b > 0.5 && q.style.background.r < 0.3 && q.style.background.g < 0.3
+}
+
+#[test]
+fn node_transform_offset_shifts_rendered_quad() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let q0 = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!([q0.position[0], q0.position[1]], [0.0, 0.0]);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (40.0, 60.0),
+            ..Default::default()
+        },
+    ));
+
+    let q1 = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!([q1.position[0], q1.position[1]], [40.0, 60.0]);
+    assert_eq!(q1.size, q0.size, "offset must not change size");
+}
+
+#[test]
+fn node_transform_scale_scales_rendered_quad() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            scale: 2.0,
+            ..Default::default()
+        },
+    ));
+
+    let q = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!(q.size, [200.0, 200.0], "scale compounds into quad size");
+    assert_eq!(
+        [q.position[0], q.position[1]],
+        [0.0, 0.0],
+        "origin-relative scale leaves a zero-offset origin fixed"
+    );
+}
+
+#[test]
+fn node_transform_opacity_lifts_subtree_into_fade_layer() {
+    // In an unclipped context a fading node flattens for group opacity: its
+    // content leaves the main scene at full alpha and the fade rides the
+    // layer. (The premultiply semantic survives in clipped contexts — see
+    // presence_fade_in_clipped_context_premultiplies_inline.)
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let base_a = nt_quad(&gen_scene(&mut tree), is_red).style.background.a;
+    assert!(base_a > 0.0);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+
+    let scene = gen_scene(&mut tree);
+    assert!(
+        !scene.quad_groups.iter().any(|g| g.quads.iter().any(is_red)),
+        "fading content leaves the main scene"
+    );
+    let layer = scene.fade_layers.first().expect("fade layer");
+    assert!((layer.opacity - 0.5).abs() < 1e-6);
+    let quad = layer.quads.iter().find(|q| is_red(q)).expect("box quad");
+    assert_eq!(
+        quad.style.background.a, base_a,
+        "flattened content keeps full alpha"
+    );
+}
+
+#[test]
+fn node_transform_opacity_cascades_to_keyed_child() {
+    // A faded ancestor dims its whole subtree, INCLUDING separately-keyed
+    // children (which otherwise replay their own scene-cache fragment). Run
+    // in a clipped context so the premultiply fallback applies — in unclipped
+    // contexts the subtree lifts into a FadeLayer instead (asserted by
+    // node_transform_opacity_lifts_subtree_into_fade_layer); the fallback
+    // must produce exactly what the fold cascade always did.
+    let root = View::new()
+        .with_style(|mut s| {
+            s.width = 400.0.into();
+            s.height = 300.0.into();
+            s.overflow = Overflow::Hidden;
+            s
+        })
+        .child(
+            View::new()
+                .key("card")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .background(Color::RED),
+                )
+                .child(
+                    View::new().key("label").style(
+                        Style::new()
+                            .width(100.0)
+                            .height(50.0)
+                            .background(Color::BLUE),
+                    ),
+                ),
+        );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let s0 = gen_scene(&mut tree);
+    let card_a0 = nt_quad(&s0, is_red).style.background.a;
+    let label_a0 = nt_quad(&s0, is_blue).style.background.a;
+
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+
+    let s1 = gen_scene(&mut tree);
+    let card_a1 = nt_quad(&s1, is_red).style.background.a;
+    let label_a1 = nt_quad(&s1, is_blue).style.background.a;
+
+    assert!(
+        (card_a1 - card_a0 * 0.5).abs() < 1e-4,
+        "parent fades: {card_a0} -> {card_a1}"
+    );
+    assert!(
+        (label_a1 - label_a0 * 0.5).abs() < 1e-4,
+        "keyed child inherits parent opacity through the cache: {label_a0} -> {label_a1}"
+    );
+}
+
+#[test]
+fn node_transform_opacity_multiplies_through_nesting() {
+    // Nested fades: the outermost lifts into the FadeLayer (its 0.5 becomes
+    // the layer opacity), the inner premultiplies within the flattened
+    // content — the effective product is still 0.25.
+    let root = View::new()
+        .key("card")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(
+            View::new().key("label").style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let label_a0 = nt_quad(&gen_scene(&mut tree), is_blue).style.background.a;
+
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+    assert!(tree.set_node_transform_by_key(
+        "label",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    ));
+
+    let scene = gen_scene(&mut tree);
+    let layer = scene.fade_layers.first().expect("outer fade layer");
+    assert!((layer.opacity - 0.5).abs() < 1e-6);
+    let label_a1 = layer
+        .quads
+        .iter()
+        .find(|q| is_blue(q))
+        .expect("label quad")
+        .style
+        .background
+        .a;
+    assert!(
+        (label_a1 - label_a0 * 0.5).abs() < 1e-4,
+        "inner fade premultiplies within the layer: {label_a0} -> {label_a1}"
+    );
+    assert!(
+        (layer.opacity * label_a1 - label_a0 * 0.25).abs() < 1e-4,
+        "effective nested product is still 0.25"
+    );
+}
+
+#[test]
+fn node_transform_opacity_cascades_to_child_text() {
+    // Toasts are mostly text — prove text alpha fades with the subtree too.
+    let root = View::new()
+        .key("card")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(
+            View::new()
+                .key("label")
+                .text("Hi")
+                .style(Style::new().width(100.0).height(50.0)),
+        );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let text_a0 = gen_scene(&mut tree)
+        .text
+        .first()
+        .map(|t| t.color[3])
+        .expect("expected one text item");
+
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            opacity: 0.4,
+            ..Default::default()
+        },
+    ));
+
+    let text_a1 = gen_scene(&mut tree)
+        .text
+        .first()
+        .map(|t| t.color[3])
+        .expect("expected one text item");
+
+    assert!(
+        (text_a1 - text_a0 * 0.4).abs() < 1e-4,
+        "child text inherits parent opacity: {text_a0} -> {text_a1}"
+    );
+}
+
+#[test]
+fn node_transform_opacity_does_not_gate_hit_test() {
+    // CSS parity: opacity:0 is still hittable (≠ pointer-events:none).
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.node_at(50.0, 50.0), Some(box_id));
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            opacity: 0.0,
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(
+        tree.node_at(50.0, 50.0),
+        Some(box_id),
+        "a fully transparent view is still hittable"
+    );
+}
+
+#[test]
+fn node_transform_offset_moves_hit_region() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.node_at(50.0, 50.0), Some(box_id));
+    assert_eq!(tree.node_at(150.0, 150.0), None);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (100.0, 100.0),
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(
+        tree.node_at(50.0, 50.0),
+        None,
+        "the view moved out from under (50, 50)"
+    );
+    assert_eq!(
+        tree.node_at(150.0, 150.0),
+        Some(box_id),
+        "hit lands at the rendered (offset) position"
+    );
+}
+
+#[test]
+fn node_transform_scale_scales_hit_region() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.node_at(150.0, 150.0), None);
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            scale: 2.0,
+            ..Default::default()
+        },
+    ));
+
+    assert_eq!(
+        tree.node_at(150.0, 150.0),
+        Some(box_id),
+        "scaled-up view now covers (150, 150)"
+    );
+}
+
+#[test]
+fn get_bounds_ignores_node_transform() {
+    // The FLIP invariant: bounds stay in layout space, so an in-flight glide's
+    // transient offset never feeds back into move detection.
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (50.0, 50.0),
+            scale: 2.0,
+            opacity: 0.5,
+        },
+    ));
+
+    let b = tree.get_bounds(box_id).expect("bounds");
+    assert_eq!(
+        (b.x, b.y, b.width, b.height),
+        (0.0, 0.0, 100.0, 100.0),
+        "get_bounds is layout-space, unaffected by NodeTransform"
+    );
+}
+
+#[test]
+fn node_transform_persists_across_set_root() {
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (30.0, 40.0),
+            ..Default::default()
+        },
+    ));
+
+    // Rebuild with a fresh view (new ViewId) under the same key.
+    let root2 = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    tree.set_root(root2).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let new_id = tree.find_view_by_key("box").expect("key resolves");
+    let nt = tree
+        .get_node_transform(new_id)
+        .expect("transform persisted by key across rebuild");
+    assert_eq!(nt.offset, (30.0, 40.0));
+
+    let q = nt_quad(&gen_scene(&mut tree), is_red);
+    assert_eq!(
+        [q.position[0], q.position[1]],
+        [30.0, 40.0],
+        "persisted transform still renders at the offset"
+    );
+}
+
+#[test]
+fn node_transform_dropped_when_key_absent_after_set_root() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key("box", NodeTransform::default()));
+    assert!(!tree.node_transforms.is_empty());
+
+    // Rebuild without the "box" key.
+    tree.set_root(View::new().key("other")).unwrap();
+
+    assert!(tree.find_view_by_key("box").is_none());
+    assert!(
+        tree.node_transforms.is_empty(),
+        "a transform for a vanished key must not leak onto another node"
+    );
+}
+
+#[test]
+fn clear_node_transform_by_key_removes_it() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let box_id = root.id();
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            offset: (10.0, 10.0),
+            ..Default::default()
+        },
+    ));
+    assert!(tree.get_node_transform(box_id).is_some());
+
+    assert!(tree.clear_node_transform_by_key("box"));
+    assert!(tree.get_node_transform(box_id).is_none());
+}
+
+#[test]
+fn node_transform_by_key_returns_false_for_unknown_key() {
+    let root = View::new()
+        .key("box")
+        .style(Style::new().width(100.0).height(100.0));
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(!tree.set_node_transform_by_key("nope", NodeTransform::default()));
+    assert!(!tree.clear_node_transform_by_key("nope"));
+}
+
+// ==========================================================================
+// Presence + Layout Animation Lifecycle Tests
+//
+// Drive the full enter/exit/move/re-enter lifecycle through the public flow
+// (set_root → compute_layout → reconcile_presence → update_presence /
+// update_presence_ghosts) and assert the NodeTransforms and ghosts the
+// renderer consumes. Mirrors the overlay is_closing lifecycle tests.
+// ==========================================================================
+
+use crate::api::{ChildAnimation, MotionPreference};
+
+const PRESENCE_DT: f32 = 1.0 / 60.0;
+
+/// A row container with `animate_children` and one keyed, colored 100×50
+/// item per key. Children are colored by index (red, blue, green, …) so a
+/// specific item's quad — live or ghost — is identifiable in scene output,
+/// and scene generation caches a fragment per item.
+fn presence_list_with(spec: ChildAnimation, keys: &[&str]) -> View {
+    const PALETTE: [Color; 3] = [Color::RED, Color::BLUE, Color::GREEN];
+    View::new()
+        .key("list")
+        .animate_children(spec)
+        .style(Style::new().width(600.0).height(100.0))
+        .children(keys.iter().enumerate().map(|(i, k)| {
+            View::new().key(Cow::Owned((*k).to_owned())).style(
+                Style::new()
+                    .width(100.0)
+                    .height(50.0)
+                    .background(PALETTE[i % PALETTE.len()]),
+            )
+        }))
+}
+
+fn presence_list(keys: &[&str]) -> View {
+    presence_list_with(ChildAnimation::new(), keys)
+}
+
+/// Ticks live presence springs until they settle; panics if they never do.
+fn settle_presence(state: &mut InteractionContext, tree: &mut ViewTree) {
+    for _ in 0..600 {
+        if !state.update_presence(tree, PRESENCE_DT) {
+            return;
+        }
+    }
+    panic!("presence springs did not settle in 10s");
+}
+
+#[test]
+fn presence_enter_springs_new_key_to_identity() {
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    assert!(state.has_animating_presence());
+    assert!(tree.has_active_presence(&state));
+
+    // While entering, the child renders faded toward the away-state.
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id = tree.find_view_by_key("a").unwrap();
+    let nt = tree
+        .get_node_transform(id)
+        .expect("entering child has a NodeTransform");
+    assert!(nt.opacity < 1.0);
+
+    // Settled: transform cleared, nothing owes frames.
+    settle_presence(&mut state, &mut tree);
+    assert!(!state.has_animating_presence());
+    assert!(!tree.has_active_presence(&state));
+    assert!(tree.get_node_transform(id).is_none());
+}
+
+#[test]
+fn presence_exit_captures_ghost_that_outlives_removal() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree); // cache the fragments exits freeze from
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.has_presence_ghost("b"));
+    assert!(
+        tree.has_active_presence(&state),
+        "removal owes at least one more rendered frame"
+    );
+
+    let mut frames = 0;
+    while tree.update_presence_ghosts(PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "exit ghost did not settle in 10s");
+    }
+    assert!(frames >= 1);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state));
+}
+
+#[test]
+fn presence_exit_without_cached_fragment_snaps() {
+    // No scene was ever generated, so there is no fragment to freeze:
+    // the exit snaps (graceful degradation) instead of ghosting.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    assert!(!tree.has_presence_ghost("b"));
+}
+
+#[test]
+fn presence_move_glides_survivor_from_old_slot() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let old_b = tree
+        .get_bounds(tree.find_view_by_key("b").unwrap())
+        .unwrap();
+
+    // Removing "a" reflows "b" into the gap.
+    tree.set_root(presence_list(&["b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let new_b = tree.get_bounds(id_b).unwrap();
+    assert!(new_b.x < old_b.x, "survivor moved into the gap");
+
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    assert!(state.has_animating_presence());
+
+    // The glide starts at the old slot: offset ≈ old − new, no fade/scale.
+    state.update_presence(&mut tree, 1e-4);
+    let nt = tree
+        .get_node_transform(id_b)
+        .expect("moving child has a NodeTransform");
+    assert!((nt.offset.0 - (old_b.x - new_b.x)).abs() < 1.0);
+    assert!((nt.opacity - 1.0).abs() < 1e-3, "a move never fades");
+    assert!((nt.scale - 1.0).abs() < 1e-3, "a move never scales");
+
+    // Bounds stay layout-space during the glide (the FLIP invariant).
+    assert_eq!(tree.get_bounds(id_b).unwrap().x, new_b.x);
+
+    settle_presence(&mut state, &mut tree);
+    assert!(tree.get_node_transform(id_b).is_none());
+}
+
+#[test]
+fn presence_reenter_reverses_from_ghost_progress() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    // Remove "b" and let its exit run partway out.
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.prune_animations(&tree);
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+    assert!(
+        progress > 0.05 && progress < 1.0,
+        "exit mid-flight: {progress}"
+    );
+
+    // "b" returns: the enter resumes from the ghost's progress and the
+    // ghost is dropped as redundant.
+    tree.set_root(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    tree.update_presence_ghosts(PRESENCE_DT);
+    assert!(!tree.has_presence_ghost("b"));
+
+    state.update_presence(&mut tree, 1e-4);
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let nt = tree
+        .get_node_transform(id_b)
+        .expect("re-entering child animates");
+    assert!(
+        (nt.opacity - progress).abs() < 0.02,
+        "enter resumed at ghost progress {progress}, got opacity {}",
+        nt.opacity
+    );
+}
+
+#[test]
+fn presence_enter_survives_set_root_by_key() {
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    for _ in 0..3 {
+        state.update_presence(&mut tree, PRESENCE_DT);
+    }
+    let id = tree.find_view_by_key("a").unwrap();
+    let mid_enter = tree.get_node_transform(id).unwrap().opacity;
+    assert!(mid_enter > 0.0 && mid_enter < 1.0);
+
+    // A rebuild with the same keys must continue, not restart, the enter.
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.prune_animations(&tree);
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    state.update_presence(&mut tree, PRESENCE_DT);
+
+    let id = tree.find_view_by_key("a").unwrap();
+    let after_rebuild = tree.get_node_transform(id).unwrap().opacity;
+    assert!(
+        after_rebuild >= mid_enter,
+        "enter restarted: {mid_enter} → {after_rebuild}"
+    );
+}
+
+#[test]
+fn prune_keeps_presence_state_while_ghost_lives() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(tree.has_presence_ghost("b"));
+
+    // Exiting key survives the prune while its ghost animates out…
+    state.prune_animations(&tree);
+    assert!(state.presence.contains_key("b"));
+
+    // …and is collected once the ghost expires.
+    while tree.update_presence_ghosts(PRESENCE_DT) {}
+    state.prune_animations(&tree);
+    assert!(!state.presence.contains_key("b"));
+    assert!(state.presence.contains_key("a"));
+}
+
+#[test]
+fn set_overlay_migrates_presence_ghosts_to_replacement_tree() {
+    use crate::layout::OverlayLayer;
+
+    // An overlay tree with an in-flight exit ghost…
+    let mut inner = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let state = InteractionContext::new();
+    let _ = inner.generate_clipped_scene(&state, 0.0);
+    inner.set_root(presence_list(&["a"])).unwrap();
+    assert!(inner.has_presence_ghost("b"));
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    // …must keep that ghost when a resolver-style rebuild replaces the layer
+    // with a fresh tree.
+    let fresh = ViewTree::new(presence_list(&["a"])).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", fresh));
+
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(layer.tree.has_presence_ghost("b"));
+}
+
+#[test]
+fn presence_reduced_motion_suppresses_enter_and_move() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Enter: appears in place, owes nothing.
+    state.reconcile_presence(&tree, MotionPreference::Reduce);
+    assert!(!state.has_animating_presence());
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    assert!(tree.get_node_transform(id_a).is_none());
+
+    // Move: survivors reflow without a glide.
+    tree.set_root(presence_list(&["b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.reconcile_presence(&tree, MotionPreference::Reduce);
+    assert!(!state.has_animating_presence());
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id_b = tree.find_view_by_key("b").unwrap();
+    assert!(tree.get_node_transform(id_b).is_none());
+}
+
+#[test]
+fn presence_stagger_delays_later_siblings() {
+    let spec = ChildAnimation::new().stagger(0.1);
+    let mut tree = ViewTree::new(presence_list_with(spec.clone(), &["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+
+    // One frame in: "a" is entering, "b" still holds at the away-state.
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    let id_b = tree.find_view_by_key("b").unwrap();
+    assert!(tree.get_node_transform(id_a).unwrap().opacity > 0.0);
+    assert_eq!(tree.get_node_transform(id_b).unwrap().opacity, 0.0);
+
+    // Once its delay elapses, "b" enters too.
+    for _ in 0..12 {
+        state.update_presence(&mut tree, PRESENCE_DT);
+    }
+    assert!(tree.get_node_transform(id_b).unwrap().opacity > 0.0);
+}
+
+// ==========================================================================
+// Presence Ghost Rendering Tests
+//
+// Exit ghosts are frozen scene-cache primitives emitted into the clipped
+// scene after the live walk, transformed each frame by the interpolated exit
+// ViewTransition. These assert the emitted quads/text the compositor
+// consumes — position, premultiplied alpha, clip freezing, key stripping —
+// and that a pure in-place fade stays fresh through the cached scene path.
+// ==========================================================================
+
+/// Finds the first quad in a scene matching a predicate, if any.
+fn find_quad(
+    scene: &crate::layout::SceneOutput,
+    pred: impl Fn(&crate::api::Quad) -> bool,
+) -> Option<crate::api::Quad> {
+    scene
+        .quad_groups
+        .iter()
+        .flat_map(|g| &g.quads)
+        .find(|q| pred(q))
+        .cloned()
+}
+
+#[test]
+fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let live_b = find_quad(&scene, is_blue).expect("live b renders");
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+
+    // Freshly captured (progress 1.0): the ghost replays b's last live frame
+    // exactly — same position, full alpha.
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost = find_quad(&scene, is_blue).expect("ghost renders after removal");
+    assert_eq!(ghost.position[0], live_b.position[0]);
+    assert_eq!(ghost.position[1], live_b.position[1]);
+    assert_eq!(ghost.style.background.a, live_b.style.background.a);
+
+    // Mid-exit: a fade away-state premultiplies the ghost's alpha by the
+    // spring's progress.
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+    assert!(progress < 1.0);
+    // Mid-exit the fading ghost is lifted into a FadeLayer: its content stays
+    // at full alpha and the fade rides the layer's group opacity.
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(
+        find_quad(&scene, is_blue).is_none(),
+        "fading ghost content is lifted out of the main scene"
+    );
+    let layer = scene
+        .fade_layers
+        .iter()
+        .find(|l| l.key == "b")
+        .expect("mid-exit ghost becomes a fade layer");
+    assert!(
+        (layer.opacity - progress).abs() < 1e-4,
+        "layer opacity {} should track exit progress {progress}",
+        layer.opacity
+    );
+    let ghost = layer.quads.iter().find(|q| is_blue(q)).expect("ghost quad");
+    assert_eq!(ghost.position[0], live_b.position[0]);
+    assert_eq!(
+        ghost.style.background.a, live_b.style.background.a,
+        "flattened content keeps full alpha"
+    );
+
+    // Expired: the ghost leaves the scene entirely.
+    while tree.update_presence_ghosts(PRESENCE_DT) {}
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(find_quad(&scene, is_blue).is_none());
+    assert!(scene.fade_layers.is_empty());
+}
+
+#[test]
+fn presence_ghost_slides_toward_the_away_state() {
+    let spec = ChildAnimation::slide(crate::api::Edge::Right, 40.0);
+    let mut tree = ViewTree::new(presence_list_with(spec.clone(), &["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let frozen_x = find_quad(&scene, is_blue).expect("live b renders").position[0];
+
+    tree.set_root(presence_list_with(spec, &["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+
+    // slide(Right, 40) away-state offsets +40 px at progress 0; mid-exit the
+    // ghost sits at frozen_x + 40·(1 − progress). The slide is baked into the
+    // flattened content; the fade rides the layer.
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let layer = scene
+        .fade_layers
+        .iter()
+        .find(|l| l.key == "b")
+        .expect("sliding+fading ghost becomes a fade layer");
+    let ghost = layer.quads.iter().find(|q| is_blue(q)).expect("ghost quad");
+    let expected_x = frozen_x + 40.0 * (1.0 - progress);
+    assert!(
+        (ghost.position[0] - expected_x).abs() < 1e-3,
+        "ghost x {} should be {expected_x}",
+        ghost.position[0]
+    );
+    assert!(
+        (layer.bounds.x - expected_x).abs() < 1e-3,
+        "layer bounds follow the slid content"
+    );
+}
+
+#[test]
+fn presence_ghost_keeps_ancestor_clip_frozen_while_sliding() {
+    // Same list, but the container clips its children. The exiting ghost must
+    // slide *within* the container's frozen clip, not drag the clip along.
+    let clipped = |keys: &[&str]| {
+        let mut v = presence_list_with(ChildAnimation::slide(crate::api::Edge::Right, 40.0), keys);
+        v.style.overflow = Overflow::Hidden;
+        v
+    };
+    let mut tree = ViewTree::new(clipped(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let live_clip = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_blue))
+        .expect("live b group")
+        .clip_rect
+        .expect("children are clipped");
+
+    tree.set_root(clipped(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost_group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_blue))
+        .expect("ghost group");
+    assert_eq!(
+        ghost_group.clip_rect,
+        Some(live_clip),
+        "the container's clip stays where the live container is"
+    );
+    let ghost = ghost_group.quads.iter().find(|q| is_blue(q)).unwrap();
+    assert!(ghost.position[0] > 100.0, "the quad itself slid right");
+}
+
+#[test]
+fn presence_ghost_is_not_hit_testable() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(tree.has_presence_ghost("b"));
+
+    // The ghost renders at b's old slot (x 100..200), but hit-testing walks
+    // the live tree: the deepest view there is the container.
+    assert_eq!(tree.node_at(150.0, 25.0), tree.find_view_by_key("list"));
+}
+
+#[test]
+fn presence_ghost_strips_scroll_and_view_keys() {
+    use super::super::presence::Ghost;
+    use super::super::scene_cache::{CachedRawQuad, CachedSceneFragment};
+    use crate::api::Transition;
+    use crate::api::{Quad, ViewTransition};
+
+    // A frozen fragment whose primitives carry scroll/content-cache routing
+    // keys, as content inside a scroll container would.
+    let fragment = CachedSceneFragment {
+        raw_quads: vec![CachedRawQuad {
+            z: 1.0,
+            clip: None,
+            clip_shapes: vec![],
+            alpha_mask: None,
+            quad: Quad::new()
+                .at(10.0, 10.0)
+                .size(50.0, 20.0)
+                .with_style(crate::api::Style::new().background(Color::BLUE)),
+            scroll_key: Some("scroller".to_owned()),
+        }],
+        text: vec![],
+        scroll_containers: vec![],
+        position: (10.0, 10.0),
+        size: (50.0, 20.0),
+        context_hash: 0,
+        interaction_hash: 0,
+    };
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    tree.presence_ghosts.push(Ghost::from_fragment(
+        Cow::Borrowed("gone"),
+        &fragment,
+        ViewTransition::fade(),
+        Transition::SMOOTH,
+        1.0,
+    ));
+
+    // The ghost changes every frame, so it must not be routed into a scroll
+    // container's cached content layer.
+    let scene = gen_scene(&mut tree);
+    let group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_blue))
+        .expect("ghost group");
+    assert_eq!(group.scroll_container_key, None);
+}
+
+#[cfg(feature = "text")]
+#[test]
+fn presence_ghost_text_fades_and_sheds_identity() {
+    let list = |keys: &[&str]| {
+        View::new()
+            .key("list")
+            .animate_children(ChildAnimation::new())
+            .style(Style::new().width(600.0).height(100.0))
+            .children(keys.iter().map(|k| {
+                View::new()
+                    .key(Cow::Owned((*k).to_owned()))
+                    .text(*k)
+                    .style(Style::new().width(100.0).height(50.0))
+            }))
+    };
+    let mut tree = ViewTree::new(list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(
+        scene.text.iter().any(|t| t.text == "b"),
+        "live b text renders"
+    );
+
+    tree.set_root(list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let progress = tree.presence_ghost_progress("b").unwrap();
+
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let ghost_text = scene
+        .text
+        .iter()
+        .find(|t| t.text == "b")
+        .expect("ghost text renders after removal");
+    assert!(
+        (ghost_text.color[3] - progress).abs() < 1e-4,
+        "ghost text alpha {} should track exit progress {progress}",
+        ghost_text.color[3]
+    );
+    // Render-only: no identity for text hit-testing, no content-cache routing.
+    assert_eq!(ghost_text.view_key, None);
+    assert_eq!(ghost_text.scroll_container_key, None);
+}
+
+#[test]
+fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
+    // An in-place fade never changes position or size — the classic stale
+    // scene-fragment case. The fade is lifted into a FadeLayer whose opacity
+    // comes fresh from the springs each frame, so consecutive cached
+    // generations must show the fade actually advancing while the flattened
+    // content stays at full alpha.
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+
+    let layer_opacity = |scene: &crate::layout::SceneOutput| {
+        let layer = scene
+            .fade_layers
+            .iter()
+            .find(|l| l.key == "a")
+            .expect("entering a becomes a fade layer");
+        let quad = layer.quads.iter().find(|q| is_red(q)).expect("a's quad");
+        assert_eq!(
+            quad.style.background.a, 1.0,
+            "flattened content keeps full alpha"
+        );
+        layer.opacity
+    };
+
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(
+        find_quad(&scene, is_red).is_none(),
+        "fading content is lifted out of the main scene"
+    );
+    let o1 = layer_opacity(&scene);
+
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let o2 = layer_opacity(&scene);
+
+    assert!(o1 < 1.0, "first frame is mid-fade, got {o1}");
+    assert!(
+        o2 > o1,
+        "cached path replayed a stale fade frame: {o1} → {o2}"
+    );
+
+    // Settled: the layer collapses back into the main scene at full alpha.
+    settle_presence(&mut state, &mut tree);
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(scene.fade_layers.is_empty());
+    let quad = find_quad(&scene, is_red).expect("settled a renders inline");
+    assert_eq!(quad.style.background.a, 1.0);
+}
+
+#[test]
+fn presence_fade_in_clipped_context_premultiplies_inline() {
+    // A clip is screen-space state that can't ride a blit: a fade inside an
+    // Overflow::Hidden container falls back to per-quad premultiply, exactly
+    // what the opacity fold would have produced.
+    let clipped = |keys: &[&str]| {
+        let mut v = presence_list(keys);
+        v.style.overflow = Overflow::Hidden;
+        v
+    };
+    let mut tree = ViewTree::new(clipped(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    state.update_presence(&mut tree, PRESENCE_DT);
+
+    let id = tree.find_view_by_key("a").unwrap();
+    let opacity = tree.get_node_transform(id).unwrap().opacity;
+    assert!(opacity < 1.0);
+
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert!(scene.fade_layers.is_empty(), "clipped fades never flatten");
+    let quad = find_quad(&scene, is_red).expect("fading a renders inline");
+    assert!(
+        (quad.style.background.a - opacity).abs() < 1e-6,
+        "inline fallback premultiplies: alpha {} vs opacity {opacity}",
+        quad.style.background.a
+    );
+}
+
+#[test]
+fn presence_nested_fade_premultiplies_inside_the_outer_layer() {
+    // One level of flattening: the outermost fading node becomes the layer;
+    // a fading descendant premultiplies within the flattened content.
+    let child = View::new().key("inner").style(
+        Style::new()
+            .width(50.0)
+            .height(25.0)
+            .background(Color::BLUE),
+    );
+    let root = View::new()
+        .key("outer")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::RED),
+        )
+        .child(child);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    tree.set_node_transform_by_key(
+        "outer",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    );
+    tree.set_node_transform_by_key(
+        "inner",
+        NodeTransform {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    );
+
+    let state = InteractionContext::new();
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    assert_eq!(
+        scene.fade_layers.len(),
+        1,
+        "only the outermost fade flattens"
+    );
+    let layer = &scene.fade_layers[0];
+    assert_eq!(layer.key, "outer");
+    assert!((layer.opacity - 0.5).abs() < 1e-6);
+    let outer_quad = layer.quads.iter().find(|q| is_red(q)).expect("outer quad");
+    assert_eq!(outer_quad.style.background.a, 1.0, "outer alpha is lifted");
+    let inner_quad = layer.quads.iter().find(|q| is_blue(q)).expect("inner quad");
+    assert!(
+        (inner_quad.style.background.a - 0.5).abs() < 1e-6,
+        "nested fade premultiplies inside the flattened content"
+    );
+}
+
+#[test]
+fn presence_ghost_captured_mid_fade_starts_from_captured_opacity() {
+    // Scene fragments under a fading key store full-alpha content, so a view
+    // removed mid-enter must ghost from the opacity it actually had, not pop
+    // to full opacity.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    for _ in 0..3 {
+        state.update_presence(&mut tree, PRESENCE_DT);
+    }
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let removed_at = tree.get_node_transform(id_b).unwrap().opacity;
+    assert!(
+        removed_at > 0.0 && removed_at < 1.0,
+        "mid-enter: {removed_at}"
+    );
+    let _ = tree.generate_clipped_scene(&state, 0.0); // warm the fragment
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // Freshly captured (exit progress 1.0): the ghost's fade layer starts at
+    // the captured opacity, seamlessly continuing from the live frame.
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let layer = scene
+        .fade_layers
+        .iter()
+        .find(|l| l.key == "b")
+        .expect("mid-fade removal still ghosts");
+    assert!(
+        (layer.opacity - removed_at).abs() < 1e-4,
+        "ghost starts at captured opacity {removed_at}, got {}",
+        layer.opacity
+    );
+}
+
+// ==========================================================================
+// Presence Frame-Loop Wiring
+//
+// The per-frame pipeline (`InteractionContext::update_presence_animations`)
+// and the tree-owned motion preference: everything an app runner touches is
+// one tick call whose return value joins the redraw decision, plus
+// `set_motion_preference`. These tests drive whole lifecycles through that
+// single entry point and assert the loop reaches idle — the property the
+// wiring exists to guarantee.
+// ==========================================================================
+
+/// Drives the full presence pipeline until it settles; panics if it never
+/// does (the redraw loop would spin forever).
+fn settle_pipeline(state: &mut InteractionContext, tree: &mut ViewTree) -> usize {
+    let mut frames = 0;
+    while state.update_presence_animations(tree, PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "presence pipeline did not settle in 10s");
+    }
+    frames
+}
+
+#[test]
+fn presence_pipeline_animates_enter_then_settles_to_idle() {
+    let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // First tick reconciles (seeding the enter) and advances it one frame.
+    assert!(state.update_presence_animations(&mut tree, PRESENCE_DT));
+    assert!(tree.has_active_presence(&state));
+    let id = tree.find_view_by_key("a").unwrap();
+    assert!(tree.get_node_transform(id).unwrap().opacity < 1.0);
+
+    assert!(settle_pipeline(&mut state, &mut tree) >= 1);
+    assert!(!tree.has_active_presence(&state), "the loop idles");
+    assert!(tree.get_node_transform(id).is_none());
+}
+
+#[test]
+fn presence_pipeline_drives_exit_ghost_to_expiry() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    settle_pipeline(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree); // warm the fragments exits freeze from
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(tree.has_presence_ghost("b"));
+    assert!(
+        tree.has_active_presence(&state),
+        "removal owes more rendered frames"
+    );
+    assert!(settle_pipeline(&mut state, &mut tree) >= 1);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn presence_pipeline_releases_key_removed_mid_enter() {
+    // A key that exits while its enter spring is mid-flight leaves a live
+    // state entry nothing will ever tick again (the key is in no tree). The
+    // exit record must release it, or `has_active_presence` — and the redraw
+    // loop — would stay open forever.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    for _ in 0..3 {
+        state.update_presence_animations(&mut tree, PRESENCE_DT);
+    }
+    assert!(state.has_animating_presence(), "b is mid-enter");
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    settle_pipeline(&mut state, &mut tree);
+    assert!(
+        !state.has_animating_presence(),
+        "the mid-enter spring of the removed key was released"
+    );
+    assert!(!tree.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn presence_pipeline_release_spares_a_restored_key() {
+    // Two rebuilds between ticks: the key leaves and returns before the
+    // pipeline drains its exit record. The stale record must not clobber the
+    // restored key's live state.
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    settle_pipeline(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    tree.set_root(presence_list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let nt = tree.get_node_transform(id_b);
+    assert!(
+        nt.is_none() || nt.unwrap().opacity > 0.0,
+        "restored key resumed from its ghost, not a from-scratch enter"
+    );
+    settle_pipeline(&mut state, &mut tree);
+    assert!(!tree.has_active_presence(&state));
+}
+
+#[test]
+fn presence_reduced_motion_end_to_end_through_tree_preference() {
+    let mut tree = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    tree.set_motion_preference(MotionPreference::Reduce);
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Enter: in place, owing nothing — the pipeline is idle from frame one.
+    assert!(!state.update_presence_animations(&mut tree, PRESENCE_DT));
+    let id_a = tree.find_view_by_key("a").unwrap();
+    assert!(tree.get_node_transform(id_a).is_none());
+    let _ = gen_scene(&mut tree); // fragments exist, yet exits must not ghost
+
+    // Exit: snaps — no ghost despite a warm fragment cache.
+    tree.set_root(presence_list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state));
+
+    // Move: "a" reflowed into b's slot without a glide.
+    assert!(!state.update_presence_animations(&mut tree, PRESENCE_DT));
+    assert!(tree.get_node_transform(id_a).is_none());
+}
+
+#[test]
+fn set_overlay_replace_captures_exit_ghost_from_outgoing_tree() {
+    use crate::layout::OverlayLayer;
+
+    // The resolver flow: overlay content is rebuilt into a fresh tree every
+    // resolve, so the swap in `set_overlay` is where a dismissed toast's exit
+    // must be detected — frozen from the outgoing tree's warm scene cache.
+    let mut inner = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let _ = gen_scene(&mut inner);
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut fresh = ViewTree::new(presence_list(&["a"])).unwrap();
+    fresh.compute_layout(400.0, 300.0).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", fresh));
+
+    let mut state = InteractionContext::new();
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(
+        layer.tree.has_presence_ghost("b"),
+        "exit captured across the swap"
+    );
+    assert!(
+        host.has_active_presence(&state),
+        "an overlay ghost keeps the host's redraw decision live"
+    );
+
+    assert!(settle_pipeline(&mut state, &mut host) >= 1);
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(!layer.tree.has_presence_ghost("b"));
+    assert!(!host.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn set_overlay_replace_under_reduced_motion_snaps() {
+    use crate::layout::OverlayLayer;
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_motion_preference(MotionPreference::Reduce);
+
+    let mut inner = ViewTree::new(presence_list(&["a", "b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let _ = gen_scene(&mut inner);
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut fresh = ViewTree::new(presence_list(&["a"])).unwrap();
+    fresh.compute_layout(400.0, 300.0).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", fresh));
+
+    let state = InteractionContext::new();
+    let layer = host.overlays.iter().find(|o| o.key == "toasts").unwrap();
+    assert!(
+        !layer.tree.has_presence_ghost("b"),
+        "reduced motion: the exit snaps despite a warm fragment cache"
+    );
+    assert!(!host.has_active_presence(&state));
+}
+
+#[test]
+fn dropped_overlay_releases_mid_enter_presence_state() {
+    use crate::layout::OverlayLayer;
+
+    let mut inner = ViewTree::new(presence_list(&["b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    // One pipeline tick reconciles the overlay tree and starts b's enter.
+    let mut state = InteractionContext::new();
+    assert!(state.update_presence_animations(&mut host, PRESENCE_DT));
+    assert!(state.has_animating_presence(), "b is mid-enter");
+
+    // The overlay is removed wholesale — its tree, and b, die with it.
+    assert!(host.remove_overlay("toasts").is_some());
+    state.update_presence_animations(&mut host, PRESENCE_DT);
+    assert!(
+        !state.has_animating_presence(),
+        "the dying overlay's presence state was released"
+    );
+    assert!(!host.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn closed_overlay_releases_mid_enter_presence_state() {
+    use crate::layout::OverlayLayer;
+
+    let mut inner = ViewTree::new(presence_list(&["b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut state = InteractionContext::new();
+    assert!(state.update_presence_animations(&mut host, PRESENCE_DT));
+    assert!(state.has_animating_presence(), "b is mid-enter");
+
+    // The animated dismissal path: close, tick the overlay spring until the
+    // settled layer is dropped.
+    assert!(host.close_overlay("toasts"));
+    let mut frames = 0;
+    while host.update_overlay_animations(PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "overlay close did not settle in 10s");
+    }
+    assert_eq!(host.overlay_count(), 0);
+
+    state.update_presence_animations(&mut host, PRESENCE_DT);
+    assert!(
+        !state.has_animating_presence(),
+        "the dying overlay's presence state was released"
+    );
+    assert!(!host.has_active_presence(&state), "the loop idles");
+}
+
+#[test]
+fn motion_preference_propagates_to_overlay_trees() {
+    use crate::layout::OverlayLayer;
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    let inner = ViewTree::new(View::new()).unwrap();
+    assert_eq!(inner.motion_preference(), MotionPreference::NoPreference);
+
+    // Existing overlays pick up a change…
+    host.set_overlay(OverlayLayer::new("a", inner));
+    host.set_motion_preference(MotionPreference::Reduce);
+    assert_eq!(
+        host.overlay("a").unwrap().tree.motion_preference(),
+        MotionPreference::Reduce
+    );
+
+    // …and overlays added afterward inherit it.
+    let late = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("b", late));
+    assert_eq!(
+        host.overlay("b").unwrap().tree.motion_preference(),
+        MotionPreference::Reduce
+    );
+}
+
+#[test]
+fn prune_animations_keeps_overlay_tree_keys() {
+    use crate::layout::OverlayLayer;
+
+    let mut inner = ViewTree::new(presence_list(&["b"])).unwrap();
+    inner.compute_layout(400.0, 300.0).unwrap();
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.set_overlay(OverlayLayer::new("toasts", inner));
+
+    let mut state = InteractionContext::new();
+    state.update_presence_animations(&mut host, PRESENCE_DT);
+    assert!(state.has_animating_presence(), "b is entering");
+
+    // A prune against the host must see through to the overlay's live view —
+    // b's springs belong to a view that still exists.
+    state.prune_animations(&host);
+    assert!(
+        state.has_animating_presence(),
+        "prune spared the overlay-resident key"
+    );
+}
+
+#[test]
+fn presence_stacked_lifetimes_are_independent() {
+    // The middle of three exits: the first sibling never moves, the third
+    // FLIPs into the gap while the ghost animates out — three lifecycles in
+    // flight without interference, settling to the reflowed layout.
+    let mut tree = ViewTree::new(presence_list(&["a", "b", "c"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    settle_pipeline(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(presence_list(&["a", "c"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(tree.has_presence_ghost("b"));
+
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    let id_c = tree.find_view_by_key("c").unwrap();
+    assert!(
+        tree.get_node_transform(id_a).is_none(),
+        "the first sibling is untouched by its neighbor's exit"
+    );
+    let c_nt = tree.get_node_transform(id_c).unwrap();
+    assert!(
+        c_nt.offset.0 > 0.0,
+        "the third renders toward its old slot, gliding into the gap"
+    );
+    assert_eq!(c_nt.opacity, 1.0, "a FLIP move never fades");
+
+    settle_pipeline(&mut state, &mut tree);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(tree.get_node_transform(id_c).is_none());
+    assert_eq!(
+        tree.get_bounds(id_c).unwrap().x,
+        100.0,
+        "c settled exactly into b's old slot"
+    );
+}
+
+#[test]
+fn presence_entering_view_is_hit_at_rendered_position() {
+    use crate::api::Edge;
+
+    // An enter sliding in from 80 px to the right: mid-slide, clicks land
+    // where the view is drawn, not where layout will put it.
+    let spec = ChildAnimation::slide(Edge::Right, 80.0);
+    let mut tree = ViewTree::new(presence_list_with(spec, &["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Seed and advance barely, so the view sits near its away-state.
+    state.update_presence_animations(&mut tree, 1e-4);
+    let id_a = tree.find_view_by_key("a").unwrap();
+    let nt = tree.get_node_transform(id_a).unwrap();
+    assert!(nt.offset.0 > 70.0, "still near the away-state");
+    assert!(
+        nt.opacity < 0.1,
+        "a slide enter fades in — and opacity must not gate hits"
+    );
+
+    // Layout slot: x 0..100 at y 0..50. Rendered: shifted right by the offset.
+    assert_eq!(
+        tree.node_at(50.0 + nt.offset.0, 25.0),
+        Some(id_a),
+        "hit at the rendered position"
+    );
+    assert_ne!(
+        tree.node_at(10.0, 25.0),
+        Some(id_a),
+        "the vacated layout slot no longer hits the entering view"
+    );
 }

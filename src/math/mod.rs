@@ -20,6 +20,7 @@ pub mod quaternion;
 pub mod sdf;
 mod spring;
 pub mod timing;
+pub mod transform;
 
 pub use animation_events::{
     AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks, animation_signal,
@@ -29,3 +30,4 @@ pub use keyframe::{Interpolate, Keyframe, KeyframeAnimation, RepeatMode, keyfram
 pub use projection::{distance_scale, world_to_screen};
 pub use spring::{Spring, Spring1D, spring_step};
 pub use timing::{CubicBezier, TimedAnimation, TimingFunction, lerp_with_timing};
+pub use transform::anchored_scale_offset;

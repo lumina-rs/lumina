@@ -28,6 +28,33 @@ pub struct RttComposite {
     pub content_size: [f32; 2],
 }
 
+/// A flattened fading subtree rendered to a pooled texture, blitted into the
+/// clipped frame with its group opacity.
+///
+/// Produced from a [`FadeLayer`](crate::layout::FadeLayer) by
+/// [`Compositor::prepare_fade_composites`](crate::compositor::Compositor::prepare_fade_composites)
+/// and consumed by `render_clipped_quads`, which blits main-tree layers after
+/// the main text phase and each overlay's layers after that overlay's phase —
+/// so a fading toast covers the content (and text) beneath it, and later
+/// overlays still draw on top.
+#[derive(Debug, Clone, Copy)]
+pub struct FadeComposite {
+    /// Index into the ViewTreeTargetPool's active targets.
+    pub target_index: usize,
+    /// Destination rectangle [x, y, width, height] in logical pixels.
+    pub dest_rect: [f32; 4],
+    /// Group opacity applied by the blit (0.0 to 1.0).
+    pub opacity: f32,
+    /// Content size [width, height] in logical pixels (the texture may be
+    /// power-of-2 larger; this sizes the source UV rect).
+    pub content_size: [f32; 2],
+    /// Compositing depth from the [`FadeLayer`](crate::layout::FadeLayer),
+    /// ordering overlapping fading siblings within their phase slot.
+    pub z: f32,
+    /// Which overlay's phase this layer composites after (`None` = main tree).
+    pub overlay_index: Option<usize>,
+}
+
 /// Request for automatic backdrop extraction from materials.
 ///
 /// This is a simplified render request that lets the compositor automatically

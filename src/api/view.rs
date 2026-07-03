@@ -15,7 +15,9 @@ use crate::api::text_content::{
     TextOutline, TextOverflow, TextShadow, TextValign,
 };
 use crate::api::transition::Transition;
-use crate::api::{Color, ForeignTextureId, Shape, Style, TextureId};
+use crate::api::{
+    ChildAnimation, Color, ForeignTextureId, Shape, Style, TextureId, ViewPresence, ViewTransition,
+};
 
 /// A continuous animation evaluated each frame during quad generation.
 ///
@@ -459,6 +461,12 @@ pub struct View {
     /// When true, the engine applies LIS-based diffing instead of positional matching.
     /// Set by `for_each()` and `for_count()`.
     pub(crate) collection_tag: bool,
+
+    /// Presence/layout animation configuration (boxed; `None` for the vast
+    /// majority of views). Set by [`animate_children`](Self::animate_children)
+    /// on a container, or by the per-child override builders. The engine reads
+    /// it during presence reconciliation.
+    pub(crate) presence: Option<Box<ViewPresence>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -487,6 +495,7 @@ impl View {
             animation: None,
             foreign_texture_id: None,
             collection_tag: false,
+            presence: None,
         }
     }
 
@@ -558,6 +567,7 @@ impl View {
         self.animation = None;
         self.foreign_texture_id = None;
         self.collection_tag = false;
+        self.presence = None;
     }
 
     // === Direct Style Shortcuts ===
@@ -606,6 +616,74 @@ impl View {
     pub fn animate(mut self, animation: ContinuousAnimation) -> Self {
         self.animation = Some(animation);
         self
+    }
+
+    // === Presence & Layout Animation ===
+
+    /// Lazily allocates and returns this view's mutable presence config.
+    fn presence_mut(&mut self) -> &mut ViewPresence {
+        self.presence.get_or_insert_with(Box::default)
+    }
+
+    /// Auto-animates enter, exit, and layout-move for all keyed direct children.
+    ///
+    /// Each keyed direct child of this container becomes presence-managed across
+    /// rebuilds: a newly-appearing key animates in from [`spec.enter`](ChildAnimation::enter),
+    /// a disappearing key leaves a ghost that animates out via
+    /// [`spec.exit`](ChildAnimation::exit), and — when
+    /// [`spec.layout`](ChildAnimation::layout) is set — survivors glide (FLIP) to
+    /// their new laid-out slots. Children opt out or override individually with
+    /// [`transition_in`](Self::transition_in) / [`transition_out`](Self::transition_out)
+    /// / [`animate_layout`](Self::animate_layout).
+    pub fn animate_children(mut self, spec: ChildAnimation) -> Self {
+        self.presence_mut().child_animation = Some(spec);
+        self
+    }
+
+    /// Overrides the container's enter transition for this child.
+    pub fn transition_in(mut self, transition: ViewTransition) -> Self {
+        self.presence_mut().transition_in = Some(transition);
+        self
+    }
+
+    /// Overrides the container's exit transition for this child.
+    pub fn transition_out(mut self, transition: ViewTransition) -> Self {
+        self.presence_mut().transition_out = Some(transition);
+        self
+    }
+
+    /// Opts this child into or out of FLIP layout animation, overriding the
+    /// container's [`ChildAnimation::layout`] setting.
+    pub fn animate_layout(mut self, on: bool) -> Self {
+        self.presence_mut().animate_layout = Some(on);
+        self
+    }
+
+    /// The container child-animation spec, if this view opted in via
+    /// [`animate_children`](Self::animate_children).
+    pub(crate) fn child_animation(&self) -> Option<&ChildAnimation> {
+        self.presence
+            .as_ref()
+            .and_then(|p| p.child_animation.as_ref())
+    }
+
+    /// This child's enter-transition override, if any.
+    pub(crate) fn transition_in_override(&self) -> Option<&ViewTransition> {
+        self.presence
+            .as_ref()
+            .and_then(|p| p.transition_in.as_ref())
+    }
+
+    /// This child's exit-transition override, if any.
+    pub(crate) fn transition_out_override(&self) -> Option<&ViewTransition> {
+        self.presence
+            .as_ref()
+            .and_then(|p| p.transition_out.as_ref())
+    }
+
+    /// This child's FLIP override, if any.
+    pub(crate) fn animate_layout_override(&self) -> Option<bool> {
+        self.presence.as_ref().and_then(|p| p.animate_layout)
     }
 
     /// Associates a foreign texture with this view for compositing.

@@ -913,6 +913,7 @@ impl Compositor {
                         encoder,
                         device,
                         &crate::backend::pipelines::BlitPositionedParams {
+                            source_premultiplied: false,
                             source: &rtt_target.view,
                             target,
                             source_rect,
@@ -954,6 +955,7 @@ impl Compositor {
                         encoder,
                         device,
                         &crate::backend::pipelines::BlitPositionedParams {
+                            source_premultiplied: false,
                             source: view,
                             target,
                             source_rect: [0.0, 0.0, 1.0, 1.0],
