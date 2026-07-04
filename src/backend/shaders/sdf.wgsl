@@ -431,24 +431,56 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 // Fragment Shader Utilities
 // ============================================================================
 
+// Signed distance to one unbounded rounded-corner region: the intersection
+// of a corner's two edge half-planes, with the corner cut to its circle.
+// corner_sign is the corner's outward direction (top-left = (-1, -1)).
+// Folding p by the corner's own signs — rather than abs(p) — keeps the
+// formula exact past the box midlines, where an over-half arc reaches.
+fn sd_rounded_corner(p: vec2<f32>, b: vec2<f32>, corner_sign: vec2<f32>, r: f32) -> f32 {
+    let q = corner_sign * p - b + vec2<f32>(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+}
+
 // Signed distance function for a rounded rectangle
 // p: point relative to rectangle center
 // b: half-size of rectangle
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
+//
+// Radii are expected CSS-normalized (adjacent radii never oversubscribe an
+// edge — math::normalize_corner_radii). A single radius may still legally
+// reach the full box dimension, so arcs can cross the midlines.
 fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
-    // Select corner radius based on quadrant
-    // r = [top-left, top-right, bottom-right, bottom-left]
-    var radii = r;
-    if p.x > 0.0 {
-        radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
-    }
-    if p.y > 0.0 {
-        radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
-    }
-    let radius = radii.x;
+    let max_radius = max(max(r.x, r.y), max(r.z, r.w));
+    if max_radius <= min(b.x, b.y) {
+        // Every arc stays inside its own quadrant, so the quadrant picks the
+        // governing radius. Select corner radius based on quadrant.
+        // r = [top-left, top-right, bottom-right, bottom-left]
+        var radii = r;
+        if p.x > 0.0 {
+            radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
+        }
+        if p.y > 0.0 {
+            radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
+        }
+        let radius = radii.x;
 
-    let q = abs(p) - b + vec2<f32>(radius);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+        let q = abs(p) - b + vec2<f32>(radius);
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+    }
+
+    // An arc crosses a midline, so no per-quadrant (or any single-corner)
+    // selection can be exact: two over-half arcs on opposite corners have
+    // overlapping governing regions. Instead use that the shape is exactly
+    // the intersection of the four rounded-corner regions, and the SDF of an
+    // intersection of convex regions is the max of their SDFs. This is exact
+    // for every interior point and near the exterior boundary — all that
+    // fill AA, borders, and mask clips read; only the far exterior field
+    // underestimates the true distance.
+    let d_tl = sd_rounded_corner(p, b, vec2<f32>(-1.0, -1.0), r.x);
+    let d_tr = sd_rounded_corner(p, b, vec2<f32>(1.0, -1.0), r.y);
+    let d_br = sd_rounded_corner(p, b, vec2<f32>(1.0, 1.0), r.z);
+    let d_bl = sd_rounded_corner(p, b, vec2<f32>(-1.0, 1.0), r.w);
+    return max(max(d_tl, d_tr), max(d_br, d_bl));
 }
 
 // Iñigo Quilez's cubic smooth-corner SDF in normalized rotated UV space.

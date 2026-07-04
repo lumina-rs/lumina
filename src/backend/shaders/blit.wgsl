@@ -91,23 +91,44 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
+// Signed distance to one unbounded rounded-corner region (copied from
+// sdf.wgsl — see that file for the derivation). corner_sign is the corner's
+// outward direction (top-left = (-1, -1)).
+fn sd_rounded_corner(p: vec2<f32>, b: vec2<f32>, corner_sign: vec2<f32>, r: f32) -> f32 {
+    let q = corner_sign * p - b + vec2<f32>(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+}
+
 // Signed distance function for rounded rectangle
 // p: point relative to rectangle center
 // b: half-size of rectangle (width/2, height/2)
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
+//
+// Mirror of `sd_rounded_box` in sdf.wgsl — see that file for the full
+// explanation of the over-half general path.
 fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
-    // Select corner radius based on quadrant
-    var radii = r;
-    if p.x > 0.0 {
-        radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
-    }
-    if p.y > 0.0 {
-        radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
-    }
-    let radius = radii.x;
+    let max_radius = max(max(r.x, r.y), max(r.z, r.w));
+    if max_radius <= min(b.x, b.y) {
+        // Select corner radius based on quadrant
+        var radii = r;
+        if p.x > 0.0 {
+            radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
+        }
+        if p.y > 0.0 {
+            radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
+        }
+        let radius = radii.x;
 
-    let q = abs(p) - b + vec2<f32>(radius);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+        let q = abs(p) - b + vec2<f32>(radius);
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+    }
+
+    // Over-half radii: intersection of the four rounded-corner regions.
+    let d_tl = sd_rounded_corner(p, b, vec2<f32>(-1.0, -1.0), r.x);
+    let d_tr = sd_rounded_corner(p, b, vec2<f32>(1.0, -1.0), r.y);
+    let d_br = sd_rounded_corner(p, b, vec2<f32>(1.0, 1.0), r.z);
+    let d_bl = sd_rounded_corner(p, b, vec2<f32>(-1.0, 1.0), r.w);
+    return max(max(d_tl, d_tr), max(d_br, d_bl));
 }
 
 // Calculate alpha for SDF-based masking with anti-aliasing

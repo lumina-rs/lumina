@@ -416,6 +416,26 @@ fn build_rounded_box_cases() -> (Vec<RoundedBoxCase>, Vec<f32>) {
     add([0.0, 0.0], [40.0, 40.0], [20.0; 4]);
     add([40.0, 0.0], [40.0, 40.0], [20.0; 4]);
 
+    // Over-half radii (CSS-normalized): the general max-of-corners path.
+    // The gel shine band — top arcs cross the horizontal midline and meet
+    // the bottom arcs tangentially on the fully-consumed side edges.
+    let gel_b = [129.0, 13.85];
+    let gel_r = [22.16, 22.16, 5.54, 5.54];
+    add([0.0, 0.0], gel_b, gel_r); // center (interior, edge-governed)
+    add([-129.0, -5.5], gel_b, gel_r); // on the left edge, tl arc territory
+    add([-110.0, -16.0], gel_b, gel_r); // just outside the tl arc
+    add([-108.0, 6.0], gel_b, gel_r); // inside, near the tl arc's lower reach
+    // Opposite over-half corners: overlapping governing regions.
+    let diag_b = [20.0, 15.0];
+    let diag_r = [28.0, 0.0, 28.0, 0.0];
+    add([0.5, -12.9], diag_b, diag_r); // near tl arc, past both centers
+    add([-6.0, 11.25], diag_b, diag_r); // near br arc, past both centers
+    add([0.0, 0.0], diag_b, diag_r); // center
+    add([21.0, -14.0], diag_b, diag_r); // outside the sharp tr corner
+    // Tall-narrow: arcs over half the width.
+    add([0.0, -52.0], [10.0, 60.0], [18.0, 2.0, 2.0, 18.0]);
+    add([9.0, -45.0], [10.0, 60.0], [18.0, 2.0, 2.0, 18.0]);
+
     let refs: Vec<f32> = cases
         .iter()
         .map(|c| reference::sd_rounded_box([c.px, c.py], [c.bx, c.by], [c.r0, c.r1, c.r2, c.r3]))
@@ -428,13 +448,16 @@ fn build_rounded_box_cases() -> (Vec<RoundedBoxCase>, Vec<f32>) {
 fn gpu_sd_rounded_box_matches_reference() {
     let (device, queue) = gpu_device();
     let (cases, refs) = build_rounded_box_cases();
-    let fns = extract_fn(SDF_WGSL, "sd_rounded_box");
+    // sd_rounded_box calls sd_rounded_corner on its over-half path
+    let fn_corner = extract_fn(SDF_WGSL, "sd_rounded_corner");
+    let fn_box = extract_fn(SDF_WGSL, "sd_rounded_box");
     let shader = format!(
         r#"
 struct Case {{ px: f32, py: f32, bx: f32, by: f32, r0: f32, r1: f32, r2: f32, r3: f32, }};
 @group(0) @binding(0) var<storage, read> cases: array<Case>;
 @group(0) @binding(1) var<storage, read_write> results: array<f32>;
-{fns}
+{fn_corner}
+{fn_box}
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let i = gid.x;
@@ -526,7 +549,9 @@ fn build_smooth_box_cases() -> (Vec<SmoothBoxCase>, Vec<f32>) {
 fn gpu_sd_rounded_box_smooth_matches_reference() {
     let (device, queue) = gpu_device();
     let (cases, refs) = build_smooth_box_cases();
-    // sd_rounded_box_smooth calls sd_rounded_box and sdf_corner_cubic, so extract all three
+    // sd_rounded_box_smooth calls sd_rounded_box (which calls
+    // sd_rounded_corner) and sdf_corner_cubic, so extract all four
+    let fn_corner = extract_fn(SDF_WGSL, "sd_rounded_corner");
     let fn_rb = extract_fn(SDF_WGSL, "sd_rounded_box");
     let fn_cubic = extract_fn(SDF_WGSL, "sdf_corner_cubic");
     let fn_rbs = extract_fn(SDF_WGSL, "sd_rounded_box_smooth");
@@ -535,6 +560,7 @@ fn gpu_sd_rounded_box_smooth_matches_reference() {
 struct Case {{ px: f32, py: f32, bx: f32, by: f32, r0: f32, r1: f32, r2: f32, r3: f32, smoothing: f32, _p0: f32, _p1: f32, _p2: f32, }};
 @group(0) @binding(0) var<storage, read> cases: array<Case>;
 @group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fn_corner}
 {fn_rb}
 {fn_cubic}
 {fn_rbs}
