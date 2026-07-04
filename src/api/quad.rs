@@ -693,7 +693,14 @@ impl Quad {
                 .style
                 .background
                 .with_alpha(self.style.background.a * self.style.opacity),
-            radii: self.style.corner_radii,
+            // CSS border-radius overlap rule: this is the lowering chokepoint
+            // every Style-derived quad passes through (fill, borders, outline,
+            // backdrop, composite), so all of them see the same corner shape.
+            radii: crate::math::normalize_corner_radii(
+                self.style.corner_radii,
+                self.size[0],
+                self.size[1],
+            ),
             material_id,
             flags,
             texture_layer: self.style.texture_layer,
@@ -807,7 +814,12 @@ impl Quad {
                 .style
                 .background
                 .with_alpha(self.style.background.a * self.style.opacity),
-            radii: self.style.corner_radii,
+            // Keep in lockstep with to_instance: CSS border-radius overlap rule.
+            radii: crate::math::normalize_corner_radii(
+                self.style.corner_radii,
+                self.size[0],
+                self.size[1],
+            ),
             material_id: self.style.material_id,
             flags,
             texture_layer: self.style.texture_layer,
@@ -1194,6 +1206,29 @@ mod tests {
         assert_eq!(instance.size, [50.0, 75.0]);
         assert_eq!(instance.color, Color::RED);
         assert_eq!(instance.radii, [8.0; 4]);
+    }
+
+    /// Lowering applies the CSS border-radius overlap rule: on a 100×40 quad,
+    /// [96, 96, 24, 24] oversubscribes the side edges (96 + 24 over 40) and
+    /// scales by 1/3 to [32, 32, 8, 8]. Legal radii pass through untouched.
+    #[test]
+    fn test_quad_to_instance_normalizes_over_half_radii() {
+        let quad = Quad::new()
+            .size(100.0, 40.0)
+            .corner_radii([96.0, 96.0, 24.0, 24.0]);
+        let instance = quad.to_instance_for_test();
+        for (actual, expected) in instance.radii.iter().zip([32.0, 32.0, 8.0, 8.0]) {
+            assert!(
+                (actual - expected).abs() < 1e-3,
+                "instance radii {:?} should be CSS-normalized to [32, 32, 8, 8]",
+                instance.radii
+            );
+        }
+
+        let legal = Quad::new()
+            .size(100.0, 40.0)
+            .corner_radii([5.0, 10.0, 15.0, 20.0]);
+        assert_eq!(legal.to_instance_for_test().radii, [5.0, 10.0, 15.0, 20.0]);
     }
 
     // ==========================================================================

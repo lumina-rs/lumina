@@ -640,6 +640,13 @@ fn generate_clipped_scene_recursive(
         *radius *= combined_scale;
     }
 
+    // Rounded clips and alpha masks pair these radii with the scaled
+    // `[x, y, width, height]` bounds below, so derive them from the scaled
+    // effective radii (not raw `view.style`) and CSS-normalize against the
+    // same box the quad fill is normalized against in `Quad::to_instance`.
+    let clip_corner_radii =
+        crate::math::normalize_corner_radii(effective_style.corner_radii, width, height);
+
     let effective_z = parent_z + effective_style.z_index;
 
     // Extract text_color before effective_style is potentially consumed by quad generation.
@@ -980,7 +987,7 @@ fn generate_clipped_scene_recursive(
         shapes.push(ClipRegion {
             shape: *clip_shape,
             bounds: [x, y, width, height],
-            corner_radii: view.style.corner_radii,
+            corner_radii: clip_corner_radii,
             depth,
         });
         child_clip_shapes = shapes;
@@ -996,18 +1003,18 @@ fn generate_clipped_scene_recursive(
         child_alpha_mask_owned = Some(AlphaMaskRegion {
             shape: *mask_shape,
             bounds: [x, y, width, height],
-            corner_radii: view.style.corner_radii,
+            corner_radii: clip_corner_radii,
             feather: view.style.alpha_mask_feather,
         });
         child_alpha_mask_owned.as_ref()
     } else if view.style.clip_shape.is_none()
         && view.style.overflow.clips()
-        && view.style.corner_radii.iter().any(|&r| r > 0.0)
+        && clip_corner_radii.iter().any(|&r| r > 0.0)
     {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
             shape: Shape::RoundedRect,
             bounds: [x, y, width, height],
-            corner_radii: view.style.corner_radii,
+            corner_radii: clip_corner_radii,
             feather: 0.0,
         });
         child_alpha_mask_owned.as_ref()

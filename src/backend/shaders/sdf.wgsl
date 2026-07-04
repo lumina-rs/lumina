@@ -431,6 +431,23 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 // Fragment Shader Utilities
 // ============================================================================
 
+// CSS border-radius overlap rule (mirror of math::normalize_corner_radii):
+// when any edge's two adjacent radii sum past its length, all four radii
+// scale by the single factor min(edge / sum). Identity for legal radii.
+// The CPU lowering (Quad::to_instance, clip regions) already normalizes
+// Style-derived radii; this is the backstop for QuadInstances built
+// directly against the GPU API.
+fn normalize_corner_radii(radii: vec4<f32>, size: vec2<f32>) -> vec4<f32> {
+    let r = max(radii, vec4<f32>(0.0));
+    // Adjacent sums per edge: top (tl+tr), bottom (bl+br), left (tl+bl),
+    // right (tr+br), against the edge each pair shares.
+    let sums = vec4<f32>(r.x + r.y, r.w + r.z, r.x + r.w, r.y + r.z);
+    let edges = vec4<f32>(size.x, size.x, size.y, size.y);
+    let factors = min(vec4<f32>(1.0), edges / max(sums, vec4<f32>(1e-6)));
+    let factor = min(min(factors.x, factors.y), min(factors.z, factors.w));
+    return r * factor;
+}
+
 // Signed distance to one unbounded rounded-corner region: the intersection
 // of a corner's two edge half-planes, with the corner cut to its circle.
 // corner_sign is the corner's outward direction (top-left = (-1, -1)).
@@ -1696,9 +1713,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let half_size = in.size * 0.5;
 
-    // Clamp radii to prevent artifacts (used for RoundedRect shape)
-    let max_radius = min(half_size.x, half_size.y);
-    let radii = min(in.radii, vec4<f32>(max_radius));
+    // CSS-normalize radii (used for RoundedRect shape)
+    let radii = normalize_corner_radii(in.radii, in.size);
 
     // -------------------------------------------------------------------------
     // Texture sample — MUST be in uniform control flow (before any early
@@ -2107,8 +2123,7 @@ fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let half_size = in.size * 0.5;
-    let max_radius = min(half_size.x, half_size.y);
-    let radii = min(in.radii, vec4<f32>(max_radius));
+    let radii = normalize_corner_radii(in.radii, in.size);
 
     let dist = calculate_shape_sdf(
         skewed_pos,
@@ -2151,8 +2166,7 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let half_size = in.size * 0.5;
-    let max_radius = min(half_size.x, half_size.y);
-    let radii = min(in.radii, vec4<f32>(max_radius));
+    let radii = normalize_corner_radii(in.radii, in.size);
 
     let dist = calculate_shape_sdf(
         skewed_pos,

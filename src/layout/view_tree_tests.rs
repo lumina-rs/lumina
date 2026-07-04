@@ -4046,6 +4046,44 @@ fn alpha_mask_preserves_corner_radii() {
     assert_eq!(mask.corner_radii, [10.0, 20.0, 30.0, 40.0]);
 }
 
+/// The overflow:hidden auto-promoted mask carries CSS-normalized radii: on a
+/// 100×40 box, [96, 96, 24, 24] oversubscribes the side edges (96 + 24 over
+/// 40) and scales by 1/3 to [32, 32, 8, 8] — the same shape the quad fill
+/// renders, so the clip hugs the fill exactly.
+#[test]
+fn alpha_mask_normalizes_over_half_corner_radii() {
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(100.0)
+                .height(40.0)
+                .corner_radii([96.0, 96.0, 24.0, 24.0])
+                .overflow(crate::api::Overflow::Hidden),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let groups = tree.generate_clipped_quads();
+    let mask_group = groups.iter().find(|g| g.alpha_mask.is_some()).unwrap();
+    let mask = mask_group.alpha_mask.as_ref().unwrap();
+    for (actual, expected) in mask.corner_radii.iter().zip([32.0, 32.0, 8.0, 8.0]) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "mask radii {:?} should be CSS-normalized to [32, 32, 8, 8]",
+            mask.corner_radii
+        );
+    }
+}
+
 #[test]
 fn alpha_mask_default_feather() {
     use crate::api::Shape;
