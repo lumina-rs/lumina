@@ -71,6 +71,7 @@ pub fn generate_clipped_scene(
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                camera: None,
             },
             clip: None,
             clip_shapes: &[],
@@ -393,6 +394,7 @@ fn generate_clipped_scene_recursive(
         parent_y,
         parent_z,
         accumulated_scale,
+        ..
     } = ctx.pos;
     let current_clip = ctx.clip;
     let current_clip_shapes = ctx.clip_shapes;
@@ -521,6 +523,7 @@ fn generate_clipped_scene_recursive(
             current_filter,
             accumulated_scale,
             accumulated_opacity,
+            ctx.pos.camera,
         );
 
         let context_matches = (x, y) == cached.position
@@ -633,6 +636,13 @@ fn generate_clipped_scene_recursive(
     let x = x + tx;
     let y = y + ty;
 
+    // Perspective: this view's own quads take the inherited camera; its
+    // children inherit the view's own declaration, if any (nearest wins).
+    let camera = ctx.pos.camera;
+    let child_camera = ctx
+        .pos
+        .child_camera(&effective_style, x, y, width, height, combined_scale);
+
     // Opacity + corner radii
     effective_style.background.a *= opacity_mult;
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
@@ -712,7 +722,7 @@ fn generate_clipped_scene_recursive(
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             },
             current_scroll_key.map(String::from),
         ));
@@ -739,6 +749,7 @@ fn generate_clipped_scene_recursive(
             effective_z,
             opacity_mult,
             accumulated_scale,
+            camera,
         );
 
         quads.push((
@@ -752,7 +763,7 @@ fn generate_clipped_scene_recursive(
                 size: [width, height],
                 style: effective_style,
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             },
             current_scroll_key.map(String::from),
         ));
@@ -1057,6 +1068,7 @@ fn generate_clipped_scene_recursive(
                     parent_y: child_y,
                     parent_z: effective_z,
                     accumulated_scale: child_scale,
+                    camera: child_camera,
                 },
                 clip: child_clip,
                 clip_shapes: child_clip_shapes_ref,
@@ -1112,6 +1124,7 @@ fn generate_clipped_scene_recursive(
             current_filter,
             accumulated_scale,
             accumulated_opacity,
+            ctx.pos.camera,
         );
 
         scene_cache.insert(

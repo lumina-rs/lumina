@@ -96,6 +96,7 @@ pub(super) fn hash_traversal_context(
     current_filter: Option<&FilterRegion>,
     accumulated_scale: f32,
     accumulated_opacity: f32,
+    camera: Option<crate::api::PerspectiveCamera>,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -145,6 +146,17 @@ pub(super) fn hash_traversal_context(
     }
 
     accumulated_scale.to_bits().hash(&mut hasher);
+
+    // Inherited perspective camera: cached quads bake the camera they were
+    // emitted under (distance + world-space vanishing point). An ancestor
+    // declaring, moving, or removing its camera must invalidate the
+    // fragment even when the keyed view itself is clean.
+    camera.is_some().hash(&mut hasher);
+    if let Some(cam) = camera {
+        cam.distance.to_bits().hash(&mut hasher);
+        cam.vanishing_point[0].to_bits().hash(&mut hasher);
+        cam.vanishing_point[1].to_bits().hash(&mut hasher);
+    }
 
     // Inherited opacity is a cached-output input just like accumulated_scale: a
     // node's quad/text alpha is `style.alpha * opacity_mult`, and `opacity_mult`
@@ -561,6 +573,41 @@ mod tests {
     // =========================================================================
 
     #[test]
+    fn context_hash_tracks_inherited_camera() {
+        use crate::api::PerspectiveCamera;
+
+        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None);
+        let cam_a = hash_traversal_context(
+            None,
+            &[],
+            None,
+            None,
+            1.0,
+            1.0,
+            Some(PerspectiveCamera {
+                distance: 800.0,
+                vanishing_point: [200.0, 150.0],
+            }),
+        );
+        let cam_b = hash_traversal_context(
+            None,
+            &[],
+            None,
+            None,
+            1.0,
+            1.0,
+            Some(PerspectiveCamera {
+                distance: 800.0,
+                vanishing_point: [200.0, 300.0],
+            }),
+        );
+        // A cached fragment bakes the camera its quads were emitted under;
+        // declaring, moving, or removing an ancestor camera must miss.
+        assert_ne!(none, cam_a, "declaring a camera changes the context hash");
+        assert_ne!(cam_a, cam_b, "moving the vanishing point changes it");
+    }
+
+    #[test]
     fn context_hash_tracks_inherited_filter() {
         use crate::api::Filter;
 
@@ -573,9 +620,9 @@ mod tests {
             bounds: [0.0, 0.0, 10.0, 10.0],
         };
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0);
-        let with_a = hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0);
-        let with_b = hash_traversal_context(None, &[], None, Some(&region_b), 1.0, 1.0);
+        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None);
+        let with_a = hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None);
+        let with_b = hash_traversal_context(None, &[], None, Some(&region_b), 1.0, 1.0, None);
 
         // Gaining a filter, and changing its chain, both shift the hash — so a
         // keyed subtree under an animating filter ancestor re-renders instead of
@@ -584,7 +631,7 @@ mod tests {
         assert_ne!(with_a, with_b, "a different blur radius changes the hash");
         assert_eq!(
             with_a,
-            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0),
+            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None),
             "stable for an unchanged region"
         );
     }

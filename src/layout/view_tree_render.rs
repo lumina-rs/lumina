@@ -182,6 +182,7 @@ pub fn collect_foreign_viewports(tree: &ViewTree) -> Vec<ForeignViewport> {
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                camera: None,
             },
             1.0,
             &mut viewports,
@@ -202,6 +203,7 @@ fn collect_foreign_viewports_recursive(
         parent_y,
         parent_z,
         accumulated_scale,
+        ..
     } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -265,6 +267,7 @@ fn collect_foreign_viewports_recursive(
                 parent_y: child_y,
                 parent_z: effective_z,
                 accumulated_scale: child_scale,
+                camera: None,
             },
             opacity,
             viewports,
@@ -291,6 +294,7 @@ pub fn generate_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                camera: None,
             },
             &mut quads_with_z,
             apply_transform,
@@ -318,6 +322,7 @@ fn generate_quads_recursive(
         parent_y,
         parent_z,
         accumulated_scale,
+        ..
     } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -360,6 +365,11 @@ fn generate_quads_recursive(
     // Combined scale for dimensional properties (corner radii, outline, borders)
     let combined_scale = scale * accumulated_scale;
 
+    // Perspective: this view's own quads take the inherited camera; its
+    // children inherit the view's own declaration, if any (nearest wins).
+    let camera = pos.camera;
+    let child_camera = pos.child_camera(style, x, y, width, height, combined_scale);
+
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + style.z_index;
 
@@ -373,6 +383,7 @@ fn generate_quads_recursive(
         effective_z,
         opacity_mult,
         combined_scale,
+        camera,
         quads,
     );
 
@@ -402,7 +413,7 @@ fn generate_quads_recursive(
                 size: [width, height],
                 style: quad_style,
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             },
         ));
     }
@@ -417,6 +428,7 @@ fn generate_quads_recursive(
         effective_z,
         opacity_mult,
         accumulated_scale,
+        camera,
     ) {
         let z = effective_z + 0.0005;
         quads.push((z, quad));
@@ -445,6 +457,7 @@ fn generate_quads_recursive(
                 parent_y: child_y,
                 parent_z: effective_z,
                 accumulated_scale: child_scale,
+                camera: child_camera,
             },
             quads,
             apply_transform,
@@ -463,6 +476,7 @@ fn generate_outline_quad(
     effective_z: f32,
     opacity_mult: f32,
     scale: f32,
+    camera: Option<crate::api::PerspectiveCamera>,
     quads: &mut Vec<(f32, Quad)>,
 ) {
     if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
@@ -490,7 +504,7 @@ fn generate_outline_quad(
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             },
         ));
     }
@@ -507,6 +521,7 @@ fn generate_animated_outline_quad(
     effective_z: f32,
     opacity_mult: f32,
     scale: f32,
+    camera: Option<crate::api::PerspectiveCamera>,
     quads: &mut Vec<(f32, Quad)>,
 ) {
     if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
@@ -536,7 +551,7 @@ fn generate_animated_outline_quad(
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             },
         ));
     }
@@ -568,6 +583,7 @@ pub fn generate_animated_quads(
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                camera: None,
             },
             &mut quads_with_z,
             apply_transform,
@@ -593,6 +609,7 @@ fn generate_animated_quads_recursive(
         parent_y,
         parent_z,
         accumulated_scale,
+        ..
     } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -650,6 +667,11 @@ fn generate_animated_quads_recursive(
     let x = x + tx;
     let y = y + ty;
 
+    // Perspective: this view's own quads take the inherited camera; its
+    // children inherit the view's own declaration, if any (nearest wins).
+    let camera = pos.camera;
+    let child_camera = pos.child_camera(&effective_style, x, y, width, height, combined_scale);
+
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
@@ -670,6 +692,7 @@ fn generate_animated_quads_recursive(
         effective_z,
         opacity_mult,
         combined_scale,
+        camera,
         quads,
     );
 
@@ -695,6 +718,7 @@ fn generate_animated_quads_recursive(
             effective_z,
             opacity_mult,
             accumulated_scale,
+            camera,
         );
 
         quads.push((
@@ -704,7 +728,7 @@ fn generate_animated_quads_recursive(
                 size: [width, height],
                 style: effective_style,
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             },
         ));
 
@@ -738,6 +762,7 @@ fn generate_animated_quads_recursive(
                 parent_y: child_y,
                 parent_z: effective_z,
                 accumulated_scale: child_scale,
+                camera: child_camera,
             },
             quads,
             apply_transform,
@@ -962,6 +987,7 @@ pub(super) fn per_edge_border_quads(
     effective_z: f32,
     opacity_mult: f32,
     accumulated_scale: f32,
+    camera: Option<crate::api::PerspectiveCamera>,
 ) -> Vec<Quad> {
     // Uniform borders are rendered by the SDF shader via the material system
     if style.uniform_border().is_some() || !style.has_visible_border() {
@@ -998,7 +1024,7 @@ pub(super) fn per_edge_border_quads(
                 size: [ew, eh],
                 style: Style::new().background(c),
                 render_layer: Default::default(),
-                camera: None,
+                camera,
             });
         }
     }
@@ -1647,14 +1673,14 @@ mod tests {
     #[test]
     fn per_edge_border_returns_empty_for_uniform_border() {
         let style = Style::new().border(2.0, Color::RED);
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, 1.0);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, 1.0, None);
         assert!(quads.is_empty());
     }
 
     #[test]
     fn per_edge_border_returns_empty_for_no_borders() {
         let style = Style::new();
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, 1.0);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, 1.0, None);
         assert!(quads.is_empty());
     }
 
@@ -1664,7 +1690,7 @@ mod tests {
         style.border_top = Some((2.0, Color::RED));
         style.border_bottom = Some((3.0, Color::BLUE));
 
-        let quads = per_edge_border_quads(&style, 10.0, 20.0, 100.0, 80.0, 0.0, 1.0, 1.0);
+        let quads = per_edge_border_quads(&style, 10.0, 20.0, 100.0, 80.0, 0.0, 1.0, 1.0, None);
         assert_eq!(quads.len(), 2);
 
         // Top border: at (10, 20), width=100, height=2
@@ -1683,7 +1709,7 @@ mod tests {
         let mut style = Style::new();
         style.border_left = Some((4.0, Color::RED));
 
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 0.5, 1.0);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 0.5, 1.0, None);
         assert_eq!(quads.len(), 1);
         assert!((quads[0].style.background.a - 0.5).abs() < 0.01);
     }
@@ -1841,7 +1867,9 @@ mod tests {
         let mut quads = Vec::new();
         let style = Style::new().outline(3.0, Color::BLUE).outline_offset(5.0);
 
-        generate_outline_quad(&style, 10.0, 20.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
+        generate_outline_quad(
+            &style, 10.0, 20.0, 100.0, 50.0, 0.0, 1.0, 1.0, None, &mut quads,
+        );
         assert_eq!(quads.len(), 1);
 
         let total_offset = 5.0 + 3.0 / 2.0; // offset + width/2 = 6.5
@@ -1858,7 +1886,9 @@ mod tests {
         let mut quads = Vec::new();
         let style = Style::new();
 
-        generate_outline_quad(&style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
+        generate_outline_quad(
+            &style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, None, &mut quads,
+        );
         assert!(quads.is_empty());
     }
 
@@ -1867,7 +1897,9 @@ mod tests {
         let mut quads = Vec::new();
         let style = Style::new().outline(2.0, Color::TRANSPARENT);
 
-        generate_outline_quad(&style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, &mut quads);
+        generate_outline_quad(
+            &style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, None, &mut quads,
+        );
         assert!(quads.is_empty());
     }
 
@@ -2131,5 +2163,172 @@ mod tests {
         assert_eq!(quads1[0].size, quads2[0].size);
         assert_eq!(quads1[0].position, quads2[0].position);
         assert_eq!(quads1[0].style.corner_radii, quads2[0].style.corner_radii);
+    }
+
+    // ======================================================================
+    // perspective camera cascade
+    // ======================================================================
+
+    #[test]
+    fn perspective_child_inherits_containers_camera() {
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).perspective(800.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        assert_eq!(quads.len(), 1);
+        let cam = quads[0].camera.expect("child quad should carry the camera");
+        assert_eq!(cam.distance, 800.0);
+        // Vanishing point defaults to the container's center.
+        assert_eq!(cam.vanishing_point, [200.0, 150.0]);
+    }
+
+    #[test]
+    fn perspective_containers_own_quad_is_not_projected() {
+        // CSS: a container's perspective applies to descendants, not itself.
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| {
+                s.width(400.0)
+                    .height(300.0)
+                    .background(Color::BLUE)
+                    .perspective(800.0)
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        assert_eq!(quads.len(), 2);
+        // Quads are z-sorted; parent (BLUE) first at equal z via tree order.
+        assert!(quads[0].camera.is_none(), "container must not self-project");
+        assert!(quads[1].camera.is_some(), "child must inherit the camera");
+    }
+
+    #[test]
+    fn perspective_nearest_ancestor_wins() {
+        let grandchild =
+            View::new().with_style(|s| s.width(50.0).height(50.0).background(Color::RED));
+        let inner = View::new()
+            .with_style(|s| s.width(200.0).height(200.0).perspective(500.0))
+            .child(grandchild);
+        let outer = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).perspective(1000.0))
+            .child(inner);
+
+        let mut tree = ViewTree::new(outer).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        assert_eq!(quads.len(), 1);
+        let cam = quads[0].camera.expect("grandchild should carry a camera");
+        assert_eq!(cam.distance, 500.0, "the nearer ancestor's camera must win");
+    }
+
+    #[test]
+    fn perspective_distance_scales_with_subtree_scale() {
+        // The camera distance is a length in the same px space as the
+        // geometry it projects; a scaled subtree scales it equally so the
+        // foreshortening ratio is scale-invariant.
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let container = View::new()
+            .with_style(|s| s.width(200.0).height(200.0).perspective(800.0))
+            .child(child);
+        let root = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).subtree_scale(2.0))
+            .child(container);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        assert_eq!(quads.len(), 1);
+        let cam = quads[0].camera.expect("child should carry a camera");
+        assert_eq!(cam.distance, 1600.0);
+    }
+
+    #[test]
+    fn perspective_origin_moves_the_vanishing_point() {
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| {
+                s.width(400.0)
+                    .height(300.0)
+                    .perspective(800.0)
+                    .perspective_origin(0.5, 0.0)
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        let cam = quads[0].camera.expect("child should carry a camera");
+        // Top-center of the container's rect.
+        assert_eq!(cam.vanishing_point, [200.0, 0.0]);
+    }
+
+    #[test]
+    fn perspective_absent_leaves_quads_orthographic() {
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads = generate_quads(&tree, false);
+        assert!(quads[0].camera.is_none());
+    }
+
+    #[test]
+    fn perspective_cascades_through_animated_walk() {
+        use crate::layout::InteractionContext;
+
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).perspective(800.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let state = InteractionContext::new();
+        let quads = generate_animated_quads(&tree, &state, false);
+        assert_eq!(quads.len(), 1);
+        let cam = quads[0].camera.expect("animated walk must cascade too");
+        assert_eq!(cam.distance, 800.0);
+        assert_eq!(cam.vanishing_point, [200.0, 150.0]);
+    }
+
+    #[test]
+    fn perspective_cascades_through_scene_walk() {
+        use crate::layout::InteractionContext;
+
+        let child = View::new().with_style(|s| s.width(100.0).height(50.0).background(Color::RED));
+        let parent = View::new()
+            .with_style(|s| s.width(400.0).height(300.0).perspective(800.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let state = InteractionContext::new();
+        let scene = tree.generate_clipped_scene(&state, 1.0);
+        let quads: Vec<_> = scene
+            .quad_groups
+            .iter()
+            .flat_map(|g| g.quads.iter())
+            .collect();
+        assert_eq!(quads.len(), 1);
+        let cam = quads[0].camera.expect("scene walk must cascade too");
+        assert_eq!(cam.distance, 800.0);
+        assert_eq!(cam.vanishing_point, [200.0, 150.0]);
     }
 }

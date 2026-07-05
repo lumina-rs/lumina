@@ -89,6 +89,11 @@ fn node_at_recursive(
     }
 
     // Apply scroll offset to children's coordinate space (matches rendering)
+    //
+    // Perspective (Style::perspective) is paint-only and deliberately absent
+    // here: hit-testing uses the flat layout rect, matching how rotation_3d
+    // is treated. Projected-bounds hit-testing is a named follow-up in
+    // the perspective transform plan.
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) =
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
