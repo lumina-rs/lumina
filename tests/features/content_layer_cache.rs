@@ -194,6 +194,47 @@ fn surface_cleared_when_all_content_in_scroll_container() {
     );
 }
 
+/// Removing the last cached container must free its textures within the
+/// staleness window.
+///
+/// Eviction used to be gated on this frame's scroll keys — but the frame
+/// after the last container is removed has *no* scroll keys, so its
+/// full-window textures (~14 MB each at 1440p) stayed alive until a resize.
+#[test]
+#[ignore = "requires GPU backend"]
+fn removing_last_cached_container_empties_cache() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+
+    // Frame 1: a cached scroll container populates the cache.
+    let ui = scrollable_app_tree();
+    let mut tree = ViewTree::new(ui).expect("Failed to create ViewTree");
+    tree.compute_layout(W as f32, H as f32)
+        .expect("Layout failed");
+    let state = InteractionContext::new();
+    let scene =
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
+    harness
+        .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
+        .expect("Frame 1 failed");
+    assert!(
+        !harness.compositor().content_layer_cache_is_empty(),
+        "cache populated by the scroll container"
+    );
+
+    // The container is removed (a rebuild): frames now carry no scroll
+    // containers at all. Once the rebuild counter moves past the staleness
+    // window, the entry — and its GPU texture — must be gone.
+    harness
+        .render_clipped_groups_cached(&[], CLEAR, 62, &[], true)
+        .expect("Frame after removal failed");
+    assert!(
+        harness.compositor().content_layer_cache_is_empty(),
+        "removing the last cached container must evict its entry \
+         within the staleness window"
+    );
+}
+
 /// Cache invalidation: changing rebuild_counter forces a full re-render.
 #[test]
 #[ignore = "requires GPU backend"]

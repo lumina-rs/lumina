@@ -210,12 +210,20 @@ impl ContentLayerCache {
         self.entries.get_mut(key)
     }
 
-    /// Removes stale entries that haven't been used in the given number of frames.
-    /// Call periodically to free GPU memory for removed scroll containers.
-    pub fn evict_stale(&mut self, current_rebuild: u64, max_staleness: u64) {
+    /// Removes entries whose last render is more than `max_staleness`
+    /// *rebuilds* old (staleness is measured against the rebuild counter, not
+    /// frames — a static scene that never rebuilds never ages its entries).
+    /// Removing a scroll container from the tree requires a rebuild, so a
+    /// removed container's entry falls out once the counter has advanced past
+    /// the window. Returns the number of entries dropped — the caller must
+    /// clear any bind-group cache keyed on the dropped textures' view
+    /// addresses, which can otherwise alias a later allocation.
+    pub fn evict_stale(&mut self, current_rebuild: u64, max_staleness: u64) -> usize {
+        let before = self.entries.len();
         self.entries.retain(|_, entry| {
             current_rebuild.saturating_sub(entry.rendered_at_rebuild) <= max_staleness
         });
+        before - self.entries.len()
     }
 
     /// Returns the number of cached entries.
@@ -356,11 +364,16 @@ mod tests {
         assert_eq!(cache.len(), 2);
 
         // Evict entries more than 5 rebuilds old
-        cache.evict_stale(10, 5);
+        let dropped = cache.evict_stale(10, 5);
 
+        assert_eq!(dropped, 1, "one entry aged out");
         assert_eq!(cache.len(), 1);
         assert!(cache.get("fresh").is_some());
         assert!(cache.get("stale").is_none());
+
+        // Nothing further to evict — callers use the count to decide whether
+        // address-keyed bind-group caches must be cleared.
+        assert_eq!(cache.evict_stale(10, 5), 0);
     }
 
     #[test]

@@ -164,11 +164,11 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
   the exact rest offset, for cached *and* uncached containers. Frame-sequence tests
   (`content_layer.rs::frame_sequence`): scroll-settle re-renders exactly once at the final
   offset; spring-settle re-renders exactly once; steady state serves the cache.
-- [ ] **Slice 1.3** — Eviction fix. Gate `evict_stale` on cache non-emptiness instead of this
-  frame's `scroll_keys`; fix the "frames"→rebuilds doc on `evict_stale`; clear the blit
-  pipeline's bind-group cache whenever eviction drops entries (the address-keyed cache can alias
-  a freed texture's address — known hazard class). Test: removing the last cached container
-  empties the cache within the staleness window.
+- [x] **Slice 1.3** — Eviction fix. *(committed — see hash in log)*
+  As planned: `evict_stale` gated on cache non-emptiness, returns the dropped count, doc
+  corrected to rebuilds; the blit bind-group cache is cleared whenever eviction drops entries.
+  Tests: `cache_evict_stale` (drop count) and
+  `removing_last_cached_container_empties_cache` (GPU feature test).
 - [ ] **Slice 1.4** — Zero-offset interpolation. `set_scroll_offset_raw` keeps the
   `InterpolatedOffset` entry on `(0,0)` and advances it normally; `tick_scroll_offsets`
   garbage-collects entries where `prev == current == (0,0)`. Test: scroll-to-top interpolates
