@@ -260,6 +260,7 @@ fn overflow_hidden_corner_radius_at_scale_2() {
             None,
             0,
             &scene.scroll_containers,
+            &[],
         )
         .expect("render_clipped_quads at scale 2.0");
 
@@ -448,6 +449,7 @@ fn number_input_buttons_visible_at_scale_2() {
             None,
             0,
             &scene.scroll_containers,
+            &[],
         )
         .expect("render_clipped_quads");
 

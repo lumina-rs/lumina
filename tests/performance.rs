@@ -67,13 +67,15 @@ fn text_pipeline_bind_group_caching() {
     let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
     // Create bind group
-    let _bind_group = pipeline.create_atlas_bind_group(ctx.device(), &atlas_view);
+    let key = pipeline.ensure_atlas_bind_group_cached(ctx.device(), &atlas_view);
 
     // Verify it was cached
     assert_eq!(pipeline.cached_bind_group_count(), 1);
+    assert!(pipeline.get_cached_atlas_bind_group(key).is_some());
 
-    // Creating same bind group should not increase count
-    let _bind_group2 = pipeline.create_atlas_bind_group(ctx.device(), &atlas_view);
+    // Ensuring the same view again should reuse the entry, not add one
+    let key2 = pipeline.ensure_atlas_bind_group_cached(ctx.device(), &atlas_view);
+    assert_eq!(key, key2);
     assert_eq!(pipeline.cached_bind_group_count(), 1);
 
     // Clear should reset

@@ -1,7 +1,18 @@
 # Scroll Content-Layer Cache: Correctness + Blit-Scrolling Plan
 
-**Status:** NOT STARTED (design of record)
-**Worktree:** create as `<workspace>/lumina-scroll-blit-cache` (sibling of `lumina` — relative `path = "../lumina"` deps require it)
+**Status:** IN PROGRESS (Phase 1)
+**Worktree:** `<workspace>/lumina-scroll-blit-cache`, branch `scroll-blit-cache`
+**Golden-suite baseline (main @ 59b519d):** all golden image tests pass. Known failures under
+`cargo test --features testing --no-fail-fast -- --ignored`: 1 environmental
+(`test_clipboard_text_roundtrip`, macOS pasteboard read-back) and 28 `ignore`-doctests that are
+expected noise (rustdoc maps `ignore` blocks to `#[ignore]` tests that fail to compile). Slice 0
+fixed two stale tests to reach this baseline.
+
+### Slice 0 — green baseline *(committed)*
+- `tests/overflow_clip_corner_radius.rs` had missed the `fade_composites` parameter added to
+  `render_clipped_quads` by the presence-animation merge (didn't compile).
+- `tests/performance.rs::text_pipeline_bind_group_caching` still expected the pre-split
+  `create_atlas_bind_group` to cache; updated to `ensure_atlas_bind_group_cached`.
 
 ## Problem
 
