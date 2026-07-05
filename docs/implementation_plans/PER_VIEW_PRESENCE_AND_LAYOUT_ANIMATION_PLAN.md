@@ -46,7 +46,7 @@
 | [`SCREEN_TRANSITION_PLAN.md`](SCREEN_TRANSITION_PLAN.md) | Sibling generalization of overlay presence (two-tree). Source of `LayerTransform` (the shared transform helper this plan reuses). |
 | [`AUTOMATIC_SCENE_CACHING_AND_GRANULAR_REBUILD_PLAN.md`](AUTOMATIC_SCENE_CACHING_AND_GRANULAR_REBUILD_PLAN.md) | Scene-fragment cache that presence must stay correct against. See [Scene-cache correctness](#scene-cache-correctness). |
 | [`CSS_VISUAL_PARITY_AUDIT.md`](CSS_VISUAL_PARITY_AUDIT.md) | North star. This is the lumina answer to CSS `@starting-style` / Web Animations / FLIP / "magic move within a list." |
-| `lumina-ui/docs/TOAST_HOST_PLAN.md` | **Downstream reader (authored 2026-07-03).** Conforms to the [API surface](#api-surface) below; blocked on this branch merging. Tracked there (not here): keeping the event loop awake until a toast's auto-dismiss timer fires. |
+| `lumina-ui/docs/TOAST_HOST_PLAN.md` | **Downstream reader (BUILT 2026-07-05).** Conforms to the [API surface](#api-surface) below; shipped on lumina-ui main against this plan's merged primitive, plus two engine additions it surfaced (`OverlayLayer::hit_test_content`, `View::live`). Idle-loop wakefulness for auto-dismiss timers is handled there via the ambient timer, as predicted. |
 
 ---
 
