@@ -136,11 +136,19 @@ slice to its phase's checklist with the hash.
 No rendering or architecture changes. Make the cache stop lying under the current full-window
 RTT design. Independently shippable; everything here survives Phases 2–3 intact.
 
-- [ ] **Slice 1.1** — Interaction-change edge detection. `InteractionContext` gains a
-  `state_changed` flag set by hover/pressed/focused/selected/value mutations and cleared after
-  scene generation; the renderer's bypass check (`renderer.rs:2426`) includes it. Unit test: an
-  `INSTANT`-transition hover change inside a cached container produces fresh quad groups on that
-  frame (today it never does).
+- [x] **Slice 1.1** — Interaction-change edge detection. *(committed — see hash in log)*
+  As planned: `InteractionContext::state_changed` raised only on real mutations (idempotent
+  per-pointer-move re-sets don't invalidate), cleared by the renderer after scene generation;
+  the whole bypass decision extracted into `ViewTree::should_bypass_content_caches` (testable
+  without GPU) which also folds in `has_active_ripples_or_reveals()` — ripples/reveals are
+  time-driven and were invisible to `is_animating()`, the same freeze class as instant hovers.
+  **Discovered & fixed inline:** every view is auto-keyed, so on quiescent frames the *root's*
+  scene fragment replays the whole tree and the scroll-container skips at the container level
+  are unreachable — replayed scroll-keyed quads leaked into the scene and forced an RTT
+  re-render every frame. Fragment replay now drops quads/text belonging to containers in
+  `cached_scroll_keys` (keeping their `ScrollContainerInfo`s), matching the live walk's skip.
+  Unit tests: `instant_hover_flip_inside_cached_container_bypasses_cache` (the plan's scenario,
+  plus steady-state skip through ancestor replay), `state_changed_*`, ripple/reveal reporting.
 - [ ] **Slice 1.2** — Quiescent-frame marking. Thread "any bypass condition active" from the
   renderer into the compositor; `mark_rendered(offset, rebuild, quiescent)` (the real
   interpolated offset, not `(0,0)`). `valid_keys` requires `quiescent`. Frame-sequence unit

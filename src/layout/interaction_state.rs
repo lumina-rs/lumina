@@ -115,6 +115,19 @@ pub struct InteractionContext {
     /// Current frame time in seconds, set before quad generation.
     /// Used by [`ContinuousAnimation`](crate::api::view::ContinuousAnimation) evaluation.
     time: f32,
+
+    /// True if any style-affecting state (hover, focus, pressed, selected,
+    /// disabled, drag-over, animated values) actually changed since the last
+    /// [`clear_state_changed`](Self::clear_state_changed).
+    ///
+    /// Spring-based transitions are observable through
+    /// [`is_animating`](Self::is_animating) while in motion, but an
+    /// instant transition snaps inside a single tick and is never observed
+    /// animating — this edge flag is what lets the renderer re-render cached
+    /// scroll content on the frame the state flipped. Setters only raise it on
+    /// a real change, so the per-pointer-move `set_hovered` with an unchanged
+    /// key does not invalidate caches.
+    state_changed: bool,
 }
 
 impl Default for InteractionContext {
@@ -147,6 +160,7 @@ impl InteractionContext {
             cursor_override: None,
             values: HashMap::new(),
             time: 0.0,
+            state_changed: false,
         }
     }
 
@@ -165,6 +179,7 @@ impl InteractionContext {
         self.timers.clear();
         self.drag_over = None;
         self.cursor_override = None;
+        self.state_changed = true;
     }
 
     // =========================================================================
@@ -175,7 +190,11 @@ impl InteractionContext {
     ///
     /// Pass `None` to clear hover state.
     pub fn set_hovered(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
-        self.hovered = key.map(Into::into);
+        let key = key.map(Into::into);
+        if self.hovered != key {
+            self.hovered = key;
+            self.state_changed = true;
+        }
     }
 
     /// Returns the stable key of the currently hovered view, if any.
@@ -208,7 +227,11 @@ impl InteractionContext {
     ///
     /// Pass `None` to clear focus.
     pub fn set_focused(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
-        self.focused = key.map(Into::into);
+        let key = key.map(Into::into);
+        if self.focused != key {
+            self.focused = key;
+            self.state_changed = true;
+        }
     }
 
     /// Returns the stable key of the currently focused view, if any.
@@ -239,7 +262,10 @@ impl InteractionContext {
 
     /// Sets whether focus is visible.
     pub fn set_focus_visible(&mut self, visible: bool) {
-        self.focus_visible = visible;
+        if self.focus_visible != visible {
+            self.focus_visible = visible;
+            self.state_changed = true;
+        }
     }
 
     // =========================================================================
@@ -249,11 +275,12 @@ impl InteractionContext {
     /// Sets whether a view is in pressed state.
     pub fn set_pressed(&mut self, key: impl Into<Cow<'static, str>>, pressed: bool) {
         let key = key.into();
-        if pressed {
-            self.pressed.insert(key);
+        let changed = if pressed {
+            self.pressed.insert(key)
         } else {
-            self.pressed.remove(&key);
-        }
+            self.pressed.remove(&key)
+        };
+        self.state_changed |= changed;
     }
 
     /// Checks if a view is in pressed state.
@@ -264,6 +291,7 @@ impl InteractionContext {
 
     /// Clears all pressed states.
     pub fn clear_pressed(&mut self) {
+        self.state_changed |= !self.pressed.is_empty();
         self.pressed.clear();
     }
 
@@ -288,7 +316,11 @@ impl InteractionContext {
     /// Called by the drag system when the cursor enters/leaves a valid drop target
     /// during an active drag operation. Pass `None` to clear.
     pub fn set_drag_over(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
-        self.drag_over = key.map(Into::into);
+        let key = key.map(Into::into);
+        if self.drag_over != key {
+            self.drag_over = key;
+            self.state_changed = true;
+        }
     }
 
     /// Returns the stable key of the view under drag hover, if any.
@@ -359,7 +391,10 @@ impl InteractionContext {
     /// Typically called from a `register_post_build` callback to sync
     /// a signal value with the animation system each frame.
     pub fn set_value(&mut self, key: impl Into<Cow<'static, str>>, target: f32) {
-        self.values.insert(key.into(), target);
+        let previous = self.values.insert(key.into(), target);
+        // Called every frame by post-build sync callbacks, so only a real
+        // target change may count as a state change.
+        self.state_changed |= previous != Some(target);
     }
 
     // =========================================================================
@@ -369,11 +404,12 @@ impl InteractionContext {
     /// Sets whether a view is in selected state.
     pub fn set_selected(&mut self, key: impl Into<Cow<'static, str>>, selected: bool) {
         let key = key.into();
-        if selected {
-            self.selected.insert(key);
+        let changed = if selected {
+            self.selected.insert(key)
         } else {
-            self.selected.remove(&key);
-        }
+            self.selected.remove(&key)
+        };
+        self.state_changed |= changed;
     }
 
     /// Checks if a view is in selected state.
@@ -390,10 +426,12 @@ impl InteractionContext {
         } else {
             self.selected.insert(key);
         }
+        self.state_changed = true;
     }
 
     /// Clears all selected states.
     pub fn clear_selected(&mut self) {
+        self.state_changed |= !self.selected.is_empty();
         self.selected.clear();
     }
 
@@ -416,11 +454,12 @@ impl InteractionContext {
     /// Sets whether a view is disabled.
     pub fn set_disabled(&mut self, key: impl Into<Cow<'static, str>>, disabled: bool) {
         let key = key.into();
-        if disabled {
-            self.disabled.insert(key);
+        let changed = if disabled {
+            self.disabled.insert(key)
         } else {
-            self.disabled.remove(&key);
-        }
+            self.disabled.remove(&key)
+        };
+        self.state_changed |= changed;
     }
 
     /// Checks if a view is disabled.
@@ -504,6 +543,39 @@ impl InteractionContext {
         self.animations
             .values()
             .any(ViewAnimationState::is_animating)
+    }
+
+    /// Returns true if any style-affecting state changed since the last
+    /// [`clear_state_changed`](Self::clear_state_changed).
+    ///
+    /// Complements [`is_animating`](Self::is_animating): a spring is observed
+    /// animating on the frames *after* a state flip, while this flag captures
+    /// the flip itself — including instant transitions that snap before any
+    /// animation is ever observable.
+    #[must_use]
+    pub fn state_changed(&self) -> bool {
+        self.state_changed
+    }
+
+    /// Acknowledges the current [`state_changed`](Self::state_changed) edge.
+    ///
+    /// The renderer calls this once the frame's scene has been generated, so
+    /// the change is guaranteed to have been rendered before the flag resets.
+    pub fn clear_state_changed(&mut self) {
+        self.state_changed = false;
+    }
+
+    /// Returns true if any ripple or reveal effect is in flight.
+    ///
+    /// Ripples and reveals animate by time, not by springs, so
+    /// [`is_animating`](Self::is_animating) never reports them; render-time
+    /// decisions that must not freeze mid-effect (like serving cached scroll
+    /// content) check this alongside it. Finished effects are pruned by
+    /// [`update_ripples_and_reveals`](Self::update_ripples_and_reveals), which
+    /// returns this same activity signal per tick.
+    #[must_use]
+    pub fn has_active_ripples_or_reveals(&self) -> bool {
+        !self.ripples.is_empty() || !self.reveals.is_empty()
     }
 
     /// Removes animation state for views that no longer exist in the tree —
@@ -1015,6 +1087,101 @@ mod tests {
 
         assert!(!ctx.has_ripples("btn"));
         assert!(ctx.get_reveal("card").is_none());
+    }
+
+    // =========================================================================
+    // State-Changed Edge Tests
+    // =========================================================================
+
+    #[test]
+    fn state_changed_raised_by_real_mutations() {
+        let mut ctx = InteractionContext::new();
+        assert!(!ctx.state_changed(), "fresh context has no pending edge");
+
+        ctx.set_hovered(Some("a"));
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_pressed("a", true);
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_focused(Some("a"));
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_focus_visible(true);
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_selected("a", true);
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_disabled("a", true);
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_value("a", 0.5);
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.set_drag_over(Some("a"));
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.toggle_selected("b");
+        assert!(ctx.state_changed());
+        ctx.clear_state_changed();
+
+        ctx.clear();
+        assert!(ctx.state_changed(), "clear() flips every state at once");
+    }
+
+    #[test]
+    fn state_changed_not_raised_by_idempotent_mutations() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_hovered(Some("a"));
+        ctx.set_pressed("a", true);
+        ctx.set_value("a", 0.5);
+        ctx.clear_state_changed();
+
+        // The per-pointer-move / per-frame re-sets with unchanged values must
+        // not invalidate scroll content caches.
+        ctx.set_hovered(Some("a"));
+        ctx.set_pressed("a", true);
+        ctx.set_pressed("other", false);
+        ctx.set_focused(None::<&str>);
+        ctx.set_focus_visible(false);
+        ctx.set_selected("x", false);
+        ctx.set_disabled("x", false);
+        ctx.set_value("a", 0.5);
+        ctx.set_drag_over(None::<&str>);
+        ctx.set_time(1.0);
+        assert!(
+            !ctx.state_changed(),
+            "unchanged state must not raise the edge"
+        );
+
+        // Empty clears are also idempotent.
+        ctx.clear_pressed();
+        ctx.clear_selected();
+        assert!(ctx.state_changed(), "clear_pressed removed a pressed key");
+    }
+
+    #[test]
+    fn active_ripples_and_reveals_are_reported() {
+        let mut ctx = InteractionContext::new();
+        assert!(!ctx.has_active_ripples_or_reveals());
+
+        let color = crate::api::Color::WHITE.with_alpha(0.12);
+        ctx.add_ripple("btn", [0.5, 0.5], color);
+        ctx.release_ripples("btn");
+        assert!(ctx.has_active_ripples_or_reveals());
+
+        // Tick past expand + fade: the ripple is pruned and the signal drops.
+        ctx.update_ripples_and_reveals(1.0);
+        assert!(!ctx.has_active_ripples_or_reveals());
     }
 
     // =========================================================================

@@ -8290,6 +8290,117 @@ fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
 }
 
 #[test]
+fn instant_hover_flip_inside_cached_container_bypasses_cache() {
+    // An INSTANT-transition hover spring snaps to its target inside a single
+    // tick, so `is_animating()` never observes it moving. The `state_changed`
+    // edge is the only signal that the frame differs — without it, the cached
+    // container's RTT is served forever and the hover style never appears.
+    use crate::api::{StyleOverride, Transition};
+    use std::collections::HashSet;
+
+    let hover_bg = Color::srgb(0.8, 0.2, 0.2);
+    let item = View::new()
+        .key("item")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(40.0)
+                .background(Color::srgb(0.2, 0.4, 0.6)),
+        )
+        .hover_style(StyleOverride::new().background(hover_bg))
+        .hover_transition(Transition::INSTANT);
+
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(item);
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).expect("layout");
+
+    let mut state = InteractionContext::new();
+    state.init_animations_from_tree(&tree, Transition::SMOOTH);
+
+    // Frame 1: initial render fills the cache; the edge is consumed.
+    let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+    state.clear_state_changed();
+    assert!(
+        !tree.should_bypass_content_caches(&state),
+        "steady state must serve the cache"
+    );
+
+    // Pointer moves onto the item; the INSTANT spring snaps within the tick.
+    state.set_hovered(Some("item"));
+    state.update_animations(1.0 / 60.0);
+    assert!(
+        !state.is_animating(),
+        "INSTANT spring must snap inside one tick (precondition for this test)"
+    );
+    assert!(
+        tree.should_bypass_content_caches(&state),
+        "the state flip itself must bypass the cache"
+    );
+
+    // The renderer bypasses: scene generated with no cached keys → the
+    // container produces fresh quad groups carrying the flipped hover style.
+    let scene = tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+    state.clear_state_changed();
+    let container_groups: Vec<_> = scene
+        .quad_groups
+        .iter()
+        .filter(|g| g.scroll_container_key.as_deref() == Some("scroller"))
+        .collect();
+    assert!(
+        !container_groups.is_empty(),
+        "flip frame must produce fresh quad groups for the cached container"
+    );
+    // The blend runs `base.lerp(hover, 1.0)`, which is float-inexact, so
+    // compare within an epsilon far smaller than the base→hover distance.
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    assert!(
+        container_groups
+            .iter()
+            .flat_map(|g| &g.quads)
+            .any(|q| {
+                let bg = q.style.background;
+                close(bg.r, hover_bg.r) && close(bg.g, hover_bg.g) && close(bg.b, hover_bg.b)
+            }),
+        "fresh groups must carry the snapped hover style"
+    );
+
+    // Frame 3: nothing changed — the cache is valid again and the container
+    // subtree is skipped when its key is in the cached set.
+    assert!(
+        !tree.should_bypass_content_caches(&state),
+        "consumed edge must not keep bypassing"
+    );
+    let cached_keys: HashSet<String> = std::iter::once("scroller".to_owned()).collect();
+    let scene = tree.generate_clipped_scene_with_cache(&state, 0.0, &cached_keys);
+    assert!(
+        scene
+            .quad_groups
+            .iter()
+            .all(|g| g.scroll_container_key.is_none()),
+        "cached container subtree must be skipped on quiescent frames \
+         (including through ancestor fragment replays)"
+    );
+    assert!(
+        scene.scroll_containers.iter().any(|c| c.key == "scroller"),
+        "the skip must still emit ScrollContainerInfo so the compositor can blit"
+    );
+}
+
+#[test]
 fn scene_text_outside_scroll_has_no_key() {
     // Text outside a scroll container should NOT have scroll_container_key.
     let header = View::new()

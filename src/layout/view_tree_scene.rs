@@ -557,7 +557,23 @@ fn generate_clipped_scene_recursive(
                     None
                 };
 
+            // Content belonging to a descendant container with a valid RTT is
+            // dropped, exactly as the live walk's skip would have done — the
+            // compositor blits that container's cached texture instead. Every
+            // view is keyed (auto-keys included), so on quiescent frames the
+            // replay of an ancestor — usually the root — is the path that
+            // serves cached containers; without this filter their quads leak
+            // through and force a pointless RTT re-render every frame. The
+            // container's own chrome (background, borders) carries the
+            // *enclosing* scroll key and is replayed normally.
             for cq in &cached.raw_quads {
+                if cq
+                    .scroll_key
+                    .as_ref()
+                    .is_some_and(|sk| cached_scroll_keys.contains(sk))
+                {
+                    continue;
+                }
                 quads.push((
                     cq.z,
                     cq.clip,
@@ -568,7 +584,15 @@ fn generate_clipped_scene_recursive(
                     cq.scroll_key.clone(),
                 ));
             }
-            for mut text in cached.text.clone() {
+            for text in cached.text.iter() {
+                if text
+                    .scroll_container_key
+                    .as_ref()
+                    .is_some_and(|sk| cached_scroll_keys.contains(sk))
+                {
+                    continue;
+                }
+                let mut text = text.clone();
                 // Re-tag text missing a scroll key when replaying inside
                 // a scroll container — ensures text is routed to the RTT.
                 if text.scroll_container_key.is_none()

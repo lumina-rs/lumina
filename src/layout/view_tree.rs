@@ -3044,6 +3044,34 @@ impl ViewTree {
         self.scroll_offsets_changed
     }
 
+    /// Returns true if cached scroll content layers must not be served this
+    /// frame — some per-frame update would make the cached texture differ
+    /// from a fresh render.
+    ///
+    /// This is the renderer's single bypass decision for the content-layer
+    /// cache, combining every signal that changes effective styles or
+    /// positions without a tree rebuild:
+    ///
+    /// * interaction springs in motion ([`InteractionContext::is_animating`])
+    /// * an interaction state flip this frame
+    ///   ([`InteractionContext::state_changed`]) — the only observable signal
+    ///   for instant transitions, which snap before any spring is seen moving
+    /// * ripples or reveals in flight
+    ///   ([`InteractionContext::has_active_ripples_or_reveals`]) — time-driven,
+    ///   never reported by `is_animating`
+    /// * time-driven continuous animations (rotate/pulse/breathe) anywhere in
+    ///   the tree
+    /// * presence (enter/exit/FLIP) animations in progress
+    /// * scroll offsets that moved since the last scene generation
+    pub fn should_bypass_content_caches(&self, state: &super::InteractionContext) -> bool {
+        state.is_animating()
+            || state.state_changed()
+            || state.has_active_ripples_or_reveals()
+            || self.has_continuous_animations()
+            || self.has_active_presence(state)
+            || self.scroll_offsets_changed()
+    }
+
     /// Computes the effective style for a view using external interaction state.
     ///
     /// This applies style overrides in precedence order:

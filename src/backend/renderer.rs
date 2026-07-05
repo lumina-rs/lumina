@@ -2439,18 +2439,12 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Their subtrees will be skipped during scene generation — the compositor
         // blits the cached RTT texture instead of re-rendering.
         //
-        // Bypass content layer caches when any per-frame update is needed:
-        // - Interaction springs (hover/pressed in motion) change effective styles
-        // - ContinuousAnimation (rotate/pulse/breathe) changes every frame by time
-        // - Presence animation (enter/exit/FLIP) moves content every frame
-        // - Scroll offset changes require re-rendering at the new position
-        // Phase 0a in the compositor re-renders the RTT when fresh groups exist.
+        // `should_bypass_content_caches` bundles every per-frame update signal
+        // (springs, instant state flips, ripples/reveals, continuous and
+        // presence animations, scroll movement); when any is active, fresh
+        // groups are generated and Phase 0a re-renders the RTT.
         let rebuild = tree.rebuild_counter();
-        let cached_keys = if self.renderer.interaction_state.is_animating()
-            || tree.has_continuous_animations()
-            || tree.has_active_presence(&self.renderer.interaction_state)
-            || tree.scroll_offsets_changed()
-        {
+        let cached_keys = if tree.should_bypass_content_caches(&self.renderer.interaction_state) {
             std::collections::HashSet::new()
         } else {
             self.renderer.compositor.valid_content_layer_keys(rebuild)
@@ -2462,6 +2456,9 @@ impl<'r, 'window> Frame<'r, 'window> {
             alpha,
             &cached_keys,
         );
+        // The scene now reflects any interaction flip; acknowledge the edge so
+        // steady-state frames can serve the cache again.
+        self.renderer.interaction_state.clear_state_changed();
         self.renderer.compositor.queue_positioned_text(&scene.text);
 
         self.clipped_groups = Some(scene.quad_groups);
