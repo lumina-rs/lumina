@@ -169,10 +169,11 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
   corrected to rebuilds; the blit bind-group cache is cleared whenever eviction drops entries.
   Tests: `cache_evict_stale` (drop count) and
   `removing_last_cached_container_empties_cache` (GPU feature test).
-- [ ] **Slice 1.4** — Zero-offset interpolation. `set_scroll_offset_raw` keeps the
-  `InterpolatedOffset` entry on `(0,0)` and advances it normally; `tick_scroll_offsets`
-  garbage-collects entries where `prev == current == (0,0)`. Test: scroll-to-top interpolates
-  like any other offset; map doesn't grow for never-scrolled views.
+- [x] **Slice 1.4** — Zero-offset interpolation. *(committed — see hash in log)*
+  As planned, in both `set_scroll_offset_raw` and `set_scroll_offset_current_raw`; GC in
+  `tick_scroll_offsets` retains entries still approaching the origin and drops fully-rested
+  ones. Tests: `scroll_to_top_interpolates_like_any_other_offset`,
+  `zero_offset_on_never_scrolled_view_is_a_noop`.
 - [ ] **Slice 1.5** — Direct-walk skip emits descendant infos. Add a collect-only recursive walk
   (scroll containers + bounds, no quads/text/clip work) used by the skip at
   `view_tree_scene.rs:636`. Test reproducing the inner-blit loss: outer skipped via direct walk

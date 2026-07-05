@@ -7983,6 +7983,76 @@ fn scene_cache_multiple_scroll_containers_invalidate_independently() {
 }
 
 #[test]
+fn scroll_to_top_interpolates_like_any_other_offset() {
+    // Setting an offset of exactly (0,0) used to *remove* the
+    // InterpolatedOffset entry, discarding `prev` — the final step of a
+    // scroll-to-top snapped instead of interpolating.
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .overflow(Overflow::Scroll),
+        )
+        .child(View::new().style(Style::new().width(200.0).height(600.0)));
+    let mut tree = ViewTree::new(scroller).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+    let id = tree.find_view_by_key("scroller").expect("scroller id");
+
+    tree.set_scroll_offset_by_key("scroller", 0.0, -100.0);
+    tree.tick_scroll_offsets(); // prev = current = -100
+
+    // The last step of a smooth scroll-to-top: target (0,0).
+    tree.set_scroll_offset_by_key("scroller", 0.0, 0.0);
+    assert_eq!(
+        tree.get_scroll_offset_interpolated(id, 0.5),
+        Some((0.0, -50.0)),
+        "the step to (0,0) must interpolate from prev, not snap"
+    );
+
+    // After the next tick the offset rests at exactly (0,0)...
+    tree.tick_scroll_offsets();
+    assert_eq!(
+        tree.get_scroll_offset_interpolated(id, 0.25),
+        Some((0.0, 0.0))
+    );
+
+    // ...and the following tick garbage-collects the resting entry, so the
+    // map doesn't keep one entry per view that ever scrolled back to top.
+    tree.tick_scroll_offsets();
+    assert!(
+        tree.scroll_offsets.is_empty(),
+        "origin-resting entries must be garbage-collected"
+    );
+}
+
+#[test]
+fn zero_offset_on_never_scrolled_view_is_a_noop() {
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .overflow(Overflow::Scroll),
+        )
+        .child(View::new().style(Style::new().width(200.0).height(600.0)));
+    let mut tree = ViewTree::new(scroller).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    tree.set_scroll_offset_by_key("scroller", 0.0, 0.0);
+    assert!(
+        tree.scroll_offsets.is_empty(),
+        "setting (0,0) on a never-scrolled view must not grow the map"
+    );
+    assert!(
+        !tree.scroll_offsets_changed(),
+        "a no-op offset set must not bypass content caches"
+    );
+}
+
+#[test]
 fn scene_cache_stationary_keyed_view_still_uses_cache() {
     // Ensure that the position-delta check doesn't regress cache hits
     // for views that haven't moved. When dx/dy is zero, cached fragments

@@ -1724,24 +1724,25 @@ impl ViewTree {
     /// Returns `true` if this specific offset actually changed. Also sets the
     /// global `scroll_offsets_changed` flag for content layer cache bypass.
     fn set_scroll_offset_raw(&mut self, view_id: ViewId, x: f32, y: f32) -> bool {
-        if x == 0.0 && y == 0.0 {
-            if self.scroll_offsets.remove(&view_id).is_some() {
-                self.scroll_offsets_changed = true;
-                return true;
-            }
-        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+        if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+            // (0,0) is an offset like any other: the entry advances normally
+            // so the final step of a scroll-to-top interpolates instead of
+            // snapping. Entries resting at the origin are garbage-collected
+            // by `tick_scroll_offsets`.
             let (prev_x, prev_y) = offset.current;
             if prev_x != x || prev_y != y {
                 offset.advance(x, y);
                 self.scroll_offsets_changed = true;
                 return true;
             }
-        } else {
+        } else if x != 0.0 || y != 0.0 {
             self.scroll_offsets
                 .insert(view_id, InterpolatedOffset::new(x, y));
             self.scroll_offsets_changed = true;
             return true;
         }
+        // No entry and offset (0,0): the view already renders at the origin —
+        // don't grow the map for never-scrolled views.
         false
     }
 
@@ -1749,18 +1750,15 @@ impl ViewTree {
     ///
     /// Returns `true` if this specific offset actually changed.
     fn set_scroll_offset_current_raw(&mut self, view_id: ViewId, x: f32, y: f32) -> bool {
-        if x == 0.0 && y == 0.0 {
-            if self.scroll_offsets.remove(&view_id).is_some() {
-                self.scroll_offsets_changed = true;
-                return true;
-            }
-        } else if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+        if let Some(offset) = self.scroll_offsets.get_mut(&view_id) {
+            // Same zero-offset rule as `set_scroll_offset_raw`: keep the
+            // entry so `prev` survives and the step to (0,0) interpolates.
             if offset.current.0 != x || offset.current.1 != y {
                 offset.current = (x, y);
                 self.scroll_offsets_changed = true;
                 return true;
             }
-        } else {
+        } else if x != 0.0 || y != 0.0 {
             self.scroll_offsets
                 .insert(view_id, InterpolatedOffset::new(x, y));
             self.scroll_offsets_changed = true;
@@ -1983,6 +1981,14 @@ impl ViewTree {
     /// As time passes and alpha increases toward 1.0, we smoothly interpolate
     /// toward the next physics state.
     pub fn tick_scroll_offsets(&mut self) {
+        // Garbage-collect entries fully at rest on the origin. `prev ==
+        // current == (0,0)` means the interpolated offset is exactly (0,0)
+        // with nothing left to animate — indistinguishable from having no
+        // entry — so the map doesn't accumulate one entry per view that ever
+        // scrolled back to the top. Entries still approaching (0,0)
+        // (`prev != current`) survive to finish interpolating.
+        self.scroll_offsets
+            .retain(|_, offset| offset.prev != (0.0, 0.0) || offset.current != (0.0, 0.0));
         for offset in self.scroll_offsets.values_mut() {
             // Advance with current value (prev = current, current = current)
             let (x, y) = offset.current;
