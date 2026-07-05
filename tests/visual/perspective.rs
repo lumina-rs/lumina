@@ -402,3 +402,115 @@ fn golden_perspective_near_plane_clamp() {
         result.diff_percentage()
     );
 }
+
+/// The full ViewTree path: `Style::perspective` on a container cascades a
+/// shared camera to its children's quads (fill through the layout walk) —
+/// the exact API the Unity-launcher fold builds on. Assembled with flex
+/// column layout, no hand-built instances.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_perspective_viewtree_fold() {
+    use lumina::{Style, View, ViewTree};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+
+    let angles = [70.0, 35.0, 0.0, -35.0, -70.0];
+    let colors = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.9, 0.6, 0.2),
+        Color::srgb(0.2, 0.7, 0.3),
+        Color::srgb(0.2, 0.5, 0.9),
+        Color::srgb(0.6, 0.3, 0.9),
+    ];
+
+    let mut container = View::new().style(
+        Style::new()
+            .width(400.0)
+            .height(300.0)
+            .perspective(600.0)
+            .center()
+            .column()
+            .gap(8.0),
+    );
+    for (angle, color) in angles.iter().zip(colors) {
+        container = container.child(
+            View::new().style(
+                Style::new()
+                    .width(48.0)
+                    .height(48.0)
+                    .background(color)
+                    .corner_radius(10.0)
+                    .rotation_3d(Rotation3D::rotate_x(*angle)),
+            ),
+        );
+    }
+
+    let mut tree = ViewTree::new(container).expect("Failed to create ViewTree");
+    tree.compute_layout(400.0, 300.0).expect("Layout failed");
+    let quads = tree.generate_quads();
+
+    let result = harness
+        .render_quads_and_compare("perspective/viewtree_fold", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// The fold in motion: a spring drives the belt focus from the strip's
+/// center to its top across four frames; every icon re-aims through the
+/// same camera each frame. Golden per frame — pins that the projection is
+/// stable under animation, not just in a static pose.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_perspective_fold_roll() {
+    use lumina::math::spring_step;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 300)).expect("Failed to create harness");
+
+    let camera_vp = [100.0, 150.0];
+    let colors = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.9, 0.6, 0.2),
+        Color::srgb(0.2, 0.7, 0.3),
+        Color::srgb(0.2, 0.5, 0.9),
+        Color::srgb(0.6, 0.3, 0.9),
+    ];
+
+    let (mut focus, mut velocity) = (2.0f32, 0.0f32);
+    for frame in 0..4 {
+        // Roll the belt: spring the focus toward the first slot.
+        (focus, velocity) = spring_step(focus, velocity, 0.0, 170.0, 1.0, 1.0 / 30.0);
+
+        let quads: Vec<QuadInstance> = (0..5)
+            .map(|i| {
+                let offset = i as f32 - focus;
+                let angle = (offset.abs() * 30.0).min(75.0);
+                let signed = if offset < 0.0 { angle } else { -angle };
+                QuadInstance::new()
+                    .at(76.0, 22.0 + i as f32 * 54.0)
+                    .size(48.0, 48.0)
+                    .color(colors[i])
+                    .corner_radius(10.0)
+                    .rotation_3d(Rotation3D::rotate_x(signed))
+                    .perspective(600.0, camera_vp)
+            })
+            .collect();
+
+        let pixels = harness
+            .render_simple(&quads, wgpu::Color::WHITE)
+            .expect("Render failed");
+        let result = harness
+            .compare_golden(&format!("perspective/fold_roll_{frame}"), &pixels)
+            .expect("Golden comparison failed");
+        assert!(
+            result.matches,
+            "Frame {frame}: {:.2}% different",
+            result.diff_percentage()
+        );
+    }
+}

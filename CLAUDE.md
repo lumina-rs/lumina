@@ -118,7 +118,7 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 **Vertex Attributes:** 16 max (0-15). Currently using 0-9, locations 10-15 free.
 
-**QuadInstance:** 108 bytes. For additional per-instance data, prefer storage buffers (follow `material_id` → `MaterialBuffer` pattern).
+**QuadInstance:** 140 bytes. For additional per-instance data, prefer storage buffers (follow `material_id` → `MaterialBuffer` pattern).
 
 **Bind Groups:** 2 used (textures, materials+gradients), 2 free. Per-frame data (viewport, time, cursor) uses uniform buffers.
 
@@ -321,7 +321,7 @@ cargo test spring_step_converges  # Tests 20/30/60/120/240 fps, stiffness 50-100
 |----------|-----|
 | Single draw call for all shapes | Instanced SDF unit quad — no per-shape draw overhead |
 | Zero-copy GPU uploads | `bytemuck` POD structs written directly to GPU buffers |
-| < 200 bytes per element | `QuadInstance` is 108 bytes; storage buffers for extras |
+| < 200 bytes per element | `QuadInstance` is 140 bytes; storage buffers for extras |
 | Single render pass | State changes (scissor, bind groups) instead of multiple passes |
 | Damage tracking | Only re-render regions that changed |
 

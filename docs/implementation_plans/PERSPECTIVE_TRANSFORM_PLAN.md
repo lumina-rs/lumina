@@ -1,7 +1,23 @@
 # Perspective Transform — Implementation Plan
 
-**Status:** Design of record — awaiting sign-off before implementation.
+**Status:** ✅ Implemented as designed (branch `perspective-transform`, 2026-07-05).
 **Date:** 2026-07-05. Supersedes the 2026-06-06 handover brief (this file's former content).
+
+> **As-built deltas from the plan below** (all small):
+> - The scene fragment cache needed the inherited camera in
+>   `hash_traversal_context` (scene_cache.rs) — cached quads bake the camera
+>   they were emitted under, so ancestor camera changes must invalidate.
+>   Found during Phase 3; the plan's §5 didn't call this site out.
+> - `QuadInstance` is 140 bytes as-built (the plan's "108" figure from
+>   CLAUDE.md was already stale — clip_rect had grown it to 128 before this
+>   work; the camera adds 12).
+> - The three quad-emitting walks are simple/animated/scene (the plan named
+>   two); all three cascade the camera, text/foreign walks documented as
+>   non-projecting.
+> - Example is `examples/effects/perspective_fold.rs` using the direct-Quad
+>   path with the Unity fit-constraint solved by bisection; the ViewTree
+>   `Style::perspective` path is goldened in `tests/visual/perspective.rs`
+>   (`viewtree_fold`) instead.
 **Consumer:** lumina-ui Ubuntu Unity launcher POC — the "fold" animation (edge icons
 rotate about X with perspective foreshortening toward one shared vanishing point).
 
