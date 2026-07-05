@@ -4282,6 +4282,7 @@ impl Compositor {
                             .corner_radii(region.corner_radii)
                             .shape(region.shape),
                         render_layer: Default::default(),
+                        camera: None,
                     };
                     let insts = self.convert_quads(&[clip_quad]);
                     clip_shape_instances.extend(insts);
@@ -6112,6 +6113,7 @@ impl Compositor {
                         ])
                         .shape(mask_region.shape),
                     render_layer: Default::default(),
+                    camera: None,
                 };
                 let instances = self.convert_quads(&[mask_quad]);
                 let mask_instance_start = all_mask_instances.len() as u32;

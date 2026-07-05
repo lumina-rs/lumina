@@ -1485,3 +1485,73 @@ fn layout_hash_inert_does_not_change_hash() {
     modified.inert = true;
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
+
+// ==========================================================================
+// Perspective camera (Style::perspective / perspective_origin)
+// ==========================================================================
+
+#[test]
+fn perspective_defaults_off_with_centered_origin() {
+    let style = Style::new();
+    assert_eq!(style.perspective, None);
+    assert_eq!(style.perspective_origin, [0.5, 0.5]);
+}
+
+#[test]
+fn perspective_builder_clamps_degenerate_distance() {
+    // A camera on (or behind) the picture plane has no meaningful
+    // projection; the builder clamps to the 1px floor.
+    assert_eq!(Style::new().perspective(800.0).perspective, Some(800.0));
+    assert_eq!(Style::new().perspective(0.0).perspective, Some(1.0));
+    assert_eq!(Style::new().perspective(-5.0).perspective, Some(1.0));
+}
+
+#[test]
+fn perspective_changes_visual_hash_not_layout_hash() {
+    let base = Style::new();
+    let with_camera = Style::new().perspective(800.0);
+    assert_ne!(base.visual_hash(), with_camera.visual_hash());
+    assert_eq!(base.layout_hash(), with_camera.layout_hash());
+}
+
+#[test]
+fn perspective_origin_changes_visual_hash_not_layout_hash() {
+    let base = Style::new().perspective(800.0);
+    let moved = Style::new().perspective(800.0).perspective_origin(0.5, 0.0);
+    assert_ne!(base.visual_hash(), moved.visual_hash());
+    assert_eq!(base.layout_hash(), moved.layout_hash());
+}
+
+#[test]
+fn transform_origin_z_defaults_to_the_view_plane() {
+    // Origin z is a length in px (CSS transform-origin z); the pivot sits
+    // on the view's plane unless lifted explicitly.
+    assert_eq!(Style::new().transform_origin_z, 0.0);
+}
+
+#[test]
+fn style_apply_override_rotation_3d_slerps() {
+    use crate::api::Rotation3D;
+
+    let base = Style::new();
+    let so = StyleOverride::new().rotation_3d(Rotation3D::rotate_x(90.0));
+
+    // t = 1: the override wins outright.
+    let full = base.clone().apply_override(&so, 1.0);
+    let full_q = full.rotation_3d.to_quaternion();
+    let target_q = Rotation3D::rotate_x(90.0).to_quaternion();
+    for (a, b) in full_q.iter().zip(target_q) {
+        assert!((a - b).abs() < 1e-5, "t=1 should reach the target");
+    }
+
+    // t = 0.5: slerp from identity to rotate_x(90°) is rotate_x(45°).
+    let half = base.apply_override(&so, 0.5);
+    let half_q = half.rotation_3d.to_quaternion();
+    let expect_q = Rotation3D::rotate_x(45.0).to_quaternion();
+    for (a, b) in half_q.iter().zip(expect_q) {
+        assert!(
+            (a - b).abs() < 1e-5,
+            "t=0.5 should be halfway: got {half_q:?}, expected {expect_q:?}"
+        );
+    }
+}

@@ -75,6 +75,14 @@ pub struct Quad {
     /// - [`RenderLayer::Foreground`] — after backdrop blur
     /// - [`RenderLayer::Overlay`] — always on top (inspector, tooltips, dropdowns)
     pub render_layer: crate::backend::buffers::RenderLayer,
+
+    /// Perspective camera this quad is projected through, if an ancestor
+    /// declared one ([`Style::perspective`](crate::Style::perspective)).
+    ///
+    /// Resolved paint-time data like `position` — not part of `style`,
+    /// which holds the view's own declarations. `None` (the default)
+    /// projects 3D rotations orthographically, as before.
+    pub camera: Option<crate::api::PerspectiveCamera>,
 }
 
 impl Default for Quad {
@@ -93,6 +101,7 @@ impl Quad {
             size: [100.0, 100.0],
             style: Style::new(),
             render_layer: crate::backend::buffers::RenderLayer::Background,
+            camera: None,
         }
     }
 
@@ -386,6 +395,16 @@ impl Quad {
     #[inline]
     pub fn material(mut self, id: u32) -> Self {
         self.style.material_id = id;
+        self
+    }
+
+    /// Sets the perspective camera this quad is projected through.
+    ///
+    /// The tree walk sets this automatically for quads under a container
+    /// with [`Style::perspective`](crate::Style::perspective); use it
+    /// directly when building quads by hand.
+    pub fn camera(mut self, camera: crate::api::PerspectiveCamera) -> Self {
+        self.camera = Some(camera);
         self
     }
 
@@ -707,8 +726,8 @@ impl Quad {
             polygon_id,
             exposure: self.style.exposure,
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
-            perspective_distance: 0.0,
-            vanishing_point: [0.0, 0.0],
+            perspective_distance: self.camera.map_or(0.0, |c| c.distance),
+            vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
         }
         .layer(self.render_layer)
     }
@@ -828,8 +847,8 @@ impl Quad {
             polygon_id: 0,
             exposure: self.style.exposure,
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
-            perspective_distance: 0.0,
-            vanishing_point: [0.0, 0.0],
+            perspective_distance: self.camera.map_or(0.0, |c| c.distance),
+            vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
         }
         .layer(self.render_layer)
     }
@@ -993,6 +1012,26 @@ mod tests {
         let half_angle = std::f32::consts::PI / 4.0;
         assert!((instance.rotation[2] - half_angle.sin()).abs() < 0.01);
         assert!((instance.rotation[3] - half_angle.cos()).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_quad_camera_packs_into_instance() {
+        use crate::api::PerspectiveCamera;
+
+        let quad = Quad::new().camera(PerspectiveCamera {
+            distance: 800.0,
+            vanishing_point: [32.0, 400.0],
+        });
+        let instance = quad.to_instance_for_test();
+        assert_eq!(instance.perspective_distance, 800.0);
+        assert_eq!(instance.vanishing_point, [32.0, 400.0]);
+    }
+
+    #[test]
+    fn test_quad_without_camera_packs_orthographic() {
+        let instance = Quad::new().to_instance_for_test();
+        assert_eq!(instance.perspective_distance, 0.0);
+        assert_eq!(instance.vanishing_point, [0.0, 0.0]);
     }
 
     #[test]

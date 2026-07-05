@@ -402,6 +402,7 @@ fn generate_quads_recursive(
                 size: [width, height],
                 style: quad_style,
                 render_layer: Default::default(),
+                camera: None,
             },
         ));
     }
@@ -489,6 +490,7 @@ fn generate_outline_quad(
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
+                camera: None,
             },
         ));
     }
@@ -534,6 +536,7 @@ fn generate_animated_outline_quad(
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
+                camera: None,
             },
         ));
     }
@@ -701,6 +704,7 @@ fn generate_animated_quads_recursive(
                 size: [width, height],
                 style: effective_style,
                 render_layer: Default::default(),
+                camera: None,
             },
         ));
 
@@ -994,6 +998,7 @@ pub(super) fn per_edge_border_quads(
                 size: [ew, eh],
                 style: Style::new().background(c),
                 render_layer: Default::default(),
+                camera: None,
             });
         }
     }
@@ -1387,6 +1392,7 @@ mod tests {
             size: [100.0, 50.0],
             style: Style::new().background(Color::RED),
             render_layer: Default::default(),
+            camera: None,
         };
         add_quad_to_group(&mut groups, None, vec![], None, quad);
         assert_eq!(groups.len(), 1);
@@ -1401,12 +1407,14 @@ mod tests {
             size: [100.0, 50.0],
             style: Style::new().background(Color::RED),
             render_layer: Default::default(),
+            camera: None,
         };
         let quad2 = Quad {
             position: [10.0, 10.0, 0.0],
             size: [50.0, 50.0],
             style: Style::new().background(Color::BLUE),
             render_layer: Default::default(),
+            camera: None,
         };
         add_quad_to_group(&mut groups, None, vec![], None, quad1);
         add_quad_to_group(&mut groups, None, vec![], None, quad2);
@@ -1422,12 +1430,14 @@ mod tests {
             size: [100.0, 50.0],
             style: Style::new().background(Color::RED),
             render_layer: Default::default(),
+            camera: None,
         };
         let quad2 = Quad {
             position: [10.0, 10.0, 0.0],
             size: [50.0, 50.0],
             style: Style::new().background(Color::BLUE),
             render_layer: Default::default(),
+            camera: None,
         };
         add_quad_to_group(&mut groups, None, vec![], None, quad1);
         add_quad_to_group(
@@ -1457,6 +1467,7 @@ mod tests {
                     size: [100.0, 50.0],
                     style: Style::new().background(Color::RED),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1472,6 +1483,7 @@ mod tests {
                     size: [50.0, 50.0],
                     style: Style::new().background(Color::BLUE),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1495,6 +1507,7 @@ mod tests {
                     size: [100.0, 50.0],
                     style: Style::new().background(Color::RED),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1510,6 +1523,7 @@ mod tests {
                     size: [50.0, 50.0],
                     style: Style::new().background(Color::BLUE),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1536,6 +1550,7 @@ mod tests {
                     size: [100.0, 50.0],
                     style: Style::new().background(Color::RED),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1551,6 +1566,7 @@ mod tests {
                     size: [30.0, 30.0],
                     style: Style::new().background(Color::GREEN),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1566,6 +1582,7 @@ mod tests {
                     size: [60.0, 60.0],
                     style: Style::new().background(Color::BLUE),
                     render_layer: Default::default(),
+                    camera: None,
                 }],
                 overlay_index: None,
                 screen_layer: None,
@@ -1590,18 +1607,21 @@ mod tests {
             size: [100.0, 50.0],
             style: Style::new().background(Color::RED),
             render_layer: Default::default(),
+            camera: None,
         };
         let quad2 = Quad {
             position: [0.0, 0.0, 2.0],
             size: [50.0, 50.0],
             style: Style::new().background(Color::GREEN),
             render_layer: Default::default(),
+            camera: None,
         };
         let quad3 = Quad {
             position: [0.0, 0.0, 3.0],
             size: [60.0, 60.0],
             style: Style::new().background(Color::BLUE),
             render_layer: Default::default(),
+            camera: None,
         };
         add_quad_to_group(&mut groups, None, vec![], None, quad1);
         add_quad_to_group(

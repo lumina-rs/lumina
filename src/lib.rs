@@ -148,6 +148,7 @@ pub use api::{
     Modifiers,
     MotionPreference,
     Overflow,
+    PerspectiveCamera,
     PointerEvent,
     PointerEventKind,
     PointerType,

@@ -712,6 +712,7 @@ fn generate_clipped_scene_recursive(
                     .border(scaled_outline_width, outline_color)
                     .corner_radii(outline_radii),
                 render_layer: Default::default(),
+                camera: None,
             },
             current_scroll_key.map(String::from),
         ));
@@ -751,6 +752,7 @@ fn generate_clipped_scene_recursive(
                 size: [width, height],
                 style: effective_style,
                 render_layer: Default::default(),
+                camera: None,
             },
             current_scroll_key.map(String::from),
         ));

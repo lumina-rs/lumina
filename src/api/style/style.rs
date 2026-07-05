@@ -244,9 +244,34 @@ pub struct Style {
     pub rotation_3d: Rotation3D,
     /// 3D scale factors [x, y, z]. Default is [1.0, 1.0, 1.0].
     pub scale_3d: [f32; 3],
-    /// Z component of transform origin. Combined with transform_origin [x, y]
-    /// to form a 3D origin point. Default is 0.5 (center).
+    /// Z component of the transform origin, in logical pixels (a length,
+    /// like CSS `transform-origin`'s z — never a percentage). Combined
+    /// with `transform_origin` [x, y] to form a 3D pivot; a non-zero value
+    /// lifts the rotation pivot off the view's plane. Default is 0.0.
     pub transform_origin_z: f32,
+
+    /// Camera distance for perspective-projecting descendants' 3D
+    /// rotations, in logical pixels (CSS `perspective: <px>` on a
+    /// container).
+    ///
+    /// `None` (the default) means no camera: descendants' 3D rotations
+    /// project orthographically, exactly as before. `Some(d)` establishes
+    /// a camera `d` px in front of this view; descendants with
+    /// [`rotation_3d`](Self::rotation_3d) foreshorten toward one shared
+    /// vanishing point (see [`perspective_origin`](Self::perspective_origin)),
+    /// so a column of folding children reads as one coherent 3D space.
+    /// Smaller distances exaggerate the effect; 500–1200 px feel like CSS.
+    ///
+    /// Applies to the whole subtree until a nearer ancestor re-declares
+    /// it; the declaring view's own quad is not projected (CSS behavior).
+    /// Paint-only: layout, clipping, and hit-testing use the flat rect.
+    pub perspective: Option<f32>,
+
+    /// Vanishing point of [`perspective`](Self::perspective), normalized
+    /// over this view's rect: (0,0) top-left, (0.5,0.5) center (default),
+    /// (1,1) bottom-right (CSS `perspective-origin`). Ignored when
+    /// `perspective` is `None`.
+    pub perspective_origin: [f32; 2],
 
     // === Material Reference ===
     /// Material ID for shared effects (border, shadow, gradient, texture, backdrop).
@@ -504,7 +529,9 @@ impl Style {
             // 3D transform defaults
             rotation_3d: Rotation3D::None,
             scale_3d: [1.0, 1.0, 1.0],
-            transform_origin_z: 0.5,
+            transform_origin_z: 0.0,
+            perspective: None,
+            perspective_origin: [0.5, 0.5],
             // Material defaults
             material_id: 0,
             inline_material: None,
@@ -1602,13 +1629,50 @@ impl Style {
         self
     }
 
-    /// Sets the 3D transform origin.
+    /// Sets the 3D transform origin: x/y normalized (0-1), z in logical px.
     ///
     /// Combines X, Y, and Z components for the pivot point of 3D transforms.
+    /// A non-zero z lifts the rotation pivot off the view's plane (CSS
+    /// `transform-origin`'s z component, a length — never a percentage).
     #[inline]
     pub const fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
         self.transform_origin = [x, y];
         self.transform_origin_z = z;
+        self
+    }
+
+    /// Declares a perspective camera for this view's descendants
+    /// (CSS `perspective: <px>` on a container).
+    ///
+    /// Descendants with 3D rotations foreshorten toward one shared
+    /// vanishing point — this view's center unless moved with
+    /// [`perspective_origin`](Self::perspective_origin). Distances of
+    /// 500–1200 px feel like CSS; smaller exaggerates. Values are clamped
+    /// to at least 1 px (a camera on the picture plane has no meaningful
+    /// projection).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lumina::{Rotation3D, Style};
+    ///
+    /// // Launcher fold: the container declares the camera,
+    /// // edge icons rotate away and foreshorten toward its center.
+    /// let launcher = Style::new().perspective(800.0);
+    /// let folded_icon = Style::new().rotation_3d(Rotation3D::rotate_x(60.0));
+    /// ```
+    #[inline]
+    pub fn perspective(mut self, distance: f32) -> Self {
+        self.perspective = Some(distance.max(1.0));
+        self
+    }
+
+    /// Moves the vanishing point of [`perspective`](Self::perspective),
+    /// normalized over this view's rect: (0,0) top-left, (0.5,0.5) center
+    /// (default), (1,1) bottom-right (CSS `perspective-origin`).
+    #[inline]
+    pub const fn perspective_origin(mut self, x: f32, y: f32) -> Self {
+        self.perspective_origin = [x, y];
         self
     }
 
@@ -2228,6 +2292,9 @@ impl Style {
         if let Some(rot) = override_style.rotation {
             result.rotation = lerp_f32(result.rotation, rot, t);
         }
+        if let Some(rot3d) = override_style.rotation_3d {
+            result.rotation_3d = result.rotation_3d.slerp(&rot3d, t);
+        }
         if let Some(skew) = override_style.skew_x {
             result.skew_x = lerp_f32(result.skew_x, skew, t);
         }
@@ -2455,6 +2522,15 @@ impl Style {
             s.to_bits().hash(&mut hasher);
         }
         self.transform_origin_z.to_bits().hash(&mut hasher);
+        match self.perspective {
+            Some(d) => {
+                1u8.hash(&mut hasher);
+                d.to_bits().hash(&mut hasher);
+            }
+            None => 0u8.hash(&mut hasher),
+        }
+        self.perspective_origin[0].to_bits().hash(&mut hasher);
+        self.perspective_origin[1].to_bits().hash(&mut hasher);
 
         // Materials
         self.material_id.hash(&mut hasher);
