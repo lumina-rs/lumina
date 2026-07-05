@@ -878,10 +878,34 @@ voice; no as-built code or test backs them — treat each as unknown until verif
 13. **Sub-pixel text outlines render as a soft halo.** The styled-text outline path turns a
     <1px stroke (`-webkit-text-stroke: .025em`) into a translucent fringe around the glyphs
     instead of a crisp fattening; the gel omits its stroke because of this.
-14. **Per-corner shadow radii.** `rounded_box_shadow` (and the shadow arms in `sdf.wgsl`)
-    take a single scalar corner radius, so a shadow under a per-corner-radii element (or an
-    over-half one) approximates the occluder with a uniform-corner box. A separate,
-    pre-existing approximation — untouched by item 12's fill/clip fix.
+14. **Per-corner shadow radii — ✅ DONE (2026-07-05, `shadow-radii` branch).**
+    As built: `rounded_box_shadow` (WGSL + `math::sdf` mirror) generalized to per-corner
+    radii `[tl, tr, br, bl]` — still the exact Wallace closed form, not the
+    `gaussian_coverage` fallback. The geometric key: every horizontal row of the convex,
+    CSS-normalized shape is an interval whose two ends are each governed by one feature
+    selected by y alone (top arc above its side-edge tangent `C_top.y = r_top − hy`, the
+    straight edge between the tangents, bottom arc below) — a per-side 1-D selection with
+    no analogue of item 12's overlapping-wedge hole, exact even for `[28,0,28,0]`-style
+    opposite over-half arcs. `rounded_box_row_extent` computes each side's extent from its
+    own two corners; the erf slice integrates the asymmetric interval `[−left, right]`;
+    the 4-sample y-band integration is unchanged. Uniform radii reproduce the old closed
+    form **bit-for-bit** (every branch evaluates the identical float expressions; pinned by
+    a `to_bits` unit test, and the golden corpus — gel pair included — regenerates
+    byte-identically). Per-corner/over-half/diagonal geometries are pinned against the
+    brute-force 2-D convolution using item 12's exact `sd_rounded_box` as membership.
+    Spread applies per corner via `spread_corner_radius`, **including the css-backgrounds-3
+    nonlinear rule** (radius smaller than a growing spread grows by
+    `spread·(1 + (r/spread − 1)³)`, so nearly-sharp corners stay nearly sharp — Blink
+    implements the same cubic in `FloatRoundedRect::ApplyCornerCorrection`; shrinking
+    collapses algebraically to the plain zero clamp, so no pre-existing fixture moved).
+    Both `fs_main` arms (outer ~1846, inset ~1945) now feed the full normalized radii
+    through `spread_corner_radii`. GPU conformance: `sdf_compute.rs` evaluates the real
+    WGSL `rounded_box_shadow` and `spread_corner_radius` against the Rust references.
+    New goldens: `box_shadow/per_corner` (mixed-radii card with a sharp corner + over-half
+    gel-shine-proportioned bar, each with outer + inset) and `box_shadow/spread_easing`
+    (spread 16 over radii [2, 24, 2, 24]). Squircle corner-smoothing shadows still route
+    through this arm with circular corners (unchanged behavior, still open); the
+    non-rect `gaussian_coverage(calculate_shape_sdf(...))` arm is untouched.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
 `c193487` (drop-shadow arm + tests + golden), `7e9c15a` (padding fix), `e842eb9` (drop-shadow
