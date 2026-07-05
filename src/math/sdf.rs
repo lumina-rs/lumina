@@ -507,19 +507,30 @@ fn gaussian_pdf(x: f32, sigma: f32) -> f32 {
 }
 
 /// Coverage in `[0, 1]` of a Gaussian-blurred *rounded* rectangle at `point`
-/// (relative to the box centre), using Evan Wallace's "Fast Rounded Rectangle
-/// Shadows": exact `erf` in x, 4-sample Simpson integration in y across the
-/// corner band.
+/// (relative to the box centre): Evan Wallace's "Fast Rounded Rectangle
+/// Shadows" generalized to per-corner radii — exact `erf` over each row's
+/// x-interval, 4-sample midpoint integration in y across the ±3σ band.
 ///
-/// `half_size` is half the box extent; `corner` is a single, uniform corner
-/// radius. This is the exact path the renderer uses for rounded rects, where
-/// the half-plane assumption of [`gaussian_coverage`] errs near tight corners.
-/// For *per-corner* radii or non-rect shapes, fall back to
-/// `gaussian_coverage(sd_rounded_box(..), sigma)`. Mirror of
-/// `rounded_box_shadow` in `sdf.wgsl`.
-pub fn rounded_box_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corner: f32) -> f32 {
+/// `half_size` is half the box extent; `radii` are the corner radii
+/// `[top-left, top-right, bottom-right, bottom-left]`, CSS-normalized
+/// ([`crate::math::normalize_corner_radii`]) — a single radius may still
+/// exceed half the box, so arcs may cross the horizontal midline. Every
+/// horizontal row of the (convex) shape is an interval whose two ends are
+/// each governed by exactly one feature selected by `y` alone (see
+/// [`rounded_box_row_extent`]), so the per-row extent — and therefore this
+/// coverage — is exact for any legal radii, uniform or not, over-half or not.
+///
+/// This is the exact path the renderer uses for rounded rects, where the
+/// half-plane assumption of [`gaussian_coverage`] errs near tight corners.
+/// Mirror of `rounded_box_shadow` in `sdf.wgsl`.
+pub fn rounded_box_shadow(
+    half_size: [f32; 2],
+    point: [f32; 2],
+    sigma: f32,
+    radii: [f32; 4],
+) -> f32 {
     if sigma <= 0.0 {
-        return if sd_rounded_box(point, half_size, [corner; 4]) <= 0.0 {
+        return if sd_rounded_box(point, half_size, radii) <= 0.0 {
             1.0
         } else {
             0.0
@@ -540,7 +551,7 @@ pub fn rounded_box_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corn
     let mut y = start + step * 0.5;
     let mut value = 0.0;
     for _ in 0..4 {
-        value += rounded_box_shadow_x(point[0], point[1] - y, sigma, corner, half_size)
+        value += rounded_box_shadow_x(point[0], point[1] - y, sigma, radii, half_size)
             * gaussian_pdf(y, sigma)
             * step;
         y += step;
@@ -548,17 +559,65 @@ pub fn rounded_box_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corn
     value
 }
 
-/// Exact (erf-closed-form) x-extent coverage of one horizontal slice of the
-/// rounded box at vertical offset `y`, blurred in x by `sigma`. Helper for
+/// Exact (erf-closed-form) coverage of one horizontal slice of the rounded
+/// box at vertical offset `y`, blurred in x by `sigma`. The slice is the
+/// interval `[−left, right]` where each side's extent comes from its own two
+/// corners, so left/right need not be symmetric. Helper for
 /// [`rounded_box_shadow`]; mirror of `rounded_box_shadow_x` in `sdf.wgsl`.
-fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: [f32; 2]) -> f32 {
-    // Inside the corner band, the half-width tapers along the corner arc.
-    let delta = (half_size[1] - corner - y.abs()).min(0.0);
-    let curved = half_size[0] - corner + (corner * corner - delta * delta).max(0.0).sqrt();
+fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, radii: [f32; 4], half_size: [f32; 2]) -> f32 {
+    let left = rounded_box_row_extent(y, half_size, radii[0], radii[3]);
+    let right = rounded_box_row_extent(y, half_size, radii[1], radii[2]);
     let inv = std::f32::consts::FRAC_1_SQRT_2 / sigma; // √0.5 / σ
-    let lo = 0.5 + 0.5 * erf((-curved + x) * inv);
-    let hi = 0.5 + 0.5 * erf((curved + x) * inv);
+    let lo = 0.5 + 0.5 * erf((x - right) * inv);
+    let hi = 0.5 + 0.5 * erf((x + left) * inv);
     hi - lo
+}
+
+/// Distance from the box's vertical centreline to one side's boundary at row
+/// `y` (positive down). By convexity the row's end on a given side is governed
+/// by exactly one feature, selected by `y` alone: the top arc above its
+/// side-edge tangent (`C_top.y = r_top − hy`), the straight side edge between
+/// the two tangents, the bottom arc below (`C_bot.y = hy − r_bot`). CSS
+/// normalization (`r_top + r_bot ≤ 2·hy`) keeps the tangent ys ordered, so
+/// the selection is total and stays exact when an arc crosses the horizontal
+/// midline (over-half radii).
+///
+/// In the straight-edge band the extent is written `hx − r + √(r²)` rather
+/// than plainly `hx`: that keeps every branch on the identical expression the
+/// pre-per-corner uniform closed form used, so uniform radii reproduce it
+/// bit-for-bit (existing goldens pin those bytes). Mirror of
+/// `rounded_box_row_extent` in `sdf.wgsl`.
+fn rounded_box_row_extent(y: f32, half_size: [f32; 2], r_top: f32, r_bottom: f32) -> f32 {
+    let top_tangent = r_top - half_size[1];
+    let bottom_tangent = half_size[1] - r_bottom;
+    let (r, delta) = if y <= top_tangent {
+        (r_top, y - top_tangent)
+    } else if y >= bottom_tangent {
+        (r_bottom, y - bottom_tangent)
+    } else if y < 0.0 {
+        (r_top, 0.0)
+    } else {
+        (r_bottom, 0.0)
+    };
+    half_size[0] - r + (r * r - delta * delta).max(0.0).sqrt()
+}
+
+/// CSS `box-shadow` spread applied to one corner radius (css-backgrounds-3
+/// "shadow shape"): the radius follows the silhouette, growing (outer
+/// shadows) or shrinking (inset shadows) by `growth`. A radius smaller than a
+/// positive growth grows by less — `growth · (1 + (r/growth − 1)³)` — so a
+/// nearly-sharp corner stays nearly sharp instead of inflating into a
+/// quarter-circle of the full spread. Shrinking needs no such rule: the cubic
+/// multiplier followed by the zero clamp is algebraically the plain clamp, so
+/// `max(r + growth, 0)` covers every non-growing case. Mirror of
+/// `spread_corner_radius` in `sdf.wgsl`.
+pub fn spread_corner_radius(radius: f32, growth: f32) -> f32 {
+    if growth > 0.0 && radius < growth {
+        let t = radius / growth - 1.0;
+        radius + growth * (1.0 + t * t * t)
+    } else {
+        (radius + growth).max(0.0)
+    }
 }
 
 #[cfg(test)]
@@ -2175,8 +2234,15 @@ mod shadow_math_tests {
 
     /// Brute-force coverage: numerically convolve the (rounded) box indicator
     /// with a separable 2-D Gaussian. Normalised by the sampled weight so the
-    /// finite ±window doesn't bias the result.
-    fn brute_force_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corner: f32) -> f32 {
+    /// finite ±window doesn't bias the result. `sd_rounded_box` is exact for
+    /// any CSS-normalized radii (including over-half), so its sign is the
+    /// ground-truth membership test.
+    fn brute_force_shadow(
+        half_size: [f32; 2],
+        point: [f32; 2],
+        sigma: f32,
+        radii: [f32; 4],
+    ) -> f32 {
         let r = 4.0 * sigma;
         let n = 160usize;
         let step = (2.0 * r) / n as f32;
@@ -2188,7 +2254,7 @@ mod shadow_math_tests {
                 let dy = -r + (j as f32 + 0.5) * step;
                 let w = gaussian_pdf(dx, sigma) * gaussian_pdf(dy, sigma);
                 let sample = [point[0] - dx, point[1] - dy];
-                let inside = if sd_rounded_box(sample, half_size, [corner; 4]) <= 0.0 {
+                let inside = if sd_rounded_box(sample, half_size, radii) <= 0.0 {
                     1.0
                 } else {
                     0.0
@@ -2200,14 +2266,77 @@ mod shadow_math_tests {
         acc / wsum
     }
 
+    /// The uniform-radius closed form exactly as it existed before the
+    /// per-corner generalization (Wallace's original symmetric slice). The
+    /// degeneracy test below pins the general path to this bit-for-bit.
+    fn legacy_uniform_shadow(half_size: [f32; 2], point: [f32; 2], sigma: f32, corner: f32) -> f32 {
+        fn slice_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: [f32; 2]) -> f32 {
+            let delta = (half_size[1] - corner - y.abs()).min(0.0);
+            let curved = half_size[0] - corner + (corner * corner - delta * delta).max(0.0).sqrt();
+            let inv = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+            let lo = 0.5 + 0.5 * erf((-curved + x) * inv);
+            let hi = 0.5 + 0.5 * erf((curved + x) * inv);
+            hi - lo
+        }
+        if sigma <= 0.0 {
+            return if sd_rounded_box(point, half_size, [corner; 4]) <= 0.0 {
+                1.0
+            } else {
+                0.0
+            };
+        }
+        let low = point[1] - half_size[1];
+        let high = point[1] + half_size[1];
+        let start = (-3.0 * sigma).clamp(low, high);
+        let end = (3.0 * sigma).clamp(low, high);
+        let step = (end - start) / 4.0;
+        if step <= 0.0 {
+            return 0.0;
+        }
+        let mut y = start + step * 0.5;
+        let mut value = 0.0;
+        for _ in 0..4 {
+            value += slice_x(point[0], point[1] - y, sigma, corner, half_size)
+                * gaussian_pdf(y, sigma)
+                * step;
+            y += step;
+        }
+        value
+    }
+
     #[test]
     fn rounded_box_shadow_center_and_far() {
         // Box large relative to σ, so the centre is essentially fully covered
         // (Wallace truncates the y-integral at ±3σ, capping the interior at
         // ~0.997) and a point far past the edge has no shadow.
         let hs = [80.0, 60.0];
-        assert!(rounded_box_shadow(hs, [0.0, 0.0], 5.0, 12.0) > 0.99);
-        assert!(rounded_box_shadow(hs, [400.0, 0.0], 5.0, 12.0) < 1e-4);
+        assert!(rounded_box_shadow(hs, [0.0, 0.0], 5.0, [12.0; 4]) > 0.99);
+        assert!(rounded_box_shadow(hs, [400.0, 0.0], 5.0, [12.0; 4]) < 1e-4);
+    }
+
+    #[test]
+    fn rounded_box_shadow_uniform_degenerates_bit_exactly() {
+        // Uniform radii must reproduce the pre-per-corner closed form
+        // *bit-for-bit* — the existing golden images pin those bytes. The
+        // general row-extent selection is arranged so every branch evaluates
+        // the identical float expressions; this test is what keeps that true.
+        let hs = [50.0, 30.0];
+        for &sigma in &[0.0_f32, 0.5, 3.0, 8.0, 16.0] {
+            for &corner in &[0.0_f32, 4.0, 10.0, 25.0, 30.0] {
+                for py in -5..=5 {
+                    for px in -5..=5 {
+                        let point = [px as f32 * 14.0, py as f32 * 9.0];
+                        let got = rounded_box_shadow(hs, point, sigma, [corner; 4]);
+                        let want = legacy_uniform_shadow(hs, point, sigma, corner);
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "σ={sigma} corner={corner} p={point:?}: general {got:e} vs legacy {want:e}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2226,14 +2355,96 @@ mod shadow_math_tests {
                     [-44.0, -26.0], // interior near opposite corner
                     [70.0, 0.0],    // outside on the long axis
                 ] {
-                    let got = rounded_box_shadow(hs, point, sigma, corner);
-                    let want = brute_force_shadow(hs, point, sigma, corner);
+                    let got = rounded_box_shadow(hs, point, sigma, [corner; 4]);
+                    let want = brute_force_shadow(hs, point, sigma, [corner; 4]);
                     assert!(
                         (got - want).abs() < 0.02,
                         "σ={sigma} corner={corner} p={point:?}: closed-form {got:.4} vs brute {want:.4}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rounded_box_shadow_per_corner_matches_brute_force() {
+        // Per-corner geometries the uniform closed form could never express:
+        // mixed radii, strongly asymmetric pairs, the over-half gel-shine
+        // band (top arcs cross the horizontal midline), and opposite
+        // over-half corners. Each is checked against the 2-D convolution at
+        // points spanning every corner, the edges, and the exterior.
+        let geometries: &[([f32; 2], [f32; 4])] = &[
+            ([50.0, 30.0], [5.0, 10.0, 15.0, 20.0]),
+            ([50.0, 30.0], [5.0, 40.0, 5.0, 40.0]),
+            ([129.0, 13.85], [22.16, 22.16, 5.54, 5.54]), // gel shine, over-half
+            ([20.0, 15.0], [28.0, 0.0, 28.0, 0.0]),       // opposite over-half
+        ];
+        for &(hs, radii) in geometries {
+            // Probe each corner, each edge midpoint, the centre, and points
+            // just outside — scaled to the box so every geometry is covered.
+            let probes = [
+                [0.0, 0.0],
+                [-hs[0], -hs[1]],
+                [hs[0], -hs[1]],
+                [hs[0], hs[1]],
+                [-hs[0], hs[1]],
+                [-hs[0], 0.0],
+                [hs[0], 0.0],
+                [0.0, -hs[1]],
+                [0.0, hs[1]],
+                [hs[0] * 1.3, hs[1] * 1.3],
+                [-hs[0] * 0.8, -hs[1] * 0.4],
+            ];
+            for &sigma in &[2.0_f32, 5.0, 12.0] {
+                for &point in &probes {
+                    let got = rounded_box_shadow(hs, point, sigma, radii);
+                    let want = brute_force_shadow(hs, point, sigma, radii);
+                    assert!(
+                        (got - want).abs() < 0.02,
+                        "σ={sigma} radii={radii:?} hs={hs:?} p={point:?}: \
+                         closed-form {got:.4} vs brute {want:.4}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_box_shadow_zero_sigma_is_hard_per_corner_silhouette() {
+        // σ=0 collapses to the exact SDF sign — with the *per-corner* shape,
+        // not a uniform approximation. On the [28,0,28,0] diagonal box the
+        // point (−16, −13) is outside the tl arc but inside the uniform-tl
+        // box, so this fails if the degenerate path drops the per-corner
+        // radii.
+        let hs = [20.0, 15.0];
+        let radii = [28.0, 0.0, 28.0, 0.0];
+        assert_eq!(rounded_box_shadow(hs, [-16.0, -13.0], 0.0, radii), 0.0);
+        assert_eq!(rounded_box_shadow(hs, [0.0, 0.0], 0.0, radii), 1.0);
+        assert_eq!(rounded_box_shadow(hs, [19.0, -14.0], 0.0, radii), 1.0); // sharp tr
+    }
+
+    #[test]
+    fn spread_corner_radius_grows_shrinks_and_eases() {
+        // Linear growth once the radius covers the spread.
+        assert_eq!(spread_corner_radius(20.0, 5.0), 25.0);
+        // Continuous at r == growth.
+        assert!((spread_corner_radius(10.0, 10.0) - 20.0).abs() < 1e-6);
+        // A sharp corner stays sharp under any growth.
+        assert_eq!(spread_corner_radius(0.0, 10.0), 0.0);
+        // The css-backgrounds-3 cubic between: r=5, growth=10 →
+        // 5 + 10·(1 + (0.5 − 1)³) = 13.75.
+        assert!((spread_corner_radius(5.0, 10.0) - 13.75).abs() < 1e-6);
+        // Shrinking is the plain clamp.
+        assert_eq!(spread_corner_radius(4.0, -10.0), 0.0);
+        assert_eq!(spread_corner_radius(20.0, -5.0), 15.0);
+        assert_eq!(spread_corner_radius(0.0, -3.0), 0.0);
+        // Monotone in r across the eased span, so adjacent corners never
+        // invert their ordering under spread.
+        let mut prev = spread_corner_radius(0.0, 12.0);
+        for i in 1..=24 {
+            let next = spread_corner_radius(i as f32, 12.0);
+            assert!(next >= prev, "not monotone at r={i}");
+            prev = next;
         }
     }
 }
