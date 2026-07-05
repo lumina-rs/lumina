@@ -707,6 +707,8 @@ impl Quad {
             polygon_id,
             exposure: self.style.exposure,
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            perspective_distance: 0.0,
+            vanishing_point: [0.0, 0.0],
         }
         .layer(self.render_layer)
     }
@@ -826,6 +828,8 @@ impl Quad {
             polygon_id: 0,
             exposure: self.style.exposure,
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            perspective_distance: 0.0,
+            vanishing_point: [0.0, 0.0],
         }
         .layer(self.render_layer)
     }

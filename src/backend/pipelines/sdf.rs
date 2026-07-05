@@ -648,8 +648,11 @@ impl SdfPipeline {
             flags: 0,
             texture_layer: 0,
             polygon_id: 0,
-            transform_origin: [0.5, 0.5, 0.5],
+            transform_origin: [0.5, 0.5, 0.0],
             exposure: 0.0,
+            perspective_distance: 0.0,
+            vanishing_point: [0.0, 0.0],
+            _pad_perspective: 0.0,
         };
         let default_styles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Default Styles Buffer"),
