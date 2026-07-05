@@ -149,11 +149,21 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
   `cached_scroll_keys` (keeping their `ScrollContainerInfo`s), matching the live walk's skip.
   Unit tests: `instant_hover_flip_inside_cached_container_bypasses_cache` (the plan's scenario,
   plus steady-state skip through ancestor replay), `state_changed_*`, ripple/reveal reporting.
-- [ ] **Slice 1.2** — Quiescent-frame marking. Thread "any bypass condition active" from the
-  renderer into the compositor; `mark_rendered(offset, rebuild, quiescent)` (the real
-  interpolated offset, not `(0,0)`). `valid_keys` requires `quiescent`. Frame-sequence unit
-  tests: scroll-settle re-renders exactly once with final offset; spring-settle re-renders
-  exactly once; steady state thereafter serves the cache.
+- [x] **Slice 1.2** — Quiescent-frame marking. *(committed — see hash in log)*
+  As planned: `render_clipped_quads` gains a `quiescent` parameter
+  (`!should_bypass_content_caches`, stashed on the frame builder), `mark_rendered(offset,
+  rebuild, quiescent)`, `valid_keys` requires `quiescent`. `ScrollContainerInfo` now carries the
+  container's interpolated offset at scene-generation time, so the compositor records the real
+  rendered offset. **Discovered & fixed inline:** the settled frame was also stale through the
+  *scene fragment* cache — fragments bake positions from the interpolated offset, and nothing
+  invalidated them on the settle frame (offsets stop changing, so no `invalidate_key` fires);
+  the root fragment then replayed in-motion positions forever. `InterpolatedOffset` now records
+  the offset the last scene was `baked` with; `generate_clipped_scene_with_cache` invalidates a
+  container's fragments whenever this frame's interpolated offset differs — during motion and
+  once more on the settle frame — which is exactly what makes the settle re-render happen at
+  the exact rest offset, for cached *and* uncached containers. Frame-sequence tests
+  (`content_layer.rs::frame_sequence`): scroll-settle re-renders exactly once at the final
+  offset; spring-settle re-renders exactly once; steady state serves the cache.
 - [ ] **Slice 1.3** — Eviction fix. Gate `evict_stale` on cache non-emptiness instead of this
   frame's `scroll_keys`; fix the "frames"→rebuilds doc on `evict_stale`; clear the blit
   pipeline's bind-group cache whenever eviction drops entries (the address-keyed cache can alias

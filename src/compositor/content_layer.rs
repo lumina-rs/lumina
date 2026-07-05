@@ -36,6 +36,14 @@ pub struct ContentLayerEntry {
     /// ViewTree rebuild counter when the content layer was last rendered.
     /// If the current rebuild counter is higher, the cache is invalid.
     pub rendered_at_rebuild: u64,
+    /// True if the last render happened on a quiescent frame — no bypass
+    /// condition (springs, state flips, ripples, continuous/presence
+    /// animations, scroll motion) was active, so the texture holds settled
+    /// values. Non-quiescent renders serve the current frame's blit but are
+    /// snapshots of in-motion state: serving them once motion stops would
+    /// freeze content short of its rest position, so they never validate
+    /// the cache for reuse.
+    pub quiescent: bool,
     /// Viewport dimensions (width, height) in logical pixels.
     pub viewport: (f32, f32),
     /// Overscan margin in logical pixels (extends beyond viewport in each direction).
@@ -53,6 +61,7 @@ impl ContentLayerEntry {
             target: None,
             rendered_offset: (0.0, 0.0),
             rendered_at_rebuild: 0,
+            quiescent: false,
             viewport: (viewport_width, viewport_height),
             overscan: viewport_height * DEFAULT_OVERSCAN_FACTOR,
         }
@@ -126,10 +135,22 @@ impl ContentLayerEntry {
         [u_min, v_min, u_max, v_max]
     }
 
-    /// Records that the content layer was rendered at the given offset and rebuild counter.
-    pub fn mark_rendered(&mut self, scroll_offset: (f32, f32), rebuild_counter: u64) {
+    /// Records that the content layer was rendered at the given offset and
+    /// rebuild counter.
+    ///
+    /// `quiescent` states whether the frame had no bypass condition active
+    /// (see [`quiescent`](Self::quiescent)). Only quiescent renders make the
+    /// entry eligible for reuse via [`ContentLayerCache::valid_keys`]; an
+    /// in-motion render is a one-frame snapshot.
+    pub fn mark_rendered(
+        &mut self,
+        scroll_offset: (f32, f32),
+        rebuild_counter: u64,
+        quiescent: bool,
+    ) {
         self.rendered_offset = scroll_offset;
         self.rendered_at_rebuild = rebuild_counter;
+        self.quiescent = quiescent;
     }
 }
 
@@ -167,11 +188,18 @@ impl ContentLayerCache {
     }
 
     /// Returns the set of keys with valid caches for the given rebuild counter.
+    ///
+    /// An entry is valid only if its texture exists, its content epoch
+    /// matches, and it was rendered on a quiescent frame — an in-motion
+    /// snapshot must not be served once motion stops, or content rests
+    /// short of its true offset and instant style flips never appear.
     pub fn valid_keys(&self, rebuild_counter: u64) -> std::collections::HashSet<String> {
         self.entries
             .iter()
             .filter(|(_, entry)| {
-                entry.target.is_some() && entry.rendered_at_rebuild == rebuild_counter
+                entry.target.is_some()
+                    && entry.rendered_at_rebuild == rebuild_counter
+                    && entry.quiescent
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -231,6 +259,27 @@ mod tests {
     }
 
     #[test]
+    fn non_quiescent_render_never_validates() {
+        let mut cache = ContentLayerCache::new();
+        let entry = cache.get_or_create("scroller", 400.0, 300.0);
+        with_target(entry);
+
+        // In-motion render: serves this frame's blit, but is a snapshot.
+        entry.mark_rendered((0.0, -50.0), 3, false);
+        assert!(
+            !cache.valid_keys(3).contains("scroller"),
+            "an in-motion snapshot must not be served on later frames"
+        );
+
+        // The settle re-render on the first quiescent frame validates it.
+        cache
+            .get_mut("scroller")
+            .expect("entry exists")
+            .mark_rendered((0.0, -100.0), 3, true);
+        assert!(cache.valid_keys(3).contains("scroller"));
+    }
+
+    #[test]
     fn new_entry_has_no_target() {
         let entry = ContentLayerEntry::new(400.0, 300.0);
         assert!(entry.target.is_none());
@@ -241,7 +290,7 @@ mod tests {
     fn valid_after_render() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), 5);
+        entry.mark_rendered((0.0, 100.0), 5, true);
 
         // Same rebuild counter, same offset → valid
         assert!(entry.is_valid((0.0, 100.0), 5));
@@ -254,7 +303,7 @@ mod tests {
     fn invalid_after_rebuild() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), 5);
+        entry.mark_rendered((0.0, 100.0), 5, true);
 
         // Rebuild counter advanced → invalid
         assert!(!entry.is_valid((0.0, 100.0), 6));
@@ -265,7 +314,7 @@ mod tests {
     fn invalid_when_scroll_past_overscan() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 0.0), 5);
+        entry.mark_rendered((0.0, 0.0), 5, true);
 
         // Scroll 400px — exceeds 300px overscan
         assert!(!entry.is_valid((0.0, 400.0), 5));
@@ -287,7 +336,7 @@ mod tests {
 
         let entry = cache.get_or_create("scroller-1", 400.0, 300.0);
         with_target(entry);
-        entry.mark_rendered((0.0, 0.0), 1);
+        entry.mark_rendered((0.0, 0.0), 1, true);
 
         assert_eq!(cache.len(), 1);
         assert!(cache.get("scroller-1").is_some());
@@ -299,10 +348,10 @@ mod tests {
         let mut cache = ContentLayerCache::new();
 
         let e1 = cache.get_or_create("fresh", 400.0, 300.0);
-        e1.mark_rendered((0.0, 0.0), 10);
+        e1.mark_rendered((0.0, 0.0), 10, true);
 
         let e2 = cache.get_or_create("stale", 400.0, 300.0);
-        e2.mark_rendered((0.0, 0.0), 1);
+        e2.mark_rendered((0.0, 0.0), 1, true);
 
         assert_eq!(cache.len(), 2);
 
@@ -318,7 +367,7 @@ mod tests {
     fn source_uv_rect_centered() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), 1);
+        entry.mark_rendered((0.0, 100.0), 1, true);
 
         // Texture covers y=[100-300, 100+300+300] = [-200, 700], height=900
         // Viewport at scroll_offset=(0, 100) covers y=[100, 400]
@@ -329,5 +378,199 @@ mod tests {
         assert!(uv[1] >= 0.0 && uv[1] <= 1.0, "v_min in range: {}", uv[1]);
         assert!(uv[2] >= uv[0], "u_max >= u_min: {} >= {}", uv[2], uv[0]);
         assert!(uv[3] >= uv[1], "v_max >= v_min: {} >= {}", uv[3], uv[1]);
+    }
+
+    // =========================================================================
+    // Frame-sequence tests: the renderer/compositor validity protocol
+    // =========================================================================
+    //
+    // These drive (bypass decision, scene generation, quiescent marking)
+    // through real ViewTree + InteractionContext + ContentLayerCache state,
+    // frame by frame — the data-pipeline check for the settled-frame bug:
+    // an in-motion snapshot must never be served once motion stops, and the
+    // first quiescent frame must re-render exactly once at the final offset.
+
+    mod frame_sequence {
+        use super::*;
+        use crate::api::{Color, Overflow, Style, StyleOverride, Transition, View};
+        use crate::layout::{InteractionContext, ViewTree};
+
+        /// What one simulated frame did, as the compositor would see it.
+        struct FrameOutcome {
+            /// Containers re-rendered this frame (fresh quad groups present).
+            fresh: Vec<(String, (f32, f32))>,
+            /// Whether the frame was quiescent (no bypass condition).
+            quiescent: bool,
+        }
+
+        /// Runs one frame of the renderer/compositor protocol:
+        /// bypass decision → scene generation → RTT re-render + marking.
+        fn drive_frame(
+            tree: &mut ViewTree,
+            state: &mut InteractionContext,
+            cache: &mut ContentLayerCache,
+            target: &Arc<ViewTreeTarget>,
+            alpha: f32,
+            rebuild: u64,
+        ) -> FrameOutcome {
+            let quiescent = !tree.should_bypass_content_caches(state);
+            let cached_keys = if quiescent {
+                cache.valid_keys(rebuild)
+            } else {
+                std::collections::HashSet::new()
+            };
+            let scene = tree.generate_clipped_scene_with_cache(state, alpha, &cached_keys);
+            state.clear_state_changed();
+
+            let mut fresh = Vec::new();
+            for sc in &scene.scroll_containers {
+                let has_fresh_quads = scene
+                    .quad_groups
+                    .iter()
+                    .any(|g| g.scroll_container_key.as_deref() == Some(sc.key.as_str()));
+                if has_fresh_quads {
+                    let entry = cache.get_or_create(&sc.key, sc.bounds[2], sc.bounds[3]);
+                    entry.target = Some(Arc::clone(target));
+                    entry.mark_rendered(sc.offset, rebuild, quiescent);
+                    fresh.push((sc.key.clone(), sc.offset));
+                }
+            }
+            FrameOutcome { fresh, quiescent }
+        }
+
+        fn scroller_tree(hover_transition: Option<Transition>) -> ViewTree {
+            let mut item = View::new().key("item").style(
+                Style::new()
+                    .width(200.0)
+                    .height(600.0)
+                    .background(Color::srgb(0.2, 0.4, 0.6)),
+            );
+            if let Some(t) = hover_transition {
+                item = item
+                    .hover_style(StyleOverride::new().background(Color::srgb(0.8, 0.2, 0.2)))
+                    .hover_transition(t);
+            }
+            let scroller = View::new()
+                .key("scroller")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(item);
+            let root = View::new()
+                .style(Style::new().width(400.0).height(400.0))
+                .child(scroller);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 400.0).expect("layout");
+            tree
+        }
+
+        #[test]
+        fn scroll_settle_rerenders_exactly_once_at_final_offset() {
+            let target = dummy_target();
+            let mut tree = scroller_tree(None);
+            let mut state = InteractionContext::new();
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            // Frame 1: initial render — quiescent, fills and validates the cache.
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.0, rebuild);
+            assert!(f1.quiescent && f1.fresh.len() == 1, "initial render");
+
+            // First scroll tick. A view's first-ever offset snaps prev ==
+            // current by design (no stutter on the first frame), so seed
+            // motion with one tick before the one under test.
+            tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.5, rebuild);
+            assert!(!f2.quiescent, "scroll motion must bypass");
+            assert_eq!(f2.fresh, vec![("scroller".to_owned(), (0.0, -60.0))]);
+
+            // Next physics tick moves toward -100; the frame renders at
+            // alpha 0.5, so content sits at the *interpolated* position -80,
+            // short of the rest offset -100.
+            tree.tick_scroll_offsets();
+            tree.set_scroll_offset_by_key("scroller", 0.0, -100.0);
+            let f2b = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.5, rebuild);
+            assert!(!f2b.quiescent, "scroll motion must bypass");
+            assert_eq!(f2b.fresh, vec![("scroller".to_owned(), (0.0, -80.0))]);
+            assert!(
+                !cache.valid_keys(rebuild).contains("scroller"),
+                "the in-motion snapshot at -80 must not validate the cache"
+            );
+
+            // Motion stops: physics ticks once more (prev == current == -100)
+            // and no new offset is set. The first quiescent frame must
+            // re-render exactly once, at the exact rest offset.
+            tree.tick_scroll_offsets();
+            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.3, rebuild);
+            assert!(f3.quiescent, "no bypass once motion stops");
+            assert_eq!(
+                f3.fresh,
+                vec![("scroller".to_owned(), (0.0, -100.0))],
+                "settle frame must re-render once with the final offset"
+            );
+            assert!(cache.valid_keys(rebuild).contains("scroller"));
+
+            // Steady state: the cache is served, nothing re-renders.
+            for alpha in [0.0, 0.5, 1.0] {
+                let f = drive_frame(&mut tree, &mut state, &mut cache, &target, alpha, rebuild);
+                assert!(f.quiescent);
+                assert!(
+                    f.fresh.is_empty(),
+                    "steady-state frame (alpha {alpha}) must serve the cache"
+                );
+            }
+        }
+
+        #[test]
+        fn spring_settle_rerenders_exactly_once() {
+            let target = dummy_target();
+            let mut tree = scroller_tree(Some(Transition::SMOOTH));
+            let mut state = InteractionContext::new();
+            state.init_animations_from_tree(&tree, Transition::SMOOTH);
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.0, rebuild);
+            assert!(f1.quiescent && f1.fresh.len() == 1, "initial render");
+
+            // Hover the item: the spring animates over several frames, each
+            // bypassing and re-rendering; none of them validates the cache.
+            state.set_hovered(Some("item"));
+            let mut in_motion_frames = 0usize;
+            loop {
+                state.update_animations(1.0 / 60.0);
+                let f = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.0, rebuild);
+                if f.quiescent {
+                    // First quiescent frame: the settle re-render, exactly once.
+                    assert_eq!(
+                        f.fresh.len(),
+                        1,
+                        "spring settle must re-render exactly once"
+                    );
+                    break;
+                }
+                assert_eq!(f.fresh.len(), 1, "in-motion frames re-render fresh");
+                assert!(
+                    !cache.valid_keys(rebuild).contains("scroller"),
+                    "in-motion spring frames must not validate the cache"
+                );
+                in_motion_frames += 1;
+                assert!(in_motion_frames < 600, "spring failed to settle");
+            }
+            assert!(in_motion_frames > 0, "SMOOTH spring must animate visibly");
+            assert!(cache.valid_keys(rebuild).contains("scroller"));
+
+            // Steady state: served from cache.
+            let f = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.0, rebuild);
+            assert!(
+                f.quiescent && f.fresh.is_empty(),
+                "steady state serves cache"
+            );
+        }
     }
 }

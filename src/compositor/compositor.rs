@@ -4094,22 +4094,6 @@ impl Compositor {
         Ok(())
     }
 
-    /// Renders clipped quad groups with scissor rect and stencil shape support.
-    ///
-    /// Each [`ClippedQuadGroup`](crate::ClippedQuadGroup) is rendered with its clip state:
-    /// - Groups with only `clip_rect` use hardware scissor (fast path)
-    /// - Groups with `clip_shapes` use stencil buffer clipping (arbitrary shapes)
-    ///
-    /// # Arguments
-    ///
-    /// * `encoder` - Command encoder for GPU commands
-    /// * `target` - Target texture view to render to
-    /// * `groups` - Clipped quad groups from [`ViewTree::generate_clipped_quads`](crate::ViewTree::generate_clipped_quads)
-    /// * `clear_color` - Optional color to clear the target with
-    /// * `time` - Animation time for shader effects
-    ///
-    /// # Errors
-    ///
     /// Returns the set of scroll container keys with valid content layer caches.
     ///
     /// Pass this to [`ViewTree::generate_clipped_scene_with_cache`] to skip
@@ -4136,6 +4120,27 @@ impl Compositor {
         self.layer_filter_cache.take_stats()
     }
 
+    /// Renders clipped quad groups with scissor rect and stencil shape support.
+    ///
+    /// Each [`ClippedQuadGroup`](crate::ClippedQuadGroup) is rendered with its clip state:
+    /// - Groups with only `clip_rect` use hardware scissor (fast path)
+    /// - Groups with `clip_shapes` use stencil buffer clipping (arbitrary shapes)
+    ///
+    /// # Arguments
+    ///
+    /// * `encoder` - Command encoder for GPU commands
+    /// * `target` - Target texture view to render to
+    /// * `groups` - Clipped quad groups from [`ViewTree::generate_clipped_quads`](crate::ViewTree::generate_clipped_quads)
+    /// * `clear_color` - Optional color to clear the target with
+    /// * `time` - Animation time for shader effects
+    /// * `quiescent` - True if no per-frame update (springs, state flips,
+    ///   ripples, continuous/presence animations, scroll motion) was active
+    ///   this frame — i.e. `!ViewTree::should_bypass_content_caches(..)`.
+    ///   Content-layer RTTs rendered this frame are only eligible for reuse
+    ///   when quiescent; in-motion renders are one-frame snapshots.
+    ///
+    /// # Errors
+    ///
     /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
     /// with [`from_device`](Self::from_device).
     pub fn render_clipped_quads(
@@ -4149,6 +4154,7 @@ impl Compositor {
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         fade_composites: &[FadeComposite],
+        quiescent: bool,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
@@ -5647,7 +5653,14 @@ impl Compositor {
                 height as f32 / scale,
             );
             entry.target = Some(std::sync::Arc::clone(target));
-            entry.mark_rendered((0.0, 0.0), rebuild_counter);
+            // Record the offset this content was actually positioned with —
+            // validity later compares it against the offset a frame wants.
+            let rendered_offset = scroll_containers
+                .iter()
+                .find(|sc| sc.key == *key)
+                .map(|sc| sc.offset)
+                .unwrap_or((0.0, 0.0));
+            entry.mark_rendered(rendered_offset, rebuild_counter, quiescent);
         }
 
         // Clear blit pipeline bind group cache after replacing RTT targets.

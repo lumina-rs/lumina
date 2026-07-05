@@ -976,6 +976,9 @@ fn generate_clipped_scene_recursive(
                 scroll_containers.push(ScrollContainerInfo {
                     key: key_str.clone(),
                     bounds: [x, y, width, height],
+                    offset: tree
+                        .get_scroll_offset_interpolated(view.id(), alpha)
+                        .unwrap_or((0.0, 0.0)),
                 });
 
                 // If this container has a valid cache, skip its entire subtree.

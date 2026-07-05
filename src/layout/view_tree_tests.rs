@@ -8368,13 +8368,10 @@ fn instant_hover_flip_inside_cached_container_bypasses_cache() {
     // compare within an epsilon far smaller than the base→hover distance.
     let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
     assert!(
-        container_groups
-            .iter()
-            .flat_map(|g| &g.quads)
-            .any(|q| {
-                let bg = q.style.background;
-                close(bg.r, hover_bg.r) && close(bg.g, hover_bg.g) && close(bg.b, hover_bg.b)
-            }),
+        container_groups.iter().flat_map(|g| &g.quads).any(|q| {
+            let bg = q.style.background;
+            close(bg.r, hover_bg.r) && close(bg.g, hover_bg.g) && close(bg.b, hover_bg.b)
+        }),
         "fresh groups must carry the snapped hover style"
     );
 

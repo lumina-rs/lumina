@@ -1043,6 +1043,7 @@ impl HeadlessContext {
             0,
             &[],
             &[],
+            false, // headless: no content-layer caching, nothing may validate
         ) {
             tracing::error!(error = %e, "Headless clipped groups render failed");
         }
@@ -1255,6 +1256,7 @@ impl HeadlessContext {
             0,   // headless: no caching (rebuild_counter always 0 = always miss)
             &[], // headless: no scroll container caching
             &fade_composites,
+            false, // headless: no content-layer caching, nothing may validate
         )?;
 
         self.queue.submit(std::iter::once(encoder.finish()));

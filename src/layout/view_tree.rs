@@ -73,6 +73,14 @@ pub(super) type FocusableViewInfo = (ViewId, Option<i32>, usize, Option<String>,
 pub(super) struct InterpolatedOffset {
     pub(super) prev: (f32, f32),
     pub(super) current: (f32, f32),
+    /// The interpolated offset the last generated scene positioned this
+    /// container's content with. Scene fragments bake absolute positions, so
+    /// they are only valid while the offset a frame wants equals this one.
+    /// In-motion renders happen at `lerp(prev, current, alpha)` with
+    /// `alpha < 1`, leaving content `(1 - alpha) × (current - prev)` short of
+    /// its rest position — comparing against this value on the next frame is
+    /// what triggers the one-time settle re-render at the exact rest offset.
+    pub(super) baked: Option<(f32, f32)>,
 }
 
 impl InterpolatedOffset {
@@ -82,6 +90,7 @@ impl InterpolatedOffset {
         Self {
             prev: (x, y),
             current: (x, y),
+            baked: None,
         }
     }
 
@@ -2959,6 +2968,27 @@ impl ViewTree {
 
         // Detect interaction state changes since last frame
         self.scene_cache.detect_interaction_changes(state);
+
+        // Settle re-render: fragments bake positions from the interpolated
+        // scroll offset at generation time. When this frame's interpolated
+        // offset differs from what a container's fragments were baked with —
+        // during motion, and once more on the first frame after motion stops
+        // (in-motion renders at alpha < 1 rest short of the final offset) —
+        // those fragments must regenerate. Without this, the frame after a
+        // scroll settles replays content frozen at the last in-motion
+        // position, forever.
+        let stale_scrolled: Vec<ViewId> = self
+            .scroll_offsets
+            .iter()
+            .filter(|(_, off)| off.baked != Some(off.interpolate(alpha)))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale_scrolled {
+            self.invalidate_scene_cache_for_view(id);
+        }
+        for off in self.scroll_offsets.values_mut() {
+            off.baked = Some(off.interpolate(alpha));
+        }
 
         // Take scene cache to avoid borrow conflicts (self is borrowed by
         // the scene generation which reads layout/style data from ViewTree)

@@ -218,6 +218,11 @@ pub struct ScrollContainerInfo {
     pub key: String,
     /// Viewport bounds in logical pixels [x, y, width, height].
     pub bounds: [f32; 4],
+    /// The container's interpolated scroll offset (x, y) in logical pixels at
+    /// scene-generation time — the offset its content was positioned with this
+    /// frame. The compositor records it on the content-layer entry so cache
+    /// validity can compare against the offset a future frame wants to show.
+    pub offset: (f32, f32),
 }
 
 /// A group of quads sharing a clip region.

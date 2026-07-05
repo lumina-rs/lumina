@@ -100,10 +100,11 @@ fn clipped_backdrop_scroll_single_panel() {
     let scroll_containers = vec![ScrollContainerInfo {
         key: scroll_key,
         bounds: [0.0, 0.0, w, h],
+        offset: (0.0, 0.0),
     }];
 
     let pixels = harness
-        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &scroll_containers)
+        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &scroll_containers, true)
         .expect("Render failed");
 
     let result = harness

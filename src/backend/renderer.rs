@@ -1612,6 +1612,8 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "text")]
             rebuild_counter: 0,
             #[cfg(feature = "text")]
+            content_quiescent: false,
+            #[cfg(feature = "text")]
             fade_layers: Vec::new(),
             #[cfg(feature = "text")]
             platform_cursor: None,
@@ -2040,6 +2042,13 @@ pub struct Frame<'r, 'window> {
     /// ViewTree rebuild counter for content layer cache validity.
     #[cfg(feature = "text")]
     rebuild_counter: u64,
+    /// True if no content-cache bypass condition was active when the scene
+    /// was generated (`!ViewTree::should_bypass_content_caches`). Content
+    /// layer RTTs rendered this frame hold settled values and may be reused;
+    /// defaults to `false` so paths that never compute it can't validate
+    /// in-motion snapshots.
+    #[cfg(feature = "text")]
+    content_quiescent: bool,
     /// Fading subtrees lifted out of the clipped scene for group-opacity
     /// compositing, with the overlay phase (`None` = main tree) each belongs to.
     #[cfg(feature = "text")]
@@ -2444,10 +2453,12 @@ impl<'r, 'window> Frame<'r, 'window> {
         // presence animations, scroll movement); when any is active, fresh
         // groups are generated and Phase 0a re-renders the RTT.
         let rebuild = tree.rebuild_counter();
-        let cached_keys = if tree.should_bypass_content_caches(&self.renderer.interaction_state) {
-            std::collections::HashSet::new()
-        } else {
+        let quiescent = !tree.should_bypass_content_caches(&self.renderer.interaction_state);
+        self.content_quiescent = quiescent;
+        let cached_keys = if quiescent {
             self.renderer.compositor.valid_content_layer_keys(rebuild)
+        } else {
+            std::collections::HashSet::new()
         };
 
         // Generate scene (quads + text) in a single tree walk, skipping cached containers
@@ -3303,6 +3314,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 self.rebuild_counter,
                 &self.scroll_containers,
                 &fade_composites,
+                self.content_quiescent,
             )?;
         } else {
             // Collect foreign composites for z-ordered inline rendering

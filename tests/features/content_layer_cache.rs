@@ -102,6 +102,7 @@ fn cache_hit_frame_matches_cache_miss_frame() {
             CLEAR,
             rebuild_counter,
             &scene1.scroll_containers,
+            true,
         )
         .expect("Frame 1 render failed");
 
@@ -131,6 +132,7 @@ fn cache_hit_frame_matches_cache_miss_frame() {
             CLEAR,
             rebuild_counter,
             &scene2.scroll_containers,
+            true,
         )
         .expect("Frame 2 render failed");
 
@@ -169,7 +171,7 @@ fn surface_cleared_when_all_content_in_scroll_container() {
     // This simulates the cache-hit case where all content was in scroll containers
     // and the subtree was fully skipped, AND no cached RTT is available to blit.
     let pixels = harness
-        .render_clipped_groups_cached(&[], CLEAR, 1, &[])
+        .render_clipped_groups_cached(&[], CLEAR, 1, &[], true)
         .expect("Empty render failed");
 
     // Check a pixel in the center — should be the clear color, not garbage
@@ -210,7 +212,13 @@ fn cache_invalidated_on_rebuild_counter_change() {
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
 
     let pixels1 = harness
-        .render_clipped_groups_cached(&scene1.quad_groups, CLEAR, 1, &scene1.scroll_containers)
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            1,
+            &scene1.scroll_containers,
+            true,
+        )
         .expect("Frame 1 failed");
 
     // Frame 2: rebuild_counter = 2 (simulating a rebuild).
@@ -223,7 +231,13 @@ fn cache_invalidated_on_rebuild_counter_change() {
     );
 
     let pixels2 = harness
-        .render_clipped_groups_cached(&scene2.quad_groups, CLEAR, 2, &scene2.scroll_containers)
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            2,
+            &scene2.scroll_containers,
+            true,
+        )
         .expect("Frame 2 failed");
 
     // Both should produce identical output (same tree, same state)
@@ -262,7 +276,13 @@ fn content_layer_cache_cleared_on_resize() {
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
     let _pixels1 = harness
-        .render_clipped_groups_cached(&scene1.quad_groups, CLEAR, 1, &scene1.scroll_containers)
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            1,
+            &scene1.scroll_containers,
+            true,
+        )
         .expect("Frame 1 failed");
 
     // Verify content layer cache is populated
@@ -346,6 +366,7 @@ fn three_frame_cache_lifecycle() {
             CLEAR,
             rebuild_counter,
             &scene1.scroll_containers,
+            true,
         )
         .expect("Frame 1 failed");
 
@@ -364,6 +385,7 @@ fn three_frame_cache_lifecycle() {
             CLEAR,
             rebuild_counter,
             &scene2.scroll_containers,
+            true,
         )
         .expect("Frame 2 failed");
 
@@ -375,6 +397,7 @@ fn three_frame_cache_lifecycle() {
             CLEAR,
             rebuild_counter,
             &scene3.scroll_containers,
+            true,
         )
         .expect("Frame 3 failed");
 

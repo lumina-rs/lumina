@@ -429,9 +429,10 @@ impl CompositorTestHarness {
             Some(clear),
             0.0,
             None,
-            0,   // test harness: no caching
-            &[], // test harness: no scroll container caching
-            &[], // test harness: no fade layers
+            0,     // test harness: no caching
+            &[],   // test harness: no scroll container caching
+            &[],   // test harness: no fade layers
+            false, // test harness: no caching, nothing may validate
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
@@ -445,12 +446,18 @@ impl CompositorTestHarness {
     /// a real `rebuild_counter` and `scroll_containers` so the compositor's
     /// content layer cache is exercised. Use this for multi-frame tests that
     /// verify cache-hit and cache-miss behavior.
+    ///
+    /// `quiescent` mirrors the renderer's `!should_bypass_content_caches`
+    /// signal: only quiescent renders make content-layer entries eligible
+    /// for reuse. Pass `true` to simulate settled frames, `false` for
+    /// in-motion frames.
     pub fn render_clipped_groups_cached(
         &mut self,
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: wgpu::Color,
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
+        quiescent: bool,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
         let device = self.ctx.device();
         let queue = self.ctx.queue();
@@ -477,6 +484,7 @@ impl CompositorTestHarness {
             rebuild_counter,
             scroll_containers,
             &[], // test harness: no fade layers
+            quiescent,
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));

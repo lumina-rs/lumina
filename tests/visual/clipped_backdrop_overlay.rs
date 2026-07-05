@@ -97,7 +97,7 @@ fn clipped_backdrop_overlay_single_panel() {
     ];
 
     let pixels = harness
-        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &[])
+        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &[], true)
         .expect("Render failed");
 
     let result = harness
