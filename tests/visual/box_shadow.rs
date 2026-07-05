@@ -177,6 +177,101 @@ fn golden_inset_with_spread() {
     );
 }
 
+/// Per-corner radii through the exact closed form: a mixed-radii card (one
+/// corner sharp) and an over-half bar in the gel-shine proportions (top arcs
+/// cross the horizontal midline, side edges fully consumed), each casting an
+/// outer and an inset shadow. Before per-corner support both silhouettes
+/// shadowed as if every corner had the top-left radius.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_per_corner_radii() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
+
+    let card_material = Material::new().box_shadow(vec![
+        outer([8.0, 10.0], 20.0, 0.0, Color::BLACK.with_alpha(0.45)),
+        inset([0.0, 6.0], 10.0, 0.0, Color::BLACK.with_alpha(0.5)),
+    ]);
+    let card_mat = harness.add_custom_material(card_material);
+    let bar_material = Material::new().box_shadow(vec![
+        outer(
+            [0.0, 8.0],
+            14.0,
+            0.0,
+            Color::srgb(0.05, 0.15, 0.5).with_alpha(0.55),
+        ),
+        inset([0.0, 4.0], 8.0, 0.0, Color::BLACK.with_alpha(0.6)),
+    ]);
+    let bar_mat = harness.add_custom_material(bar_material);
+    harness.sync().expect("sync failed");
+
+    let quads = [
+        QuadInstance::new()
+            .at(60.0, 40.0)
+            .size(160.0, 110.0)
+            .color(Color::WHITE)
+            .material(card_mat)
+            .corner_radii([40.0, 8.0, 24.0, 0.0]),
+        // Over-half: on the 40px-tall bar the 30px top arcs pass the
+        // midline and meet the 10px bottom arcs tangentially (30 + 10 = 40,
+        // the side edges are fully consumed).
+        QuadInstance::new()
+            .at(70.0, 210.0)
+            .size(260.0, 40.0)
+            .color(Color::srgb(0.85, 0.88, 0.95))
+            .material(bar_mat)
+            .corner_radii([30.0, 30.0, 10.0, 10.0]),
+    ];
+
+    let result = harness
+        .render_and_compare("box_shadow/per_corner", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Outer spread larger than some radii: css-backgrounds-3 eases the growth
+/// with `growth · (1 + (r/growth − 1)³)`, so the nearly-sharp corners (r=2)
+/// stay nearly sharp in the shadow perimeter while the round corners (r=24)
+/// grow by the full spread. A linear `r + spread` would inflate all four
+/// into visibly round corners.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_outer_spread_easing() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
+
+    let material = Material::new().box_shadow(vec![outer(
+        [0.0, 0.0],
+        6.0,
+        16.0,
+        Color::srgb(0.1, 0.1, 0.3).with_alpha(0.5),
+    )]);
+    let mat_id = harness.add_custom_material(material);
+    harness.sync().expect("sync failed");
+
+    let quads = [QuadInstance::new()
+        .at(120.0, 90.0)
+        .size(160.0, 120.0)
+        .color(Color::WHITE)
+        .material(mat_id)
+        .corner_radii([2.0, 24.0, 2.0, 24.0])];
+
+    let result = harness
+        .render_and_compare("box_shadow/spread_easing", &quads, wgpu::Color::WHITE)
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
 /// Stacked shadows on an ellipse, exercising the `gaussian_coverage(sdf)`
 /// fallback (the closed form is rounded-rect only).
 #[test]
