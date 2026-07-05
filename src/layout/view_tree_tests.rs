@@ -11604,3 +11604,87 @@ fn presence_entering_view_is_hit_at_rendered_position() {
         "the vacated layout slot no longer hits the entering view"
     );
 }
+
+#[cfg(test)]
+mod wrapped_text_measurement_refresh {
+    use crate::api::{Style, View};
+    use crate::layout::{TextMeasurer, ViewTree};
+
+    /// Wrapping-aware mock: unbounded → one long line; bounded → wraps into
+    /// ceil(intrinsic / max_width) lines of `line_height` each.
+    struct WrappingMeasurer;
+    impl TextMeasurer for WrappingMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            line_height: f32,
+            max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            let intrinsic = text.len() as f32 * font_size * 0.6;
+            match max_width {
+                Some(w) if intrinsic > w => {
+                    let lines = (intrinsic / w).ceil();
+                    (w, lines * line_height)
+                }
+                _ => (intrinsic, line_height),
+            }
+        }
+    }
+
+    #[test]
+    fn stored_measurement_reflects_the_wrapped_size() {
+        // 40 chars * 10px * 0.6 = 240 intrinsic, wrapped into a 100px box →
+        // 3 lines of 15. The renderer's alignment reads the stored
+        // measurement, so it must describe the wrapped run, not the
+        // unbounded single line the sizing pre-pass measured.
+        let text = View::new()
+            .key("msg")
+            .text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .font_size(10.0)
+            .line_height(15.0)
+            .text_wrap(None);
+        let root = View::new()
+            .style(Style::new().column().width(100.0).height(300.0))
+            .child(text);
+        let mut tree = ViewTree::new(root).expect("tree");
+        let mut m = WrappingMeasurer;
+        tree.compute_layout_with_text(100.0, 300.0, &mut m)
+            .expect("layout");
+
+        let id = tree.find_view_by_key("msg").expect("msg");
+        let (w, h) = tree.get_text_measurement(id).expect("measured");
+        assert!(w <= 100.5, "stored width reflects the wrap box, got {w}");
+        assert_eq!(h, 45.0, "stored height covers all three wrapped lines");
+        // And the laid-out box agrees with the refreshed measurement.
+        let bounds = tree.get_bounds(id).expect("bounds");
+        assert_eq!(bounds.height, 45.0);
+    }
+
+    #[test]
+    fn text_that_fits_keeps_its_intrinsic_measurement() {
+        let text = View::new()
+            .key("short")
+            .text("hi")
+            .font_size(10.0)
+            .line_height(15.0)
+            .text_wrap(None);
+        let root = View::new()
+            .style(Style::new().column().width(100.0).height(300.0))
+            .child(text);
+        let mut tree = ViewTree::new(root).expect("tree");
+        let mut m = WrappingMeasurer;
+        tree.compute_layout_with_text(100.0, 300.0, &mut m)
+            .expect("layout");
+
+        let id = tree.find_view_by_key("short").expect("short");
+        let (w, h) = tree.get_text_measurement(id).expect("measured");
+        assert_eq!(
+            (w, h),
+            (12.0, 15.0),
+            "unwrapped run keeps its intrinsic size"
+        );
+    }
+}

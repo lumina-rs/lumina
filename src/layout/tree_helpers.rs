@@ -225,6 +225,53 @@ pub fn collect_text_info_recursive(view: &View) -> Vec<TextMeasureInfo> {
     result
 }
 
+/// One wrapping text run, collected for the post-layout measurement refresh
+/// (see `ViewTree::refresh_wrapped_text_measurements`).
+pub struct WrappingTextInfo {
+    /// View carrying the text.
+    pub view_id: ViewId,
+    /// The text content.
+    pub text: String,
+    /// Font size in logical pixels.
+    pub font_size: f32,
+    /// Line height in logical pixels.
+    pub line_height: f32,
+    /// Extra advance per character boundary.
+    pub letter_spacing: f32,
+    /// Font weight, when set.
+    pub font_weight: Option<u16>,
+    /// Font family, when set.
+    pub font_family: Option<String>,
+}
+
+/// Collects every non-empty text run whose overflow mode wraps — the set
+/// whose stored measurement must be refreshed once final widths are known.
+pub fn collect_wrapping_text_info(view: &View) -> Vec<WrappingTextInfo> {
+    let mut result = Vec::new();
+    collect_wrapping_text_inner(view, &mut result);
+    result
+}
+
+fn collect_wrapping_text_inner(view: &View, result: &mut Vec<WrappingTextInfo>) {
+    if let Some(tc) = &view.text_content
+        && !tc.text.is_empty()
+        && matches!(tc.overflow, TextOverflow::Wrap { .. })
+    {
+        result.push(WrappingTextInfo {
+            view_id: view.id(),
+            text: tc.text.clone(),
+            font_size: tc.font_size,
+            line_height: tc.line_height,
+            letter_spacing: tc.letter_spacing,
+            font_weight: tc.weight.map(|w| w.to_value()),
+            font_family: tc.font_family.clone(),
+        });
+    }
+    for child in &view.children {
+        collect_wrapping_text_inner(child, result);
+    }
+}
+
 /// Text measurement info with key: (ViewId, key, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family).
 pub type TextMeasureInfoWithKey = (
     ViewId,

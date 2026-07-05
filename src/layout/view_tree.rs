@@ -19,6 +19,7 @@ use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
     DiffStats, PersistentNode, build_node_recursive_with_reuse,
     build_node_with_text_recursive_with_reuse, collect_text_info_with_keys_recursive,
+    collect_wrapping_text_info,
 };
 use super::types::{
     ClippedQuadGroup, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform,
@@ -1480,8 +1481,59 @@ impl ViewTree {
         self.text_measurement_cache
             .retain(|k, _| live_text_keys.contains(k));
 
+        self.refresh_wrapped_text_measurements(text_measurer);
+
         self.update_cached_bounds();
         Ok(())
+    }
+
+    /// Re-measures wrapping text at its final laid-out content width.
+    ///
+    /// The pre-pass measures every text run unbounded — the intrinsic size
+    /// flex sizing wants — and stores that in `text_measurements`. Taffy then
+    /// wraps the run inside its resolved box via the measure closure, so the
+    /// *box* is right, but the stored measurement still describes a single
+    /// line. The renderer aligns against the stored value ([`TextAlign`] /
+    /// [`TextValign`]), so a message that wraps to two lines would be
+    /// centered as if it were one — drawn half a line too low. Refreshing the
+    /// stored measurement at the final width keeps alignment true. Runs that
+    /// already fit their box are left untouched (no extra measure calls).
+    ///
+    /// [`TextAlign`]: crate::api::text_content::TextAlign
+    /// [`TextValign`]: crate::api::text_content::TextValign
+    fn refresh_wrapped_text_measurements<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
+        for info in collect_wrapping_text_info(&self.root) {
+            let Some(&node) = self.view_to_node.get(&info.view_id) else {
+                continue;
+            };
+            let Ok(layout) = self.get_layout(node) else {
+                continue;
+            };
+            let content_width = layout.size.width - layout.padding.left - layout.padding.right;
+            if content_width <= 0.0 {
+                continue;
+            }
+            let Some(&(stored_width, _)) = self.text_measurements.get(&info.view_id) else {
+                continue;
+            };
+            // Fits on the line(s) already measured — the stored value is true.
+            if stored_width <= content_width + 0.5 {
+                continue;
+            }
+            let (w, h) = text_measurer.measure_text(
+                &info.text,
+                info.font_size,
+                info.line_height,
+                Some(content_width),
+                info.font_weight,
+                info.font_family.as_deref(),
+            );
+            // Same letter-spacing widening as the pre-pass.
+            let spacing_extra =
+                info.text.chars().count().saturating_sub(1) as f32 * info.letter_spacing;
+            self.text_measurements
+                .insert(info.view_id, (w + spacing_extra, h));
+        }
     }
 
     /// Rebuilds the layout tree, applying text measurements as intrinsic sizes.
