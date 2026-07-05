@@ -662,22 +662,51 @@ fn gaussian_pdf(x: f32, sigma: f32) -> f32 {
     return g / (2.5066283 * sigma); // sqrt(2π) ≈ 2.5066283
 }
 
-// Exact x-extent coverage of one horizontal slice of the rounded box at
-// vertical offset `y`, blurred in x by `sigma` (Evan Wallace).
-fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: vec2<f32>) -> f32 {
-    let delta = min(half_size.y - corner - abs(y), 0.0);
-    let curved = half_size.x - corner + sqrt(max(corner * corner - delta * delta, 0.0));
+// Distance from the box's vertical centreline to one side's boundary at row
+// `y` (positive down). By convexity the row's end on a given side is governed
+// by exactly one feature, selected by `y` alone: the top arc above its
+// side-edge tangent (C_top.y = r_top − hy), the straight side edge between
+// the two tangents, the bottom arc below (C_bot.y = hy − r_bot). CSS
+// normalization (r_top + r_bot ≤ 2·hy) keeps the tangents ordered, so the
+// selection is total and stays exact for over-half arcs that cross the
+// horizontal midline. In the edge band the extent is written hx − r + √(r²)
+// rather than plainly hx so uniform radii reproduce the pre-per-corner
+// closed form bit-for-bit (the math::sdf mirror pins this).
+fn rounded_box_row_extent(y: f32, half_size: vec2<f32>, r_top: f32, r_bottom: f32) -> f32 {
+    let top_tangent = r_top - half_size.y;
+    let bottom_tangent = half_size.y - r_bottom;
+    var r = select(r_bottom, r_top, y < 0.0);
+    var delta = 0.0;
+    if (y <= top_tangent) {
+        r = r_top;
+        delta = y - top_tangent;
+    } else if (y >= bottom_tangent) {
+        r = r_bottom;
+        delta = y - bottom_tangent;
+    }
+    return half_size.x - r + sqrt(max(r * r - delta * delta, 0.0));
+}
+
+// Exact erf coverage of one horizontal slice of the rounded box at vertical
+// offset `y`, blurred in x by `sigma` (Evan Wallace, generalized to
+// per-corner radii). The slice is the interval [−left, right]; each side's
+// extent comes from its own two corners, so it need not be symmetric.
+fn rounded_box_shadow_x(x: f32, y: f32, sigma: f32, radii: vec4<f32>, half_size: vec2<f32>) -> f32 {
+    let left = rounded_box_row_extent(y, half_size, radii.x, radii.w);
+    let right = rounded_box_row_extent(y, half_size, radii.y, radii.z);
     let inv = 0.70710678 / sigma; // √0.5 / σ
-    let lo = 0.5 + 0.5 * erf((-curved + x) * inv);
-    let hi = 0.5 + 0.5 * erf((curved + x) * inv);
+    let lo = 0.5 + 0.5 * erf((x - right) * inv);
+    let hi = 0.5 + 0.5 * erf((x + left) * inv);
     return hi - lo;
 }
 
-// Coverage in [0,1] of a Gaussian-blurred rounded rect (uniform corner radius)
-// at `point` relative to the box centre. 4-sample Simpson integration in y.
-fn rounded_box_shadow(half_size: vec2<f32>, point: vec2<f32>, sigma: f32, corner: f32) -> f32 {
+// Coverage in [0,1] of a Gaussian-blurred rounded rect with per-corner radii
+// [tl, tr, br, bl] (CSS-normalized; over-half arcs allowed) at `point`
+// relative to the box centre. Exact erf per row, 4-sample midpoint
+// integration in y across the ±3σ band.
+fn rounded_box_shadow(half_size: vec2<f32>, point: vec2<f32>, sigma: f32, radii: vec4<f32>) -> f32 {
     if (sigma <= 0.0) {
-        return select(0.0, 1.0, sd_rounded_box(point, half_size, vec4<f32>(corner)) <= 0.0);
+        return select(0.0, 1.0, sd_rounded_box(point, half_size, radii) <= 0.0);
     }
     let low = point.y - half_size.y;
     let high = point.y + half_size.y;
@@ -691,11 +720,33 @@ fn rounded_box_shadow(half_size: vec2<f32>, point: vec2<f32>, sigma: f32, corner
     var y = start + step * 0.5;
     for (var i = 0; i < 4; i = i + 1) {
         value = value
-            + rounded_box_shadow_x(point.x, point.y - y, sigma, corner, half_size)
+            + rounded_box_shadow_x(point.x, point.y - y, sigma, radii, half_size)
             * gaussian_pdf(y, sigma) * step;
         y = y + step;
     }
     return value;
+}
+
+// CSS box-shadow spread applied to one corner radius (css-backgrounds-3
+// shadow shape): grow (outer) or shrink (inset) by `growth`, but a radius
+// smaller than a positive growth grows by the cubic-eased amount so a
+// nearly-sharp corner stays nearly sharp. Shrinking collapses to the plain
+// zero clamp (the cubic followed by the clamp is algebraically the clamp).
+fn spread_corner_radius(r: f32, growth: f32) -> f32 {
+    if (growth > 0.0 && r < growth) {
+        let t = r / growth - 1.0;
+        return r + growth * (1.0 + t * t * t);
+    }
+    return max(r + growth, 0.0);
+}
+
+fn spread_corner_radii(radii: vec4<f32>, growth: f32) -> vec4<f32> {
+    return vec4<f32>(
+        spread_corner_radius(radii.x, growth),
+        spread_corner_radius(radii.y, growth),
+        spread_corner_radius(radii.z, growth),
+        spread_corner_radius(radii.w, growth)
+    );
 }
 
 // Signed distance to a line segment (used for line shapes)
@@ -1839,7 +1890,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let hs = half_size + vec2<f32>(s.spread);
         var cov: f32;
         if (in.shape_type == SHAPE_ROUNDED_RECT) {
-            cov = rounded_box_shadow(hs, shadow_pos, s.sigma, max(radii.x + s.spread, 0.0));
+            cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(radii, s.spread));
         } else {
             let sd = calculate_shape_sdf(
                 shadow_pos, hs, max(radii + vec4<f32>(s.spread), vec4<f32>(0.0)),
@@ -1938,7 +1989,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let hs = max(half_size - vec2<f32>(s.spread), vec2<f32>(0.0));
         var inner_cov: f32;
         if (in.shape_type == SHAPE_ROUNDED_RECT) {
-            inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, max(radii.x - s.spread, 0.0));
+            inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(radii, -s.spread));
         } else {
             let sd = calculate_shape_sdf(
                 shadow_pos, hs, max(radii - vec4<f32>(s.spread), vec4<f32>(0.0)),

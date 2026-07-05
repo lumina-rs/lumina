@@ -578,6 +578,196 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }
 
 // ============================================================================
+// rounded_box_shadow (per-corner Gaussian-blurred coverage)
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ShadowCase {
+    px: f32,
+    py: f32,
+    hx: f32,
+    hy: f32,
+    sigma: f32,
+    r0: f32,
+    r1: f32,
+    r2: f32,
+    r3: f32,
+    _pad: [f32; 3],
+}
+
+fn build_shadow_cases() -> (Vec<ShadowCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    let mut add = |p: [f32; 2], hs: [f32; 2], sigma: f32, r: [f32; 4]| {
+        cases.push(ShadowCase {
+            px: p[0],
+            py: p[1],
+            hx: hs[0],
+            hy: hs[1],
+            sigma,
+            r0: r[0],
+            r1: r[1],
+            r2: r[2],
+            r3: r[3],
+            _pad: [0.0; 3],
+        });
+    };
+
+    // Uniform radii: interior, edge, corner band, exterior, across σ.
+    let b = [50.0, 30.0];
+    for &sigma in &[3.0_f32, 8.0, 16.0] {
+        add([0.0, 0.0], b, sigma, [10.0; 4]);
+        add([50.0, 0.0], b, sigma, [10.0; 4]);
+        add([50.0, 30.0], b, sigma, [10.0; 4]);
+        add([62.0, 38.0], b, sigma, [10.0; 4]);
+        add([70.0, 0.0], b, sigma, [0.0; 4]);
+    }
+    // Per-corner radii: each corner probed with its own radius in play.
+    let r_mixed = [5.0, 10.0, 15.0, 20.0];
+    add([-50.0, -30.0], b, 5.0, r_mixed);
+    add([50.0, -30.0], b, 5.0, r_mixed);
+    add([50.0, 30.0], b, 5.0, r_mixed);
+    add([-50.0, 30.0], b, 5.0, r_mixed);
+    add([0.0, 0.0], b, 12.0, [5.0, 40.0, 5.0, 40.0]);
+    add([48.0, -28.0], b, 4.0, [5.0, 40.0, 5.0, 40.0]);
+    // Over-half arcs: the gel shine band and opposite over-half corners.
+    let gel = [22.16, 22.16, 5.54, 5.54];
+    add([-120.0, -10.0], [129.0, 13.85], 3.0, gel);
+    add([-129.0, 0.0], [129.0, 13.85], 6.0, gel);
+    let diag = [28.0, 0.0, 28.0, 0.0];
+    add([-16.0, -13.0], [20.0, 15.0], 2.0, diag);
+    add([19.0, -14.0], [20.0, 15.0], 4.0, diag);
+    // σ = 0 collapses to the exact SDF sign (points away from the boundary,
+    // so a 1-ulp CPU/GPU difference cannot flip the step).
+    add([0.0, 0.0], b, 0.0, r_mixed);
+    add([-16.0, -13.0], [20.0, 15.0], 0.0, diag);
+
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| {
+            reference::rounded_box_shadow(
+                [c.hx, c.hy],
+                [c.px, c.py],
+                c.sigma,
+                [c.r0, c.r1, c.r2, c.r3],
+            )
+        })
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_rounded_box_shadow_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_shadow_cases();
+    // rounded_box_shadow calls sd_rounded_box (σ=0 path; which calls
+    // sd_rounded_corner), gaussian_pdf, and rounded_box_shadow_x (which calls
+    // rounded_box_row_extent and erf) — extract all of them in dependency
+    // order.
+    let fn_corner = extract_fn(SDF_WGSL, "sd_rounded_corner");
+    let fn_box = extract_fn(SDF_WGSL, "sd_rounded_box");
+    let fn_erf = extract_fn(SDF_WGSL, "erf");
+    let fn_pdf = extract_fn(SDF_WGSL, "gaussian_pdf");
+    let fn_extent = extract_fn(SDF_WGSL, "rounded_box_row_extent");
+    let fn_slice = extract_fn(SDF_WGSL, "rounded_box_shadow_x");
+    let fn_shadow = extract_fn(SDF_WGSL, "rounded_box_shadow");
+    let shader = format!(
+        r#"
+struct Case {{ px: f32, py: f32, hx: f32, hy: f32, sigma: f32, r0: f32, r1: f32, r2: f32, r3: f32, _p0: f32, _p1: f32, _p2: f32, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fn_corner}
+{fn_box}
+{fn_erf}
+{fn_pdf}
+{fn_extent}
+{fn_slice}
+{fn_shadow}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = rounded_box_shadow(
+        vec2<f32>(c.hx, c.hy),
+        vec2<f32>(c.px, c.py),
+        c.sigma,
+        vec4<f32>(c.r0, c.r1, c.r2, c.r3)
+    );
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("rounded_box_shadow", &gpu, &refs, 1e-3);
+}
+
+// ============================================================================
+// spread_corner_radius (css-backgrounds-3 shadow-shape spread rule)
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SpreadCase {
+    radius: f32,
+    growth: f32,
+    _pad: [f32; 2],
+}
+
+fn build_spread_cases() -> (Vec<SpreadCase>, Vec<f32>) {
+    let mut cases = Vec::new();
+    // Linear span, the r == growth seam, the eased span down to a sharp
+    // corner, and shrinking through the zero clamp.
+    for &(radius, growth) in &[
+        (20.0_f32, 5.0_f32),
+        (10.0, 10.0),
+        (5.0, 10.0),
+        (1.0, 16.0),
+        (0.0, 10.0),
+        (20.0, -5.0),
+        (4.0, -10.0),
+        (0.0, -3.0),
+        (12.0, 0.0),
+    ] {
+        cases.push(SpreadCase {
+            radius,
+            growth,
+            _pad: [0.0; 2],
+        });
+    }
+    let refs: Vec<f32> = cases
+        .iter()
+        .map(|c| reference::spread_corner_radius(c.radius, c.growth))
+        .collect();
+    (cases, refs)
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_spread_corner_radius_matches_reference() {
+    let (device, queue) = gpu_device();
+    let (cases, refs) = build_spread_cases();
+    let fns = extract_fn(SDF_WGSL, "spread_corner_radius");
+    let shader = format!(
+        r#"
+struct Case {{ radius: f32, growth: f32, _p0: f32, _p1: f32, }};
+@group(0) @binding(0) var<storage, read> cases: array<Case>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+{fns}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.x;
+    if i >= {n}u {{ return; }}
+    let c = cases[i];
+    results[i] = spread_corner_radius(c.radius, c.growth);
+}}"#,
+        n = cases.len()
+    );
+    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    assert_gpu_matches("spread_corner_radius", &gpu, &refs, 1e-4);
+}
+
+// ============================================================================
 // sd_ellipse
 // ============================================================================
 
