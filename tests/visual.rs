@@ -114,6 +114,9 @@ mod alpha_mask_multi_phase;
 #[path = "visual/overflow_clip.rs"]
 mod overflow_clip;
 
+#[path = "visual/corner_radius.rs"]
+mod corner_radius;
+
 #[path = "visual/sdf_compute.rs"]
 mod sdf_compute;
 

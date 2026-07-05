@@ -76,25 +76,60 @@ pub fn sd_arc(p: [f32; 2], start_angle: f32, sweep_angle: f32, inner_r: f32, out
     }
 }
 
+/// Signed distance to one unbounded rounded-corner region: the intersection
+/// of a corner's two edge half-planes, with the corner cut to its circle.
+///
+/// Mirror of `sd_rounded_corner` in `sdf.wgsl`. `corner_sign` is the corner's
+/// outward direction (top-left = `[-1, -1]`). Folding `p` by the corner's own
+/// signs — rather than `abs(p)` — keeps the formula exact past the box
+/// midlines, where an over-half arc reaches.
+fn sd_rounded_corner(p: [f32; 2], b: [f32; 2], corner_sign: [f32; 2], r: f32) -> f32 {
+    let qx = corner_sign[0] * p[0] - b[0] + r;
+    let qy = corner_sign[1] * p[1] - b[1] + r;
+    let outer = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+    qx.max(qy).min(0.0) + outer - r
+}
+
 /// Signed distance to a rounded rectangle with per-corner radii.
 ///
 /// Mirror of `sd_rounded_box` in `sdf.wgsl`. Parameters:
 /// - `p`: point relative to element center
 /// - `b`: half-extents (half width, half height)
 /// - `r`: corner radii `[top-left, top-right, bottom-right, bottom-left]`
+///
+/// Radii are expected CSS-normalized (adjacent radii never oversubscribe an
+/// edge — [`crate::math::normalize_corner_radii`]). A single radius may still
+/// legally reach the full box dimension, so arcs can cross the midlines. When
+/// every radius fits its own quadrant (≤ half the box in both axes) the
+/// classic quadrant formula runs unchanged; otherwise the shape is evaluated
+/// as the intersection of the four rounded-corner regions (max of their
+/// SDFs) — exact for every interior point and near the exterior boundary,
+/// underestimating only in the far exterior field.
 pub fn sd_rounded_box(p: [f32; 2], b: [f32; 2], r: [f32; 4]) -> f32 {
-    let mut radii = r;
-    if p[0] > 0.0 {
-        radii = [radii[1], radii[0], radii[3], radii[2]];
+    let max_radius = r[0].max(r[1]).max(r[2]).max(r[3]);
+    if max_radius <= b[0].min(b[1]) {
+        let mut radii = r;
+        if p[0] > 0.0 {
+            radii = [radii[1], radii[0], radii[3], radii[2]];
+        }
+        if p[1] > 0.0 {
+            radii = [radii[3], radii[2], radii[1], radii[0]];
+        }
+        let radius = radii[0];
+        let qx = p[0].abs() - b[0] + radius;
+        let qy = p[1].abs() - b[1] + radius;
+        let outer = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+        return qx.max(qy).min(0.0) + outer - radius;
     }
-    if p[1] > 0.0 {
-        radii = [radii[3], radii[2], radii[1], radii[0]];
-    }
-    let radius = radii[0];
-    let qx = p[0].abs() - b[0] + radius;
-    let qy = p[1].abs() - b[1] + radius;
-    let outer = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
-    qx.max(qy).min(0.0) + outer - radius
+
+    // An arc crosses a midline, so no per-quadrant (or any single-corner)
+    // selection can be exact: two over-half arcs on opposite corners have
+    // overlapping governing regions.
+    let d_tl = sd_rounded_corner(p, b, [-1.0, -1.0], r[0]);
+    let d_tr = sd_rounded_corner(p, b, [1.0, -1.0], r[1]);
+    let d_br = sd_rounded_corner(p, b, [1.0, 1.0], r[2]);
+    let d_bl = sd_rounded_corner(p, b, [-1.0, 1.0], r[3]);
+    d_tl.max(d_tr).max(d_br).max(d_bl)
 }
 
 /// Iñigo Quilez's cubic smooth-corner SDF in normalized rotated UV space.
@@ -1013,6 +1048,136 @@ mod tests {
     }
 
     // ====================================================================
+    // sd_rounded_box over-half radii (CSS general path) tests
+    // ====================================================================
+
+    /// Every CSS boundary sample must sit at SDF 0, and probes offset along
+    /// the sample normals must read the true distance to the boundary. Ground
+    /// truth is brute force: nearest distance to a densely sampled boundary
+    /// polyline, built from the CSS geometry with no SDF involved. Probes
+    /// stay within ±2 px of the boundary — the near field the fix claims
+    /// exact and the field every consumer (fill AA, borders, clips) reads.
+    fn assert_boundary_exact(b: [f32; 2], r: [f32; 4]) {
+        let dense = css_rounded_box_boundary(b, r, 256);
+        let distance_to_boundary = |p: [f32; 2]| -> f32 {
+            dense
+                .iter()
+                .map(|s| (p[0] - s.point[0]).hypot(p[1] - s.point[1]))
+                .fold(f32::INFINITY, f32::min)
+        };
+
+        for sample in css_rounded_box_boundary(b, r, 16) {
+            let p = sample.point;
+            let n = sample.outward_normal;
+            let d = sd_rounded_box(p, b, r);
+            assert!(
+                d.abs() < 1e-3,
+                "boundary point {p:?} of b={b:?} r={r:?} read {d}, expected 0"
+            );
+            for eps in [0.5_f32, 2.0] {
+                // Convexity puts +eps·normal outside and −eps·normal inside
+                // (probe depths stay below every fixture's half-thickness).
+                for sign in [1.0_f32, -1.0] {
+                    let probe = [p[0] + sign * eps * n[0], p[1] + sign * eps * n[1]];
+                    let expected = sign * distance_to_boundary(probe);
+                    let actual = sd_rounded_box(probe, b, r);
+                    assert!(
+                        (actual - expected).abs() < 0.02,
+                        "probe at {probe:?} (b={b:?} r={r:?}) read {actual}, \
+                         boundary polyline says {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The gel shine band: CSS radii [22.16, 22.16, 5.54, 5.54] on 258 × 27.7.
+    /// The top arcs cross the horizontal midline and meet the bottom arcs
+    /// tangentially on the fully-consumed side edges.
+    #[test]
+    fn rounded_box_gel_shine_over_half_boundary() {
+        assert_boundary_exact([129.0, 13.85], [22.16, 22.16, 5.54, 5.54]);
+    }
+
+    /// Opposite over-half corners ([28, 0, 28, 0] on 40 × 30): both big arcs
+    /// cross both midlines, and their governing regions overlap — the case
+    /// where any single-corner radius selection breaks down.
+    #[test]
+    fn rounded_box_diagonal_over_half_boundary() {
+        assert_boundary_exact([20.0, 15.0], [28.0, 0.0, 28.0, 0.0]);
+    }
+
+    /// Tall-narrow shape with arcs over half the *width*: the same bug in the
+    /// other axis.
+    #[test]
+    fn rounded_box_tall_narrow_over_half_boundary() {
+        assert_boundary_exact([10.0, 60.0], [18.0, 2.0, 2.0, 18.0]);
+    }
+
+    /// Regression pin for the overlapping-governing-region failure: near the
+    /// top-left arc at a point that lies below and right of *both* big-arc
+    /// centers, a tangent-split selection picks bottom-right and reads the
+    /// interior depth of the wrong circle (−19.5 instead of −1.04 here).
+    #[test]
+    fn rounded_box_overlapping_wedges_regression() {
+        let b = [20.0_f32, 15.0];
+        let r = [28.0_f32, 0.0, 28.0, 0.0];
+        let p = [0.5_f32, -12.9];
+        // Ground truth: distance to the top-left corner circle,
+        // center (-b.x + r_tl, -b.y + r_tl), radius r_tl.
+        let center = [-b[0] + r[0], -b[1] + r[0]];
+        let expected = ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2)).sqrt() - r[0];
+        let d = sd_rounded_box(p, b, r);
+        assert!(
+            (d - expected).abs() < 1e-3,
+            "near the tl arc: got {d}, expected {expected}"
+        );
+    }
+
+    /// Interior points are exact on the general path: the gel band's center
+    /// is governed by the top/bottom edges, not the over-half arcs.
+    #[test]
+    fn rounded_box_over_half_interior_exact() {
+        let d = sd_rounded_box([0.0, 0.0], [129.0, 13.85], [22.16, 22.16, 5.54, 5.54]);
+        assert_approx(d, -13.85, 1e-3, "gel band center depth");
+    }
+
+    /// Legal radii (every radius ≤ half the box in both axes) must take the
+    /// classic quadrant formula bit-for-bit — the byte-neutrality contract
+    /// the golden corpus relies on.
+    #[test]
+    fn rounded_box_legal_radii_bit_exact_quadrant_formula() {
+        let quadrant_formula = |p: [f32; 2], b: [f32; 2], r: [f32; 4]| -> f32 {
+            let mut radii = r;
+            if p[0] > 0.0 {
+                radii = [radii[1], radii[0], radii[3], radii[2]];
+            }
+            if p[1] > 0.0 {
+                radii = [radii[3], radii[2], radii[1], radii[0]];
+            }
+            let radius = radii[0];
+            let qx = p[0].abs() - b[0] + radius;
+            let qy = p[1].abs() - b[1] + radius;
+            let outer = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+            qx.max(qy).min(0.0) + outer - radius
+        };
+
+        let b = [50.0, 30.0];
+        let r = [5.0, 10.0, 15.0, 20.0];
+        for ix in -12..=12 {
+            for iy in -8..=8 {
+                let p = [ix as f32 * 5.0, iy as f32 * 5.0];
+                let expected = quadrant_formula(p, b, r);
+                let actual = sd_rounded_box(p, b, r);
+                assert!(
+                    actual == expected,
+                    "legal radii diverged from quadrant formula at {p:?}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+
+    // ====================================================================
     // sd_rounded_box_smooth tests
     // ====================================================================
 
@@ -1437,6 +1602,80 @@ fn callout_bottom(width: f32, height: f32, corner_radius_frac: f32) -> (Vec<[f32
     (verts, radii)
 }
 
+/// A boundary sample of the CSS rounded box, built independently from the SDF.
+#[cfg(test)]
+struct BoundarySample {
+    point: [f32; 2],
+    outward_normal: [f32; 2],
+}
+
+/// Boundary samples of the CSS rounded box: each corner's quarter arc between
+/// its two tangent points (parametrized directly from the circle geometry)
+/// plus the straight edge remnants, `steps + 1` samples per piece. Radii must
+/// be CSS-normalized so adjacent arcs never overlap.
+#[cfg(test)]
+fn css_rounded_box_boundary(b: [f32; 2], r: [f32; 4], steps: usize) -> Vec<BoundarySample> {
+    use std::f32::consts::FRAC_PI_2;
+
+    // (outward sign x, outward sign y, radius) in [tl, tr, br, bl] order.
+    let corners = [
+        (-1.0_f32, -1.0_f32, r[0]),
+        (1.0, -1.0, r[1]),
+        (1.0, 1.0, r[2]),
+        (-1.0, 1.0, r[3]),
+    ];
+
+    let mut samples = Vec::new();
+    for (sx, sy, radius) in corners {
+        let center = [sx * (b[0] - radius), sy * (b[1] - radius)];
+        // t = 0 is the vertical-edge-facing tangent (normal straight up/down),
+        // t = π/2 the horizontal one; the arc spans the quarter in between.
+        for i in 0..=steps {
+            let t = FRAC_PI_2 * i as f32 / steps as f32;
+            let normal = [sx * t.sin(), sy * t.cos()];
+            samples.push(BoundarySample {
+                point: [
+                    center[0] + radius * normal[0],
+                    center[1] + radius * normal[1],
+                ],
+                outward_normal: normal,
+            });
+        }
+    }
+
+    // Straight remnants between adjacent tangent points (skipped when the
+    // edge is fully consumed): (from, to, outward normal).
+    let edge_remnants = [
+        // top: x from tl tangent to tr tangent
+        (
+            [-b[0] + r[0], -b[1]],
+            [b[0] - r[1], -b[1]],
+            [0.0_f32, -1.0_f32],
+        ),
+        // right: y from tr tangent to br tangent
+        ([b[0], -b[1] + r[1]], [b[0], b[1] - r[2]], [1.0, 0.0]),
+        // bottom: x from bl tangent to br tangent
+        ([-b[0] + r[3], b[1]], [b[0] - r[2], b[1]], [0.0, 1.0]),
+        // left: y from tl tangent to bl tangent
+        ([-b[0], -b[1] + r[0]], [-b[0], b[1] - r[3]], [-1.0, 0.0]),
+    ];
+    for (from, to, normal) in edge_remnants {
+        if from[0] < to[0] || from[1] < to[1] {
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                samples.push(BoundarySample {
+                    point: [
+                        from[0] + (to[0] - from[0]) * t,
+                        from[1] + (to[1] - from[1]) * t,
+                    ],
+                    outward_normal: normal,
+                });
+            }
+        }
+    }
+    samples
+}
+
 #[cfg(test)]
 mod proptests {
     use super::*;
@@ -1629,6 +1868,34 @@ mod proptests {
                 "y-symmetry broken: f({px},{py})={d_pos:.6} vs f({px},{})={d_neg:.6}",
                 -py
             );
+        }
+
+        /// Any CSS-normalized radii — including over-half arcs — put every
+        /// independently-constructed boundary point at SDF ≈ 0. This ties
+        /// `normalize_corner_radii` to the general path of `sd_rounded_box`:
+        /// whatever normalization emits, the SDF renders exactly.
+        #[test]
+        fn rounded_box_normalized_boundary_is_zero(
+            hx in 1.0_f32..100.0,
+            hy in 1.0_f32..100.0,
+            r0 in 0.0_f32..250.0,
+            r1 in 0.0_f32..250.0,
+            r2 in 0.0_f32..250.0,
+            r3 in 0.0_f32..250.0,
+        ) {
+            let r = crate::math::normalize_corner_radii(
+                [r0, r1, r2, r3],
+                2.0 * hx,
+                2.0 * hy,
+            );
+            for sample in css_rounded_box_boundary([hx, hy], r, 16) {
+                let d = sd_rounded_box(sample.point, [hx, hy], r);
+                prop_assert!(
+                    d.abs() < 1e-2,
+                    "boundary point {:?} of b=({hx},{hy}) r={r:?} read {d}",
+                    sample.point
+                );
+            }
         }
 
         // ================================================================

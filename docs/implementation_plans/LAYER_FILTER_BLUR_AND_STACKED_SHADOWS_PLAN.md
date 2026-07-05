@@ -460,10 +460,10 @@ both visually inspected against the reference screenshot.
 mysteries): the gel reads lighter/less saturated because Lumina composites and interpolates
 in linear light while browsers do both in gamma sRGB (§7.3 item 11 — e.g.
 `rgba(0,65,184,.625)` over white is `(96,136,211)` in a browser, `(168,174,215)` linear);
-the shine's CSS radii `2em 2em .5em .5em` scale to arcs taller than half its band, which the
-quadrant rounded-box SDF cannot express — the goldens saturate them at half-height (§7.3
-item 12); and the `.025em` text stroke is omitted — imperceptible at 1.2px, and sub-pixel
-outlines currently render as a soft halo (§7.3 item 13).
+and the `.025em` text stroke is omitted — imperceptible at 1.2px, and sub-pixel outlines
+currently render as a soft halo (§7.3 item 13). *(The shine's over-half corner arcs were a
+third deviation until §7.3 item 12 landed: the goldens now use the raw CSS radii
+`2em 2em .5em .5em`, normalized by the engine's border-radius overlap rule.)*
 
 | CSS | Lumina primitive | Status |
 |---|---|---|
@@ -857,15 +857,31 @@ voice; no as-built code or test backs them — treat each as unknown until verif
     biggest visible delta in the gel. Same family as item 7's `color-interpolation-filters`
     override — the fix is a deliberate opt-in gamma-space story (gradient `ColorSpace::Srgb`
     is the easy half; blend-space is the real decision), not per-demo colour tuning.
-12. **Corner arcs taller than half the box.** CSS border-radius lets adjacent radii share a
-    full edge (the gel shine: `[22.2, 22.2, 5.5, 5.5]` on a 27.7px band — top arcs cross the
-    box midline). The quadrant `sd_rounded_box` SDF caps each arc at half the box dimension
-    and **distorts** (not clamps) beyond it. Needs a generalized rounded-box SDF plus CSS
-    radius normalization (scale by overflow factor) at the API boundary; today callers must
-    pre-clamp to half-size themselves.
+12. **Corner arcs taller than half the box — ✅ DONE (2026-07-05, `corner-radius` branch).**
+    As built: `math::normalize_corner_radii` implements the CSS overlap rule (all four radii
+    scale by the one factor `min(edge / adjacent-radii sum)`), applied at `Quad::to_instance`
+    (the union point for all quad geometry), at `ClipRegion`/`AlphaMaskRegion` construction
+    (which also now derive from the *scaled* effective radii, fixing a latent unscaled-radii/
+    scaled-bounds mismatch), and mirrored in WGSL replacing the fragment shaders' per-corner
+    half-size clamp (the backstop for direct `QuadInstance` builders). `sd_rounded_box` gained
+    a general path for over-half radii: the plan's tangent-point *selection* idea has a real
+    hole — two over-half arcs on opposite corners (`[28,0,28,0]` on 40×30, valid CSS) have
+    overlapping governing regions, so no single-corner pick is exact — so the shape is instead
+    evaluated as the intersection of four unbounded rounded-corner region SDFs (fold by the
+    corner's signs, max the four); exact interior + near-boundary, far exterior underestimates,
+    and radii ≤ half-size keep the old quadrant formula bit-for-bit (pinned by a unit test;
+    golden corpus byte-identical except the two fixtures that always carried over-half radii,
+    `accessibility/fallback_corner_radii` and `layer_filter/gel_gloss_blur`, which now render
+    the true arcs). Gel goldens regenerated at the raw CSS radii — workaround gone. Boundary
+    exactness is proven against a brute-force CSS boundary polyline; `corner_radius/` goldens
+    pin over-half fills and an over-half `overflow:hidden` clip end-to-end.
 13. **Sub-pixel text outlines render as a soft halo.** The styled-text outline path turns a
     <1px stroke (`-webkit-text-stroke: .025em`) into a translucent fringe around the glyphs
     instead of a crisp fattening; the gel omits its stroke because of this.
+14. **Per-corner shadow radii.** `rounded_box_shadow` (and the shadow arms in `sdf.wgsl`)
+    take a single scalar corner radius, so a shadow under a per-corner-radii element (or an
+    over-half one) approximates the occluder with a uniform-corner box. A separate,
+    pre-existing approximation — untouched by item 12's fill/clip fix.
 
 **Branch state:** `git -C ../lumina-filter-pipeline log --oneline main..filter-pipeline` →
 `c193487` (drop-shadow arm + tests + golden), `7e9c15a` (padding fix), `e842eb9` (drop-shadow

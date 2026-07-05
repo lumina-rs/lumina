@@ -98,27 +98,20 @@ fn gel_button(focused: bool) -> View {
     }
 
     // `:before` — the top shine: height 33%, top 5%, width 100% − .875em,
-    // centred. CSS radii `2em 2em .5em .5em` scale (border-radius overflow
-    // rule) to [22.2, 22.2, 5.5, 5.5] on the 27.7px band — top arcs taller
-    // than half the band, adjacent arcs sharing each side edge. The quadrant
-    // rounded-box SDF cannot express an arc that crosses the box midline
-    // (and distorts if fed one), so the top radii saturate at the
-    // representable maximum, half the band height (§7.3 tracks the gap).
+    // centred. The true CSS radii `2em 2em .5em .5em` (96, 96, 24, 24):
+    // the border-radius overlap rule scales them to [22.2, 22.2, 5.5, 5.5]
+    // on the 27.7px band — top arcs taller than half the band, meeting the
+    // bottom arcs tangentially on the fully-consumed side edges. The engine
+    // normalizes at lowering, so the raw CSS values go in as written.
     let shine_h = 0.33 * BTN_H; // 27.7
     let shine_w = BTN_W - 0.875 * EM; // 258
-    let shine_f = shine_h / (2.0 * EM + 0.5 * EM);
     let shine = View::new().with_style(|s| {
         s.absolute()
             .top(0.05 * BTN_H)
             .left((BTN_W - shine_w) / 2.0)
             .width(shine_w)
             .height(shine_h)
-            .corner_radii([
-                (2.0 * EM * shine_f).min(shine_h / 2.0),
-                (2.0 * EM * shine_f).min(shine_h / 2.0),
-                0.5 * EM * shine_f,
-                0.5 * EM * shine_f,
-            ])
+            .corner_radii([2.0 * EM, 2.0 * EM, 0.5 * EM, 0.5 * EM])
             .inline_gradient(
                 Gradient::linear(90.0)
                     .stop(Color::rgba(255, 255, 255, 230), 0.0)
@@ -131,7 +124,8 @@ fn gel_button(focused: bool) -> View {
     });
 
     // `:after` — the bottom glow: height 33%, bottom 10%, width 100% − 1.25em.
-    // The uniform .75em radius (36) also overflows the band → capsule ends.
+    // The uniform .75em radius (36) overflows the band; the overlap rule
+    // scales it to half the band height → capsule ends.
     let glow_h = 0.33 * BTN_H;
     let glow_w = BTN_W - 1.25 * EM; // 240
     let glow = View::new().with_style(|s| {
@@ -140,7 +134,7 @@ fn gel_button(focused: bool) -> View {
             .left((BTN_W - glow_w) / 2.0)
             .width(glow_w)
             .height(glow_h)
-            .corner_radius(glow_h / 2.0)
+            .corner_radius(0.75 * EM)
             .inline_gradient(
                 Gradient::linear(90.0)
                     .stop(Color::rgba(255, 255, 255, 51), 0.0)
@@ -159,8 +153,9 @@ fn gel_button(focused: bool) -> View {
         .with_style(|s| {
             s.width(BTN_W)
                 .height(BTN_H)
-                // border-radius: 1000px — the pill.
-                .corner_radius(BTN_H / 2.0)
+                // border-radius: 1000px — the pill idiom, as written; the
+                // overlap rule scales it to half the button height.
+                .corner_radius(1000.0)
                 // overflow: hidden clips the blurred shine/glow to the pill —
                 // filter first, ancestor clip second.
                 .overflow(Overflow::Hidden)
