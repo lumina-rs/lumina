@@ -7983,6 +7983,92 @@ fn scene_cache_multiple_scroll_containers_invalidate_independently() {
 }
 
 #[test]
+fn direct_walk_skip_emits_descendant_scroll_container_infos() {
+    // Nested cached containers: when the outer container is skipped via the
+    // *direct walk* (its fragment is dirty, its content layer valid), the
+    // inner container's ScrollContainerInfo must still be emitted — Phase 0c
+    // finds the inner blit rect there. The fragment-replay skip already
+    // provides descendant infos via the fragment's captured list; this test
+    // pins the direct-walk path to the same behavior.
+    use std::collections::HashSet;
+
+    let inner = View::new()
+        .key("inner")
+        .style(
+            Style::new()
+                .width(150.0)
+                .height(80.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(150.0)
+                    .height(400.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let wrapper = View::new()
+        .style(Style::new().width(200.0).height(600.0).column())
+        .child(inner);
+    let outer = View::new()
+        .key("outer")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(wrapper);
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(outer);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Frame 1: full walk emits both infos and populates fragments.
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+    let inner_info_1 = scene1
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("full walk emits the inner container's info")
+        .clone();
+
+    // Frame 2: both containers valid, but the outer's fragment is dirty —
+    // the fragment-replay skip can't serve it, so the direct-walk skip runs.
+    tree.scene_cache.invalidate_key("outer");
+    let cached: HashSet<String> = ["outer", "inner"].iter().map(|s| s.to_string()).collect();
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &cached);
+
+    assert!(
+        scene2
+            .quad_groups
+            .iter()
+            .all(|g| g.scroll_container_key.is_none()),
+        "both cached subtrees are skipped"
+    );
+    assert!(
+        scene2.scroll_containers.iter().any(|sc| sc.key == "outer"),
+        "outer info emitted"
+    );
+    let inner_info_2 = scene2
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("direct-walk skip must still emit the inner container's info");
+    assert_eq!(
+        inner_info_2.bounds, inner_info_1.bounds,
+        "collect-only walk must reproduce the full walk's bounds"
+    );
+}
+
+#[test]
 fn scroll_to_top_interpolates_like_any_other_offset() {
     // Setting an offset of exactly (0,0) used to *remove* the
     // InterpolatedOffset entry, discarding `prev` — the final step of a

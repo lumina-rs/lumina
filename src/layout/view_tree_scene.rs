@@ -968,32 +968,69 @@ fn generate_clipped_scene_recursive(
     // Only opt-in (`cache_scroll_content`) scroll containers participate in the
     // RTT cache — otherwise scrolling works via hit-test/offset alone and we
     // skip the offscreen-texture bookkeeping entirely.
-    let child_scroll_key =
-        if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
-            if let Some(ref key) = view.key {
-                let key_str = key.to_string();
-                // Record this scroll container for the compositor
-                scroll_containers.push(ScrollContainerInfo {
-                    key: key_str.clone(),
-                    bounds: [x, y, width, height],
-                    offset: tree
-                        .get_scroll_offset_interpolated(view.id(), alpha)
-                        .unwrap_or((0.0, 0.0)),
-                });
+    let child_scroll_key = if view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content
+    {
+        if let Some(ref key) = view.key {
+            let key_str = key.to_string();
+            // Record this scroll container for the compositor
+            scroll_containers.push(ScrollContainerInfo {
+                key: key_str.clone(),
+                bounds: [x, y, width, height],
+                offset: tree
+                    .get_scroll_offset_interpolated(view.id(), alpha)
+                    .unwrap_or((0.0, 0.0)),
+            });
 
-                // If this container has a valid cache, skip its entire subtree.
-                // The compositor will blit the cached RTT texture instead.
-                if cached_scroll_keys.contains(&key_str) {
-                    return;
+            // If this container has a valid cache, skip its entire subtree.
+            // The compositor will blit the cached RTT texture instead.
+            // Descendant cached containers still need their
+            // ScrollContainerInfos emitted — Phase 0c finds each inner
+            // blit rect there, and the fragment-replay skip provides them
+            // via the fragment's captured infos. Without this, a nested
+            // container loses its blit on exactly the frames that take
+            // the direct walk.
+            if cached_scroll_keys.contains(&key_str) {
+                let inner_clip = Some(intersect_clip_rects(current_clip, [x, y, width, height]));
+                let inner_scale = accumulated_scale * view.style.subtree_scale;
+                let (inner_x, inner_y) = tree
+                    .get_scroll_offset_interpolated(view.id(), alpha)
+                    .map(|(sx, sy)| {
+                        (
+                            base_x + tx + sx * accumulated_scale,
+                            base_y + ty + sy * accumulated_scale,
+                        )
+                    })
+                    .unwrap_or((base_x + tx, base_y + ty));
+                for child in &view.children {
+                    if is_child_outside_clip(tree, child, inner_x, inner_y, inner_clip, inner_scale)
+                    {
+                        continue;
+                    }
+                    collect_descendant_scroll_containers(
+                        tree,
+                        state,
+                        child,
+                        inner_x,
+                        inner_y,
+                        inner_scale,
+                        inner_clip,
+                        apply_transform,
+                        alpha,
+                        cached_scroll_keys,
+                        scroll_containers,
+                    );
                 }
-
-                Some(key.as_ref())
-            } else {
-                current_scroll_key
+                return;
             }
+
+            Some(key.as_ref())
         } else {
             current_scroll_key
-        };
+        }
+    } else {
+        current_scroll_key
+    };
 
     // Clip rect for children
     let child_clip = if view.style.overflow.clips() {
@@ -1150,6 +1187,129 @@ fn generate_clipped_scene_recursive(
                 context_hash,
                 interaction_hash,
             },
+        );
+    }
+}
+
+/// Collect-only walk: pushes a [`ScrollContainerInfo`] for every
+/// `cache_scroll_content` scroll container in `view`'s subtree, without
+/// emitting quads, text, or clip work.
+///
+/// Used by the direct-walk skip of a cached container: the compositor's
+/// Phase 0c needs each *descendant* cached container's bounds to find its
+/// blit rect, exactly as the fragment-replay skip provides them via the
+/// fragment's captured `scroll_containers`. The position math mirrors the
+/// main walk — layout location, per-node transforms, the root render
+/// transform, effective-style translation (a held hover state can translate
+/// a settled subtree), interpolated scroll offsets, and visibility culling —
+/// so the emitted bounds match what a full walk would have produced.
+///
+/// Like the main walk, descent stops at containers present in
+/// `cached_scroll_keys` after emitting their info: content beneath them is
+/// served from their own RTTs.
+#[allow(clippy::too_many_arguments)]
+fn collect_descendant_scroll_containers(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    view: &View,
+    parent_x: f32,
+    parent_y: f32,
+    accumulated_scale: f32,
+    clip: Option<[f32; 4]>,
+    apply_transform: bool,
+    alpha: f32,
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    out: &mut Vec<ScrollContainerInfo>,
+) {
+    let Some(node) = tree.get_node_for_view(view.id()) else {
+        return;
+    };
+    let Ok(layout) = tree.get_layout(node) else {
+        return;
+    };
+
+    let mut base_x = parent_x + layout.location.x * accumulated_scale;
+    let mut base_y = parent_y + layout.location.y * accumulated_scale;
+    let mut accumulated_scale = accumulated_scale;
+    if let Some(nt) = tree.get_node_transform(view.id()) {
+        base_x += nt.offset.0 * accumulated_scale;
+        base_y += nt.offset.1 * accumulated_scale;
+        accumulated_scale *= nt.scale;
+    }
+    let base_width = layout.size.width * accumulated_scale;
+    let base_height = layout.size.height * accumulated_scale;
+
+    let (x, y, width, height, transform_scale) =
+        if apply_transform && let Some(transform) = tree.render_transform() {
+            let bounds =
+                tree.cached_root_bounds()
+                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+            (
+                tx,
+                ty,
+                base_width * transform.scale,
+                base_height * transform.scale,
+                transform.scale,
+            )
+        } else {
+            (base_x, base_y, base_width, base_height, 1.0)
+        };
+
+    let combined_scale = transform_scale * accumulated_scale;
+    let effective_style = tree.compute_effective_style(view, state);
+    let tx = effective_style.translation[0] * combined_scale;
+    let ty = effective_style.translation[1] * combined_scale;
+    let (x, y) = (x + tx, y + ty);
+
+    if view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content
+        && let Some(ref key) = view.key
+    {
+        out.push(ScrollContainerInfo {
+            key: key.to_string(),
+            bounds: [x, y, width, height],
+            offset: tree
+                .get_scroll_offset_interpolated(view.id(), alpha)
+                .unwrap_or((0.0, 0.0)),
+        });
+        if cached_scroll_keys.contains(key.as_ref()) {
+            return;
+        }
+    }
+
+    let child_clip = if view.style.overflow.clips() {
+        Some(intersect_clip_rects(clip, [x, y, width, height]))
+    } else {
+        clip
+    };
+    let child_scale = accumulated_scale * view.style.subtree_scale;
+    let (child_x, child_y) = tree
+        .get_scroll_offset_interpolated(view.id(), alpha)
+        .map(|(sx, sy)| {
+            (
+                base_x + tx + sx * accumulated_scale,
+                base_y + ty + sy * accumulated_scale,
+            )
+        })
+        .unwrap_or((base_x + tx, base_y + ty));
+
+    for child in &view.children {
+        if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+            continue;
+        }
+        collect_descendant_scroll_containers(
+            tree,
+            state,
+            child,
+            child_x,
+            child_y,
+            child_scale,
+            child_clip,
+            apply_transform,
+            alpha,
+            cached_scroll_keys,
+            out,
         );
     }
 }

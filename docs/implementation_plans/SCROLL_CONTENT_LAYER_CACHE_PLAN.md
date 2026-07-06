@@ -174,10 +174,12 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
   `tick_scroll_offsets` retains entries still approaching the origin and drops fully-rested
   ones. Tests: `scroll_to_top_interpolates_like_any_other_offset`,
   `zero_offset_on_never_scrolled_view_is_a_noop`.
-- [ ] **Slice 1.5** — Direct-walk skip emits descendant infos. Add a collect-only recursive walk
-  (scroll containers + bounds, no quads/text/clip work) used by the skip at
-  `view_tree_scene.rs:636`. Test reproducing the inner-blit loss: outer skipped via direct walk
-  (fragment dirty, content-layer valid) must still emit the inner container's info.
+- [x] **Slice 1.5** — Direct-walk skip emits descendant infos. *(committed — see hash in log)*
+  As planned: `collect_descendant_scroll_containers` mirrors the main walk's position math
+  (layout, node transforms, root render transform, effective translation, interpolated offsets,
+  visibility culling) and stops at containers in `cached_scroll_keys` like the live walk.
+  Test `direct_walk_skip_emits_descendant_scroll_container_infos` reproduces the inner-blit loss
+  (verified to fail without the fix) and pins bounds equality with the full walk.
 
 ### Phase 2 — Content-space RTTs (behavior-preserving)
 
