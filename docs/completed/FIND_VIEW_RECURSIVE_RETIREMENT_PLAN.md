@@ -1,6 +1,6 @@
 # Retire `ViewTree::find_view_recursive` in Favor of `view_at`
 
-**Status:** Proposed
+**Status:** Complete — `find_view_recursive` is fully retired (implementation landed in `685b885`); `view_at` / `view_at_mut` are the replacements
 **Depends on:** `view-paths-fix` branch (view_paths index landed in lumina)
 **Not blocking:** §4d benchmark — not in the partial-update hot path
 

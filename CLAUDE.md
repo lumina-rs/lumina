@@ -362,7 +362,7 @@ Run `cargo run --release --example benchmark` to measure on your hardware.
 - Phase 12: Game Engine Integration (Bevy)
 - Phase 13: Embedded Optimization
 
-See `docs/MASTER_IMPLEMENTATION_PLAN.md` for details.
+See `docs/implementation_plans/` for active plans; fully finished plans live in `docs/completed/`.
 
 ## Visual Verification with MCP Server
 

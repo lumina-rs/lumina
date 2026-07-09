@@ -554,4 +554,4 @@ way it emits modals today.
   in [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
   (interactive spring mode + pan recognizer + tentative commit); the exit
   animation its overlay sibling depends on is in
-  [`OVERLAY_EXIT_ANIMATION_PLAN.md`](OVERLAY_EXIT_ANIMATION_PLAN.md).
+  [`OVERLAY_EXIT_ANIMATION_PLAN.md`](../completed/OVERLAY_EXIT_ANIMATION_PLAN.md).

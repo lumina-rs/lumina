@@ -143,7 +143,7 @@ masked filter actually lands.
 
 - `docs/implementation_plans/CLIPPED_BACKDROP_BLUR_PLAN.md` — Architecture
   decision #4 (the composite-stage stencil that superseded these), Slices 6–7.
-- `GPU_BUFFER_OWNERSHIP.md` / `BIND_GROUP_CACHE_IDENTITY.md` — sibling
+- `completed/GPU_BUFFER_OWNERSHIP.md` / `BIND_GROUP_CACHE_IDENTITY.md` — sibling
   "investigate why it's dead before deleting" write-ups for the blur pipelines'
   buffer and bind-group hazards.
 - Commit `e444a4d` — the variants' introduction (P6).

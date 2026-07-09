@@ -174,7 +174,7 @@ impl TrackedBuffer {
                         "TrackedBuffer({}): overlapping writes in one frame — \
                          {:?} then {:?}. The later write will clobber the \
                          earlier one at submit time. See \
-                         docs/GPU_BUFFER_OWNERSHIP.md.",
+                         docs/completed/GPU_BUFFER_OWNERSHIP.md.",
                         self.label, prior, new_range,
                     );
                 }
