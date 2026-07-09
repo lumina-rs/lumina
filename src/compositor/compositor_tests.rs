@@ -903,3 +903,147 @@ fn strata_all_backdrops_same_z() {
     assert_eq!(strata[0], (0, 0, 3)); // empty, 3 merged regions
     assert_eq!(strata[1], (0, 3, 0)); // all 3 backdrop quads
 }
+
+/// Validates the primitive the container-sized scroll RTT design builds on:
+/// rendering the same content through frame uniforms `(viewport_offset O,
+/// viewport_size V)` into a V-sized texture is exactly a crop at `O` of the
+/// full-window render. One quad sits fully inside the crop window, one
+/// crosses its edge (proving target-bounds clipping matches cropping).
+#[test]
+fn sdf_viewport_offset_is_crop_equivalent() {
+    use crate::api::{Color, Quad};
+    use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+    use crate::backend::pipelines::SdfFrameUniforms;
+    use crate::backend::readback::TextureReadback;
+
+    const WIN_W: u32 = 200;
+    const WIN_H: u32 = 152;
+    const OX: u32 = 32;
+    const OY: u32 = 24;
+    const VW: u32 = 96;
+    const VH: u32 = 64;
+
+    let config = HeadlessConfig::new(WIN_W, WIN_H).force_software(true);
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+
+    let instances = {
+        let comp = ctx.compositor_mut();
+        vec![
+            // Fully inside the crop window [32..128) × [24..88).
+            Quad::new()
+                .at(48.0, 40.0)
+                .size(40.0, 24.0)
+                .background(Color::srgb(0.8, 0.2, 0.2))
+                .to_instance(comp),
+            // Crosses the crop window's right and bottom edges.
+            Quad::new()
+                .at(100.0, 60.0)
+                .size(60.0, 60.0)
+                .background(Color::srgb(0.2, 0.4, 0.8))
+                .to_instance(comp),
+        ]
+    };
+
+    // Pass A: normal full-window render — this also uploads the frame's
+    // instance buffer, which pass B replays.
+    ctx.render(&instances, wgpu::Color::BLACK);
+
+    let device = ctx.device().clone();
+    let queue = ctx.queue().clone();
+
+    let full_readback = TextureReadback::new(&device, WIN_W, WIN_H);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("crop-equivalence full readback"),
+    });
+    full_readback.copy_texture_to_buffer(&mut encoder, &ctx.render_target().texture);
+    queue.submit(std::iter::once(encoder.finish()));
+    let full = full_readback
+        .read_pixels_blocking(&device)
+        .expect("read full render");
+
+    // Pass B: replay the same uploaded instances into a V-sized texture whose
+    // frame uniforms view the window through (origin O, viewport V).
+    let format = ctx.render_target().format;
+    let window_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("crop-equivalence window target"),
+        size: wgpu::Extent3d {
+            width: VW,
+            height: VH,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let window_view = window_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let comp = ctx.compositor_mut();
+    let resources = comp.resources.as_ref().expect("compositor initialized");
+    assert_eq!(
+        resources.background_buffer.len(),
+        2,
+        "precondition: both quads routed through the background buffer"
+    );
+
+    let mut uniforms = SdfFrameUniforms::without_cursor([VW as f32, VH as f32], 0.0);
+    uniforms.viewport_offset = [OX as f32, OY as f32];
+    let uniforms_offset = resources
+        .sdf_pipeline
+        .write_frame_uniforms(&queue, &uniforms);
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("crop-equivalence offset render"),
+    });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("crop-equivalence offset pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &window_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(resources.sdf_pipeline.pipeline());
+        pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
+        pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+        pass.set_bind_group(
+            2,
+            resources.sdf_pipeline.frame_uniforms_bind_group(),
+            &[uniforms_offset],
+        );
+        pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+        pass.set_vertex_buffer(1, resources.background_buffer.slice());
+        pass.draw(0..6, 0..resources.background_buffer.len() as u32);
+    }
+    let window_readback = TextureReadback::new(&device, VW, VH);
+    window_readback.copy_texture_to_buffer(&mut encoder, &window_texture);
+    queue.submit(std::iter::once(encoder.finish()));
+    let window = window_readback
+        .read_pixels_blocking(&device)
+        .expect("read offset render");
+
+    // The offset render must equal the full render cropped at O, byte for
+    // byte — same pixel density, same sample positions, same SDF math.
+    let full_stride = (WIN_W * 4) as usize;
+    let win_stride = (VW * 4) as usize;
+    for y in 0..VH as usize {
+        let full_row_start = (OY as usize + y) * full_stride + (OX as usize) * 4;
+        let full_row = &full[full_row_start..full_row_start + win_stride];
+        let win_row = &window[y * win_stride..(y + 1) * win_stride];
+        assert_eq!(
+            full_row, win_row,
+            "row {y}: offset render must be a crop of the full render"
+        );
+    }
+}

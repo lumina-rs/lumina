@@ -1779,10 +1779,14 @@ fn calculate_surface_effect(
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Fragment-shader clipping — replaces hardware scissor rects.
-    // clip_position.xy is in framebuffer coordinates (physical pixels).
+    // clip_position.xy is in framebuffer coordinates (physical pixels of the
+    // *render target*); adding viewport_offset maps it back to content space,
+    // where instance clip rects live. For the main pass the offset is (0,0)
+    // and this is a no-op; for content-space RTTs (scroll content layers) it
+    // lets the same screen-space clip rects apply unchanged.
     // discard does not break uniform control flow (WGSL spec: invocation
     // becomes a helper but continues executing for derivative purposes).
-    let frag = in.clip_position.xy;
+    let frag = in.clip_position.xy + frame.viewport_offset;
     let cr = in.clip_rect;
     if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
         discard;

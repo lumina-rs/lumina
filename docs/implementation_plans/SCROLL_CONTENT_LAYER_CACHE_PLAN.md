@@ -201,15 +201,20 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   backdrop-sampling `screen_pos` is target-local (`view_pos / viewport_size`) so it stays
   aligned with the backdrop copy in offset targets. All passes send `[0,0]`. Goldens
   pixel-identical.
-- [ ] **Slice 2.3** — Container-sized scroll RTTs, overscan 0. `ViewTreeTarget` for scroll
-  containers allocated at the container's physical clip size. Phase 0b passes write a dedicated
-  SDF frame-uniform slot (`viewport_offset` = clip origin in physical px, `viewport_size` =
-  texture size) and the new text slots likewise; translate in-RTT scissor rects, text fragment
-  `clip_rect`s, and the `BackdropCompositeTarget::ScrollRtt` coordinates. Phase 0c blit source
-  rect becomes texture-space. With overscan 0 the blit covers the whole texture, so goldens stay
-  pixel-identical. Unit test first (validate-assumptions rule): one quad rendered via
-  (origin O, viewport V) into a V-sized texture matches the same quad rendered via
-  (origin 0, window viewport) cropped at O.
+- [x] **Slice 2.3** — Container-sized scroll RTTs, overscan 0. *(committed — hash in log)*
+  Validation test first as planned: `sdf_viewport_offset_is_crop_equivalent` proves the
+  primitive byte-exact (offset render == cropped full render). `scroll_rtt_geometry` maps each
+  container to (texture origin floored to physical px, size ceiled) so RTT texels stay aligned
+  with window texels — fractional-DPI clip rects resample in the blit exactly as before.
+  Phase 0b writes a per-container SDF frame-uniform slot and text slots with the container's
+  origin/size; texture reuse is size-checked. Clipping needed **no rect translation anywhere**:
+  quads clip in the fragment shader against screen-space rects, so `sdf.wgsl` now maps
+  `clip_position` back to content space (`+ frame.viewport_offset`) before the test — a no-op
+  for every (0,0)-offset pass. Backdrop regions inside scroll subtrees are shifted into their
+  RTT's space up front (before the once-per-frame uniform prep), so blur source UVs, composite
+  geometry, and `ScrollRtt` dims all agree; text clips ride the blit window as before. Phase 0c
+  samples texture-space `(clip - origin)`. Memory drops from full-window to clip-sized per
+  container as a side effect. Goldens pixel-identical.
 - [ ] **Slice 2.4** — Overscan rendering. Scene generation expands the child clip and visibility
   culling for cached containers by the overscan margins (default factor 1.0 per scrolled axis,
   clamped to content bounds); textures sized accordingly; `ContentLayerEntry` records the

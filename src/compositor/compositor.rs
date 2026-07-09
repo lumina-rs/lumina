@@ -4256,13 +4256,13 @@ impl Compositor {
             // This replaces hardware scissor rects which depend on knowing
             // the actual render target size (unreliable on macOS during resize).
             //
-            // Alpha-mask and filter groups are rendered via RTT where
-            // viewport_offset shifts the coordinate system so clip_position.xy is
-            // in RTT-local space. Screen-space clip_rect values don't match that
-            // space, so we use the sentinel (no clipping). The alpha-mask RTT path
-            // applies its own scissor rects; the filter arm renders the subtree
-            // unclipped and applies the inherited ancestor clip at the composite
-            // ("filter first, ancestor clip second").
+            // Alpha-mask and filter groups use the sentinel (no clipping):
+            // the alpha-mask RTT path applies its own scissor rects, and the
+            // filter arm renders the subtree unclipped and applies the
+            // inherited ancestor clip at the composite ("filter first,
+            // ancestor clip second"). Screen-space clips would otherwise work
+            // in those RTTs too — the shader maps clip_position back to
+            // content space via viewport_offset before testing.
             let scale = self.state.scale_factor;
             let phys_clip = if group.alpha_mask.is_some() || group.filter.is_some() {
                 [0.0, 0.0, 100_000.0, 100_000.0]
@@ -4752,6 +4752,49 @@ impl Compositor {
             .write_frame_uniforms(queue, &frame_uniforms);
 
         // =========================================================================
+        // Scroll content-layer RTT geometry
+        // =========================================================================
+        // Each cached scroll container renders into a texture sized to its
+        // *clip rect* (not the window), positioned via the frame uniforms'
+        // viewport_offset. The texture origin snaps to whole physical pixels
+        // so RTT texels stay aligned with window texels — the Phase 0c blit
+        // then resamples exactly as the old full-window texture did, keeping
+        // fractional-DPI clip rects pixel-identical.
+        //
+        // key → (texture origin in physical px, texture size in px).
+        let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
+            let mut geometry = std::collections::HashMap::new();
+            for sc in scroll_containers {
+                let [cx, cy, cw, ch] = sc.bounds;
+                let ox = (cx * scale).floor();
+                let oy = (cy * scale).floor();
+                let tw = (((cx + cw) * scale).ceil() - ox).max(1.0) as u32;
+                let th = (((cy + ch) * scale).ceil() - oy).max(1.0) as u32;
+                geometry.insert(sc.key.clone(), ([ox, oy], (tw, th)));
+            }
+            geometry
+        };
+
+        // Backdrop regions inside a scroll subtree blur and composite within
+        // that container's RTT, whose space is the container's own — shift
+        // them from window space into it up front, so the uniform prep below,
+        // the blur source UVs, and the composite geometry all agree.
+        for gr in &mut group_ranges {
+            if let Some(([ox, oy], _)) = gr
+                .scroll_container_key
+                .as_deref()
+                .and_then(|k| scroll_rtt_geometry.get(k))
+            {
+                for stratum in &mut gr.strata {
+                    for region in &mut stratum.backdrop_regions {
+                        region.rect[0] -= ox / scale;
+                        region.rect[1] -= oy / scale;
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
         // Upfront backdrop uniform preparation — one call per frame
         // =========================================================================
         // Collect all backdrop regions across all group_ranges / strata in
@@ -4781,6 +4824,15 @@ impl Compositor {
 
                     let uniforms: Vec<_> = group_ranges.iter()
                         .flat_map(|gr| {
+                            // Scroll-container regions were shifted into their
+                            // RTT's space above; their source is that RTT, so
+                            // UV/scissor math must use its dimensions.
+                            let group_source_dims = gr
+                                .scroll_container_key
+                                .as_deref()
+                                .and_then(|k| scroll_rtt_geometry.get(k))
+                                .map(|(_, dims)| *dims)
+                                .unwrap_or((source_w, source_h));
                             // For alpha-mask groups, compute the RTT coordinate
                             // transform so the uniform's clip_rect is in
                             // pool-texture pixel space (matching in.position.xy
@@ -4803,7 +4855,7 @@ impl Compositor {
                                 .flat_map(|s| s.backdrop_regions.iter())
                                 .map(move |region| {
                                     crate::compositor::render::backdrop_subpass::build_material_uniforms(
-                                        region, scale, (source_w, source_h), time,
+                                        region, scale, group_source_dims, time,
                                         rtt_transform.as_ref(),
                                     )
                                 })
@@ -5360,6 +5412,7 @@ impl Compositor {
         let mut scroll_rtt_targets: Vec<(
             String,
             std::sync::Arc<crate::compositor::resources::ViewTreeTarget>,
+            [f32; 2],
         )> = Vec::new();
         for key in &scroll_keys {
             let has_fresh_quads = group_ranges
@@ -5368,21 +5421,31 @@ impl Compositor {
             let has_fresh_text = scroll_text_phases.iter().any(|(k, _, _, _)| k == key);
 
             if has_fresh_quads || has_fresh_text {
-                // Reuse the existing target texture if available to avoid
-                // GPU allocation churn during interaction animations.
+                // Container-sized target: the texture covers exactly the
+                // container's clip rect (see `scroll_rtt_geometry`); content
+                // renders into it via viewport_offset. Fall back to the full
+                // window when no geometry exists for the key this frame.
+                let (origin, (tex_w, tex_h)) = scroll_rtt_geometry
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or(([0.0, 0.0], (width, height)));
+                // Reuse the existing target texture when its size still
+                // matches (avoids allocation churn during animations); a
+                // resized container gets a fresh texture.
                 let target = self
                     .content_layer_cache
                     .get(key)
                     .and_then(|entry| entry.target.clone())
+                    .filter(|t| t.width == tex_w && t.height == tex_h)
                     .unwrap_or_else(|| {
                         std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
                             &device,
                             surface_format,
-                            width,
-                            height,
+                            tex_w,
+                            tex_h,
                         ))
                     });
-                scroll_rtt_targets.push((key.clone(), target));
+                scroll_rtt_targets.push((key.clone(), target, origin));
             }
             // No fresh content: subtree was skipped, cached RTT is still valid
         }
@@ -5429,8 +5492,28 @@ impl Compositor {
         // Phase 0b: Render each fresh scroll container into its own RTT.
         // Backdrop quads inside a scroll subtree sample scene_tex via
         // run_backdrop_sub_pass — that's why this happens after Phase 0a.
-        for (key, target) in &scroll_rtt_targets {
+        for (key, target, origin) in &scroll_rtt_targets {
             let key_ref = key.clone();
+
+            // Every pass into this RTT views content space through
+            // (viewport_offset = texture origin, viewport_size = texture
+            // size): instance data stays in window space, the vertex shader
+            // translates, and the fragment clip test maps back.
+            let rtt_frame_uniforms_offset = {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
+                    [target.width as f32, target.height as f32],
+                    time,
+                )
+                .with_debug_mode(self.state.debug_mode);
+                rtt_uniforms.viewport_offset = *origin;
+                resources
+                    .sdf_pipeline
+                    .write_frame_uniforms(queue, &rtt_uniforms)
+            };
 
             let has_quads = group_ranges.iter().any(|gr| {
                 gr.scroll_container_key.as_deref() == Some(key_ref.as_str()) && !gr.has_stencil
@@ -5448,9 +5531,10 @@ impl Compositor {
                 if any_backdrop {
                     // Per-stratum rendering: walk each group's strata and
                     // interleave content draws with backdrop sub-passes that
-                    // target the scroll RTT. Scroll RTTs are full-screen-sized
-                    // and use screen-space coordinates, so no coordinate
-                    // translation is needed.
+                    // target the scroll RTT. Backdrop regions were shifted
+                    // into the RTT's own space up front (see the region
+                    // translation beside `scroll_rtt_geometry`), so blur
+                    // sources and composites need no further translation.
                     let mut scroll_load_op: wgpu::LoadOp<wgpu::Color> =
                         wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
 
@@ -5496,7 +5580,7 @@ impl Compositor {
                                 render_pass.set_bind_group(
                                     2,
                                     resources.sdf_pipeline.frame_uniforms_bind_group(),
-                                    &[frame_uniforms_offset],
+                                    &[rtt_frame_uniforms_offset],
                                 );
                                 render_pass.set_vertex_buffer(
                                     0,
@@ -5583,7 +5667,7 @@ impl Compositor {
                                     (source_w, source_h),
                                     crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::ScrollRtt {
                                         view: &target.view,
-                                        physical_dims: (width, height),
+                                        physical_dims: (target.width, target.height),
                                     },
                                     time,
                                     scale,
@@ -5608,7 +5692,7 @@ impl Compositor {
                         &target.view,
                         &group_ranges,
                         wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        frame_uniforms_offset,
+                        rtt_frame_uniforms_offset,
                         textures,
                         |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
                     )?;
@@ -5655,8 +5739,9 @@ impl Compositor {
                         pg,
                         sg,
                         self.state.text_buffer_capacity,
-                        width,
-                        height,
+                        target.width,
+                        target.height,
+                        *origin,
                     )?;
                     let _ = vg;
                 }
@@ -5664,8 +5749,8 @@ impl Compositor {
 
             let entry = self.content_layer_cache.get_or_create(
                 key,
-                width as f32 / scale,
-                height as f32 / scale,
+                target.width as f32 / scale,
+                target.height as f32 / scale,
             );
             entry.target = Some(std::sync::Arc::clone(target));
             // Record the offset this content was actually positioned with —
@@ -5719,6 +5804,16 @@ impl Compositor {
                     let pw = cw * scale;
                     let ph = ch * scale;
 
+                    // The source rect is texture-space: the container-sized
+                    // RTT starts at `origin` in window coordinates, so the
+                    // clip window sits at (px - ox, py - oy) within it. A
+                    // legacy full-window texture has origin (0,0) and the
+                    // same math reproduces the old window-space sampling.
+                    let [ox, oy] = scroll_rtt_geometry
+                        .get(key.as_str())
+                        .map(|(origin, _)| *origin)
+                        .unwrap_or([0.0, 0.0]);
+
                     resources.blit_pipeline.encode_positioned(
                         encoder,
                         &device,
@@ -5727,8 +5822,8 @@ impl Compositor {
                             source: &rtt.view,
                             target: &scene_view,
                             source_rect: [
-                                px / rtt.width as f32,
-                                py / rtt.height as f32,
+                                (px - ox) / rtt.width as f32,
+                                (py - oy) / rtt.height as f32,
                                 pw / rtt.width as f32,
                                 ph / rtt.height as f32,
                             ],
@@ -9605,6 +9700,7 @@ fn render_text_groups_to_target(
     buffer_capacity: usize,
     width: u32,
     height: u32,
+    viewport_offset: [f32; 2],
 ) -> Result<(), CompositorError> {
     // Plain text
     if !plain_groups.is_empty() {
@@ -9623,7 +9719,7 @@ fn render_text_groups_to_target(
 
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
+            viewport_offset,
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -9688,7 +9784,7 @@ fn render_text_groups_to_target(
 
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
+            viewport_offset,
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
