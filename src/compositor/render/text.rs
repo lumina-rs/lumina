@@ -384,7 +384,7 @@ fn render_plain_text(
         viewport_size: [width as f32, height as f32],
         _padding: [0.0, 0.0],
     };
-    text_pipeline.update_uniforms(queue, &text_uniforms);
+    let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
     let total_instances = state.clamp_text_instances(state.scaled_text_buffer.len(), "plain");
 
@@ -422,7 +422,11 @@ fn render_plain_text(
     });
 
     render_pass.set_pipeline(text_pipeline.pipeline());
-    render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        text_pipeline.uniform_bind_group(),
+        &[text_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -590,7 +594,7 @@ fn render_styled_text(
         viewport_size: [width as f32, height as f32],
         _padding: [0.0, 0.0],
     };
-    styled_pipeline.update_uniforms(queue, &text_uniforms);
+    let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
     let total_instances =
         state.clamp_text_instances(state.scaled_styled_text_buffer.len(), "styled");
@@ -629,7 +633,11 @@ fn render_styled_text(
     });
 
     render_pass.set_pipeline(styled_pipeline.pipeline());
-    render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        styled_pipeline.uniform_bind_group(),
+        &[text_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -982,7 +990,7 @@ fn render_vibrant_text(
             0.0, // reserved
         ],
     };
-    vibrant_pipeline.update_uniforms(queue, &uniforms);
+    let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(queue, &uniforms);
 
     // Write instances to GPU buffer
     trace_text_upload(total_instances as u32, "vibrant");
@@ -1022,7 +1030,11 @@ fn render_vibrant_text(
     });
 
     render_pass.set_pipeline(vibrant_pipeline.pipeline());
-    render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        vibrant_pipeline.uniform_bind_group(),
+        &[vibrant_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
     render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());

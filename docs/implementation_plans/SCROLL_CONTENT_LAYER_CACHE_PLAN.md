@@ -186,10 +186,13 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
 The structural change, executed with zero visual difference so the existing golden suite proves
 the coordinate transform exact. Refactor rule applies: run goldens before and after every slice.
 
-- [ ] **Slice 2.1** — Per-pass text uniforms. Convert `TextPipeline`, styled, and vibrant
-  pipelines from a single shared uniform buffer to dynamic-offset slots
-  (mirror `SdfPipeline::write_frame_uniforms` / `frame_uniforms_bind_group`, including the
-  per-frame slot reset). Every existing pass writes its own slot with today's values. Goldens
+- [x] **Slice 2.1** — Per-pass text uniforms. *(committed — hash in log)*
+  `TextPipeline`, `StyledTextPipeline`, `VibrantTextPipeline` converted to dynamic-offset slots
+  (`write_uniforms(queue, &u) -> offset`, 64 aligned slots, wrap-around counter — matching
+  `SdfPipeline::write_frame_uniforms`, which has no explicit per-frame reset either; 64 slots
+  because Phase 2.3 spends one per scroll container per pipeline). All 18 call sites converted.
+  The pre-existing `create_rtt_uniform_resources` workaround (fresh buffer+bind group per RTT
+  pass, in fade-layer and layer-filter text) is deleted — dynamic offsets subsume it. Goldens
   pixel-identical.
 - [ ] **Slice 2.2** — Text `viewport_offset`. `TextUniforms._padding` → `viewport_offset:
   [f32; 2]`; text/styled/vibrant WGSL vertex shaders subtract it before NDC (uniform control

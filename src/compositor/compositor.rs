@@ -3632,7 +3632,7 @@ impl Compositor {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        text_pipeline.update_uniforms(&queue, &text_uniforms);
+        let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -3687,7 +3687,11 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(
+            0,
+            text_pipeline.uniform_bind_group(),
+            &[text_uniforms_offset],
+        );
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -3766,7 +3770,7 @@ impl Compositor {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        styled_pipeline.update_uniforms(&queue, &text_uniforms);
+        let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -3821,7 +3825,11 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(
+            0,
+            styled_pipeline.uniform_bind_group(),
+            &[text_uniforms_offset],
+        );
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -4020,7 +4028,7 @@ impl Compositor {
                 0.0, // reserved
             ],
         };
-        vibrant_pipeline.update_uniforms(&queue, &uniforms);
+        let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(&queue, &uniforms);
 
         // Create bind groups for atlas and backdrop
         let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
@@ -4077,7 +4085,11 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(vibrant_pipeline.pipeline());
-        render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(
+            0,
+            vibrant_pipeline.uniform_bind_group(),
+            &[vibrant_uniforms_offset],
+        );
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
@@ -7888,7 +7900,7 @@ impl Compositor {
                 viewport_size: [width as f32, height as f32],
                 _padding: [0.0, 0.0],
             };
-            text_pipeline.update_uniforms(&queue, &text_uniforms);
+            let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
             let atlas_bind_group_key =
                 text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -7932,7 +7944,11 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(text_pipeline.pipeline());
-                render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(
+                    0,
+                    text_pipeline.uniform_bind_group(),
+                    &[text_uniforms_offset],
+                );
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -7974,7 +7990,7 @@ impl Compositor {
                 viewport_size: [width as f32, height as f32],
                 _padding: [0.0, 0.0],
             };
-            styled_pipeline.update_uniforms(&queue, &text_uniforms);
+            let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
             let atlas_bind_group_key =
                 styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -8018,7 +8034,11 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(styled_pipeline.pipeline());
-                render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+                render_pass.set_bind_group(
+                    0,
+                    styled_pipeline.uniform_bind_group(),
+                    &[text_uniforms_offset],
+                );
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -8418,7 +8438,7 @@ impl Compositor {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        text_pipeline.update_uniforms(queue, &uniforms);
+        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         // Scale and upload instance data using reusable buffer
         let count = self
@@ -8459,7 +8479,11 @@ impl Compositor {
         }
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(
+            0,
+            text_pipeline.uniform_bind_group(),
+            &[text_uniforms_offset],
+        );
         // Borrow cache for reading during render pass
         let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
             return Ok(());
@@ -8518,7 +8542,7 @@ impl Compositor {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        text_pipeline.update_uniforms(queue, &uniforms);
+        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         // Scale and upload instance data
         let count = self
@@ -8551,7 +8575,11 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+        render_pass.set_bind_group(
+            0,
+            text_pipeline.uniform_bind_group(),
+            &[text_uniforms_offset],
+        );
         let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
             return Ok(());
         };
@@ -9368,17 +9396,13 @@ impl Compositor {
         );
 
         // Viewport uniforms are per-pass (each fade layer renders at its own
-        // content size) and render passes execute at submit time, so a shared
-        // uniform buffer would carry only the last pass's size. Build the
-        // buffer + bind group fresh per use; the encoded pass keeps them
-        // alive.
-        let (rtt_text_uniform_buffer, rtt_text_uniform_bind_group) =
-            text_pipeline.create_rtt_uniform_resources(&device);
+        // content size) and render passes execute at submit time — this pass
+        // writes its own dynamic-offset slot.
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        queue.write_buffer(&rtt_text_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -9419,8 +9443,12 @@ impl Compositor {
         render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        // Per-pass uniform bind group (each pass has its own viewport size)
-        render_pass.set_bind_group(0, &rtt_text_uniform_bind_group, &[]);
+        // Per-pass uniform slot (each pass has its own viewport size)
+        render_pass.set_bind_group(
+            0,
+            text_pipeline.uniform_bind_group(),
+            &[text_uniforms_offset],
+        );
         let Some(atlas_bind_group) =
             text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
         else {
@@ -9595,7 +9623,7 @@ fn render_text_groups_to_target(
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        text_pipeline.update_uniforms(queue, &text_uniforms);
+        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
         let atlas_bind_group_key =
             text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -9620,7 +9648,11 @@ fn render_text_groups_to_target(
             });
 
             render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(
+                0,
+                text_pipeline.uniform_bind_group(),
+                &[text_uniforms_offset],
+            );
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -9656,7 +9688,7 @@ fn render_text_groups_to_target(
             viewport_size: [width as f32, height as f32],
             _padding: [0.0, 0.0],
         };
-        styled_pipeline.update_uniforms(queue, &text_uniforms);
+        let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
         let atlas_bind_group_key =
             styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -9681,7 +9713,11 @@ fn render_text_groups_to_target(
             });
 
             render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+            render_pass.set_bind_group(
+                0,
+                styled_pipeline.uniform_bind_group(),
+                &[text_uniforms_offset],
+            );
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -9710,13 +9746,10 @@ fn render_text_groups_to_target(
 /// with `LoadOp::Load`, so it composites over content already in the target (the
 /// layer's quad pass).
 ///
-/// Distinct from [`render_text_groups_to_target`], it builds a **fresh uniform
-/// per call** (via each pipeline's `create_rtt_uniform_resources`) instead of the
-/// shared pipeline uniform: an RTT viewport differs from the main pass's, and
-/// buffer writes are immediate while passes are deferred, so a shared uniform
-/// would let the last write win for both. The transient buffer/bind group are
-/// dropped here but kept alive by the encoder until submit — the same pattern the
-/// blur passes use.
+/// Each pass writes its own dynamic-offset uniform slot (`write_uniforms`):
+/// an RTT viewport differs from the main pass's, and buffer writes are
+/// immediate while passes are deferred, so sharing one write would let the
+/// last pass's viewport win for both.
 ///
 /// The layer-filter arm is the first caller; the alpha-mask arm (whose RTT text
 /// is the analogous follow-up) can adopt it unchanged — only its CPU-side text
@@ -9755,9 +9788,7 @@ fn render_text_ranges_to_rtt(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let (uniform_buffer, uniform_bind_group) =
-            text_pipeline.create_rtt_uniform_resources(device);
-        queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         let atlas_bind_group_key =
             text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -9782,7 +9813,11 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+            render_pass.set_bind_group(
+                0,
+                text_pipeline.uniform_bind_group(),
+                &[text_uniforms_offset],
+            );
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -9813,9 +9848,7 @@ fn render_text_ranges_to_rtt(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let (uniform_buffer, uniform_bind_group) =
-            styled_pipeline.create_rtt_uniform_resources(device);
-        queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &uniforms);
 
         let atlas_bind_group_key =
             styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -9840,7 +9873,11 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+            render_pass.set_bind_group(
+                0,
+                styled_pipeline.uniform_bind_group(),
+                &[text_uniforms_offset],
+            );
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));

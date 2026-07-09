@@ -167,7 +167,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         viewport_size: [viewport.width as f32, viewport.height as f32],
         _padding: [0.0, 0.0],
     };
-    text_pipeline.update_uniforms(queue, &text_uniforms);
+    let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
     let atlas_bind_group_key =
         text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -210,7 +210,11 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     });
 
     render_pass.set_pipeline(text_pipeline.pipeline());
-    render_pass.set_bind_group(0, text_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        text_pipeline.uniform_bind_group(),
+        &[text_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -283,7 +287,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         viewport_size: [viewport.width as f32, viewport.height as f32],
         _padding: [0.0, 0.0],
     };
-    styled_pipeline.update_uniforms(queue, &text_uniforms);
+    let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
     let atlas_bind_group_key =
         styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -326,7 +330,11 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     });
 
     render_pass.set_pipeline(styled_pipeline.pipeline());
-    render_pass.set_bind_group(0, styled_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        styled_pipeline.uniform_bind_group(),
+        &[text_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, styled_buffer.slice(..));
@@ -412,7 +420,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         secondary_color: config.secondary_color,
         vibrancy_params: [config.lum_min, config.lum_max, config.contrast_boost, 0.0],
     };
-    vibrant_pipeline.update_uniforms(queue, &uniforms);
+    let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(queue, &uniforms);
 
     // Create bind groups
     let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
@@ -460,7 +468,11 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     });
 
     render_pass.set_pipeline(vibrant_pipeline.pipeline());
-    render_pass.set_bind_group(0, vibrant_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        vibrant_pipeline.uniform_bind_group(),
+        &[vibrant_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
     render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());

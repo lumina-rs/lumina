@@ -4,7 +4,7 @@
 //! - [`TextPipeline`] - Basic text rendering from glyph atlas
 //! - [`StyledTextPipeline`] - Extended with outline and shadow effects
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -12,6 +12,11 @@ use bytemuck::{Pod, Zeroable};
 use crate::backend::buffers::{QuadVertex, StyledTextInstance, TextInstance};
 
 /// Uniform data passed to the text shader.
+///
+/// Written per render pass into a dynamic-offset slot (see
+/// [`TextPipeline::write_uniforms`]): buffer writes are immediate while render
+/// passes are deferred, so two passes with different values — the main pass
+/// and any RTT pass — must each own a slot or the last write wins for both.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct TextUniforms {
@@ -43,7 +48,11 @@ pub struct TextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
-    uniform_bind_group_layout: wgpu::BindGroupLayout,
+    /// Alignment of one uniform slot (device minimum, ≥ struct size).
+    uniform_alignment: u32,
+    /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
+    /// [`MAX_UNIFORM_SLOTS`](Self::MAX_UNIFORM_SLOTS).
+    uniform_slot: Cell<u32>,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Cached atlas bind groups keyed by texture view pointer address.
@@ -63,7 +72,8 @@ impl TextPipeline {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/text.wgsl").into()),
         });
 
-        // Create uniform bind group layout (group 0)
+        // Create uniform bind group layout (group 0) — dynamic offset so each
+        // pass (main, RTT) selects its own slot in one shared buffer.
         let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Text Uniform Bind Group Layout"),
@@ -72,8 +82,10 @@ impl TextPipeline {
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<TextUniforms>() as u64,
+                        ),
                     },
                     count: None,
                 }],
@@ -161,21 +173,29 @@ impl TextPipeline {
             bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
         );
 
-        // Create uniform buffer
+        // Create the slotted uniform buffer: one aligned slot per pass.
+        let uniform_alignment = device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(std::mem::size_of::<TextUniforms>() as u32);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Uniform Buffer"),
-            size: std::mem::size_of::<TextUniforms>() as u64,
+            size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        // Create uniform bind group
+        // Create uniform bind group (dynamic offset selects the slot)
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Text Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniform_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<TextUniforms>() as u64),
+                }),
             }],
         });
 
@@ -195,40 +215,12 @@ impl TextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
-            uniform_bind_group_layout,
+            uniform_alignment,
+            uniform_slot: Cell::new(0),
             atlas_bind_group_layout,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
         }
-    }
-
-    /// Creates a uniform buffer and bind group for RTT rendering.
-    ///
-    /// RTT text rendering needs its own uniform buffer because buffer writes are
-    /// immediate but render passes are deferred. If RTT and main rendering share
-    /// the same uniform buffer, the main pass's viewport_size overwrites the RTT
-    /// value before the GPU executes.
-    pub fn create_rtt_uniform_resources(
-        &self,
-        device: &wgpu::Device,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("RTT Text Uniform Buffer"),
-            size: std::mem::size_of::<TextUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("RTT Text Uniform Bind Group"),
-            layout: &self.uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-
-        (buffer, bind_group)
     }
 
     /// Creates a bind group for a glyph atlas texture.
@@ -330,15 +322,39 @@ impl TextPipeline {
         &self.vertex_buffer
     }
 
-    /// Returns a reference to the uniform bind group.
+    /// Returns the uniform bind group (group 0).
+    ///
+    /// Use with a dynamic offset from [`Self::write_uniforms`]:
+    /// `render_pass.set_bind_group(0, pipeline.uniform_bind_group(), &[offset])`.
     #[inline]
     pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
         &self.uniform_bind_group
     }
 
-    /// Updates the uniform buffer with new values.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+    /// Maximum uniform slots per submission.
+    ///
+    /// Each render pass that draws with this pipeline consumes one slot —
+    /// main pass, overlays, and one per scroll/filter/alpha-mask RTT — so the
+    /// budget is sized well above any realistic pass count per frame.
+    const MAX_UNIFORM_SLOTS: u32 = 64;
+
+    /// Writes uniforms to the next buffer slot and returns the dynamic
+    /// offset to pass to `set_bind_group(0, ..., &[offset])`.
+    ///
+    /// Buffer writes are immediate while render passes are deferred, so every
+    /// pass must own a slot: sharing one write would let the last pass's
+    /// values win for all of them. The slot counter wraps after
+    /// [`Self::MAX_UNIFORM_SLOTS`].
+    pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) -> u32 {
+        let slot = self.uniform_slot.get();
+        let offset = slot * self.uniform_alignment;
+        queue.write_buffer(
+            &self.uniform_buffer,
+            offset as u64,
+            bytemuck::bytes_of(uniforms),
+        );
+        self.uniform_slot.set((slot + 1) % Self::MAX_UNIFORM_SLOTS);
+        offset
     }
 }
 
@@ -358,9 +374,11 @@ pub struct StyledTextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
-    /// Kept so RTT passes can mint their own viewport uniform bind group (see
-    /// [`StyledTextPipeline::create_rtt_uniform_resources`]).
-    uniform_bind_group_layout: wgpu::BindGroupLayout,
+    /// Alignment of one uniform slot (device minimum, ≥ struct size).
+    uniform_alignment: u32,
+    /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
+    /// [`MAX_UNIFORM_SLOTS`](Self::MAX_UNIFORM_SLOTS).
+    uniform_slot: Cell<u32>,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Cached atlas bind groups keyed by texture view pointer address.
@@ -380,7 +398,8 @@ impl StyledTextPipeline {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/styled_text.wgsl").into()),
         });
 
-        // Create uniform bind group layout (group 0)
+        // Create uniform bind group layout (group 0) — dynamic offset so each
+        // pass (main, RTT) selects its own slot in one shared buffer.
         let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Styled Text Uniform Bind Group Layout"),
@@ -389,8 +408,10 @@ impl StyledTextPipeline {
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<TextUniforms>() as u64,
+                        ),
                     },
                     count: None,
                 }],
@@ -478,21 +499,29 @@ impl StyledTextPipeline {
             bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
         );
 
-        // Create uniform buffer
+        // Create the slotted uniform buffer: one aligned slot per pass.
+        let uniform_alignment = device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(std::mem::size_of::<TextUniforms>() as u32);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Styled Text Uniform Buffer"),
-            size: std::mem::size_of::<TextUniforms>() as u64,
+            size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        // Create uniform bind group
+        // Create uniform bind group (dynamic offset selects the slot)
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Styled Text Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniform_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<TextUniforms>() as u64),
+                }),
             }],
         });
 
@@ -512,7 +541,8 @@ impl StyledTextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
-            uniform_bind_group_layout,
+            uniform_alignment,
+            uniform_slot: Cell::new(0),
             atlas_bind_group_layout,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
@@ -618,46 +648,39 @@ impl StyledTextPipeline {
         &self.vertex_buffer
     }
 
-    /// Returns a reference to the uniform bind group.
+    /// Returns the uniform bind group (group 0).
+    ///
+    /// Use with a dynamic offset from [`Self::write_uniforms`]:
+    /// `render_pass.set_bind_group(0, pipeline.uniform_bind_group(), &[offset])`.
     #[inline]
     pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
         &self.uniform_bind_group
     }
 
-    /// Updates the uniform buffer with new values.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
-    }
-
-    /// Creates a fresh uniform buffer and bind group for rendering into an
-    /// offscreen target with its own viewport size.
+    /// Maximum uniform slots per submission.
     ///
-    /// Same rationale as the plain pipeline's
-    /// [`TextPipeline::create_rtt_uniform_resources`]: buffer writes are immediate
-    /// but render passes are deferred, so an RTT pass whose viewport differs from
-    /// the main pass needs its own uniform — sharing one would let the last write
-    /// win for both. Layer-filter text uses one of these per filtered group.
-    pub fn create_rtt_uniform_resources(
-        &self,
-        device: &wgpu::Device,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("RTT Styled Text Uniform Buffer"),
-            size: std::mem::size_of::<TextUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+    /// Each render pass that draws with this pipeline consumes one slot —
+    /// main pass, overlays, and one per scroll/filter/alpha-mask RTT — so the
+    /// budget is sized well above any realistic pass count per frame.
+    const MAX_UNIFORM_SLOTS: u32 = 64;
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("RTT Styled Text Uniform Bind Group"),
-            layout: &self.uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-
-        (buffer, bind_group)
+    /// Writes uniforms to the next buffer slot and returns the dynamic
+    /// offset to pass to `set_bind_group(0, ..., &[offset])`.
+    ///
+    /// Buffer writes are immediate while render passes are deferred, so every
+    /// pass must own a slot: sharing one write would let the last pass's
+    /// values win for all of them. The slot counter wraps after
+    /// [`Self::MAX_UNIFORM_SLOTS`].
+    pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) -> u32 {
+        let slot = self.uniform_slot.get();
+        let offset = slot * self.uniform_alignment;
+        queue.write_buffer(
+            &self.uniform_buffer,
+            offset as u64,
+            bytemuck::bytes_of(uniforms),
+        );
+        self.uniform_slot.set((slot + 1) % Self::MAX_UNIFORM_SLOTS);
+        offset
     }
 }
 
