@@ -382,7 +382,7 @@ fn render_plain_text(
 
     let text_uniforms = TextUniforms {
         viewport_size: [width as f32, height as f32],
-        _padding: [0.0, 0.0],
+        viewport_offset: [0.0, 0.0],
     };
     let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -592,7 +592,7 @@ fn render_styled_text(
 
     let text_uniforms = TextUniforms {
         viewport_size: [width as f32, height as f32],
-        _padding: [0.0, 0.0],
+        viewport_offset: [0.0, 0.0],
     };
     let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -989,6 +989,8 @@ fn render_vibrant_text(
             config.contrast_boost,
             0.0, // reserved
         ],
+        viewport_offset: [0.0, 0.0],
+        _padding: [0.0, 0.0],
     };
     let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(queue, &uniforms);
 

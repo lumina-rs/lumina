@@ -194,9 +194,12 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   The pre-existing `create_rtt_uniform_resources` workaround (fresh buffer+bind group per RTT
   pass, in fade-layer and layer-filter text) is deleted — dynamic offsets subsume it. Goldens
   pixel-identical.
-- [ ] **Slice 2.2** — Text `viewport_offset`. `TextUniforms._padding` → `viewport_offset:
-  [f32; 2]`; text/styled/vibrant WGSL vertex shaders subtract it before NDC (uniform control
-  flow — vertex stage, no sampling implications). All existing passes pass `[0,0]`. Goldens
+- [x] **Slice 2.2** — Text `viewport_offset`. *(committed — hash in log)*
+  `TextUniforms._padding` → `viewport_offset`; `VibrantTextUniforms` had no padding, so it
+  gained a proper `viewport_offset: [f32; 2]` + `_padding` (64 → 80 bytes, WGSL struct updated
+  to match). All three vertex shaders subtract it before NDC; the vibrant shader's
+  backdrop-sampling `screen_pos` is target-local (`view_pos / viewport_size`) so it stays
+  aligned with the backdrop copy in offset targets. All passes send `[0,0]`. Goldens
   pixel-identical.
 - [ ] **Slice 2.3** — Container-sized scroll RTTs, overscan 0. `ViewTreeTarget` for scroll
   containers allocated at the container's physical clip size. Phase 0b passes write a dedicated

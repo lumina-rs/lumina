@@ -37,6 +37,15 @@ pub struct VibrantTextUniforms {
     /// [2]: contrast boost
     /// [3]: reserved
     pub vibrancy_params: [f32; 4],
+    /// Content-space origin of the render target in pixels [x, y].
+    ///
+    /// Subtracted from glyph positions before NDC conversion, so a pass can
+    /// render content-space instance data into a texture whose origin isn't
+    /// the window's (0,0) — the scroll content-layer RTTs. `[0, 0]` for the
+    /// main pass and all window-space targets.
+    pub viewport_offset: [f32; 2],
+    /// Padding to keep the struct 16-byte aligned.
+    pub _padding: [f32; 2],
 }
 
 impl Default for VibrantTextUniforms {
@@ -50,6 +59,8 @@ impl Default for VibrantTextUniforms {
             secondary_color: [0.1, 0.1, 0.1, 1.0],
             // Default thresholds: switch at 0.5 luminance
             vibrancy_params: [0.3, 0.7, 0.2, 0.0],
+            viewport_offset: [0.0, 0.0],
+            _padding: [0.0, 0.0],
         }
     }
 }
@@ -508,8 +519,10 @@ mod tests {
 
     #[test]
     fn vibrant_text_uniforms_size() {
-        // Verify struct alignment (64 bytes: 2+2+4+4+4 f32 = 16 f32 = 64 bytes)
-        assert_eq!(std::mem::size_of::<VibrantTextUniforms>(), 64);
+        // Verify struct alignment (80 bytes: 2+2+4+4+4+2+2 f32 = 20 f32),
+        // a multiple of 16 as WebGPU uniform layout requires. Must match the
+        // WGSL `VibrantTextUniforms` struct in vibrant_text.wgsl.
+        assert_eq!(std::mem::size_of::<VibrantTextUniforms>(), 80);
     }
 
     #[test]

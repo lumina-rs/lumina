@@ -22,15 +22,20 @@ use crate::backend::buffers::{QuadVertex, StyledTextInstance, TextInstance};
 pub struct TextUniforms {
     /// Viewport size in pixels [width, height]
     pub viewport_size: [f32; 2],
-    /// Padding to align to 16 bytes
-    pub _padding: [f32; 2],
+    /// Content-space origin of the render target in pixels [x, y].
+    ///
+    /// Subtracted from glyph positions before NDC conversion, so a pass can
+    /// render content-space instance data into a texture whose origin isn't
+    /// the window's (0,0) — the scroll content-layer RTTs. `[0, 0]` for the
+    /// main pass and all window-space targets.
+    pub viewport_offset: [f32; 2],
 }
 
 impl Default for TextUniforms {
     fn default() -> Self {
         Self {
             viewport_size: [800.0, 600.0],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         }
     }
 }

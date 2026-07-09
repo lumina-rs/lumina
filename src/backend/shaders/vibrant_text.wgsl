@@ -27,6 +27,11 @@ struct VibrantTextUniforms {
     // z: contrast boost (0.0-1.0, how much to enhance contrast)
     // w: reserved
     vibrancy_params: vec4<f32>,
+    // Content-space origin of the render target: subtracted from glyph
+    // positions before NDC, so content-space instances can render into a
+    // texture whose origin isn't the window's (0,0). (0,0) for the main pass.
+    viewport_offset: vec2<f32>,
+    _padding: vec2<f32>,
 }
 
 @group(0) @binding(0)
@@ -138,9 +143,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Convert to NDC (normalized device coordinates)
     // Flip Y axis (GPU has Y pointing down in framebuffer)
+    let view_pos = pixel_pos - uniforms.viewport_offset;
     let ndc = vec2<f32>(
-        (pixel_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (pixel_pos.y / uniforms.viewport_size.y) * 2.0
+        (view_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
+        1.0 - (view_pos.y / uniforms.viewport_size.y) * 2.0
     );
 
     // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
@@ -155,8 +161,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.color = instance.inst_color;
 
-    // Screen position for backdrop sampling (0-1 range)
-    out.screen_pos = pixel_pos / uniforms.viewport_size;
+    // Position within the render target for backdrop sampling (0-1 range) —
+    // target-local, so it stays aligned with the backdrop copy when the
+    // target's origin isn't the window's.
+    out.screen_pos = view_pos / uniforms.viewport_size;
 
     return out;
 }

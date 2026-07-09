@@ -3630,7 +3630,7 @@ impl Compositor {
         // Update uniforms
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -3768,7 +3768,7 @@ impl Compositor {
         // Update uniforms
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -4027,6 +4027,8 @@ impl Compositor {
                 config.contrast_boost,
                 0.0, // reserved
             ],
+            viewport_offset: [0.0, 0.0],
+            _padding: [0.0, 0.0],
         };
         let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(&queue, &uniforms);
 
@@ -7898,7 +7900,7 @@ impl Compositor {
 
             let text_uniforms = crate::TextUniforms {
                 viewport_size: [width as f32, height as f32],
-                _padding: [0.0, 0.0],
+                viewport_offset: [0.0, 0.0],
             };
             let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -7988,7 +7990,7 @@ impl Compositor {
 
             let text_uniforms = crate::TextUniforms {
                 viewport_size: [width as f32, height as f32],
-                _padding: [0.0, 0.0],
+                viewport_offset: [0.0, 0.0],
             };
             let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -8436,7 +8438,7 @@ impl Compositor {
         // Update text uniforms (always use physical size)
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
@@ -8540,7 +8542,7 @@ impl Compositor {
         // Update text uniforms
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
@@ -9400,7 +9402,7 @@ impl Compositor {
         // writes its own dynamic-offset slot.
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &uniforms);
 
@@ -9621,7 +9623,7 @@ fn render_text_groups_to_target(
 
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -9686,7 +9688,7 @@ fn render_text_groups_to_target(
 
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
-            _padding: [0.0, 0.0],
+            viewport_offset: [0.0, 0.0],
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -9770,7 +9772,7 @@ fn render_text_ranges_to_rtt(
 ) -> Result<(), CompositorError> {
     let uniforms = crate::TextUniforms {
         viewport_size: [width as f32, height as f32],
-        _padding: [0.0, 0.0],
+        viewport_offset: [0.0, 0.0],
     };
 
     // Plain text.

@@ -6,7 +6,10 @@
 // Uniforms for viewport transformation
 struct Uniforms {
     viewport_size: vec2<f32>,
-    _padding: vec2<f32>,
+    // Content-space origin of the render target: subtracted from glyph
+    // positions before NDC, so content-space instances can render into a
+    // texture whose origin isn't the window's (0,0). (0,0) for the main pass.
+    viewport_offset: vec2<f32>,
 }
 
 @group(0) @binding(0)
@@ -113,9 +116,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Convert to NDC (normalized device coordinates)
     // Flip Y axis (GPU has Y pointing down in framebuffer)
+    let view_pos = pixel_pos - uniforms.viewport_offset;
     let ndc = vec2<f32>(
-        (pixel_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (pixel_pos.y / uniforms.viewport_size.y) * 2.0
+        (view_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
+        1.0 - (view_pos.y / uniforms.viewport_size.y) * 2.0
     );
 
     // Use z_index for depth ordering (already normalized to [0,1] range by compositor)

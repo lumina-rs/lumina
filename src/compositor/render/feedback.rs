@@ -165,7 +165,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
 
     let text_uniforms = TextUniforms {
         viewport_size: [viewport.width as f32, viewport.height as f32],
-        _padding: [0.0, 0.0],
+        viewport_offset: [0.0, 0.0],
     };
     let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -285,7 +285,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
 
     let text_uniforms = TextUniforms {
         viewport_size: [viewport.width as f32, viewport.height as f32],
-        _padding: [0.0, 0.0],
+        viewport_offset: [0.0, 0.0],
     };
     let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -419,6 +419,8 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         primary_color: config.primary_color,
         secondary_color: config.secondary_color,
         vibrancy_params: [config.lum_min, config.lum_max, config.contrast_boost, 0.0],
+        viewport_offset: [0.0, 0.0],
+        _padding: [0.0, 0.0],
     };
     let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(queue, &uniforms);
 
