@@ -8,7 +8,7 @@
 expected noise (rustdoc maps `ignore` blocks to `#[ignore]` tests that fail to compile). Slice 0
 fixed two stale tests to reach this baseline.
 
-### Slice 0 — green baseline *(committed)*
+### Slice 0 — green baseline *(7f34348)*
 - `tests/overflow_clip_corner_radius.rs` had missed the `fade_composites` parameter added to
   `render_clipped_quads` by the presence-animation merge (didn't compile).
 - `tests/performance.rs::text_pipeline_bind_group_caching` still expected the pre-split
@@ -136,7 +136,7 @@ slice to its phase's checklist with the hash.
 No rendering or architecture changes. Make the cache stop lying under the current full-window
 RTT design. Independently shippable; everything here survives Phases 2–3 intact.
 
-- [x] **Slice 1.1** — Interaction-change edge detection. *(committed — see hash in log)*
+- [x] **Slice 1.1** — Interaction-change edge detection. *(6f2bfad)*
   As planned: `InteractionContext::state_changed` raised only on real mutations (idempotent
   per-pointer-move re-sets don't invalidate), cleared by the renderer after scene generation;
   the whole bypass decision extracted into `ViewTree::should_bypass_content_caches` (testable
@@ -149,7 +149,7 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
   `cached_scroll_keys` (keeping their `ScrollContainerInfo`s), matching the live walk's skip.
   Unit tests: `instant_hover_flip_inside_cached_container_bypasses_cache` (the plan's scenario,
   plus steady-state skip through ancestor replay), `state_changed_*`, ripple/reveal reporting.
-- [x] **Slice 1.2** — Quiescent-frame marking. *(committed — see hash in log)*
+- [x] **Slice 1.2** — Quiescent-frame marking. *(d3e7093)*
   As planned: `render_clipped_quads` gains a `quiescent` parameter
   (`!should_bypass_content_caches`, stashed on the frame builder), `mark_rendered(offset,
   rebuild, quiescent)`, `valid_keys` requires `quiescent`. `ScrollContainerInfo` now carries the
@@ -164,17 +164,17 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
   the exact rest offset, for cached *and* uncached containers. Frame-sequence tests
   (`content_layer.rs::frame_sequence`): scroll-settle re-renders exactly once at the final
   offset; spring-settle re-renders exactly once; steady state serves the cache.
-- [x] **Slice 1.3** — Eviction fix. *(committed — see hash in log)*
+- [x] **Slice 1.3** — Eviction fix. *(919206d)*
   As planned: `evict_stale` gated on cache non-emptiness, returns the dropped count, doc
   corrected to rebuilds; the blit bind-group cache is cleared whenever eviction drops entries.
   Tests: `cache_evict_stale` (drop count) and
   `removing_last_cached_container_empties_cache` (GPU feature test).
-- [x] **Slice 1.4** — Zero-offset interpolation. *(committed — see hash in log)*
+- [x] **Slice 1.4** — Zero-offset interpolation. *(e2252a1)*
   As planned, in both `set_scroll_offset_raw` and `set_scroll_offset_current_raw`; GC in
   `tick_scroll_offsets` retains entries still approaching the origin and drops fully-rested
   ones. Tests: `scroll_to_top_interpolates_like_any_other_offset`,
   `zero_offset_on_never_scrolled_view_is_a_noop`.
-- [x] **Slice 1.5** — Direct-walk skip emits descendant infos. *(committed — see hash in log)*
+- [x] **Slice 1.5** — Direct-walk skip emits descendant infos. *(ea415bb)*
   As planned: `collect_descendant_scroll_containers` mirrors the main walk's position math
   (layout, node transforms, root render transform, effective translation, interpolated offsets,
   visibility culling) and stops at containers in `cached_scroll_keys` like the live walk.
