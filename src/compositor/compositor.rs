@@ -4765,11 +4765,16 @@ impl Compositor {
         let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
             let mut geometry = std::collections::HashMap::new();
             for sc in scroll_containers {
+                // The texture covers the *coverage window*: the clip rect
+                // grown by the overscan margins on each side.
                 let [cx, cy, cw, ch] = sc.bounds;
-                let ox = (cx * scale).floor();
-                let oy = (cy * scale).floor();
-                let tw = (((cx + cw) * scale).ceil() - ox).max(1.0) as u32;
-                let th = (((cy + ch) * scale).ceil() - oy).max(1.0) as u32;
+                let [ml, mt, mr, mb] = sc.overscan;
+                let (ex, ey) = (cx - ml, cy - mt);
+                let (ew, eh) = (cw + ml + mr, ch + mt + mb);
+                let ox = (ex * scale).floor();
+                let oy = (ey * scale).floor();
+                let tw = (((ex + ew) * scale).ceil() - ox).max(1.0) as u32;
+                let th = (((ey + eh) * scale).ceil() - oy).max(1.0) as u32;
                 geometry.insert(sc.key.clone(), ([ox, oy], (tw, th)));
             }
             geometry
@@ -5747,20 +5752,26 @@ impl Compositor {
                 }
             }
 
-            let entry = self.content_layer_cache.get_or_create(
-                key,
-                target.width as f32 / scale,
-                target.height as f32 / scale,
-            );
-            entry.target = Some(std::sync::Arc::clone(target));
-            // Record the offset this content was actually positioned with —
-            // validity later compares it against the offset a frame wants.
-            let rendered_offset = scroll_containers
+            // The entry's viewport is the container's *window* (its bounds);
+            // the texture is larger by the coverage margins recorded below.
+            let (viewport_w, viewport_h) = scroll_containers
                 .iter()
                 .find(|sc| sc.key == *key)
-                .map(|sc| sc.offset)
-                .unwrap_or((0.0, 0.0));
-            entry.mark_rendered(rendered_offset, rebuild_counter, quiescent);
+                .map(|sc| (sc.bounds[2], sc.bounds[3]))
+                .unwrap_or((target.width as f32 / scale, target.height as f32 / scale));
+            let entry = self
+                .content_layer_cache
+                .get_or_create(key, viewport_w, viewport_h);
+            entry.target = Some(std::sync::Arc::clone(target));
+            // Record the offset this content was actually positioned with and
+            // the coverage margins rendered around it — validity later
+            // compares them against the offset a frame wants to show.
+            let (rendered_offset, coverage) = scroll_containers
+                .iter()
+                .find(|sc| sc.key == *key)
+                .map(|sc| (sc.offset, sc.overscan))
+                .unwrap_or(((0.0, 0.0), [0.0; 4]));
+            entry.mark_rendered(rendered_offset, coverage, rebuild_counter, quiescent);
         }
 
         // Clear blit pipeline bind group cache after replacing RTT targets.
@@ -5783,20 +5794,16 @@ impl Compositor {
                 && let Some(ref rtt) = entry.target
                 && let Some(resources) = self.resources.as_ref()
             {
-                // Find the clip_rect for this scroll container.
-                // Try quad groups first (freshly rendered), then fall back to
-                // scroll_containers bounds (always available, even when the
-                // subtree was skipped due to caching).
-                let clip_rect = group_ranges
+                // The blit destination is the container's visible window —
+                // bounds intersected with ancestor clips, carried on the
+                // ScrollContainerInfo (emitted every frame, including when
+                // the subtree was skipped). Group clip rects can't serve
+                // here: for cached containers they are the overscan-expanded
+                // coverage window, not the visible one.
+                let clip_rect = scroll_containers
                     .iter()
-                    .find(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()))
-                    .and_then(|gr| gr.clip_rect)
-                    .or_else(|| {
-                        scroll_containers
-                            .iter()
-                            .find(|sc| sc.key == *key)
-                            .map(|sc| sc.bounds)
-                    });
+                    .find(|sc| sc.key == *key)
+                    .map(|sc| sc.clip);
 
                 if let Some([cx, cy, cw, ch]) = clip_rect {
                     let px = cx * scale;

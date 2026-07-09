@@ -218,11 +218,24 @@ pub struct ScrollContainerInfo {
     pub key: String,
     /// Viewport bounds in logical pixels [x, y, width, height].
     pub bounds: [f32; 4],
+    /// The container's *visible window*: `bounds` intersected with the
+    /// ancestor clip chain, in logical pixels. This is the compositor's blit
+    /// destination — ancestor clipping is enforced here, never baked into the
+    /// RTT content (content at an overscanned position moves to a different
+    /// window position when blit-scrolled, so window-space ancestor clips
+    /// must not touch it).
+    pub clip: [f32; 4],
     /// The container's interpolated scroll offset (x, y) in logical pixels at
     /// scene-generation time — the offset its content was positioned with this
     /// frame. The compositor records it on the content-layer entry so cache
     /// validity can compare against the offset a future frame wants to show.
     pub offset: (f32, f32),
+    /// Overscan margins in logical pixels [left, top, right, bottom]: how far
+    /// beyond `bounds` content was rendered on each side. Zero on axes the
+    /// content can't scroll, and clamped to the content's actual extent from
+    /// the current offset. The RTT texture covers `bounds` grown by these,
+    /// and the content-layer entry records them as its coverage.
+    pub overscan: [f32; 4],
 }
 
 /// A group of quads sharing a clip region.

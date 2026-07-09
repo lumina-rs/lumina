@@ -7982,6 +7982,176 @@ fn scene_cache_multiple_scroll_containers_invalidate_independently() {
     );
 }
 
+/// Builds a 200×100 cached scroll container holding a 200×600 column and
+/// returns `(tree, container_key)`. Vertical-only scrollable content.
+fn overscan_tree() -> ViewTree {
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(200.0)
+                    .height(600.0)
+                    .background(Color::srgb(0.2, 0.4, 0.6)),
+            ),
+        );
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+    tree
+}
+
+fn scroller_info(tree: &mut ViewTree) -> crate::layout::ScrollContainerInfo {
+    let state = InteractionContext::new();
+    let scene =
+        tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
+    scene
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "scroller")
+        .expect("scroller info emitted")
+        .clone()
+}
+
+#[test]
+fn overscan_clamps_to_content_edges() {
+    // Viewport 100 tall, content 600, factor 1.0 → each vertical margin
+    // wants 100px but is clamped to the content that exists on that side.
+    // The horizontal axis can't scroll → zero coverage.
+
+    // Top of the list: nothing above, a full margin below.
+    let mut tree = overscan_tree();
+    let info = scroller_info(&mut tree);
+    assert_eq!(info.overscan, [0.0, 0.0, 0.0, 100.0]);
+
+    // Mid-list: full margins both ways.
+    let mut tree = overscan_tree();
+    tree.set_scroll_offset_by_key("scroller", 0.0, -250.0);
+    let info = scroller_info(&mut tree);
+    assert_eq!(info.overscan, [0.0, 100.0, 0.0, 100.0]);
+
+    // Bottom of the list (offset -500 shows rows [500, 600)): a full margin
+    // above, nothing below.
+    let mut tree = overscan_tree();
+    tree.set_scroll_offset_by_key("scroller", 0.0, -500.0);
+    let info = scroller_info(&mut tree);
+    assert_eq!(info.overscan, [0.0, 100.0, 0.0, 0.0]);
+
+    // Near the top (offset -30): only 30px of content exists above.
+    let mut tree = overscan_tree();
+    tree.set_scroll_offset_by_key("scroller", 0.0, -30.0);
+    let info = scroller_info(&mut tree);
+    assert_eq!(info.overscan, [0.0, 30.0, 0.0, 100.0]);
+}
+
+#[test]
+fn unscrollable_container_has_zero_overscan() {
+    // Content exactly fits the viewport: no axis can scroll, so the
+    // coverage window is exactly the clip rect.
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(View::new().style(Style::new().width(200.0).height(100.0)));
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+    let info = scroller_info(&mut tree);
+    assert_eq!(info.overscan, [0.0; 4]);
+}
+
+#[test]
+fn overscan_content_survives_culling_and_clip() {
+    // An item below the fold — outside the viewport but inside the overscan
+    // window — must be rendered into the scroll group, clipped to the
+    // coverage window rather than the viewport.
+    let items: Vec<View> = (0..6)
+        .map(|i| {
+            View::new().key(format!("item-{i}")).style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .background(Color::srgb(0.1 * i as f32, 0.2, 0.3)),
+            )
+        })
+        .collect();
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .children(items);
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let state = InteractionContext::new();
+    let scene =
+        tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
+
+    // item-0 fills the viewport; item-1 sits in the bottom overscan margin
+    // (rows 100..200 of content, margin covers to 200); item-2+ are beyond
+    // coverage and culled.
+    let scroll_quads: Vec<&Quad> = scene
+        .quad_groups
+        .iter()
+        .filter(|g| g.scroll_container_key.as_deref() == Some("scroller"))
+        .flat_map(|g| &g.quads)
+        .collect();
+    assert!(
+        scroll_quads.iter().any(|q| q.position[1] == 100.0),
+        "the item inside the overscan margin must render into the group"
+    );
+    assert!(
+        !scroll_quads.iter().any(|q| q.position[1] >= 200.0),
+        "items beyond the coverage window stay culled"
+    );
+
+    // The group's clip is the coverage window (viewport + bottom margin),
+    // not the viewport, and not intersected with ancestors.
+    let group_clip = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.scroll_container_key.as_deref() == Some("scroller"))
+        .and_then(|g| g.clip_rect)
+        .expect("scroll group has a clip");
+    assert_eq!(group_clip, [0.0, 0.0, 200.0, 200.0]);
+
+    // The info's blit window stays the visible viewport.
+    let info = scene
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "scroller")
+        .unwrap();
+    assert_eq!(info.clip, [0.0, 0.0, 200.0, 100.0]);
+    assert_eq!(info.overscan, [0.0, 0.0, 0.0, 100.0]);
+}
+
 #[test]
 fn direct_walk_skip_emits_descendant_scroll_container_infos() {
     // Nested cached containers: when the outer container is skipped via the

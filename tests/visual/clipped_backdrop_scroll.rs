@@ -100,7 +100,9 @@ fn clipped_backdrop_scroll_single_panel() {
     let scroll_containers = vec![ScrollContainerInfo {
         key: scroll_key,
         bounds: [0.0, 0.0, w, h],
+        clip: [0.0, 0.0, w, h],
         offset: (0.0, 0.0),
+        overscan: [0.0; 4],
     }];
 
     let pixels = harness

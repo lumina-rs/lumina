@@ -981,6 +981,19 @@ fn generate_clipped_scene_recursive(
     // Only opt-in (`cache_scroll_content`) scroll containers participate in the
     // RTT cache — otherwise scrolling works via hit-test/offset alone and we
     // skip the offscreen-texture bookkeeping entirely.
+    let cached_container_overscan_margins = (view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content
+        && view.key.is_some())
+    .then(|| {
+        cached_container_overscan(
+            tree,
+            view,
+            (layout.size.width, layout.size.height),
+            (width, height),
+            alpha,
+        )
+    });
+
     let child_scroll_key = if view.style.overflow == Overflow::Scroll
         && view.style.cache_scroll_content
     {
@@ -990,9 +1003,11 @@ fn generate_clipped_scene_recursive(
             scroll_containers.push(ScrollContainerInfo {
                 key: key_str.clone(),
                 bounds: [x, y, width, height],
+                clip: intersect_clip_rects(current_clip, [x, y, width, height]),
                 offset: tree
                     .get_scroll_offset_interpolated(view.id(), alpha)
                     .unwrap_or((0.0, 0.0)),
+                overscan: cached_container_overscan_margins.unwrap_or([0.0; 4]),
             });
 
             // If this container has a valid cache, skip its entire subtree.
@@ -1045,8 +1060,17 @@ fn generate_clipped_scene_recursive(
         current_scroll_key
     };
 
-    // Clip rect for children
-    let child_clip = if view.style.overflow.clips() {
+    // Clip rect for children.
+    //
+    // A cached scroll container clips its children to the *coverage window* —
+    // its bounds grown by the overscan margins — and deliberately not to the
+    // ancestor chain: overscanned content changes window position when a
+    // later frame blit-scrolls it, so window-space ancestor clips must not be
+    // baked into the RTT. Ancestor clipping is enforced at the blit
+    // destination instead (`ScrollContainerInfo::clip`).
+    let child_clip = if let Some([l, t, r, b]) = cached_container_overscan_margins {
+        Some([x - l, y - t, width + l + r, height + t + b])
+    } else if view.style.overflow.clips() {
         let view_bounds = [x, y, width, height];
         Some(intersect_clip_rects(current_clip, view_bounds))
     } else {
@@ -1206,6 +1230,55 @@ fn generate_clipped_scene_recursive(
     }
 }
 
+/// Computes a cached scroll container's overscan margins
+/// `[left, top, right, bottom]`, in the same units as its scaled bounds.
+///
+/// Each scrolled axis extends up to `DEFAULT_OVERSCAN_FACTOR ×` the viewport
+/// on both sides, clamped to the content that actually exists beyond the
+/// current interpolated offset — the top of a list has no upward overscan,
+/// the bottom none downward. An axis whose content fits its viewport gets
+/// zero, so an unscrollable container's coverage is exactly its clip rect.
+fn cached_container_overscan(
+    tree: &ViewTree,
+    view: &View,
+    layout_size: (f32, f32),
+    scaled_size: (f32, f32),
+    alpha: f32,
+) -> [f32; 4] {
+    let (vw, vh) = layout_size;
+    if vw <= 0.0 || vh <= 0.0 {
+        return [0.0; 4];
+    }
+    let Some((content_w, content_h)) = tree.content_size(view.id()) else {
+        return [0.0; 4];
+    };
+    let (off_x, off_y) = tree
+        .get_scroll_offset_interpolated(view.id(), alpha)
+        .unwrap_or((0.0, 0.0));
+    let factor = crate::compositor::content_layer::DEFAULT_OVERSCAN_FACTOR;
+
+    // Scroll position: the content coordinate at the viewport's leading edge.
+    // Offsets shift children by +offset, so position = -offset.
+    let margins = |viewport: f32, content: f32, position: f32| -> (f32, f32) {
+        // Half-pixel tolerance: measurement rounding must not turn a
+        // fits-exactly container into a "scrollable" one.
+        if content <= viewport + 0.5 {
+            return (0.0, 0.0);
+        }
+        let want = viewport * factor;
+        let before = want.min(position).max(0.0);
+        let after = want.min(content - (position + viewport)).max(0.0);
+        (before, after)
+    };
+    let (left, right) = margins(vw, content_w, -off_x);
+    let (top, bottom) = margins(vh, content_h, -off_y);
+
+    // Report in the scaled space the bounds live in.
+    let kx = scaled_size.0 / vw;
+    let ky = scaled_size.1 / vh;
+    [left * kx, top * ky, right * kx, bottom * ky]
+}
+
 /// Collect-only walk: pushes a [`ScrollContainerInfo`] for every
 /// `cache_scroll_content` scroll container in `view`'s subtree, without
 /// emitting quads, text, or clip work.
@@ -1284,9 +1357,17 @@ fn collect_descendant_scroll_containers(
         out.push(ScrollContainerInfo {
             key: key.to_string(),
             bounds: [x, y, width, height],
+            clip: intersect_clip_rects(clip, [x, y, width, height]),
             offset: tree
                 .get_scroll_offset_interpolated(view.id(), alpha)
                 .unwrap_or((0.0, 0.0)),
+            overscan: cached_container_overscan(
+                tree,
+                view,
+                (layout.size.width, layout.size.height),
+                (width, height),
+                alpha,
+            ),
         });
         if cached_scroll_keys.contains(key.as_ref()) {
             return;

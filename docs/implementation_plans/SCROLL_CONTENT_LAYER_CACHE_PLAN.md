@@ -215,13 +215,19 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   geometry, and `ScrollRtt` dims all agree; text clips ride the blit window as before. Phase 0c
   samples texture-space `(clip - origin)`. Memory drops from full-window to clip-sized per
   container as a side effect. Goldens pixel-identical.
-- [ ] **Slice 2.4** — Overscan rendering. Scene generation expands the child clip and visibility
-  culling for cached containers by the overscan margins (default factor 1.0 per scrolled axis,
-  clamped to content bounds); textures sized accordingly; `ContentLayerEntry` records the
-  canonical offset and actual per-axis coverage. Still re-render on every offset change
-  (canonical = current), so blits show the same viewport window → goldens pixel-identical.
-  Unit tests: coverage recording at content edges (top of list, bottom of list, unscrollable
-  axis ⇒ zero overscan).
+- [x] **Slice 2.4** — Overscan rendering. *(committed — hash in log)*
+  `ScrollContainerInfo` gains `overscan: [l,t,r,b]` (per-axis margins, factor 1.0, clamped to
+  content extent from the current offset; zero on unscrollable axes) and `clip` (bounds ∩
+  ancestor clips — the blit destination). Cached containers clip children to the *coverage
+  window* (bounds + margins) and deliberately **not** the ancestor chain: overscanned content
+  changes window position when blit-scrolled, so ancestor clipping moved to the Phase 0c blit
+  dest (`info.clip`), which also fixes the pre-existing skip-frame blits that used unclipped
+  bounds. Textures cover the expanded window; `ContentLayerEntry.overscan: f32` →
+  `coverage: [f32; 4]`, `mark_rendered` records it, and the coverage-based `is_valid` /
+  `needs_offset_rerender` / `source_uv_rect` formulas are written now (still dormant until 3.1/
+  3.2). Unit tests: margins at top/mid/bottom of list, near-edge clamping, unscrollable ⇒ zero,
+  overscan content surviving culling with the coverage-window group clip. Goldens
+  pixel-identical.
 
 ### Phase 3 — Blit-scrolling (bug #5's promised design)
 

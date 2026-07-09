@@ -44,13 +44,19 @@ pub struct ContentLayerEntry {
     /// freeze content short of its rest position, so they never validate
     /// the cache for reuse.
     pub quiescent: bool,
-    /// Viewport dimensions (width, height) in logical pixels.
+    /// Viewport dimensions (width, height) in logical pixels — the
+    /// container's visible window, not the texture size.
     pub viewport: (f32, f32),
-    /// Overscan margin in logical pixels (extends beyond viewport in each direction).
-    pub overscan: f32,
+    /// Coverage margins in logical pixels [left, top, right, bottom]: how far
+    /// beyond the viewport the texture's content extends on each side, as
+    /// rendered at [`rendered_offset`](Self::rendered_offset). Zero on axes
+    /// the content can't scroll, and clamped at content edges — the top of a
+    /// list has no upward coverage.
+    pub coverage: [f32; 4],
 }
 
-/// Default overscan as a fraction of viewport height (1.0 = one full viewport above and below).
+/// Default overscan per scrolled axis, as a fraction of the viewport on each
+/// side (1.0 = up to one full viewport before and after the visible window).
 pub const DEFAULT_OVERSCAN_FACTOR: f32 = 1.0;
 
 #[allow(dead_code)]
@@ -63,18 +69,20 @@ impl ContentLayerEntry {
             rendered_at_rebuild: 0,
             quiescent: false,
             viewport: (viewport_width, viewport_height),
-            overscan: viewport_height * DEFAULT_OVERSCAN_FACTOR,
+            coverage: [0.0; 4],
         }
     }
 
-    /// Returns the total texture height needed: viewport + 2 * overscan.
-    pub fn texture_height(&self) -> f32 {
-        self.viewport.1 + 2.0 * self.overscan
+    /// Returns the total texture width covered: viewport plus the horizontal
+    /// coverage margins.
+    pub fn texture_width(&self) -> f32 {
+        self.viewport.0 + self.coverage[0] + self.coverage[2]
     }
 
-    /// Returns the total texture width (same as viewport width).
-    pub fn texture_width(&self) -> f32 {
-        self.viewport.0
+    /// Returns the total texture height covered: viewport plus the vertical
+    /// coverage margins.
+    pub fn texture_height(&self) -> f32 {
+        self.viewport.1 + self.coverage[1] + self.coverage[3]
     }
 
     /// Returns true if the cached texture can serve the given scroll offset
@@ -83,12 +91,21 @@ impl ContentLayerEntry {
     /// Valid when:
     /// 1. A texture is allocated
     /// 2. The ViewTree hasn't been rebuilt since last render
-    /// 3. The scroll offset is within the overscan margin of what was rendered
+    /// 3. The viewport window at `scroll_offset` lies inside the recorded
+    ///    coverage. Coverage is asymmetric: the scroll *position* is the
+    ///    negated offset, so moving toward content-start consumes the
+    ///    leading margins and moving toward content-end the trailing ones.
     pub fn is_valid(&self, scroll_offset: (f32, f32), current_rebuild: u64) -> bool {
+        // Position delta of the requested window relative to the rendered
+        // one: position = -offset, so delta = rendered_offset - offset.
+        let dx = self.rendered_offset.0 - scroll_offset.0;
+        let dy = self.rendered_offset.1 - scroll_offset.1;
         self.target.is_some()
             && self.rendered_at_rebuild == current_rebuild
-            && (scroll_offset.0 - self.rendered_offset.0).abs() <= self.overscan
-            && (scroll_offset.1 - self.rendered_offset.1).abs() <= self.overscan
+            && -self.coverage[0] <= dx
+            && dx <= self.coverage[2]
+            && -self.coverage[1] <= dy
+            && dy <= self.coverage[3]
     }
 
     /// Returns true if the scroll offset is within the overscan margin but
@@ -97,18 +114,25 @@ impl ContentLayerEntry {
         self.rendered_at_rebuild != current_rebuild
     }
 
-    /// Returns true if the scroll moved past the overscan margin and the
-    /// cached texture can't serve the new position (needs edge strip or full re-render).
+    /// Returns true if the scroll moved past the recorded coverage and the
+    /// cached texture can't serve the new position (needs a full re-render
+    /// at a new canonical offset).
     pub fn needs_offset_rerender(&self, scroll_offset: (f32, f32)) -> bool {
+        let dx = self.rendered_offset.0 - scroll_offset.0;
+        let dy = self.rendered_offset.1 - scroll_offset.1;
         self.target.is_some()
-            && ((scroll_offset.0 - self.rendered_offset.0).abs() > self.overscan
-                || (scroll_offset.1 - self.rendered_offset.1).abs() > self.overscan)
+            && (dx < -self.coverage[0]
+                || dx > self.coverage[2]
+                || dy < -self.coverage[1]
+                || dy > self.coverage[3])
     }
 
-    /// Computes the source UV rect for blitting the cached texture at the given scroll offset.
+    /// Computes the source UV rect for blitting the cached texture at the
+    /// given scroll offset.
     ///
-    /// The texture covers `[rendered_offset - overscan, rendered_offset + viewport + overscan]`.
-    /// The source UV rect maps the viewport-sized window within that range.
+    /// The texture covers the viewport window at `rendered_offset`, extended
+    /// by the coverage margins; the viewport window at `scroll_offset` sits
+    /// at position delta `rendered_offset - scroll_offset` within it.
     ///
     /// Returns `[u_min, v_min, u_max, v_max]` in 0.0-1.0 range.
     pub fn source_uv_rect(
@@ -120,23 +144,23 @@ impl ContentLayerEntry {
         let tex_w = texture_width as f32;
         let tex_h = texture_height as f32;
 
-        // The texture covers: rendered_offset - overscan to rendered_offset + viewport + overscan
-        // The viewport at current scroll_offset is: scroll_offset to scroll_offset + viewport
-        // UV offset = (scroll_offset - (rendered_offset - overscan)) / texture_logical_size
-        let scroll_dy = scroll_offset.1 - (self.rendered_offset.1 - self.overscan);
-        let scroll_dx = scroll_offset.0 - (self.rendered_offset.0 - self.overscan);
+        // Window position within the texture: the leading coverage margin
+        // plus how far the requested window sits past the rendered one
+        // (position = -offset).
+        let window_x = self.coverage[0] + (self.rendered_offset.0 - scroll_offset.0);
+        let window_y = self.coverage[1] + (self.rendered_offset.1 - scroll_offset.1);
 
         // Map logical coordinates to texture UV directly
-        let u_min = (scroll_dx / tex_w).clamp(0.0, 1.0);
-        let v_min = (scroll_dy / tex_h).clamp(0.0, 1.0);
-        let u_max = ((scroll_dx + self.viewport.0) / tex_w).clamp(0.0, 1.0);
-        let v_max = ((scroll_dy + self.viewport.1) / tex_h).clamp(0.0, 1.0);
+        let u_min = (window_x / tex_w).clamp(0.0, 1.0);
+        let v_min = (window_y / tex_h).clamp(0.0, 1.0);
+        let u_max = ((window_x + self.viewport.0) / tex_w).clamp(0.0, 1.0);
+        let v_max = ((window_y + self.viewport.1) / tex_h).clamp(0.0, 1.0);
 
         [u_min, v_min, u_max, v_max]
     }
 
-    /// Records that the content layer was rendered at the given offset and
-    /// rebuild counter.
+    /// Records that the content layer was rendered at the given offset, with
+    /// the given coverage margins, at the given rebuild counter.
     ///
     /// `quiescent` states whether the frame had no bypass condition active
     /// (see [`quiescent`](Self::quiescent)). Only quiescent renders make the
@@ -145,10 +169,12 @@ impl ContentLayerEntry {
     pub fn mark_rendered(
         &mut self,
         scroll_offset: (f32, f32),
+        coverage: [f32; 4],
         rebuild_counter: u64,
         quiescent: bool,
     ) {
         self.rendered_offset = scroll_offset;
+        self.coverage = coverage;
         self.rendered_at_rebuild = rebuild_counter;
         self.quiescent = quiescent;
     }
@@ -273,7 +299,7 @@ mod tests {
         with_target(entry);
 
         // In-motion render: serves this frame's blit, but is a snapshot.
-        entry.mark_rendered((0.0, -50.0), 3, false);
+        entry.mark_rendered((0.0, -50.0), [0.0, 300.0, 0.0, 300.0], 3, false);
         assert!(
             !cache.valid_keys(3).contains("scroller"),
             "an in-motion snapshot must not be served on later frames"
@@ -283,7 +309,7 @@ mod tests {
         cache
             .get_mut("scroller")
             .expect("entry exists")
-            .mark_rendered((0.0, -100.0), 3, true);
+            .mark_rendered((0.0, -100.0), [0.0, 300.0, 0.0, 300.0], 3, true);
         assert!(cache.valid_keys(3).contains("scroller"));
     }
 
@@ -298,20 +324,24 @@ mod tests {
     fn valid_after_render() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), 5, true);
+        entry.mark_rendered((0.0, 100.0), [0.0, 300.0, 0.0, 300.0], 5, true);
 
         // Same rebuild counter, same offset → valid
         assert!(entry.is_valid((0.0, 100.0), 5));
 
-        // Small scroll within overscan → still valid
-        assert!(entry.is_valid((0.0, 200.0), 5)); // 100px delta < 300px overscan
+        // Small scroll within the vertical coverage → still valid
+        assert!(entry.is_valid((0.0, 200.0), 5)); // 100px delta < 300px margin
+        assert!(entry.is_valid((0.0, 0.0), 5)); // 100px the other way, also covered
+
+        // Horizontal coverage is zero (unscrollable axis): any x drift is out.
+        assert!(!entry.is_valid((10.0, 100.0), 5));
     }
 
     #[test]
     fn invalid_after_rebuild() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), 5, true);
+        entry.mark_rendered((0.0, 100.0), [0.0, 300.0, 0.0, 300.0], 5, true);
 
         // Rebuild counter advanced → invalid
         assert!(!entry.is_valid((0.0, 100.0), 6));
@@ -322,19 +352,28 @@ mod tests {
     fn invalid_when_scroll_past_overscan() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 0.0), 5, true);
+        entry.mark_rendered((0.0, 0.0), [0.0, 0.0, 0.0, 300.0], 5, true);
 
-        // Scroll 400px — exceeds 300px overscan
-        assert!(!entry.is_valid((0.0, 400.0), 5));
-        assert!(entry.needs_offset_rerender((0.0, 400.0)));
+        // Scroll down 400px (offset -400) — exceeds the 300px trailing margin
+        assert!(!entry.is_valid((0.0, -400.0), 5));
+        assert!(entry.needs_offset_rerender((0.0, -400.0)));
+
+        // Coverage is asymmetric: rendered at the top of the list, there is
+        // no leading margin, so any upward drift is out too.
+        assert!(!entry.is_valid((0.0, 10.0), 5));
     }
 
     #[test]
     fn texture_dimensions() {
-        let entry = ContentLayerEntry::new(400.0, 300.0);
+        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        // No coverage recorded yet: the texture is exactly the viewport.
         assert_eq!(entry.texture_width(), 400.0);
-        // viewport (300) + 2 * overscan (300) = 900
-        assert_eq!(entry.texture_height(), 900.0);
+        assert_eq!(entry.texture_height(), 300.0);
+
+        // Coverage extends per side: viewport + leading + trailing margins.
+        entry.mark_rendered((0.0, -100.0), [0.0, 100.0, 0.0, 300.0], 1, true);
+        assert_eq!(entry.texture_width(), 400.0);
+        assert_eq!(entry.texture_height(), 700.0);
     }
 
     #[test]
@@ -344,7 +383,7 @@ mod tests {
 
         let entry = cache.get_or_create("scroller-1", 400.0, 300.0);
         with_target(entry);
-        entry.mark_rendered((0.0, 0.0), 1, true);
+        entry.mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
 
         assert_eq!(cache.len(), 1);
         assert!(cache.get("scroller-1").is_some());
@@ -356,10 +395,10 @@ mod tests {
         let mut cache = ContentLayerCache::new();
 
         let e1 = cache.get_or_create("fresh", 400.0, 300.0);
-        e1.mark_rendered((0.0, 0.0), 10, true);
+        e1.mark_rendered((0.0, 0.0), [0.0; 4], 10, true);
 
         let e2 = cache.get_or_create("stale", 400.0, 300.0);
-        e2.mark_rendered((0.0, 0.0), 1, true);
+        e2.mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
 
         assert_eq!(cache.len(), 2);
 
@@ -377,20 +416,23 @@ mod tests {
     }
 
     #[test]
-    fn source_uv_rect_centered() {
+    fn source_uv_rect_tracks_position_within_coverage() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), 1, true);
+        // Rendered at offset -300 (scrolled down 300px) with 300px coverage
+        // both ways: texture is 400×900, window at rows [300, 600).
+        entry.mark_rendered((0.0, -300.0), [0.0, 300.0, 0.0, 300.0], 1, true);
 
-        // Texture covers y=[100-300, 100+300+300] = [-200, 700], height=900
-        // Viewport at scroll_offset=(0, 100) covers y=[100, 400]
-        // In texture space: dy = 100 - (-200) = 300
-        // UV: v_min = 300/1024 (power-of-2 texture), v_max = (300+300)/1024
-        let uv = entry.source_uv_rect((0.0, 100.0), 512, 1024);
-        assert!(uv[0] >= 0.0 && uv[0] <= 1.0, "u_min in range: {}", uv[0]);
-        assert!(uv[1] >= 0.0 && uv[1] <= 1.0, "v_min in range: {}", uv[1]);
-        assert!(uv[2] >= uv[0], "u_max >= u_min: {} >= {}", uv[2], uv[0]);
-        assert!(uv[3] >= uv[1], "v_max >= v_min: {} >= {}", uv[3], uv[1]);
+        let uv = entry.source_uv_rect((0.0, -300.0), 400, 900);
+        assert_eq!(uv, [0.0, 300.0 / 900.0, 1.0, 600.0 / 900.0]);
+
+        // Scrolling down 100px (offset -400) moves the window down 100 rows.
+        let uv = entry.source_uv_rect((0.0, -400.0), 400, 900);
+        assert_eq!(uv, [0.0, 400.0 / 900.0, 1.0, 700.0 / 900.0]);
+
+        // Scrolling up consumes the leading margin.
+        let uv = entry.source_uv_rect((0.0, 0.0), 400, 900);
+        assert_eq!(uv, [0.0, 0.0, 1.0, 300.0 / 900.0]);
     }
 
     // =========================================================================
@@ -444,7 +486,7 @@ mod tests {
                 if has_fresh_quads {
                     let entry = cache.get_or_create(&sc.key, sc.bounds[2], sc.bounds[3]);
                     entry.target = Some(Arc::clone(target));
-                    entry.mark_rendered(sc.offset, rebuild, quiescent);
+                    entry.mark_rendered(sc.offset, sc.overscan, rebuild, quiescent);
                     fresh.push((sc.key.clone(), sc.offset));
                 }
             }
