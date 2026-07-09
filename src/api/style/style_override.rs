@@ -1,6 +1,7 @@
 //! Partial style overrides for interactive states.
 
 use crate::api::Color;
+use crate::api::Rotation3D;
 use crate::api::filter::FilterChain;
 use crate::backend::materials::Shadow;
 
@@ -53,6 +54,10 @@ pub struct StyleOverride {
     pub scale_3d: Option<[f32; 3]>,
     /// 2D rotation override in radians.
     pub rotation: Option<f32>,
+    /// 3D rotation override. Interpolates from the base style's rotation
+    /// by quaternion slerp — the shortest arc, so a fold driven per-frame
+    /// (e.g. launcher icons rolling in and out) stays smooth.
+    pub rotation_3d: Option<Rotation3D>,
     /// Horizontal skew override.
     pub skew_x: Option<f32>,
     /// Translation offset override [x, y] in pixels.
@@ -116,6 +121,7 @@ impl StyleOverride {
             corner_radii: None,
             scale_3d: None,
             rotation: None,
+            rotation_3d: None,
             skew_x: None,
             translation: None,
             subtree_scale: None,
@@ -226,6 +232,16 @@ impl StyleOverride {
     #[inline]
     pub fn rotation_degrees(mut self, degrees: f32) -> Self {
         self.rotation = Some(degrees * std::f32::consts::PI / 180.0);
+        self
+    }
+
+    /// Sets the 3D rotation override.
+    ///
+    /// Interpolates from the base style's `rotation_3d` by quaternion
+    /// slerp, so animated transitions take the shortest arc.
+    #[inline]
+    pub const fn rotation_3d(mut self, rotation: Rotation3D) -> Self {
+        self.rotation_3d = Some(rotation);
         self
     }
 
@@ -391,6 +407,7 @@ impl StyleOverride {
             && self.corner_radii.is_none()
             && self.scale_3d.is_none()
             && self.rotation.is_none()
+            && self.rotation_3d.is_none()
             && self.skew_x.is_none()
             && self.translation.is_none()
             && self.subtree_scale.is_none()
@@ -604,6 +621,11 @@ mod tests {
         assert!(!StyleOverride::new().corner_radius(1.0).is_empty());
         assert!(!StyleOverride::new().scale(1.0).is_empty());
         assert!(!StyleOverride::new().rotation(1.0).is_empty());
+        assert!(
+            !StyleOverride::new()
+                .rotation_3d(Rotation3D::rotate_x(45.0))
+                .is_empty()
+        );
         assert!(!StyleOverride::new().skew(1.0).is_empty());
         assert!(!StyleOverride::new().translation(1.0, 1.0).is_empty());
         assert!(!StyleOverride::new().subtree_scale(2.0).is_empty());

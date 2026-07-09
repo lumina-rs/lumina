@@ -775,8 +775,9 @@ mod tests {
         assert_eq!(quads.len(), 1);
         // Check transform_origin via to_instance_for_test() which produces the GPU data
         let instance = quads[0].to_instance_for_test();
-        // transform_origin is [x, y, z] - default is center (0.5, 0.5, 0.5)
-        assert_eq!(instance.transform_origin, [0.5, 0.5, 0.5]);
+        // transform_origin is [x, y] normalized (center); z is a length in
+        // px — the pivot sits on the view's plane by default.
+        assert_eq!(instance.transform_origin, [0.5, 0.5, 0.0]);
     }
 
     #[test]

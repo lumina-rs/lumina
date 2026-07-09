@@ -84,6 +84,9 @@ mod feedback;
 #[path = "visual/shapes.rs"]
 mod shapes;
 
+#[path = "visual/perspective.rs"]
+mod perspective;
+
 #[path = "visual/optical.rs"]
 mod optical;
 

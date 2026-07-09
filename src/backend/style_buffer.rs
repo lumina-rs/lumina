@@ -211,8 +211,11 @@ mod tests {
             flags: 0,
             texture_layer: 0,
             polygon_id: 0,
-            transform_origin: [0.5, 0.5, 0.5],
+            transform_origin: [0.5, 0.5, 0.0],
             exposure: 0.0,
+            perspective_distance: 0.0,
+            vanishing_point: [0.0, 0.0],
+            _pad_perspective: 0.0,
         }
     }
 
@@ -308,6 +311,29 @@ mod tests {
         assert_ne!(a.dedup_hash(), b.dedup_hash());
     }
 
+    #[test]
+    fn different_perspective_distance_produces_different_hash() {
+        let a = make_style(Color::RED);
+        let b = InstanceStyle {
+            perspective_distance: 800.0,
+            ..make_style(Color::RED)
+        };
+        assert_ne!(a.dedup_hash(), b.dedup_hash());
+    }
+
+    #[test]
+    fn different_vanishing_point_produces_different_hash() {
+        let a = InstanceStyle {
+            perspective_distance: 800.0,
+            ..make_style(Color::RED)
+        };
+        let b = InstanceStyle {
+            vanishing_point: [400.0, 300.0],
+            ..a
+        };
+        assert_ne!(a.dedup_hash(), b.dedup_hash());
+    }
+
     // =========================================================================
     // InstanceStyle::from_quad tests
     // =========================================================================
@@ -378,8 +404,8 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn instance_style_is_64_bytes() {
-        assert_eq!(std::mem::size_of::<InstanceStyle>(), 64);
+    fn instance_style_is_80_bytes() {
+        assert_eq!(std::mem::size_of::<InstanceStyle>(), 80);
     }
 
     #[test]

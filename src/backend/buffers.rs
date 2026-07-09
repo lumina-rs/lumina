@@ -646,7 +646,10 @@ pub struct QuadInstance {
     pub rotation: [f32; 4],
     /// Scale factors [x, y, z]. Default [1, 1, 1].
     pub scale: [f32; 3],
-    /// Transform origin [x, y, z] normalized (0-1). Default [0.5, 0.5, 0.5] = center.
+    /// Transform origin: [x, y] normalized (0-1), z in logical pixels.
+    /// Default [0.5, 0.5, 0.0] = center of the quad, pivot on its plane.
+    /// A non-zero z lifts the rotation pivot off the quad plane (CSS
+    /// `transform-origin`'s z component, a length — never a percentage).
     pub transform_origin: [f32; 3],
 
     // === Appearance ===
@@ -693,6 +696,22 @@ pub struct QuadInstance {
     /// render target size (unreliable on macOS during resize).
     /// Set to [0, 0, 100000, 100000] for no clipping.
     pub clip_rect: [f32; 4],
+
+    // === Perspective Camera ===
+    /// Camera distance in the same px space as `position`.
+    ///
+    /// 0.0 disables perspective (the default): 3D rotations project
+    /// orthographically by dropping z, exactly as when this field didn't
+    /// exist. Positive values foreshorten rotated geometry toward
+    /// `vanishing_point`, matching CSS `perspective: <px>` on a container.
+    pub perspective_distance: f32,
+    /// Vanishing point [x, y] in the same px space as `position`.
+    ///
+    /// The screen point 3D-rotated geometry recedes toward — typically the
+    /// center of the container that declared the camera, so sibling quads
+    /// share one coherent vanishing point. Ignored when
+    /// `perspective_distance` is 0.
+    pub vanishing_point: [f32; 2],
 }
 
 impl Default for QuadInstance {
@@ -813,7 +832,7 @@ impl QuadInstance {
         size: [100.0, 100.0],
         rotation: [0.0, 0.0, 0.0, 1.0], // Identity quaternion
         scale: [1.0, 1.0, 1.0],
-        transform_origin: [0.5, 0.5, 0.5], // Center by default
+        transform_origin: [0.5, 0.5, 0.0], // Center; pivot on the quad plane
         color: Color::WHITE,
         radii: [0.0; 4],
         material_id: 0,
@@ -822,6 +841,8 @@ impl QuadInstance {
         polygon_id: 0,
         exposure: 0.0,
         clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+        perspective_distance: 0.0, // Orthographic
+        vanishing_point: [0.0, 0.0],
     };
 
     /// Creates a new QuadInstance with default values.
@@ -936,6 +957,32 @@ impl QuadInstance {
         self
     }
 
+    /// Declares a perspective camera for this quad.
+    ///
+    /// `distance` is the camera distance (CSS `perspective`) and
+    /// `vanishing_point` the screen point rotated geometry recedes toward,
+    /// both in the same px space as `position`. Quads that should share one
+    /// coherent 3D space (e.g. siblings under one container) must be given
+    /// the same camera. A distance of 0.0 disables perspective.
+    ///
+    /// # Example
+    /// ```ignore
+    /// use lumina::Rotation3D;
+    ///
+    /// // Icon folding away inside a launcher whose center is (32, 400):
+    /// let icon = QuadInstance::new()
+    ///     .at(8.0, 700.0)
+    ///     .size(48.0, 48.0)
+    ///     .rotation_3d(Rotation3D::rotate_x(60.0))
+    ///     .perspective(800.0, [32.0, 400.0]);
+    /// ```
+    #[inline]
+    pub const fn perspective(mut self, distance: f32, vanishing_point: [f32; 2]) -> Self {
+        self.perspective_distance = distance;
+        self.vanishing_point = vanishing_point;
+        self
+    }
+
     /// Sets uniform scale for all axes.
     #[inline]
     pub const fn scale_uniform(mut self, s: f32) -> Self {
@@ -966,7 +1013,10 @@ impl QuadInstance {
         self
     }
 
-    /// Sets the 3D transform origin as normalized coordinates.
+    /// Sets the 3D transform origin: x/y normalized (0-1), z in logical px.
+    ///
+    /// A non-zero z lifts the rotation pivot off the quad plane (CSS
+    /// `transform-origin`'s z component, a length — never a percentage).
     #[inline]
     pub const fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
         self.transform_origin = [x, y, z];
@@ -1203,6 +1253,11 @@ impl QuadInstance {
     ///   transparency, blend modes, or texture sampling.
     /// - **No backdrop blur** — backdrop quads composite a blur effect; they
     ///   are not necessarily opaque.
+    /// - **Identity rotation and no perspective** — transformed geometry no
+    ///   longer covers the flat `position`/`size` rect this predicate's
+    ///   callers register as occluding, so treating it as an occluder would
+    ///   hide content that actually shows past the transformed edges. The
+    ///   identity-quaternion check also covers packed 2D rotation.
     ///
     /// This is intentionally conservative: a false negative (missing an
     /// occluder) only costs a missed optimization, while a false positive
@@ -1213,6 +1268,8 @@ impl QuadInstance {
             && self.color.a >= 1.0
             && self.material_id == 0
             && !self.has_backdrop()
+            && self.rotation == [0.0, 0.0, 0.0, 1.0]
+            && self.perspective_distance == 0.0
     }
 
     // =========================================================================
@@ -1242,8 +1299,12 @@ impl QuadInstance {
             ],
             size: [self.size[0] * scale, self.size[1] * scale],
             rotation: self.rotation,
-            scale: self.scale,                       // Scale factors don't scale
-            transform_origin: self.transform_origin, // Normalized, doesn't scale
+            scale: self.scale, // Scale factors don't scale
+            transform_origin: [
+                self.transform_origin[0], // x/y normalized, don't scale
+                self.transform_origin[1],
+                self.transform_origin[2] * scale, // z is a length in px
+            ],
             color: self.color,
             radii: [
                 self.radii[0] * scale,
@@ -1257,6 +1318,11 @@ impl QuadInstance {
             polygon_id: self.polygon_id,
             exposure: self.exposure,
             clip_rect: self.clip_rect, // Already in physical pixels
+            perspective_distance: self.perspective_distance * scale, // A length in px
+            vanishing_point: [
+                self.vanishing_point[0] * scale,
+                self.vanishing_point[1] * scale,
+            ],
         }
     }
 }
@@ -1277,7 +1343,7 @@ impl QuadInstance {
 ///
 /// Uses only `f32` and `u32` fields (no `vec2`/`vec3`) to ensure identical
 /// memory layout between Rust (`#[repr(C)]`) and WGSL storage buffers.
-/// Total: 64 bytes with 4-byte alignment.
+/// Total: 80 bytes with 4-byte alignment.
 ///
 /// # Example
 ///
@@ -1312,10 +1378,21 @@ pub struct InstanceStyle {
     pub polygon_id: u32,
 
     // === Transform + HDR (16 bytes) ===
-    /// Transform origin [x, y, z] normalized (0-1). Default [0.5, 0.5, 0.5] = center.
+    /// Transform origin: [x, y] normalized (0-1), z in logical pixels.
+    /// Default [0.5, 0.5, 0.0] = center of the quad, pivot on its plane.
     pub transform_origin: [f32; 3],
     /// Per-instance exposure adjustment in EV stops.
     pub exposure: f32,
+
+    // === Perspective Camera (16 bytes) ===
+    /// Camera distance in px. 0.0 = no perspective (orthographic).
+    /// See [`QuadInstance::perspective_distance`].
+    pub perspective_distance: f32,
+    /// Vanishing point [x, y] in the same px space as quad positions.
+    pub vanishing_point: [f32; 2],
+    /// Keeps the struct at a 16-byte multiple; reserved for extending the
+    /// perspective block (unused).
+    pub _pad_perspective: f32,
 }
 
 impl InstanceStyle {
@@ -1331,6 +1408,9 @@ impl InstanceStyle {
             polygon_id: quad.polygon_id,
             transform_origin: quad.transform_origin,
             exposure: quad.exposure,
+            perspective_distance: quad.perspective_distance,
+            vanishing_point: quad.vanishing_point,
+            _pad_perspective: 0.0,
         }
     }
 
@@ -1781,8 +1861,10 @@ mod tests {
 
     #[test]
     fn quad_instance_size_matches_expected() {
-        // QuadInstance should be 112 bytes (28 f32 values)
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 128);
+        // 35 4-byte fields: geometry + transform (15), color (4), radii (4),
+        // material/flags/texture/polygon (4), exposure (1), clip_rect (4),
+        // perspective camera (3).
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 140);
     }
 
     #[test]
@@ -1874,6 +1956,63 @@ mod tests {
         };
         q = q.needs_backdrop();
         assert!(!q.is_opaque_for_occlusion());
+    }
+
+    #[test]
+    fn is_opaque_for_occlusion_rotated_quad() {
+        // Rotated geometry no longer covers the flat position/size rect,
+        // so it must not register as occluding it. Also covers packed 2D
+        // rotation, which lands in the quaternion's z/w components.
+        let mut q = QuadInstance::new().rotation_3d(crate::api::Rotation3D::rotate_x(45.0));
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        assert!(!q.is_opaque_for_occlusion());
+    }
+
+    #[test]
+    fn is_opaque_for_occlusion_perspective_quad() {
+        // A perspective camera changes where the quad lands on screen.
+        let mut q = QuadInstance::new().perspective(800.0, [100.0, 100.0]);
+        q.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        assert!(!q.is_opaque_for_occlusion());
+    }
+
+    // ==========================================================================
+    // Perspective Camera Tests
+    // ==========================================================================
+
+    #[test]
+    fn perspective_builder_sets_camera_fields() {
+        let q = QuadInstance::new().perspective(800.0, [32.0, 400.0]);
+        assert_eq!(q.perspective_distance, 800.0);
+        assert_eq!(q.vanishing_point, [32.0, 400.0]);
+    }
+
+    #[test]
+    fn perspective_defaults_to_orthographic() {
+        let q = QuadInstance::new();
+        assert_eq!(q.perspective_distance, 0.0);
+    }
+
+    #[test]
+    fn scaled_scales_camera_and_origin_z_as_lengths() {
+        let q = QuadInstance::new()
+            .perspective(800.0, [30.0, 40.0])
+            .transform_origin_3d(0.25, 0.75, 10.0)
+            .scaled(2.0);
+        assert_eq!(q.perspective_distance, 1600.0);
+        assert_eq!(q.vanishing_point, [60.0, 80.0]);
+        // Origin x/y are normalized (don't scale); z is a length in px.
+        assert_eq!(q.transform_origin, [0.25, 0.75, 20.0]);
     }
 
     // ==========================================================================

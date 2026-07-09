@@ -115,8 +115,8 @@ text-appearance stack (§5). The gaps are concentrated, not diffuse.
 | 2D skew | ⚠️ | `skew_x` only (`skew_y` internal, unexposed) | |
 | `transform: matrix()` | ❌ | — | composed internally, not exposed |
 | 3D rotate X/Y/Z (quaternion/Euler), per-axis 3D scale | ✅ | `rotation3d.rs`, `style.rs:243` | per-element only |
-| **`perspective`** | ❌ | `math/projection.rs` is game world→screen only | orthographic; rotations look flat |
-| **`transform-style: preserve-3d` / child 3D composition** | ❌ | no parent→child 3D propagation | matches CLAUDE.md's named missing primitive; blocks card-flips/3D menus |
+| **`perspective` + `perspective-origin`** | ✅ | `Style::perspective` (`style.rs`), `PerspectiveCamera`, `sdf.wgsl` projective w | container declares camera; subtree shares one vanishing point; exact under perspective-correct interpolation (`PERSPECTIVE_TRANSFORM_PLAN`) |
+| **`transform-style: preserve-3d` / child 3D composition** | ❌ | camera cascades but nested 3D rotations don't compose; text/backdrop not projected | blocks card-flip *stacks*; single-level fold/flip works via `perspective` |
 | `backface-visibility` | ❌ | — | |
 
 ## 7. Text appearance

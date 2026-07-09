@@ -1153,6 +1153,47 @@ pub struct TraversalPosition {
     pub parent_z: f32,
     /// Accumulated scale factor from `subtree_scale` cascade.
     pub accumulated_scale: f32,
+    /// Perspective camera inherited from the nearest ancestor with
+    /// [`Style::perspective`](crate::Style::perspective), resolved against
+    /// that ancestor's painted rect.
+    ///
+    /// Maintained by the quad-generating walks and consumed at quad
+    /// emission (the declaring view's own quads take the *inherited*
+    /// camera — CSS applies a container's perspective to descendants, not
+    /// itself). The text and foreign-texture walks don't project and leave
+    /// this `None`.
+    pub camera: Option<crate::api::PerspectiveCamera>,
+}
+
+impl TraversalPosition {
+    /// Camera this view's children inherit: the view's own
+    /// `Style::perspective` declaration resolved against its painted rect
+    /// (nearest ancestor wins), or the inherited camera unchanged.
+    ///
+    /// `x`/`y`/`width`/`height` are the view's painted rect and `scale`
+    /// the combined paint scale, so the camera distance stays proportional
+    /// to the scaled geometry it projects.
+    pub(super) fn child_camera(
+        &self,
+        style: &crate::api::Style,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        scale: f32,
+    ) -> Option<crate::api::PerspectiveCamera> {
+        match style.perspective {
+            Some(d) => Some(crate::api::PerspectiveCamera::for_rect(
+                d * scale,
+                style.perspective_origin,
+                x,
+                y,
+                width,
+                height,
+            )),
+            None => self.camera,
+        }
+    }
 }
 
 /// Full traversal context for clipped and animated scene generation.

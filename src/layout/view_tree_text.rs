@@ -90,6 +90,7 @@ pub fn generate_positioned_text(
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                camera: None,
             },
             None,
             &mut text_items,
@@ -123,6 +124,7 @@ fn generate_text_recursive(
         parent_y,
         parent_z,
         accumulated_scale,
+        ..
     } = pos;
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
@@ -338,6 +340,7 @@ fn generate_text_recursive(
                 parent_y: child_y,
                 parent_z: effective_z,
                 accumulated_scale: child_scale,
+                camera: None,
             },
             child_inherited,
             text_items,
@@ -381,6 +384,7 @@ pub fn generate_clipped_positioned_text(
                     parent_y: 0.0,
                     parent_z: 0.0,
                     accumulated_scale: 1.0,
+                    camera: None,
                 },
                 clip: None,
                 clip_shapes: &[],
@@ -415,6 +419,7 @@ fn generate_clipped_text_recursive(
         parent_y,
         parent_z,
         accumulated_scale,
+        ..
     } = ctx.pos;
     let inherited_clip = ctx.clip;
     let inherited_text_color = ctx.inherited_text_color;
@@ -723,6 +728,7 @@ fn generate_clipped_text_recursive(
                     parent_y: child_y,
                     parent_z: effective_z,
                     accumulated_scale: child_scale,
+                    camera: None,
                 },
                 clip: child_clip,
                 clip_shapes: &[],

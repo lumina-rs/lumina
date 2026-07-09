@@ -1,7 +1,7 @@
 // Lumina SDF Shader - 3D-Ready Edition
 // Renders styled UI elements with:
 // - Rounded rectangles via Signed Distance Fields
-// - 3D transforms (quaternion rotation, scale)
+// - 3D transforms (quaternion rotation, scale, perspective camera)
 // - Material system for shared visual properties
 // - Per-frame uniform buffer for efficient updates
 
@@ -125,7 +125,7 @@ struct QuadMaterial {
 }
 
 // Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).
-// Matches Rust InstanceStyle struct layout exactly (64 bytes).
+// Matches Rust InstanceStyle struct layout exactly (80 bytes).
 // Uses individual f32 fields (not vec2/vec3) to avoid WGSL/Rust alignment mismatches.
 struct InstanceStyle {
     // Color [r, g, b, a] (16 bytes)
@@ -144,10 +144,18 @@ struct InstanceStyle {
     texture_layer: u32,
     polygon_id: u32,
     // Transform origin + exposure (16 bytes)
+    // origin x/y are normalized (0-1); origin z is a length in px — the
+    // rotation pivot's lift off the quad plane (CSS transform-origin z).
     transform_origin_x: f32,
     transform_origin_y: f32,
     transform_origin_z: f32,
     exposure: f32,
+    // Perspective camera (16 bytes) — distance 0.0 = no perspective.
+    // vanishing_x/y are in the same px space as quad positions.
+    perspective_distance: f32,
+    vanishing_x: f32,
+    vanishing_y: f32,
+    _pad_perspective: f32,
 }
 
 struct InstanceInput {
@@ -332,6 +340,14 @@ const CAP_FLAT: i32 = 2;
 const PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
 
+// Floor for the projective w of a perspective-transformed vertex
+// (w = 1 - z/d). Caps magnification at 20x and keeps geometry that
+// reaches or crosses the camera plane (z >= d, where w would hit 0 and
+// go negative) saturated instead of inverted — the projection has no
+// meaningful answer there, and the clamp guarantees no division
+// blow-up for any caller input.
+const MIN_PERSPECTIVE_W: f32 = 0.05;
+
 // ============================================================================
 // Vertex Shader
 // ============================================================================
@@ -386,21 +402,45 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Apply scale
     let scaled_vertex = local_vertex * instance.scale.xy;
 
-    // Apply rotation via quaternion
-    // For 2D quads, we rotate in the XY plane (z = 0)
+    // Apply rotation via quaternion. Vertices start on the quad plane
+    // (z = 0); a non-zero transform_origin_z lifts the rotation pivot off
+    // that plane (translate to the origin, rotate, translate back — the z
+    // legs of the same origin sandwich origin_2d applies in x/y).
+    let origin_z = style.transform_origin_z;
     let rot_matrix = quat_to_mat3(instance.rotation);
-    let rotated_3d = rot_matrix * vec3<f32>(scaled_vertex, 0.0);
+    let rotated_3d = rot_matrix * vec3<f32>(scaled_vertex, -origin_z);
     let rotated_vertex = rotated_3d.xy;
+    // Signed height above the quad plane; positive is toward the viewer
+    // (rotate_x(+θ) sends the top edge to negative z = receding, matching
+    // CSS rotateX). Consumed by the perspective divide below; dropped when
+    // no camera is declared (orthographic projection).
+    let z_view = rotated_3d.z + origin_z;
 
     // Translate to world position (origin point in world space + transformed offset)
     // Use expanded position so shadow area starts earlier
     let origin_world = expanded_pos + origin_2d * expanded_size;
     let world_pos = origin_world + rotated_vertex;
 
-    // Convert to NDC
-    // z position is used for depth ordering (not perspective - that's deferred)
+    // Convert to NDC; z position is used for depth ordering
     let ndc = ((world_pos - frame.viewport_offset) / frame.viewport_size) * 2.0 - 1.0;
-    out.clip_position = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
+    var clip = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
+
+    // Perspective: emit the true projective w instead of dividing here, so
+    // the rasterizer interpolates local_pos/uv perspective-correctly and
+    // the fragment SDF math stays exact under the projection. The screen
+    // point we want is V + (P - V)/w (V = vanishing point, both in NDC);
+    // after the hardware divide by w that is exactly (P + V·(w-1))/w.
+    // Depth is premultiplied by w so it survives the divide unchanged.
+    // The world→NDC map is affine and the divide commutes with affine
+    // maps, so this is valid for any render target (RTT layers included).
+    if (style.perspective_distance > 0.0) {
+        let w = max(1.0 - z_view / style.perspective_distance, MIN_PERSPECTIVE_W);
+        let vp_ndc = ((vec2<f32>(style.vanishing_x, style.vanishing_y)
+            - frame.viewport_offset) / frame.viewport_size) * 2.0 - 1.0;
+        let v = vec2<f32>(vp_ndc.x, -vp_ndc.y);
+        clip = vec4<f32>(clip.xy + v * (w - 1.0), clip.z * w, w);
+    }
+    out.clip_position = clip;
 
     // Pass local position (pre-transform) for SDF calculation
     // Use expanded size so SDF math covers shadow area
