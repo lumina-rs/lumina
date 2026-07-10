@@ -2983,17 +2983,28 @@ impl ViewTree {
         // those fragments must regenerate. Without this, the frame after a
         // scroll settles replays content frozen at the last in-motion
         // position, forever.
+        //
+        // Containers served from the content-layer cache this frame are left
+        // untouched: their subtrees are skipped (fragments aren't consulted)
+        // and their `baked` offset must keep describing what the fragments
+        // actually hold — the canonical render offset — so that when the
+        // container falls out of coverage, the mismatch regenerates them.
         let stale_scrolled: Vec<ViewId> = self
-            .scroll_offsets
-            .iter()
-            .filter(|(_, off)| off.baked != Some(off.interpolate(alpha)))
-            .map(|(id, _)| *id)
+            .scroll_views_with_unbaked_offsets(alpha)
+            .into_iter()
+            .filter(|id| {
+                !self
+                    .key_for_view_id(*id)
+                    .is_some_and(|key| cached_scroll_keys.contains(key))
+            })
             .collect();
-        for id in stale_scrolled {
-            self.invalidate_scene_cache_for_view(id);
+        for id in &stale_scrolled {
+            self.invalidate_scene_cache_for_view(*id);
         }
-        for off in self.scroll_offsets.values_mut() {
-            off.baked = Some(off.interpolate(alpha));
+        for id in stale_scrolled {
+            if let Some(off) = self.scroll_offsets.get_mut(&id) {
+                off.baked = Some(off.interpolate(alpha));
+            }
         }
 
         // Take scene cache to avoid borrow conflicts (self is borrowed by
@@ -3098,14 +3109,59 @@ impl ViewTree {
     /// * time-driven continuous animations (rotate/pulse/breathe) anywhere in
     ///   the tree
     /// * presence (enter/exit/FLIP) animations in progress
-    /// * scroll offsets that moved since the last scene generation
+    ///
+    /// Scroll motion is deliberately absent: cache validity is per container
+    /// (offset within recorded coverage — see
+    /// `ContentLayerCache::valid_keys_for_frame`), so scrolling one container
+    /// doesn't invalidate the others, and scrolling within coverage doesn't
+    /// re-render at all.
     pub fn should_bypass_content_caches(&self, state: &super::InteractionContext) -> bool {
         state.is_animating()
             || state.state_changed()
             || state.has_active_ripples_or_reveals()
             || self.has_continuous_animations()
             || self.has_active_presence(state)
-            || self.scroll_offsets_changed()
+    }
+
+    /// Returns the views whose scroll offsets differ from what the last
+    /// generated scene was baked with, at this frame's interpolation `alpha`.
+    ///
+    /// This is the level check behind both the settle re-render (fragments
+    /// baked at a stale offset regenerate) and per-container cache validity
+    /// (a cached container with a *descendant* in this set holds stale
+    /// content — decision 5: descendant offsets are content). Empty at steady
+    /// state.
+    pub(crate) fn scroll_views_with_unbaked_offsets(&self, alpha: f32) -> Vec<ViewId> {
+        self.scroll_offsets
+            .iter()
+            .filter(|(_, off)| off.baked != Some(off.interpolate(alpha)))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Reverse lookup: the stable key of the view with this id, if any.
+    pub(crate) fn key_for_view_id(&self, id: ViewId) -> Option<&str> {
+        self.key_to_id
+            .iter()
+            .find(|&(_, &vid)| vid == id)
+            .map(|(k, _)| k.as_ref())
+    }
+
+    /// Returns true if the view sits strictly inside the subtree of the view
+    /// keyed `container_key` (the container itself doesn't count).
+    ///
+    /// Uses the keyed-ancestor chain recorded during the last scene
+    /// generation; structural changes rebuild the tree and invalidate caches
+    /// by epoch before anyone asks.
+    pub(crate) fn view_is_strict_descendant_of(&self, id: ViewId, container_key: &str) -> bool {
+        self.key_for_view_id(id)
+            .is_some_and(|key| self.scene_cache.key_has_strict_ancestor(key, container_key))
+    }
+
+    /// Returns true if `key`'s keyed-ancestor chain passes through
+    /// `ancestor_key` (strictly above it).
+    pub(crate) fn key_has_strict_ancestor(&self, key: &str, ancestor_key: &str) -> bool {
+        self.scene_cache.key_has_strict_ancestor(key, ancestor_key)
     }
 
     /// Computes the effective style for a view using external interaction state.

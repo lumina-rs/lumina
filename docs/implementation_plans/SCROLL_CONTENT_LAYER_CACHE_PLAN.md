@@ -231,14 +231,20 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
 
 ### Phase 3 — Blit-scrolling (bug #5's promised design)
 
-- [ ] **Slice 3.1** — Per-container validity. `ContentLayerEntry::is_valid(current_offset,
-  rebuild)` goes live (offset-within-coverage + epoch + quiescent); the renderer computes each
-  cached container's current interpolated offset (key → ViewId → `get_scroll_offset_interpolated`)
-  and the descendant-offset snapshot (decision 5), replacing the global
-  `scroll_offsets_changed` bypass; nesting rule (decision 6) enforced. Behavioral tests: scroll
-  within overscan ⇒ zero fresh quad groups for that container; past overscan ⇒ re-render at new
-  canonical offset; descendant-offset change ⇒ re-render; inner container invalid ⇒ outer not
-  skipped.
+- [x] **Slice 3.1** — Per-container validity. *(committed — hash in log)*
+  `ContentLayerCache::valid_keys_for_frame(tree, alpha, rebuild)` is the per-frame decision:
+  `is_valid` (now epoch + quiescent + offset-within-coverage) at each container's interpolated
+  offset, descendant-offset staleness via the level-based `baked` comparison from slice 1.2
+  (a stale descendant offset ⇒ the container's texture holds stale content), and the nesting
+  rule as a retain pass (one pass suffices: any ancestor of a removed outer is an ancestor of
+  the invalid inner). `should_bypass_content_caches` drops `scroll_offsets_changed`; the settle
+  loop in scene generation leaves blit-served containers' `baked` untouched (it must keep
+  describing what their fragments hold — the canonical offset). New tree helpers:
+  `scroll_views_with_unbaked_offsets`, `view_is_strict_descendant_of` /
+  `key_has_strict_ancestor` (keyed-ancestor chain from the scene cache's parent map).
+  Behavioral tests, all four from the plan, in `content_layer.rs::frame_sequence`. Between this
+  slice and 3.2 the blit shows the canonical window during in-coverage scrolls — no golden
+  animates a cached container, and 3.2's moving source rect lands next.
 - [ ] **Slice 3.2** — Moving source rect. `source_uv_rect` goes live in Phase 0c with
   integer-snapped deltas (decision 7); `debug_assert!` the requested window is inside recorded
   coverage. **Master invariant golden:** a blit-scrolled frame at integer offset delta is

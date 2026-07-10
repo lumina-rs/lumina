@@ -298,6 +298,29 @@ impl SceneCache {
         self.parent_key_map.insert(key, parent);
     }
 
+    /// Returns true if `ancestor` appears in `key`'s keyed-ancestor chain
+    /// (strictly above it — a key is not its own ancestor).
+    ///
+    /// The parent map is recorded during scene generation, so it reflects the
+    /// last generated frame; structural changes go through rebuilds, which
+    /// invalidate by epoch before anyone consults ancestry.
+    pub(crate) fn key_has_strict_ancestor(&self, key: &str, ancestor: &str) -> bool {
+        let mut current = self
+            .parent_key_map
+            .get(key)
+            .and_then(|p| p.as_ref().map(|p| p.as_ref().to_owned()));
+        while let Some(parent) = current {
+            if parent == ancestor {
+                return true;
+            }
+            current = self
+                .parent_key_map
+                .get(parent.as_str())
+                .and_then(|p| p.as_ref().map(|p| p.as_ref().to_owned()));
+        }
+        false
+    }
+
     /// Marks a key dirty and propagates to all keyed ancestors.
     fn propagate_dirty(&mut self, key: &str) {
         let mut current = self.parent_key_map.get(key).cloned();

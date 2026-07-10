@@ -4119,6 +4119,23 @@ impl Compositor {
         self.content_layer_cache.valid_keys(rebuild_counter)
     }
 
+    /// Returns the scroll container keys whose cached content layers can
+    /// serve *this frame*: per-container validity at the current interpolated
+    /// offsets (epoch + quiescent render + offset within coverage), stale
+    /// descendant offsets and the nesting rule accounted for.
+    ///
+    /// This is the renderer's per-frame decision; pass the result to
+    /// [`ViewTree::generate_clipped_scene_with_cache`].
+    pub fn valid_content_layer_keys_for_frame(
+        &self,
+        tree: &crate::layout::ViewTree,
+        alpha: f32,
+        rebuild_counter: u64,
+    ) -> std::collections::HashSet<String> {
+        self.content_layer_cache
+            .valid_keys_for_frame(tree, alpha, rebuild_counter)
+    }
+
     /// Returns true if the content layer cache has no entries.
     ///
     /// Used in tests to verify that resize properly clears stale RTT textures.

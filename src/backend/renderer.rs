@@ -2448,15 +2448,20 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Their subtrees will be skipped during scene generation — the compositor
         // blits the cached RTT texture instead of re-rendering.
         //
-        // `should_bypass_content_caches` bundles every per-frame update signal
-        // (springs, instant state flips, ripples/reveals, continuous and
-        // presence animations, scroll movement); when any is active, fresh
-        // groups are generated and Phase 0a re-renders the RTT.
+        // `should_bypass_content_caches` bundles the whole-frame update
+        // signals (springs, instant state flips, ripples/reveals, continuous
+        // and presence animations); when any is active, fresh groups are
+        // generated and Phase 0b re-renders the RTTs. Scroll motion is *not*
+        // a whole-frame signal: validity is per container — an offset within
+        // the recorded coverage keeps serving the cached texture, past it the
+        // container (alone) re-renders at a new canonical offset.
         let rebuild = tree.rebuild_counter();
         let quiescent = !tree.should_bypass_content_caches(&self.renderer.interaction_state);
         self.content_quiescent = quiescent;
         let cached_keys = if quiescent {
-            self.renderer.compositor.valid_content_layer_keys(rebuild)
+            self.renderer
+                .compositor
+                .valid_content_layer_keys_for_frame(tree, alpha, rebuild)
         } else {
             std::collections::HashSet::new()
         };

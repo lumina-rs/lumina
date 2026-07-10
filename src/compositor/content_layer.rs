@@ -91,7 +91,9 @@ impl ContentLayerEntry {
     /// Valid when:
     /// 1. A texture is allocated
     /// 2. The ViewTree hasn't been rebuilt since last render
-    /// 3. The viewport window at `scroll_offset` lies inside the recorded
+    /// 3. It was rendered on a quiescent frame (settled values — an
+    ///    in-motion snapshot never validates)
+    /// 4. The viewport window at `scroll_offset` lies inside the recorded
     ///    coverage. Coverage is asymmetric: the scroll *position* is the
     ///    negated offset, so moving toward content-start consumes the
     ///    leading margins and moving toward content-end the trailing ones.
@@ -102,6 +104,7 @@ impl ContentLayerEntry {
         let dy = self.rendered_offset.1 - scroll_offset.1;
         self.target.is_some()
             && self.rendered_at_rebuild == current_rebuild
+            && self.quiescent
             && -self.coverage[0] <= dx
             && dx <= self.coverage[2]
             && -self.coverage[1] <= dy
@@ -229,6 +232,56 @@ impl ContentLayerCache {
             })
             .map(|(key, _)| key.clone())
             .collect()
+    }
+
+    /// Returns the keys whose cached textures can serve *this frame* — the
+    /// per-container validity decision (architecture decision 1).
+    ///
+    /// A key is valid iff its entry passes [`ContentLayerEntry::is_valid`]
+    /// at the container's current interpolated offset (epoch + quiescent +
+    /// offset-within-coverage), **and** no descendant view's scroll offset is
+    /// stale relative to what the texture holds (descendant offsets are
+    /// content — decision 5), **and** every descendant cached container is
+    /// itself valid (an outer skip would make an inner re-render impossible —
+    /// decision 6).
+    pub fn valid_keys_for_frame(
+        &self,
+        tree: &crate::layout::ViewTree,
+        alpha: f32,
+        rebuild_counter: u64,
+    ) -> std::collections::HashSet<String> {
+        let stale_scrolled = tree.scroll_views_with_unbaked_offsets(alpha);
+
+        let mut valid: std::collections::HashSet<String> = self
+            .entries
+            .iter()
+            .filter(|(key, entry)| {
+                let Some(id) = tree.find_view_by_key(key) else {
+                    // The container left the tree; the entry ages out via
+                    // eviction and must not be served meanwhile.
+                    return false;
+                };
+                let offset = tree
+                    .get_scroll_offset_interpolated(id, alpha)
+                    .unwrap_or((0.0, 0.0));
+                entry.is_valid(offset, rebuild_counter)
+                    && !stale_scrolled
+                        .iter()
+                        .any(|&vid| vid != id && tree.view_is_strict_descendant_of(vid, key))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+
+        // Nesting rule: an invalid container invalidates every cached
+        // ancestor — the ancestors' walk must descend so the inner container
+        // can re-render. One pass suffices: any ancestor of a removed outer
+        // is also an ancestor of the inner key that caused the removal.
+        for key in self.entries.keys() {
+            if !valid.contains(key) {
+                valid.retain(|candidate| !tree.key_has_strict_ancestor(key, candidate));
+            }
+        }
+        valid
     }
 
     /// Gets a mutable reference to an existing content layer entry.
@@ -470,7 +523,7 @@ mod tests {
         ) -> FrameOutcome {
             let quiescent = !tree.should_bypass_content_caches(state);
             let cached_keys = if quiescent {
-                cache.valid_keys(rebuild)
+                cache.valid_keys_for_frame(tree, alpha, rebuild)
             } else {
                 std::collections::HashSet::new()
             };
@@ -525,60 +578,202 @@ mod tests {
         }
 
         #[test]
-        fn scroll_settle_rerenders_exactly_once_at_final_offset() {
+        fn scroll_within_coverage_serves_cache_past_coverage_recanonicalizes() {
             let target = dummy_target();
             let mut tree = scroller_tree(None);
             let mut state = InteractionContext::new();
             let mut cache = ContentLayerCache::new();
             let rebuild = tree.rebuild_counter();
 
-            // Frame 1: initial render — quiescent, fills and validates the cache.
-            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.0, rebuild);
-            assert!(f1.quiescent && f1.fresh.len() == 1, "initial render");
-
-            // First scroll tick. A view's first-ever offset snaps prev ==
-            // current by design (no stutter on the first frame), so seed
-            // motion with one tick before the one under test.
-            tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
-            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.5, rebuild);
-            assert!(!f2.quiescent, "scroll motion must bypass");
-            assert_eq!(f2.fresh, vec![("scroller".to_owned(), (0.0, -60.0))]);
-
-            // Next physics tick moves toward -100; the frame renders at
-            // alpha 0.5, so content sits at the *interpolated* position -80,
-            // short of the rest offset -100.
-            tree.tick_scroll_offsets();
-            tree.set_scroll_offset_by_key("scroller", 0.0, -100.0);
-            let f2b = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.5, rebuild);
-            assert!(!f2b.quiescent, "scroll motion must bypass");
-            assert_eq!(f2b.fresh, vec![("scroller".to_owned(), (0.0, -80.0))]);
-            assert!(
-                !cache.valid_keys(rebuild).contains("scroller"),
-                "the in-motion snapshot at -80 must not validate the cache"
+            // Frame 1: initial render — canonical offset (0,0); at the top of
+            // the list coverage extends one viewport downward only.
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(f1.quiescent && f1.fresh == vec![("scroller".to_owned(), (0.0, 0.0))]);
+            assert_eq!(
+                cache.get("scroller").expect("entry").coverage,
+                [0.0, 0.0, 0.0, 100.0]
             );
 
-            // Motion stops: physics ticks once more (prev == current == -100)
-            // and no new offset is set. The first quiescent frame must
-            // re-render exactly once, at the exact rest offset.
+            // Scroll within coverage (window rows [60,160) ⊆ covered [0,200)):
+            // scroll motion is not a bypass, the container stays valid, and
+            // nothing re-renders — the blit serves the frame.
+            tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(f2.quiescent, "scroll motion alone must not bypass");
+            assert!(
+                f2.fresh.is_empty(),
+                "scroll within coverage must produce zero fresh quad groups"
+            );
+
+            // Past coverage (window rows [150,250) ⊄ [0,200)): this container
+            // — alone — re-renders at the new canonical offset, with full
+            // coverage both ways now that content exists on both sides.
             tree.tick_scroll_offsets();
-            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.3, rebuild);
-            assert!(f3.quiescent, "no bypass once motion stops");
+            tree.set_scroll_offset_by_key("scroller", 0.0, -150.0);
+            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(f3.quiescent);
             assert_eq!(
                 f3.fresh,
-                vec![("scroller".to_owned(), (0.0, -100.0))],
-                "settle frame must re-render once with the final offset"
+                vec![("scroller".to_owned(), (0.0, -150.0))],
+                "past coverage must re-render at the new canonical offset"
             );
-            assert!(cache.valid_keys(rebuild).contains("scroller"));
+            assert_eq!(
+                cache.get("scroller").expect("entry").coverage,
+                [0.0, 100.0, 0.0, 100.0]
+            );
 
-            // Steady state: the cache is served, nothing re-renders.
-            for alpha in [0.0, 0.5, 1.0] {
-                let f = drive_frame(&mut tree, &mut state, &mut cache, &target, alpha, rebuild);
-                assert!(f.quiescent);
-                assert!(
-                    f.fresh.is_empty(),
-                    "steady-state frame (alpha {alpha}) must serve the cache"
+            // Steady state — and scrolling back within the new coverage —
+            // keep serving the cache.
+            tree.tick_scroll_offsets();
+            let f4 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(f4.quiescent && f4.fresh.is_empty());
+            tree.set_scroll_offset_by_key("scroller", 0.0, -90.0);
+            let f5 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f5.fresh.is_empty(),
+                "back-scroll within coverage serves the cache"
+            );
+        }
+
+        #[test]
+        fn descendant_offset_change_rerenders_container() {
+            // A plain (non-cached) scroller nested inside the cached
+            // container: its offset is *content* (decision 5) — any change
+            // must re-render the container, even though the container's own
+            // offset never moved.
+            let inner = View::new()
+                .key("inner")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(80.0)
+                        .column()
+                        .overflow(Overflow::Scroll),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(200.0)
+                            .height(400.0)
+                            .background(Color::srgb(0.5, 0.3, 0.2)),
+                    ),
                 );
-            }
+            let scroller = View::new()
+                .key("scroller")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(inner);
+            let root = View::new()
+                .style(Style::new().width(400.0).height(400.0))
+                .child(scroller);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 400.0).expect("layout");
+
+            let target = dummy_target();
+            let mut state = InteractionContext::new();
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert_eq!(f1.fresh.len(), 1, "initial render");
+            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(f2.fresh.is_empty(), "steady state serves the cache");
+
+            tree.set_scroll_offset_by_key("inner", 0.0, -40.0);
+            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert_eq!(
+                f3.fresh.len(),
+                1,
+                "a descendant offset change must re-render the container"
+            );
+
+            let f4 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f4.fresh.is_empty(),
+                "steady again once the change is absorbed"
+            );
+        }
+
+        #[test]
+        fn invalid_inner_container_prevents_outer_skip() {
+            // Nested *cached* containers: when the inner one can't be served
+            // (scrolled past its coverage), the outer must not be skipped —
+            // an outer skip would make the inner re-render impossible
+            // (decision 6).
+            let inner = View::new()
+                .key("inner")
+                .style(
+                    Style::new()
+                        .width(150.0)
+                        .height(50.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(150.0)
+                            .height(400.0)
+                            .background(Color::srgb(0.1, 0.5, 0.4)),
+                    ),
+                );
+            let header = View::new().key("header").style(
+                Style::new()
+                    .width(200.0)
+                    .height(30.0)
+                    .background(Color::srgb(0.7, 0.7, 0.2)),
+            );
+            let outer = View::new()
+                .key("outer")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(header)
+                .child(inner);
+            let root = View::new()
+                .style(Style::new().width(400.0).height(400.0))
+                .child(outer);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 400.0).expect("layout");
+
+            let target = dummy_target();
+            let mut state = InteractionContext::new();
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert_eq!(f1.fresh.len(), 2, "both containers render initially");
+            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f2.fresh.is_empty(),
+                "both served from cache at steady state"
+            );
+
+            // Scroll the inner container past its coverage (viewport 50,
+            // coverage 50 downward → offset -120 is out).
+            tree.set_scroll_offset_by_key("inner", 0.0, -120.0);
+            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            let fresh_keys: Vec<&str> = f3.fresh.iter().map(|(k, _)| k.as_str()).collect();
+            assert!(
+                fresh_keys.contains(&"inner"),
+                "the invalid inner container re-renders"
+            );
+            assert!(
+                fresh_keys.contains(&"outer"),
+                "the outer container must not be skipped while the inner is invalid"
+            );
         }
 
         #[test]
