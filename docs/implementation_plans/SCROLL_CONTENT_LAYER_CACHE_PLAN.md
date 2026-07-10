@@ -245,10 +245,15 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   Behavioral tests, all four from the plan, in `content_layer.rs::frame_sequence`. Between this
   slice and 3.2 the blit shows the canonical window during in-coverage scrolls — no golden
   animates a cached container, and 3.2's moving source rect lands next.
-- [ ] **Slice 3.2** — Moving source rect. `source_uv_rect` goes live in Phase 0c with
-  integer-snapped deltas (decision 7); `debug_assert!` the requested window is inside recorded
-  coverage. **Master invariant golden:** a blit-scrolled frame at integer offset delta is
-  pixel-identical to a fresh-rendered frame at the same offset.
+- [x] **Slice 3.2** — Moving source rect. *(committed — hash in log)*
+  `source_uv_rect` (logical UV, unsnapped) replaced by the live
+  `ContentLayerEntry::blit_source_window`: texture-space physical-pixel window derived from the
+  *entry's* recorded canonical offset + coverage (this frame's geometry can't serve blit frames
+  — the current offset differs from the canonical one), position delta snapped to whole
+  physical pixels (decision 7), `debug_assert!` inside recorded coverage. Phase 0c uses it;
+  fresh renders have a zero delta and reproduce the plain crop. **Master invariant test**
+  (`blit_scrolled_frame_matches_fresh_render`): a blit-scrolled frame at an integer offset is
+  byte-identical (max channel diff 0) to an independent fresh render at the same offset.
 - [ ] **Slice 3.3** — Settle re-render. Scroll-quiescence edge (offsets moved last frame, not
   this frame) forces one fresh render at the exact rest offset and re-marks the canonical
   offset. Golden: fling that rests at a fractional offset matches the fresh render exactly.

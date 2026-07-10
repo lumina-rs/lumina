@@ -5817,26 +5817,28 @@ impl Compositor {
                 // the subtree was skipped). Group clip rects can't serve
                 // here: for cached containers they are the overscan-expanded
                 // coverage window, not the visible one.
-                let clip_rect = scroll_containers
-                    .iter()
-                    .find(|sc| sc.key == *key)
-                    .map(|sc| sc.clip);
+                let info = scroll_containers.iter().find(|sc| sc.key == *key);
 
-                if let Some([cx, cy, cw, ch]) = clip_rect {
+                if let Some(info) = info {
+                    let [cx, cy, cw, ch] = info.clip;
                     let px = cx * scale;
                     let py = cy * scale;
                     let pw = cw * scale;
                     let ph = ch * scale;
 
-                    // The source rect is texture-space: the container-sized
-                    // RTT starts at `origin` in window coordinates, so the
-                    // clip window sits at (px - ox, py - oy) within it. A
-                    // legacy full-window texture has origin (0,0) and the
-                    // same math reproduces the old window-space sampling.
-                    let [ox, oy] = scroll_rtt_geometry
-                        .get(key.as_str())
-                        .map(|(origin, _)| *origin)
-                        .unwrap_or([0.0, 0.0]);
+                    // The source window comes from the *entry's* recorded
+                    // state — canonical offset and coverage — not this
+                    // frame's geometry: on blit-served frames the current
+                    // offset differs from the canonical one, and the moving
+                    // source rect is exactly how scrolling is served without
+                    // re-rendering. Freshly rendered frames have a zero
+                    // delta and reproduce the plain texture-space crop.
+                    let src = entry.blit_source_window(
+                        info.offset,
+                        [px, py, pw, ph],
+                        (info.bounds[0], info.bounds[1]),
+                        scale,
+                    );
 
                     resources.blit_pipeline.encode_positioned(
                         encoder,
@@ -5846,10 +5848,10 @@ impl Compositor {
                             source: &rtt.view,
                             target: &scene_view,
                             source_rect: [
-                                (px - ox) / rtt.width as f32,
-                                (py - oy) / rtt.height as f32,
-                                pw / rtt.width as f32,
-                                ph / rtt.height as f32,
+                                src[0] / rtt.width as f32,
+                                src[1] / rtt.height as f32,
+                                src[2] / rtt.width as f32,
+                                src[3] / rtt.height as f32,
                             ],
                             dest_rect: [px, py, pw, ph],
                             viewport_size: [width as f32, height as f32],

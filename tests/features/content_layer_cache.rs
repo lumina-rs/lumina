@@ -457,3 +457,121 @@ fn three_frame_cache_lifecycle() {
         );
     }
 }
+
+/// **Master invariant** (the plan's "visually invisible" constraint): a
+/// blit-scrolled frame at an integer offset delta must be pixel-identical to
+/// a fresh render at the same offset.
+///
+/// Frame A1 renders at offset 0 and caches; frame A2 scrolls to an integer
+/// offset within coverage — zero fresh quad groups, the compositor serves it
+/// purely by moving the blit source window. An independent harness renders
+/// the same tree fresh at that offset. Any divergence — wrong source window,
+/// wrong coverage math, texel misalignment — fails byte equality.
+#[test]
+#[ignore = "requires GPU backend"]
+fn blit_scrolled_frame_matches_fresh_render() {
+    fn striped_tree() -> ViewTree {
+        let palette = [
+            Color::srgb(0.9, 0.2, 0.2),
+            Color::srgb(0.2, 0.8, 0.3),
+            Color::srgb(0.2, 0.4, 0.9),
+            Color::srgb(0.9, 0.8, 0.1),
+            Color::srgb(0.7, 0.2, 0.8),
+            Color::srgb(0.1, 0.8, 0.8),
+        ];
+        let items: Vec<View> = (0..12)
+            .map(|i| {
+                View::new().key(format!("row-{i}")).with_style(|s| {
+                    s.width_percent(100.0)
+                        .height(25.0)
+                        .background(palette[i % palette.len()])
+                })
+            })
+            .collect();
+        let scroller = View::new()
+            .key("scroller")
+            .with_style(|s| {
+                s.width(150.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+            })
+            .children(items);
+        let root = View::new()
+            .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+            .child(scroller);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree
+    }
+
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+
+    // Harness A: cache at offset 0, then serve offset -40 from the blit.
+    let mut harness_a = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness A");
+    let mut tree_a = striped_tree();
+    let scene1 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness_a
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            1,
+            &scene1.scroll_containers,
+            true,
+        )
+        .expect("frame A1");
+
+    tree_a.set_scroll_offset_by_key("scroller", 0.0, -40.0);
+    let cached = harness_a
+        .compositor()
+        .valid_content_layer_keys_for_frame(&tree_a, 1.0, 1);
+    assert!(
+        cached.contains("scroller"),
+        "an integer scroll within coverage must be served from the cache"
+    );
+    let scene2 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &cached);
+    assert!(
+        scene2
+            .quad_groups
+            .iter()
+            .all(|g| g.scroll_container_key.is_none()),
+        "blit-served frame must produce zero fresh quad groups"
+    );
+    let blit_pixels = harness_a
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            1,
+            &scene2.scroll_containers,
+            true,
+        )
+        .expect("frame A2 (blit-scrolled)");
+
+    // Harness B: fresh render at offset -40, nothing cached.
+    let mut harness_b = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness B");
+    let mut tree_b = striped_tree();
+    tree_b.set_scroll_offset_by_key("scroller", 0.0, -40.0);
+    let scene_fresh = tree_b.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    let fresh_pixels = harness_b
+        .render_clipped_groups_cached(
+            &scene_fresh.quad_groups,
+            CLEAR,
+            1,
+            &scene_fresh.scroll_containers,
+            true,
+        )
+        .expect("fresh render at offset -40");
+
+    let max_diff = blit_pixels
+        .iter()
+        .zip(fresh_pixels.iter())
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        max_diff, 0,
+        "master invariant: blit-scrolled frame must be pixel-identical to a fresh render"
+    );
+}

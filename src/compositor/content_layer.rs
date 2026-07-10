@@ -130,36 +130,46 @@ impl ContentLayerEntry {
                 || dy > self.coverage[3])
     }
 
-    /// Computes the source UV rect for blitting the cached texture at the
-    /// given scroll offset.
+    /// Computes the texture-space source window (in physical pixels) for
+    /// blitting this entry at `current_offset`.
     ///
-    /// The texture covers the viewport window at `rendered_offset`, extended
-    /// by the coverage margins; the viewport window at `scroll_offset` sits
-    /// at position delta `rendered_offset - scroll_offset` within it.
+    /// `dest_window_px` is the blit destination (the container's visible
+    /// window × scale) and `bounds_origin` the container's bounds origin in
+    /// logical pixels — together with the recorded coverage they reconstruct
+    /// the texture's window-space origin exactly as the render allocated it
+    /// (floored to whole physical pixels).
     ///
-    /// Returns `[u_min, v_min, u_max, v_max]` in 0.0-1.0 range.
-    pub fn source_uv_rect(
+    /// The position delta against the canonical offset snaps to whole
+    /// physical pixels: fractional source rects resample the texture and
+    /// blur glyphs, and a sub-pixel error is imperceptible at scroll speeds.
+    /// The settle re-render restores exactness at rest.
+    pub fn blit_source_window(
         &self,
-        scroll_offset: (f32, f32),
-        texture_width: u32,
-        texture_height: u32,
+        current_offset: (f32, f32),
+        dest_window_px: [f32; 4],
+        bounds_origin: (f32, f32),
+        scale: f32,
     ) -> [f32; 4] {
-        let tex_w = texture_width as f32;
-        let tex_h = texture_height as f32;
-
-        // Window position within the texture: the leading coverage margin
-        // plus how far the requested window sits past the rendered one
-        // (position = -offset).
-        let window_x = self.coverage[0] + (self.rendered_offset.0 - scroll_offset.0);
-        let window_y = self.coverage[1] + (self.rendered_offset.1 - scroll_offset.1);
-
-        // Map logical coordinates to texture UV directly
-        let u_min = (window_x / tex_w).clamp(0.0, 1.0);
-        let v_min = (window_y / tex_h).clamp(0.0, 1.0);
-        let u_max = ((window_x + self.viewport.0) / tex_w).clamp(0.0, 1.0);
-        let v_max = ((window_y + self.viewport.1) / tex_h).clamp(0.0, 1.0);
-
-        [u_min, v_min, u_max, v_max]
+        let origin_x = ((bounds_origin.0 - self.coverage[0]) * scale).floor();
+        let origin_y = ((bounds_origin.1 - self.coverage[1]) * scale).floor();
+        // Position delta of the requested window past the canonical one
+        // (position = -offset), snapped to whole physical pixels.
+        let dx = ((self.rendered_offset.0 - current_offset.0) * scale).round();
+        let dy = ((self.rendered_offset.1 - current_offset.1) * scale).round();
+        debug_assert!(
+            -self.coverage[0] * scale - 0.5 <= dx
+                && dx <= self.coverage[2] * scale + 0.5
+                && -self.coverage[1] * scale - 0.5 <= dy
+                && dy <= self.coverage[3] * scale + 0.5,
+            "blit window outside recorded coverage: delta ({dx}, {dy}) px vs coverage {:?}              (logical) — per-frame validity should have re-rendered this container first",
+            self.coverage,
+        );
+        [
+            dest_window_px[0] - origin_x + dx,
+            dest_window_px[1] - origin_y + dy,
+            dest_window_px[2],
+            dest_window_px[3],
+        ]
     }
 
     /// Records that the content layer was rendered at the given offset, with
@@ -469,23 +479,44 @@ mod tests {
     }
 
     #[test]
-    fn source_uv_rect_tracks_position_within_coverage() {
+    fn blit_source_window_tracks_position_within_coverage() {
         let mut entry = ContentLayerEntry::new(400.0, 300.0);
         with_target(&mut entry);
-        // Rendered at offset -300 (scrolled down 300px) with 300px coverage
-        // both ways: texture is 400×900, window at rows [300, 600).
+        // Container at window (10, 20), rendered at offset -300 with 300px
+        // coverage both ways: texture rows [0, 900) cover content rows
+        // [0, 900) (position 300 − coverage 300 = 0).
         entry.mark_rendered((0.0, -300.0), [0.0, 300.0, 0.0, 300.0], 1, true);
+        let dest = [10.0, 20.0, 400.0, 300.0];
 
-        let uv = entry.source_uv_rect((0.0, -300.0), 400, 900);
-        assert_eq!(uv, [0.0, 300.0 / 900.0, 1.0, 600.0 / 900.0]);
+        // At the canonical offset the window sits after the leading margin.
+        let src = entry.blit_source_window((0.0, -300.0), dest, (10.0, 20.0), 1.0);
+        assert_eq!(src, [0.0, 300.0, 400.0, 300.0]);
 
         // Scrolling down 100px (offset -400) moves the window down 100 rows.
-        let uv = entry.source_uv_rect((0.0, -400.0), 400, 900);
-        assert_eq!(uv, [0.0, 400.0 / 900.0, 1.0, 700.0 / 900.0]);
+        let src = entry.blit_source_window((0.0, -400.0), dest, (10.0, 20.0), 1.0);
+        assert_eq!(src, [0.0, 400.0, 400.0, 300.0]);
 
         // Scrolling up consumes the leading margin.
-        let uv = entry.source_uv_rect((0.0, 0.0), 400, 900);
-        assert_eq!(uv, [0.0, 0.0, 1.0, 300.0 / 900.0]);
+        let src = entry.blit_source_window((0.0, 0.0), dest, (10.0, 20.0), 1.0);
+        assert_eq!(src, [0.0, 0.0, 400.0, 300.0]);
+    }
+
+    #[test]
+    fn blit_source_window_snaps_to_whole_physical_pixels() {
+        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        with_target(&mut entry);
+        entry.mark_rendered((0.0, -300.0), [0.0, 300.0, 0.0, 300.0], 1, true);
+        let dest = [0.0, 0.0, 800.0, 600.0];
+
+        // At scale 2, a fractional logical delta of 50.2px is 100.4 physical
+        // pixels — snapped to 100 so the blit copies texels 1:1 instead of
+        // resampling (decision 7).
+        let src = entry.blit_source_window((0.0, -350.2), dest, (0.0, 0.0), 2.0);
+        assert_eq!(src[1], 600.0 + 100.0);
+
+        // 100.6 physical pixels snap the other way.
+        let src = entry.blit_source_window((0.0, -350.3), dest, (0.0, 0.0), 2.0);
+        assert_eq!(src[1], 600.0 + 101.0);
     }
 
     // =========================================================================
