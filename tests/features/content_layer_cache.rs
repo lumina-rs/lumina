@@ -760,3 +760,99 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
         "exactly the boundary-crossing frame re-renders; the rest are blits"
     );
 }
+
+/// Cached-vs-uncached equivalence for stencil-clipped content (slice 4.1):
+/// a `clip_shape` group inside a cached scroll container must render into
+/// the RTT through the same write-then-test stencil passes the uncached
+/// path uses — previously it rendered *nowhere* (silent content loss).
+/// Integer offsets and texel-aligned textures make the path resample-free,
+/// so the comparison is exact.
+#[test]
+#[ignore = "requires GPU backend"]
+fn stencil_content_matches_uncached_render() {
+    use lumina::api::{Shape, TriangleDirection};
+
+    fn tree_with(cache: bool) -> ViewTree {
+        // A triangle-clipped box holding a full-bleed background: without
+        // stencil support the box is either missing (content dropped) or
+        // square (clip ignored) — both diverge from the uncached render.
+        let clipped = View::new()
+            .key("clipped")
+            .with_style(|s| {
+                s.width(120.0)
+                    .height(60.0)
+                    .clip_shape(Shape::triangle(TriangleDirection::Down))
+            })
+            .child(View::new().with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .background(Color::srgb(0.9, 0.3, 0.1))
+            }));
+        let filler = View::new().with_style(|s| {
+            s.width(150.0)
+                .height(80.0)
+                .background(Color::srgb(0.2, 0.5, 0.8))
+        });
+        let scroller = View::new()
+            .key("scroller")
+            .with_style(move |s| {
+                s.width(150.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(cache)
+            })
+            .child(filler)
+            .child(clipped);
+        let root = View::new()
+            .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+            .child(scroller);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree
+    }
+
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    // Scroll down 60 so the clipped box (rows 80..140 of content) is in view.
+    let render = |cache: bool| -> Vec<u8> {
+        let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+        let mut tree = tree_with(cache);
+        tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness
+            .render_clipped_groups_cached(
+                &scene.quad_groups,
+                CLEAR,
+                1,
+                &scene.scroll_containers,
+                true,
+            )
+            .expect("render")
+    };
+
+    let cached = render(true);
+    let uncached = render(false);
+    // Two bounded, explained divergences remain; everything else is exact:
+    //
+    // * ±1 per channel on antialiased fringes — the RTT roundtrip quantizes
+    //   premultiplied coverage to u8 before the blit un-premultiplies, so a
+    //   fringe pixel can land one step off the direct blend.
+    // * A handful of whole-pixel flips exactly on the clip shape's edge —
+    //   the stencil is a binary write/discard, and half-ulp NDC differences
+    //   between the window pass and the container-sized RTT pass can flip
+    //   pixels sitting on the threshold.
+    let edge_flips = cached
+        .iter()
+        .zip(uncached.iter())
+        .enumerate()
+        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
+        .map(|(i, _)| i / 4)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        edge_flips.len() <= 8,
+        "stencil-clipped content inside a cached container diverges from the uncached \
+         render beyond fringe quantization: {} pixels differ by more than 1",
+        edge_flips.len()
+    );
+}

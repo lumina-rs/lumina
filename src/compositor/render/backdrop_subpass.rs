@@ -256,14 +256,21 @@ pub(crate) enum BackdropCompositeTarget<'a> {
         rtt_origin: (u32, u32),
         pool_scale: (f32, f32),
     },
-    /// Composite into a scroll container's RTT. Scroll RTTs are full-screen
-    /// sized and use screen-space coordinates, so no translation is needed —
-    /// the composite is identical to the `Scene` case but writes into the
-    /// scroll RTT instead. The scroll RTT will later be blitted onto the
-    /// scene texture at the scroll container's position by Phase 0c.
+    /// Composite into a scroll container's RTT. The caller pre-translates
+    /// backdrop regions into the RTT's own coordinate space (see the region
+    /// translation beside `scroll_rtt_geometry` in `render_clipped_quads`),
+    /// so no further translation happens here. The scroll RTT is later
+    /// blitted onto the scene texture at the container's position by
+    /// Phase 0c.
+    ///
+    /// `stencil_test` opts into the stencil-tested composite pipeline, for
+    /// backdrop regions inside stencil-clipped groups — the composite must
+    /// honor the clip shape or the blur spills outside it. The attachment
+    /// must be sized to this RTT.
     ScrollRtt {
         view: &'a wgpu::TextureView,
         physical_dims: (u32, u32),
+        stencil_test: Option<StencilTestParams<'a>>,
     },
 }
 
@@ -318,6 +325,10 @@ pub(crate) fn run_backdrop_sub_pass(
 
     // Ensure stencil pipeline variants are created if this sub-pass needs them.
     if let BackdropCompositeTarget::Scene {
+        stencil_test: Some(_),
+        ..
+    }
+    | BackdropCompositeTarget::ScrollRtt {
         stencil_test: Some(_),
         ..
     } = &target
@@ -514,6 +525,10 @@ fn encode_one_region(
 
     // Dispatch to stencil or standard composite based on target variant.
     if let BackdropCompositeTarget::Scene {
+        stencil_test: Some(stencil),
+        ..
+    }
+    | BackdropCompositeTarget::ScrollRtt {
         stencil_test: Some(stencil),
         ..
     } = target
@@ -773,6 +788,7 @@ fn translate_for_target<'a>(
         BackdropCompositeTarget::ScrollRtt {
             view,
             physical_dims,
+            stencil_test: _,
         } => (view, *physical_dims, geometry),
     }
 }

@@ -5541,191 +5541,25 @@ impl Compositor {
                     .write_frame_uniforms(queue, &rtt_uniforms)
             };
 
-            let has_quads = group_ranges.iter().any(|gr| {
-                gr.scroll_container_key.as_deref() == Some(key_ref.as_str()) && !gr.has_stencil
-            });
+            let has_quads = group_ranges
+                .iter()
+                .any(|gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()));
 
             if has_quads {
-                // Check whether any matching group needs per-stratum backdrop
-                // interleaving. If so, we can't use the batched free function
-                // because backdrop sub-passes must run between strata.
-                let any_backdrop = group_ranges.iter().any(|gr| {
-                    gr.scroll_container_key.as_deref() == Some(key_ref.as_str())
-                        && !gr.has_stencil
-                        && gr.has_backdrop()
-                });
-                if any_backdrop {
-                    // Per-stratum rendering: walk each group's strata and
-                    // interleave content draws with backdrop sub-passes that
-                    // target the scroll RTT. Backdrop regions were shifted
-                    // into the RTT's own space up front (see the region
-                    // translation beside `scroll_rtt_geometry`), so blur
-                    // sources and composites need no further translation.
-                    let mut scroll_load_op: wgpu::LoadOp<wgpu::Color> =
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-
-                    for gr in group_ranges.iter() {
-                        if gr.scroll_container_key.as_deref() != Some(key_ref.as_str())
-                            || gr.has_stencil
-                        {
-                            continue;
-                        }
-
-                        for stratum in &gr.strata {
-                            if stratum.count > 0 {
-                                let resources = self
-                                    .resources
-                                    .as_ref()
-                                    .ok_or(CompositorError::NotInitialized)?;
-                                let mut render_pass =
-                                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                        label: Some("Lumina Scroll RTT Backdrop Stratum Pass"),
-                                        color_attachments: &[Some(
-                                            wgpu::RenderPassColorAttachment {
-                                                view: &target.view,
-                                                resolve_target: None,
-                                                ops: wgpu::Operations {
-                                                    load: scroll_load_op,
-                                                    store: wgpu::StoreOp::Store,
-                                                },
-                                                depth_slice: None,
-                                            },
-                                        )],
-                                        depth_stencil_attachment: None,
-                                        timestamp_writes: None,
-                                        occlusion_query_set: None,
-                                        multiview_mask: None,
-                                    });
-
-                                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                                render_pass.set_bind_group(
-                                    1,
-                                    &resources.materials_gradients_bind_group,
-                                    &[],
-                                );
-                                render_pass.set_bind_group(
-                                    2,
-                                    resources.sdf_pipeline.frame_uniforms_bind_group(),
-                                    &[rtt_frame_uniforms_offset],
-                                );
-                                render_pass.set_vertex_buffer(
-                                    0,
-                                    resources.sdf_pipeline.vertex_buffer().slice(..),
-                                );
-                                render_pass
-                                    .set_vertex_buffer(1, resources.background_buffer.slice());
-
-                                crate::compositor::texture_batching::draw_textured_instances(
-                                    &mut render_pass,
-                                    &self.state.scaled_quad_buffer,
-                                    stratum.start,
-                                    stratum.count,
-                                    &resources.materials,
-                                    textures,
-                                    None,
-                                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                                );
-                                drop(render_pass);
-                                scroll_load_op = wgpu::LoadOp::Load;
-                            }
-
-                            if !stratum.backdrop_regions.is_empty() {
-                                // When no content has rendered yet (stratum 0 has
-                                // count=0), the RTT is uninitialized. Explicitly
-                                // clear it before the first backdrop sub-pass so
-                                // the composite doesn't read garbage.
-                                if matches!(scroll_load_op, wgpu::LoadOp::Clear(_)) {
-                                    let _clear =
-                                        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                            label: Some("Lumina Scroll RTT Pre-Backdrop Clear"),
-                                            color_attachments: &[Some(
-                                                wgpu::RenderPassColorAttachment {
-                                                    view: &target.view,
-                                                    resolve_target: None,
-                                                    ops: wgpu::Operations {
-                                                        load: wgpu::LoadOp::Clear(
-                                                            wgpu::Color::TRANSPARENT,
-                                                        ),
-                                                        store: wgpu::StoreOp::Store,
-                                                    },
-                                                    depth_slice: None,
-                                                },
-                                            )],
-                                            depth_stencil_attachment: None,
-                                            timestamp_writes: None,
-                                            occlusion_query_set: None,
-                                            multiview_mask: None,
-                                        });
-                                }
-
-                                let device_arc = self
-                                    .state
-                                    .stored_device
-                                    .clone()
-                                    .ok_or(CompositorError::NotInitialized)?;
-                                let queue_arc = self
-                                    .state
-                                    .stored_queue
-                                    .clone()
-                                    .ok_or(CompositorError::NotInitialized)?;
-                                let resources = self
-                                    .resources
-                                    .as_mut()
-                                    .ok_or(CompositorError::NotInitialized)?;
-                                // Backdrop inside a scroll RTT must sample the
-                                // RTT itself — that's where the strata rendered
-                                // so far live. Sampling `clipped_scene_target`
-                                // here would pull from the *outer* (non-scroll)
-                                // scene, which the scroll content hasn't been
-                                // blitted into yet. That left the blur source
-                                // empty and the composite output solid black.
-                                let source_view = target.view.clone();
-                                let (source_w, source_h) = (target.width, target.height);
-
-                                crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
-                                    resources,
-                                    &device_arc,
-                                    &queue_arc,
-                                    encoder,
-                                    &stratum.backdrop_regions,
-                                    &stratum.region_indices,
-                                    &source_view,
-                                    (source_w, source_h),
-                                    crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::ScrollRtt {
-                                        view: &target.view,
-                                        physical_dims: (target.width, target.height),
-                                    },
-                                    time,
-                                    scale,
-                                )?;
-
-                                // The sub-pass wrote to the scroll RTT;
-                                // subsequent content passes must preserve it.
-                                scroll_load_op = wgpu::LoadOp::Load;
-                            }
-                        }
-                    }
-                } else {
-                    // No backdrop groups — batch all content in one pass.
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    render_clipped_quad_groups_to_target(
-                        resources,
-                        &self.state.scaled_quad_buffer,
-                        encoder,
-                        &target.view,
-                        &group_ranges,
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        rtt_frame_uniforms_offset,
-                        textures,
-                        |gr| gr.scroll_container_key.as_deref() == Some(key_ref.as_str()),
-                    )?;
-                }
+                self.render_scroll_container_content(
+                    encoder,
+                    target,
+                    &key_ref,
+                    &group_ranges,
+                    rtt_frame_uniforms_offset,
+                    needs_stencil,
+                    textures,
+                    time,
+                    scale,
+                )?;
             } else {
                 // Text-only container: clear the RTT explicitly since the quad
-                // pass is skipped (render_clipped_quad_groups_to_target returns
+                // dispatch is skipped (render_scroll_container_content never runs
                 // early when no groups match). Without this, text renders into
                 // an uninitialized or stale texture.
                 let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5848,7 +5682,14 @@ impl Compositor {
                         encoder,
                         &device,
                         &crate::backend::pipelines::BlitPositionedParams {
-                            source_premultiplied: false,
+                            // The RTT rendered over a transparent clear, so
+                            // its antialiased fringes hold premultiplied
+                            // color; blitting them as straight alpha weights
+                            // the fringe by alpha twice and darkens it
+                            // against the scene. Un-premultiply in the blit
+                            // so cached content composites exactly like a
+                            // direct render.
+                            source_premultiplied: true,
                             source: &rtt.view,
                             target: &scene_view,
                             source_rect: [
@@ -9628,6 +9469,390 @@ impl Compositor {
             .unwrap_or(crate::compositor::resources::DEFAULT_MAX_ACTIVE_TARGETS)
     }
 
+    /// Renders one cached scroll container's quad groups into its RTT, in
+    /// document order, dispatching per group:
+    ///
+    /// * plain groups — one content pass over the group's instance range;
+    /// * backdrop groups — per-stratum passes with blur sub-passes
+    ///   interleaved, sampling the RTT itself (the strata rendered so far);
+    /// * stencil-clipped groups — the same write-then-test passes the main
+    ///   target uses, against a transient stencil buffer sized to this
+    ///   texture (attachment dimensions must match the color target), with
+    ///   stencil-tested backdrop composites so blur can't spill outside the
+    ///   clip shape.
+    ///
+    /// Per-group passes keep document order exact — a stencil group must
+    /// paint above earlier plain content and below later content, exactly as
+    /// the uncached path would. Containers re-render rarely under coverage
+    /// validity (boundary crossings and settles), so the extra pass overhead
+    /// and the transient stencil allocation are not hot-path costs.
+    #[allow(clippy::too_many_arguments)]
+    fn render_scroll_container_content(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &std::sync::Arc<crate::compositor::resources::ViewTreeTarget>,
+        key: &str,
+        group_ranges: &[ClippedGroupRange],
+        rtt_frame_uniforms_offset: u32,
+        needs_stencil: bool,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        time: f32,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        let queue = self
+            .state
+            .stored_queue
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let matches =
+            |gr: &&ClippedGroupRange| -> bool { gr.scroll_container_key.as_deref() == Some(key) };
+
+        // Transient stencil buffer for this container's stencil groups. The
+        // main pass's clip_stencil_buffer is window-sized and can't attach to
+        // a container-sized color target.
+        let any_stencil = group_ranges
+            .iter()
+            .filter(matches)
+            .any(|gr| gr.has_stencil && gr.stencil_count > 0);
+        let scroll_stencil = if any_stencil && needs_stencil {
+            crate::backend::render_targets::DepthStencilBuffer::new(
+                &device,
+                target.width,
+                target.height,
+                crate::backend::render_targets::DepthStencilMode::StencilOnly,
+                Some("Scroll RTT Stencil Buffer"),
+            )
+            .ok()
+        } else {
+            None
+        };
+
+        let mut load_op: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        // Clears the RTT explicitly when no content pass has done it yet —
+        // stencil and backdrop passes load the color attachment.
+        macro_rules! ensure_cleared {
+            () => {
+                if matches!(load_op, wgpu::LoadOp::Clear(_)) {
+                    let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Scroll RTT Clear"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target.view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    load_op = wgpu::LoadOp::Load;
+                }
+            };
+        }
+
+        for gr in group_ranges.iter().filter(matches) {
+            if gr.has_stencil {
+                // Stencil groups whose pipelines aren't available render
+                // nowhere on the main target either (needs_stencil gating);
+                // skip identically rather than draw unclipped.
+                let Some(ds) = scroll_stencil.as_ref() else {
+                    continue;
+                };
+                if gr.stencil_count == 0 {
+                    continue;
+                }
+                ensure_cleared!();
+
+                // Pass 1: clear stencil and write the clip shapes.
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let stencil_write = resources.sdf_stencil_write.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed(
+                            "stencil write pipeline not initialized".into(),
+                        )
+                    })?;
+                    let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Scroll RTT Stencil Write Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target.view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    stencil_pass.set_pipeline(stencil_write.pipeline());
+                    stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
+                    stencil_pass.set_bind_group(
+                        0,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                        &[],
+                    );
+                    stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    stencil_pass.set_bind_group(
+                        2,
+                        resources.sdf_pipeline.frame_uniforms_bind_group(),
+                        &[rtt_frame_uniforms_offset],
+                    );
+                    stencil_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                }
+
+                // Pass 2: content strata, stencil-tested; backdrop composites
+                // between strata are stencil-tested too.
+                for stratum in &gr.strata {
+                    if stratum.count > 0 {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let stencil_test =
+                            resources.sdf_stencil_test.as_ref().ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "stencil test pipeline not initialized".into(),
+                                )
+                            })?;
+                        let mut content_pass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Lumina Scroll RTT Stencil Content Pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &target.view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                        content_pass.set_pipeline(stencil_test.pipeline());
+                        content_pass.set_stencil_reference(stencil_test.stencil_reference());
+                        content_pass.set_bind_group(
+                            1,
+                            &resources.materials_gradients_bind_group,
+                            &[],
+                        );
+                        content_pass.set_bind_group(
+                            2,
+                            resources.sdf_pipeline.frame_uniforms_bind_group(),
+                            &[rtt_frame_uniforms_offset],
+                        );
+                        content_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut content_pass,
+                            &self.state.scaled_quad_buffer,
+                            stratum.start,
+                            stratum.count,
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                    }
+
+                    if !stratum.backdrop_regions.is_empty() {
+                        let stencil_reference = {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            resources
+                                .sdf_stencil_test
+                                .as_ref()
+                                .map(|p| p.stencil_reference())
+                                .unwrap_or(1)
+                        };
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let source_view = target.view.clone();
+                        crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
+                            resources,
+                            &device,
+                            &queue,
+                            encoder,
+                            &stratum.backdrop_regions,
+                            &stratum.region_indices,
+                            &source_view,
+                            (target.width, target.height),
+                            crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::ScrollRtt {
+                                view: &target.view,
+                                physical_dims: (target.width, target.height),
+                                stencil_test: Some(
+                                    crate::compositor::render::backdrop_subpass::StencilTestParams {
+                                        depth_stencil_view: &ds.view,
+                                        stencil_reference,
+                                    },
+                                ),
+                            },
+                            time,
+                            scale,
+                        )?;
+                    }
+                }
+            } else if gr.has_backdrop() {
+                // Backdrop group: per-stratum passes with blur sub-passes
+                // interleaved, sampling the RTT itself — that's where the
+                // strata rendered so far live.
+                for stratum in &gr.strata {
+                    if stratum.count > 0 {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let mut render_pass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Lumina Scroll RTT Backdrop Stratum Pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &target.view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: load_op,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        render_pass.set_bind_group(
+                            1,
+                            &resources.materials_gradients_bind_group,
+                            &[],
+                        );
+                        render_pass.set_bind_group(
+                            2,
+                            resources.sdf_pipeline.frame_uniforms_bind_group(),
+                            &[rtt_frame_uniforms_offset],
+                        );
+                        render_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut render_pass,
+                            &self.state.scaled_quad_buffer,
+                            stratum.start,
+                            stratum.count,
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                        drop(render_pass);
+                        load_op = wgpu::LoadOp::Load;
+                    }
+
+                    if !stratum.backdrop_regions.is_empty() {
+                        ensure_cleared!();
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let source_view = target.view.clone();
+                        crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
+                            resources,
+                            &device,
+                            &queue,
+                            encoder,
+                            &stratum.backdrop_regions,
+                            &stratum.region_indices,
+                            &source_view,
+                            (target.width, target.height),
+                            crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::ScrollRtt {
+                                view: &target.view,
+                                physical_dims: (target.width, target.height),
+                                stencil_test: None,
+                            },
+                            time,
+                            scale,
+                        )?;
+                        load_op = wgpu::LoadOp::Load;
+                    }
+                }
+            } else {
+                // Plain (or alpha-mask, until slice 4.2) group: one content
+                // pass over the group's instance range.
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Content Layer RTT Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: load_op,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(
+                    2,
+                    resources.sdf_pipeline.frame_uniforms_bind_group(),
+                    &[rtt_frame_uniforms_offset],
+                );
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                crate::compositor::texture_batching::draw_textured_instances(
+                    &mut render_pass,
+                    &self.state.scaled_quad_buffer,
+                    gr.content_start(),
+                    gr.content_count(),
+                    &resources.materials,
+                    textures,
+                    None,
+                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                );
+                drop(render_pass);
+                load_op = wgpu::LoadOp::Load;
+            }
+        }
+
+        // A container whose only matching groups were skipped (stencil
+        // pipelines unavailable) must still start from a cleared texture.
+        ensure_cleared!();
+        Ok(())
+    }
+
     /// Resets the ViewTree target pool for the next frame.
     ///
     /// Call at the end of each frame to return all acquired targets to the pool.
@@ -9638,79 +9863,6 @@ impl Compositor {
             resources.view_tree_targets.reset();
         }
     }
-}
-
-/// Renders filtered clipped quad groups to a target texture (non-stencil fast path only).
-///
-/// Free function to avoid borrow conflicts when rendering to RTT targets
-/// owned by `CompositorResources` while also needing `&CompositorResources`.
-/// Fragment shader clipping handles per-instance clip rects; stencil groups are skipped.
-#[allow(clippy::too_many_arguments)]
-fn render_clipped_quad_groups_to_target(
-    resources: &CompositorResources,
-    scaled_quad_buffer: &[crate::backend::buffers::QuadInstance],
-    encoder: &mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
-    group_ranges: &[ClippedGroupRange],
-    load_op: wgpu::LoadOp<wgpu::Color>,
-    frame_uniforms_offset: u32,
-    textures: Option<&crate::backend::textures::TextureManager>,
-    filter: impl Fn(&ClippedGroupRange) -> bool,
-) -> Result<(), CompositorError> {
-    // Render both plain and alpha-mask groups. Alpha-mask groups are rendered
-    // with scissor-rect clipping only (no SDF masking) — the full alpha mask
-    // pipeline requires RTT+mask+blit cycles that aren't yet wired for
-    // content layer targets. Stencil groups are still skipped.
-    let has_any = group_ranges.iter().any(|g| filter(g) && !g.has_stencil);
-    if !has_any {
-        return Ok(());
-    }
-
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Lumina Content Layer RTT Pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: load_op,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    for gr in group_ranges {
-        if !filter(gr) || gr.has_stencil {
-            continue;
-        }
-
-        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        render_pass.set_bind_group(
-            2,
-            resources.sdf_pipeline.frame_uniforms_bind_group(),
-            &[frame_uniforms_offset],
-        );
-        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-        crate::compositor::texture_batching::draw_textured_instances(
-            &mut render_pass,
-            scaled_quad_buffer,
-            gr.content_start(),
-            gr.content_count(),
-            &resources.materials,
-            textures,
-            None,
-            resources.sdf_pipeline.dummy_texture_bind_group(),
-        );
-    }
-
-    Ok(())
 }
 
 /// Renders plain text groups to an arbitrary target texture.

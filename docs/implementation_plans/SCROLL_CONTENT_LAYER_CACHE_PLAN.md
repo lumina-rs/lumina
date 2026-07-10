@@ -280,8 +280,19 @@ Each sub-slice ships with a **cached-vs-uncached equivalence golden**: the same 
 with and without `cache_scroll_content` must match (SSIM via `compute_ssim`, threshold per the
 glass-parity precedent; exact compare where the path is resample-free).
 
-- [ ] **Slice 4.1** — Stencil groups in RTTs. Stencil attachment on the scroll RTT pass; reuse
-  the existing stencil pipelines. Removes the `has_stencil` skips at `compositor.rs:5017/8360`.
+- [x] **Slice 4.1** — Stencil groups in RTTs. *(committed — hash in log)*
+  Phase 0b's per-container body restructured into `render_scroll_container_content`: one
+  document-ordered dispatch per group (plain pass / backdrop strata / stencil write-then-test),
+  reusing the existing stencil pipelines against a transient stencil buffer sized to the RTT
+  (the window-sized `clip_stencil_buffer` can't attach to a container-sized color target).
+  `BackdropCompositeTarget::ScrollRtt` gained `stencil_test` so backdrop blur inside a
+  stencil-clipped group can't spill outside the clip shape. Both `has_stencil` skips removed;
+  the old batched `render_clipped_quad_groups_to_target` deleted. **Discovered & fixed inline:**
+  the Phase 0c blit treated the RTT's premultiplied fringes as straight alpha (`c·α²` on AA
+  edges, visibly darker translucent content) — `source_premultiplied: true` now matches direct
+  rendering exactly; the `clipped_backdrop_scroll/single_panel` baseline was re-captured (it
+  had recorded the darker composite). Equivalence test `stencil_content_matches_uncached_render`:
+  cached vs uncached exact except ±1 fringe quantization and ≤8 binary-stencil edge pixels.
 - [ ] **Slice 4.2** — Real alpha masks in RTTs. Replace the scissor-only approximation with the
   full SDF mask path (mask pool + masked blit) targeting the RTT; rounded clips inside cached
   containers render rounded.
