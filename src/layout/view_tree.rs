@@ -3081,11 +3081,16 @@ impl ViewTree {
         self.scene_cache.clear_dirty();
     }
 
-    /// Returns true if any scroll offset has changed since the last scene generation.
+    /// Returns true if any scroll offset has changed since the last scene
+    /// generation.
     ///
-    /// Used by the renderer to bypass content layer caches when scroll
-    /// positions have changed — the cached RTT was rendered at the old
-    /// scroll position and must be re-rendered.
+    /// This is a *frame-scheduling* signal, not a cache-validity one: scroll
+    /// frames served entirely from the content-layer cache (a moving blit,
+    /// zero fresh quad groups) still need to be rendered and presented. OR
+    /// this into your `ActivityState::needs_frame` inputs so a scroll that
+    /// changes nothing but an offset still schedules a frame. Cache validity
+    /// itself is per container — see
+    /// [`Compositor::valid_content_layer_keys_for_frame`](crate::compositor::Compositor::valid_content_layer_keys_for_frame).
     #[inline]
     pub fn scroll_offsets_changed(&self) -> bool {
         self.scroll_offsets_changed

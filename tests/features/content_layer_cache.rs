@@ -679,3 +679,84 @@ fn fractional_rest_frame_matches_fresh_render() {
         );
     }
 }
+
+/// Scrolling across the coverage boundary: every frame of the sweep — the
+/// blit-served ones, the boundary frame where the re-render kicks in, and
+/// the ones after — must be pixel-identical to an independent fresh render
+/// at the same offset. "Seamless" is enforceable: byte equality, per frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("cached harness");
+    let mut tree = striped_tree();
+
+    // Initial render at 0: canonical (0,0), coverage one viewport below.
+    let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness
+        .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
+        .expect("initial frame");
+
+    // Sweep downward in integer steps across the coverage boundary at 200:
+    // -40/-80 are blit-served, -120 crosses (window [120,220) exceeds
+    // covered [0,200)) and re-renders at a new canonical, -160/-200 are
+    // served from the re-centred coverage.
+    let mut rerenders = 0;
+    for offset in [-40.0f32, -80.0, -120.0, -160.0, -200.0] {
+        tree.tick_scroll_offsets();
+        tree.set_scroll_offset_by_key("scroller", 0.0, offset);
+        let cached = harness
+            .compositor()
+            .valid_content_layer_keys_for_frame(&tree, 1.0, 1);
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &cached);
+        if scene
+            .quad_groups
+            .iter()
+            .any(|g| g.scroll_container_key.is_some())
+        {
+            rerenders += 1;
+        }
+        let pixels = harness
+            .render_clipped_groups_cached(
+                &scene.quad_groups,
+                CLEAR,
+                1,
+                &scene.scroll_containers,
+                true,
+            )
+            .expect("swept frame");
+
+        // Independent fresh render at the same offset.
+        let mut fresh_harness =
+            pollster::block_on(CompositorTestHarness::new(W, H)).expect("fresh harness");
+        let mut fresh_tree = striped_tree();
+        fresh_tree.set_scroll_offset_by_key("scroller", 0.0, offset);
+        let fresh_scene = fresh_tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        let fresh_pixels = fresh_harness
+            .render_clipped_groups_cached(
+                &fresh_scene.quad_groups,
+                CLEAR,
+                1,
+                &fresh_scene.scroll_containers,
+                true,
+            )
+            .expect("fresh frame");
+
+        let max_diff = pixels
+            .iter()
+            .zip(fresh_pixels.iter())
+            .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert_eq!(
+            max_diff, 0,
+            "frame at offset {offset} must be pixel-identical to a fresh render"
+        );
+    }
+    assert_eq!(
+        rerenders, 1,
+        "exactly the boundary-crossing frame re-renders; the rest are blits"
+    );
+}

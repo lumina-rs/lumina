@@ -264,8 +264,15 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   (frame sequence) and `fractional_rest_frame_matches_fresh_render` (GPU: the settle frame
   *and* the cache-served frame after it are byte-identical to an independent fresh render at
   the rest offset).
-- [ ] **Slice 3.4** — Golden animation test scrolling across the overscan boundary (re-render
-  kicks in seamlessly), plus a frame-scheduling check that blit-only scroll frames still present.
+- [x] **Slice 3.4** — Boundary sweep + frame scheduling. *(committed — hash in log)*
+  `scroll_across_coverage_boundary_matches_fresh_render_every_frame`: a five-step integer sweep
+  crossing the coverage boundary asserts *every* frame byte-identical to an independent fresh
+  render, and that exactly the crossing frame re-renders — stronger than a stored golden
+  ("seamless" as enforceable equality). Frame scheduling: the clipped render path never gates
+  on damage, so blit-only frames render whenever scheduled; `scroll_offsets_changed()` is now
+  documented as the scheduling signal (its old "renderer bypass" purpose is gone) and
+  `scroll_offsets_changed_schedules_blit_only_frames` pins that it raises per change and clears
+  once the scene consumes it.
 
 ### Phase 4 — Full fidelity in RTTs (bug #3)
 

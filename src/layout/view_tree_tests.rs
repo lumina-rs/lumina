@@ -8239,6 +8239,44 @@ fn direct_walk_skip_emits_descendant_scroll_container_infos() {
 }
 
 #[test]
+fn scroll_offsets_changed_schedules_blit_only_frames() {
+    // A scroll served entirely from the content-layer cache generates zero
+    // fresh quad groups — the offset-changed edge is what keeps the app's
+    // frame scheduler presenting those blit-only frames. It must raise on
+    // every real offset change and clear once the scene consumed it.
+    let mut tree = overscan_tree();
+    assert!(!tree.scroll_offsets_changed());
+
+    tree.set_scroll_offset_by_key("scroller", 0.0, -40.0);
+    assert!(
+        tree.scroll_offsets_changed(),
+        "an offset change must schedule a frame even when nothing re-renders"
+    );
+
+    // The frame consumes the edge (blit-served: the container's key is in
+    // the cached set, so no fresh groups are generated)...
+    let state = InteractionContext::new();
+    let cached: std::collections::HashSet<String> =
+        std::iter::once("scroller".to_owned()).collect();
+    let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &cached);
+    assert!(
+        scene
+            .quad_groups
+            .iter()
+            .all(|g| g.scroll_container_key.is_none())
+    );
+    assert!(
+        !tree.scroll_offsets_changed(),
+        "consumed by scene generation"
+    );
+
+    // ...and the next change raises it again.
+    tree.tick_scroll_offsets();
+    tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+    assert!(tree.scroll_offsets_changed());
+}
+
+#[test]
 fn scroll_to_top_interpolates_like_any_other_offset() {
     // Setting an offset of exactly (0,0) used to *remove* the
     // InterpolatedOffset entry, discarding `prev` — the final step of a
