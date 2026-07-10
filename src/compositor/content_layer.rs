@@ -259,6 +259,7 @@ impl ContentLayerCache {
         tree: &crate::layout::ViewTree,
         alpha: f32,
         rebuild_counter: u64,
+        scale: f32,
     ) -> std::collections::HashSet<String> {
         let stale_scrolled = tree.scroll_views_with_unbaked_offsets(alpha);
 
@@ -274,7 +275,23 @@ impl ContentLayerCache {
                 let offset = tree
                     .get_scroll_offset_interpolated(id, alpha)
                     .unwrap_or((0.0, 0.0));
+                // Settle re-render (decision 7): blits snap their source
+                // window to whole physical pixels, so a *fractional* pixel
+                // delta shows content up to half a pixel off — imperceptible
+                // in motion, wrong at rest. A container resting at a
+                // fractional delta from its canonical offset re-renders
+                // once, exactly there, making resting content pixel-perfect
+                // (including subpixel-positioned text). Integer deltas are
+                // exact 1:1 texel copies and keep serving at rest — a
+                // wheel-stepped scroll that pauses between events must not
+                // re-render on every pause.
+                let dx_px = (entry.rendered_offset.0 - offset.0) * scale;
+                let dy_px = (entry.rendered_offset.1 - offset.1) * scale;
+                let blit_is_exact =
+                    (dx_px - dx_px.round()).abs() < 1e-3 && (dy_px - dy_px.round()).abs() < 1e-3;
+                let resting_inexact = tree.scroll_offset_at_rest(id) && !blit_is_exact;
                 entry.is_valid(offset, rebuild_counter)
+                    && !resting_inexact
                     && !stale_scrolled
                         .iter()
                         .any(|&vid| vid != id && tree.view_is_strict_descendant_of(vid, key))
@@ -554,7 +571,7 @@ mod tests {
         ) -> FrameOutcome {
             let quiescent = !tree.should_bypass_content_caches(state);
             let cached_keys = if quiescent {
-                cache.valid_keys_for_frame(tree, alpha, rebuild)
+                cache.valid_keys_for_frame(tree, alpha, rebuild, 1.0)
             } else {
                 std::collections::HashSet::new()
             };
@@ -663,6 +680,60 @@ mod tests {
             assert!(
                 f5.fresh.is_empty(),
                 "back-scroll within coverage serves the cache"
+            );
+        }
+
+        #[test]
+        fn fractional_rest_rerenders_exactly_once_at_rest_offset() {
+            // A fling that rests at a fractional offset: in motion the
+            // snapped blit serves every frame; the first at-rest frame
+            // re-renders once at the exact rest offset (decision 7), then
+            // steady state serves the cache again. Integer rests never
+            // re-render — the snapped blit is already a 1:1 texel copy.
+            let target = dummy_target();
+            let mut tree = scroller_tree(None);
+            let mut state = InteractionContext::new();
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert_eq!(f1.fresh.len(), 1, "initial render");
+
+            // Fling: offsets advance each tick; frames render mid-flight at
+            // alpha 0.5. All within coverage → all served by the blit.
+            tree.set_scroll_offset_by_key("scroller", 0.0, -40.0);
+            for target_offset in [-60.0, -75.5] {
+                let f = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.5, rebuild);
+                assert!(
+                    f.fresh.is_empty(),
+                    "in-motion frames within coverage serve the blit"
+                );
+                tree.tick_scroll_offsets();
+                tree.set_scroll_offset_by_key("scroller", 0.0, target_offset);
+            }
+
+            // Motion stops: prev == current == -75.5, a fractional delta
+            // from the canonical offset (0). Exactly one exact re-render.
+            tree.tick_scroll_offsets();
+            let settle = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.7, rebuild);
+            assert_eq!(
+                settle.fresh,
+                vec![("scroller".to_owned(), (0.0, -75.5))],
+                "fractional rest must re-render once at the exact rest offset"
+            );
+
+            // Steady state serves the re-centred cache.
+            let f = drive_frame(&mut tree, &mut state, &mut cache, &target, 0.2, rebuild);
+            assert!(f.fresh.is_empty());
+
+            // An integer rest (delta -75.5 → -100.5 is fractional; use a
+            // whole-pixel move instead) keeps serving without a re-render.
+            tree.set_scroll_offset_by_key("scroller", 0.0, -105.5);
+            tree.tick_scroll_offsets();
+            let f = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f.fresh.is_empty(),
+                "an integer-delta rest is an exact texel copy — no re-render"
             );
         }
 

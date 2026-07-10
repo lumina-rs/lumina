@@ -467,45 +467,45 @@ fn three_frame_cache_lifecycle() {
 /// purely by moving the blit source window. An independent harness renders
 /// the same tree fresh at that offset. Any divergence — wrong source window,
 /// wrong coverage math, texel misalignment — fails byte equality.
+fn striped_tree() -> ViewTree {
+    let palette = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.2, 0.8, 0.3),
+        Color::srgb(0.2, 0.4, 0.9),
+        Color::srgb(0.9, 0.8, 0.1),
+        Color::srgb(0.7, 0.2, 0.8),
+        Color::srgb(0.1, 0.8, 0.8),
+    ];
+    let items: Vec<View> = (0..12)
+        .map(|i| {
+            View::new().key(format!("row-{i}")).with_style(|s| {
+                s.width_percent(100.0)
+                    .height(25.0)
+                    .background(palette[i % palette.len()])
+            })
+        })
+        .collect();
+    let scroller = View::new()
+        .key("scroller")
+        .with_style(|s| {
+            s.width(150.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .children(items);
+    let root = View::new()
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    tree
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn blit_scrolled_frame_matches_fresh_render() {
-    fn striped_tree() -> ViewTree {
-        let palette = [
-            Color::srgb(0.9, 0.2, 0.2),
-            Color::srgb(0.2, 0.8, 0.3),
-            Color::srgb(0.2, 0.4, 0.9),
-            Color::srgb(0.9, 0.8, 0.1),
-            Color::srgb(0.7, 0.2, 0.8),
-            Color::srgb(0.1, 0.8, 0.8),
-        ];
-        let items: Vec<View> = (0..12)
-            .map(|i| {
-                View::new().key(format!("row-{i}")).with_style(|s| {
-                    s.width_percent(100.0)
-                        .height(25.0)
-                        .background(palette[i % palette.len()])
-                })
-            })
-            .collect();
-        let scroller = View::new()
-            .key("scroller")
-            .with_style(|s| {
-                s.width(150.0)
-                    .height(100.0)
-                    .column()
-                    .overflow(Overflow::Scroll)
-                    .cache_scroll_content(true)
-            })
-            .children(items);
-        let root = View::new()
-            .with_style(|s| s.width_percent(100.0).height_percent(100.0))
-            .child(scroller);
-        let mut tree = ViewTree::new(root).expect("tree");
-        tree.compute_layout(W as f32, H as f32).expect("layout");
-        tree
-    }
-
     let state = InteractionContext::new();
     let empty = std::collections::HashSet::new();
 
@@ -574,4 +574,108 @@ fn blit_scrolled_frame_matches_fresh_render() {
         max_diff, 0,
         "master invariant: blit-scrolled frame must be pixel-identical to a fresh render"
     );
+}
+
+/// Settle exactness (decision 7): a fling resting at a *fractional* offset
+/// re-renders once at the exact rest offset — the frame must match an
+/// independent fresh render at that offset byte for byte. (In motion the
+/// blit serves snapped windows; only rest demands exactness.)
+#[test]
+#[ignore = "requires GPU backend"]
+fn fractional_rest_frame_matches_fresh_render() {
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+
+    // Harness A: cache at 0, blit-serve some motion, rest at -62.5.
+    let mut harness_a = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness A");
+    let mut tree_a = striped_tree();
+    let scene1 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness_a
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            1,
+            &scene1.scroll_containers,
+            true,
+        )
+        .expect("frame A1");
+
+    // In motion (interpolating toward -62.5): served by the blit.
+    tree_a.set_scroll_offset_by_key("scroller", 0.0, -62.5);
+    let cached = harness_a
+        .compositor()
+        .valid_content_layer_keys_for_frame(&tree_a, 1.0, 1);
+    // First-ever offset set snaps prev == current, so this already counts as
+    // rest: the fractional delta must force a re-render (not be served).
+    assert!(
+        !cached.contains("scroller"),
+        "a fractional resting delta must not be served by the snapped blit"
+    );
+    let scene2 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &cached);
+    assert!(
+        scene2
+            .quad_groups
+            .iter()
+            .any(|g| g.scroll_container_key.is_some()),
+        "settle frame re-renders the container"
+    );
+    let settled_pixels = harness_a
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            1,
+            &scene2.scroll_containers,
+            true,
+        )
+        .expect("frame A2 (settle re-render)");
+
+    // And the frame after: served from the re-centred cache, identically.
+    let cached = harness_a
+        .compositor()
+        .valid_content_layer_keys_for_frame(&tree_a, 1.0, 1);
+    assert!(
+        cached.contains("scroller"),
+        "re-centred cache serves the rest"
+    );
+    let scene3 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &cached);
+    let cached_pixels = harness_a
+        .render_clipped_groups_cached(
+            &scene3.quad_groups,
+            CLEAR,
+            1,
+            &scene3.scroll_containers,
+            true,
+        )
+        .expect("frame A3 (cache-served rest)");
+
+    // Harness B: independent fresh render at -62.5.
+    let mut harness_b = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness B");
+    let mut tree_b = striped_tree();
+    tree_b.set_scroll_offset_by_key("scroller", 0.0, -62.5);
+    let scene_fresh = tree_b.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    let fresh_pixels = harness_b
+        .render_clipped_groups_cached(
+            &scene_fresh.quad_groups,
+            CLEAR,
+            1,
+            &scene_fresh.scroll_containers,
+            true,
+        )
+        .expect("fresh render at -62.5");
+
+    for (name, pixels) in [
+        ("settle frame", &settled_pixels),
+        ("cache-served rest", &cached_pixels),
+    ] {
+        let max_diff = pixels
+            .iter()
+            .zip(fresh_pixels.iter())
+            .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert_eq!(
+            max_diff, 0,
+            "{name} must be pixel-identical to the fresh render at the rest offset"
+        );
+    }
 }

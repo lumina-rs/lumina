@@ -254,9 +254,16 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   fresh renders have a zero delta and reproduce the plain crop. **Master invariant test**
   (`blit_scrolled_frame_matches_fresh_render`): a blit-scrolled frame at an integer offset is
   byte-identical (max channel diff 0) to an independent fresh render at the same offset.
-- [ ] **Slice 3.3** — Settle re-render. Scroll-quiescence edge (offsets moved last frame, not
-  this frame) forces one fresh render at the exact rest offset and re-marks the canonical
-  offset. Golden: fling that rests at a fractional offset matches the fresh render exactly.
+- [x] **Slice 3.3** — Settle re-render. *(committed — hash in log)*
+  Implemented as a *level* check rather than the planned edge, and sharper than planned: a
+  container at rest (`prev == current` — `scroll_offset_at_rest`) whose position delta from the
+  canonical offset is a **fractional** physical-pixel count re-renders once at the exact rest
+  offset and re-marks the canonical. Integer-delta rests keep serving — the snapped blit is
+  already a 1:1 texel copy, and a wheel-stepped scroll that pauses between events must not
+  re-render on every pause. Tests: `fractional_rest_rerenders_exactly_once_at_rest_offset`
+  (frame sequence) and `fractional_rest_frame_matches_fresh_render` (GPU: the settle frame
+  *and* the cache-served frame after it are byte-identical to an independent fresh render at
+  the rest offset).
 - [ ] **Slice 3.4** — Golden animation test scrolling across the overscan boundary (re-render
   kicks in seamlessly), plus a frame-scheduling check that blit-only scroll frames still present.
 

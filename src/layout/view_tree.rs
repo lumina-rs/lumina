@@ -3139,6 +3139,16 @@ impl ViewTree {
             .collect()
     }
 
+    /// Returns true if the view's scroll offset is at rest — no
+    /// interpolation in flight (`prev == current`, so the interpolated
+    /// offset equals the target at any alpha). Views that never scrolled
+    /// rest at the origin.
+    pub(crate) fn scroll_offset_at_rest(&self, id: ViewId) -> bool {
+        self.scroll_offsets
+            .get(&id)
+            .is_none_or(|o| o.prev == o.current)
+    }
+
     /// Reverse lookup: the stable key of the view with this id, if any.
     pub(crate) fn key_for_view_id(&self, id: ViewId) -> Option<&str> {
         self.key_to_id

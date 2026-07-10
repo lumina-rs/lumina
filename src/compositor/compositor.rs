@@ -4132,8 +4132,12 @@ impl Compositor {
         alpha: f32,
         rebuild_counter: u64,
     ) -> std::collections::HashSet<String> {
-        self.content_layer_cache
-            .valid_keys_for_frame(tree, alpha, rebuild_counter)
+        self.content_layer_cache.valid_keys_for_frame(
+            tree,
+            alpha,
+            rebuild_counter,
+            self.state.scale_factor,
+        )
     }
 
     /// Returns true if the content layer cache has no entries.
