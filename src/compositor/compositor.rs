@@ -147,6 +147,10 @@ pub struct RenderStats {
     pub render_target_count: u32,
 }
 
+/// First overlay z-band: quads and text with z at or above this render in the
+/// dedicated per-overlay phases instead of the main phase.
+const OVERLAY_Z_OFFSET: f32 = 1000.0;
+
 /// Metadata for a clipped quad group during rendering.
 ///
 /// Tracks buffer ranges and clipping state for a single group within
@@ -188,6 +192,13 @@ struct ClippedGroupRange {
     screen_layer: Option<u8>,
     /// Key of the scroll container this group belongs to, for RTT routing.
     scroll_container_key: Option<String>,
+    /// The group's z-band within the main phase (see [`super::z_band`]): the
+    /// number of main-text cuts strictly below its content z. Band `k` quads
+    /// render before main text band `k`, so a band above 0 paints *over* the
+    /// text bands beneath it — how a lifted quad or filter layer covers
+    /// lower-z text. Always 0 when the frame has no cuts, and for overlay /
+    /// screen-transition / scroll groups (those phases are not banded).
+    z_band: u32,
     /// Filtered subtree's text, as `(clip_bounds, instance_start, instance_count)`
     /// ranges into the shared plain/styled text instance buffers — the glyphs the
     /// filter dispatch arm renders into this layer's RTT (after the quads, before
@@ -360,6 +371,38 @@ fn layer_filter_cache_key(group: &crate::layout::ClippedQuadGroup, scale: f32) -
     }
 
     Some(hasher.finish())
+}
+
+/// True when a queued text item belongs to the *main* text phase: not routed
+/// into a filter layer's RTT (vibrant text stays in normal flow — it samples
+/// the live backdrop and is not blurred yet), not scroll-container text, not
+/// overlay text, and not inside a live screen-transition band.
+///
+/// Shared by the z-band cut computation and the phase partition in
+/// `render_clipped_quads` so the two can never disagree about which text the
+/// main phase owns.
+#[cfg(feature = "text")]
+fn is_main_phase_text(
+    t: &crate::compositor::state::QueuedText,
+    num_screen_layers: usize,
+) -> bool {
+    if t.filter_layer.is_some() && t.vibrant.is_none() {
+        return false;
+    }
+    if t.scroll_container_key.is_some() {
+        return false;
+    }
+    if t.z_index >= OVERLAY_Z_OFFSET {
+        return false;
+    }
+    if num_screen_layers > 0 {
+        let lo = crate::layout::SCREEN_TRANSITION_Z;
+        let hi = lo + num_screen_layers as f32 * crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
+        if t.z_index >= lo && t.z_index < hi {
+            return false;
+        }
+    }
+    true
 }
 
 /// Folds one filtered glyph-run's rendering-relevant fields into `hasher`, to
@@ -4261,6 +4304,51 @@ impl Compositor {
         let needs_alpha_mask = groups.iter().any(|g| g.alpha_mask.is_some());
         let needs_filter = groups.iter().any(|g| g.filter.is_some());
 
+        // Overlay and screen-transition phase counts, from group metadata.
+        // Groups with no content produce no `ClippedGroupRange` (they are
+        // skipped below), so count only groups that will actually render —
+        // keeping these equal to what the range-building loop emits.
+        let num_overlays = groups
+            .iter()
+            .filter(|g| !g.quads.is_empty() || g.filter.is_some())
+            .filter_map(|g| g.overlay_index)
+            .map(|i| i + 1)
+            .max()
+            .unwrap_or(0);
+        let num_screen_layers = groups
+            .iter()
+            .filter(|g| !g.quads.is_empty() || g.filter.is_some())
+            .filter_map(|g| g.screen_layer)
+            .map(|l| l as usize + 1)
+            .max()
+            .unwrap_or(0);
+
+        // Main-phase z-band cuts: the text z values some main-tree quad rises
+        // above. Each cut splits the main phase so text renders at its z
+        // position among the quads (quad band k → text band k → quad band
+        // k + 1) — how a lifted quad or filter layer paints *over* lower-z
+        // text. Empty in the common case of nothing lifted above text: one
+        // band, the exact phase structure this path always had.
+        #[cfg(feature = "text")]
+        let main_cuts: Vec<f32> = super::z_band::compute_cuts(
+            self.state
+                .queued_text
+                .iter()
+                .filter(|t| is_main_phase_text(t, num_screen_layers))
+                .map(|t| t.z_index),
+            groups
+                .iter()
+                .filter(|g| {
+                    g.overlay_index.is_none()
+                        && g.screen_layer.is_none()
+                        && g.scroll_container_key.is_none()
+                })
+                .flat_map(|g| g.quads.iter().map(|q| q.position[2])),
+        );
+        #[cfg(not(feature = "text"))]
+        let main_cuts: Vec<f32> = Vec::new();
+        let num_main_bands = main_cuts.len() + 1;
+
         // Pre-convert all Quads to QuadInstances (registers materials)
         let mut converted_groups: Vec<(
             Option<[f32; 4]>,
@@ -4300,24 +4388,76 @@ impl Compositor {
                 inst.clip_rect = phys_clip;
             }
 
-            converted_groups.push((
-                group.clip_rect,
-                group.clip_shapes.clone(),
-                group.alpha_mask.clone(),
-                group.overlay_index,
-                group.screen_layer,
-                instances,
-                group.scroll_container_key.clone(),
-                group.filter.clone(),
-                layer_filter_cache_key(group, scale),
-            ));
+            // A main-tree group whose quads straddle a z-band cut is split
+            // into one group per band so text can interleave between the
+            // pieces. Isolation groups (filter / alpha-mask) composite
+            // atomically at their stacking position and are never split;
+            // overlay / screen-transition / scroll groups belong to other
+            // phases, which are not banded.
+            let bandable = !main_cuts.is_empty()
+                && group.overlay_index.is_none()
+                && group.screen_layer.is_none()
+                && group.scroll_container_key.is_none()
+                && group.filter.is_none()
+                && group.alpha_mask.is_none();
+            let straddles_cut = bandable
+                && instances.windows(2).any(|w| {
+                    super::z_band::band_of(&main_cuts, w[0].position[2])
+                        != super::z_band::band_of(&main_cuts, w[1].position[2])
+                });
+
+            if straddles_cut {
+                // Bucket by band, preserving relative order within each band
+                // (instances arrive z-ascending from the scene walk, so this
+                // is a split into contiguous runs; for unsorted callers it is
+                // a stable partition — band order *is* the fix's contract).
+                let mut buckets: std::collections::BTreeMap<
+                    u32,
+                    Vec<crate::backend::buffers::QuadInstance>,
+                > = std::collections::BTreeMap::new();
+                for inst in instances {
+                    buckets
+                        .entry(super::z_band::band_of(&main_cuts, inst.position[2]))
+                        .or_default()
+                        .push(inst);
+                }
+                for (_band, band_instances) in buckets {
+                    converted_groups.push((
+                        group.clip_rect,
+                        group.clip_shapes.clone(),
+                        group.alpha_mask.clone(),
+                        group.overlay_index,
+                        group.screen_layer,
+                        band_instances,
+                        group.scroll_container_key.clone(),
+                        group.filter.clone(),
+                        layer_filter_cache_key(group, scale),
+                    ));
+                }
+            } else {
+                converted_groups.push((
+                    group.clip_rect,
+                    group.clip_shapes.clone(),
+                    group.alpha_mask.clone(),
+                    group.overlay_index,
+                    group.screen_layer,
+                    instances,
+                    group.scroll_container_key.clone(),
+                    group.filter.clone(),
+                    layer_filter_cache_key(group, scale),
+                ));
+            }
         }
 
-        // Build clip shape quads and convert them too (so materials/polygons are registered)
+        // Build clip shape quads and convert them too (so materials/polygons are
+        // registered). Walk `converted_groups`, not `groups`: the range-building
+        // loop below consumes these instances with a per-group cursor, and a
+        // z-band split duplicates its group's clip shapes — one stencil write
+        // per split piece — so the two walks must see the same group sequence.
         let mut clip_shape_instances: Vec<crate::backend::buffers::QuadInstance> = Vec::new();
         if needs_stencil {
-            for group in groups {
-                for region in &group.clip_shapes {
+            for (_, clip_shapes, ..) in &converted_groups {
+                for region in clip_shapes {
                     let clip_quad = Quad {
                         position: [region.bounds[0], region.bounds[1], 0.5],
                         size: [region.bounds[2], region.bounds[3]],
@@ -4634,6 +4774,30 @@ impl Compositor {
                 region_indices: Vec::new(),
             });
 
+            // The group's main-phase z-band. Split plain groups are
+            // single-band by construction; isolation groups take their
+            // minimum content z (they composite atomically at their stacking
+            // position). A quad-less filter group (a standalone blurred
+            // label) has no content z of its own and stays in band 0, where
+            // the unbanded renderer drew it.
+            let z_band = if overlay_index.is_none()
+                && screen_layer.is_none()
+                && scroll_key.is_none()
+                && !main_cuts.is_empty()
+            {
+                let min_z = instances
+                    .iter()
+                    .map(|q| q.position[2])
+                    .fold(f32::INFINITY, f32::min);
+                if min_z.is_finite() {
+                    super::z_band::band_of(&main_cuts, min_z)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
             group_ranges.push(ClippedGroupRange {
                 clip_rect: *clip_rect,
                 has_stencil,
@@ -4647,6 +4811,7 @@ impl Compositor {
                 overlay_index: *overlay_index,
                 screen_layer: *screen_layer,
                 scroll_container_key: scroll_key.clone(),
+                z_band,
                 // Filled by the filtered-text phase below (matched to this group
                 // by filter identity); empty for non-filtered groups.
                 filter_text_plain: Vec::new(),
@@ -4925,14 +5090,20 @@ impl Compositor {
         };
 
         // =========================================================================
-        // Phased rendering: main tree → main text → overlay 0 → text 0 → ...
+        // Phased rendering:
+        //   main band 0 → text band 0 → main band 1 → text band 1 → … →
+        //   screen layer 0 → its text → … → overlay 0 → its text → …
         //
         // The non-clipped path interleaves quads and text by z-index via
         // SortedRenderData. The clipped path can't do that (needs per-group
         // scissor/stencil state), so we render in explicit phases to achieve
-        // the same visual ordering. Each overlay's quads must occlude all
-        // previously-rendered text, and each overlay's text renders on top
-        // of that overlay's quads.
+        // the same visual ordering. Within the main tree, z-band cuts (see
+        // `z_band`) split the phase wherever a quad rises above a text z, so
+        // lifted quads and filter layers paint over the text beneath them;
+        // with no cuts the main tree is the classic single quads-then-text
+        // pair. Each overlay's quads must occlude all previously-rendered
+        // text, and each overlay's text renders on top of that overlay's
+        // quads.
         //
         // Text instances are pre-accumulated into a single buffer and uploaded
         // once to avoid wgpu's staged write clobbering (multiple queue.write_buffer
@@ -4946,24 +5117,13 @@ impl Compositor {
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
 
-        // Determine overlay count from group metadata
-        let num_overlays = group_ranges
-            .iter()
-            .filter_map(|g| g.overlay_index)
-            .map(|i| i + 1)
-            .max()
-            .unwrap_or(0);
-
-        // Determine screen-transition layer count from group metadata. Screen
-        // transitions composite two whole screens in a band between the main
-        // content and the overlays, each screen in its own phase so the on-top
-        // screen occludes the beneath screen's text.
-        let num_screen_layers = group_ranges
-            .iter()
-            .filter_map(|g| g.screen_layer)
-            .map(|l| l as usize + 1)
-            .max()
-            .unwrap_or(0);
+        // Overlay and screen-transition counts were computed from group
+        // metadata before quad conversion (the z-band cut computation needs
+        // them), with the same emptiness rule the range-building loop uses —
+        // so they match group_ranges exactly. Screen transitions composite
+        // two whole screens in a band between the main content and the
+        // overlays, each screen in its own phase so the on-top screen
+        // occludes the beneath screen's text.
         let screen_z = crate::layout::SCREEN_TRANSITION_Z;
         let screen_span = crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
         // Top of the screen-transition band (exclusive). Text at or above this
@@ -4989,16 +5149,23 @@ impl Compositor {
             );
         }
 
-        const OVERLAY_Z_OFFSET: f32 = 1000.0;
-        let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = all_text
+        // Main-phase text first — the shared predicate keeps this partition
+        // and the z-band cut computation in exact agreement about which text
+        // the main phase owns. Everything else cascades into the special
+        // phases below.
+        let (main_text, special_text): (Vec<_>, Vec<_>) = all_text
+            .into_iter()
+            .partition(|t| is_main_phase_text(t, num_screen_layers));
+
+        let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = special_text
             .into_iter()
             .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
 
-        // Carve the screen-transition band out of the below-overlay text, but
-        // only when a transition is live — otherwise everything below the
-        // overlay band is main-tree text exactly as before (no behavior change
-        // for the common, no-transition case).
-        let (screen_text, main_text_all): (Vec<_>, Vec<_>) = if num_screen_layers > 0 {
+        // Below-overlay specials are screen-transition text or scroll-container
+        // text. The screen band is carved first: a scroll-keyed item inside a
+        // live transition band belongs to the screen phase (it left the scroll
+        // flow with its screen), matching the group routing.
+        let (screen_text, scroll_text): (Vec<_>, Vec<_>) = if num_screen_layers > 0 {
             below_overlay
                 .into_iter()
                 .partition(|t| t.z_index >= screen_z && t.z_index < screen_band_hi)
@@ -5006,10 +5173,17 @@ impl Compositor {
             (Vec::new(), below_overlay)
         };
 
-        // Further partition main text: scroll container text vs non-scroll text
-        let (scroll_text, main_text): (Vec<_>, Vec<_>) = main_text_all
-            .into_iter()
-            .partition(|t| t.scroll_container_key.is_some());
+        // Main text, partitioned by z-band: band k renders between main quad
+        // bands k and k+1. One band (everything in band 0) when there are no
+        // cuts — the unbanded phase structure.
+        let mut main_text_bands: Vec<Vec<_>> = (0..num_main_bands).map(|_| Vec::new()).collect();
+        for t in main_text {
+            let band = super::z_band::band_of(&main_cuts, t.z_index) as usize;
+            // band_of returns at most main_cuts.len() == num_main_bands - 1.
+            if let Some(bucket) = main_text_bands.get_mut(band) {
+                bucket.push(t);
+            }
+        }
 
         // =====================================================================
         // PREPARE: Accumulate ALL text instances across all phases into one
@@ -5020,8 +5194,8 @@ impl Compositor {
         // Per-phase text data: Vec of (clip_bounds, instance_start, instance_count)
         type ClipGroups = Vec<(Option<[f32; 4]>, u32, u32)>;
         type VibrantGroups = Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)>;
-        // Phases, in render order: main (0), screen layers (1..=S), overlays.
-        let num_phases = 1 + num_screen_layers + num_overlays;
+        // Phases, in render order: main z-bands (0..B), screen layers, overlays.
+        let num_phases = num_main_bands + num_screen_layers + num_overlays;
         let mut phase_plain_groups: Vec<ClipGroups> = Vec::with_capacity(num_phases);
         let mut phase_styled_groups: Vec<ClipGroups> = Vec::with_capacity(num_phases);
         let mut phase_vibrant_groups: Vec<VibrantGroups> = Vec::with_capacity(num_phases);
@@ -5142,10 +5316,10 @@ impl Compositor {
                 Ok((plain_groups, styled_groups, vibrant_groups))
             };
 
-        // Phase 0: main (non-scroll) text
-        {
+        // Phases 0..B: main (non-scroll) text, one phase per z-band.
+        for band_text in &main_text_bands {
             let (pg, sg, vg) = accumulate_phase(
-                &main_text,
+                band_text,
                 &mut self.state,
                 self.resources
                     .as_mut()
@@ -5255,9 +5429,9 @@ impl Compositor {
             }
         }
 
-        // Screen-transition phases (1..=num_screen_layers): per-layer text,
-        // partitioned by the z-band each screen was placed in. Pushed before the
-        // overlay phases so the phase vectors read [main, screen.., overlay..].
+        // Screen-transition phases: per-layer text, partitioned by the z-band
+        // each screen was placed in. Pushed before the overlay phases so the
+        // phase vectors read [main band 0..B, screen.., overlay..].
         let mut remaining_screen_text = screen_text;
         for layer in 0..num_screen_layers {
             let z_lo = screen_z + layer as f32 * screen_span;
@@ -5304,6 +5478,12 @@ impl Compositor {
             phase_styled_groups.push(sg);
             phase_vibrant_groups.push(vg);
         }
+
+        // The draw loops below index these as [main band 0..B, screen layers,
+        // overlays] — accumulation order must have produced exactly that.
+        debug_assert_eq!(phase_plain_groups.len(), num_phases);
+        debug_assert_eq!(phase_styled_groups.len(), num_phases);
+        debug_assert_eq!(phase_vibrant_groups.len(), num_phases);
 
         // =====================================================================
         // Z-NORMALIZE all accumulated instances once
@@ -5493,12 +5673,16 @@ impl Compositor {
             );
         }
 
-        // Phase 0a: Render non-scroll main tree quads into the scene texture.
+        // Phase 0a: Render band-0 main tree quads into the scene texture.
+        // Bands above 0 (content lifted above some text z) render after the
+        // scroll blits and their preceding text bands, further below.
         //
-        // Phase ordering note: main tree renders BEFORE scroll RTTs so that
-        // scroll-internal backdrop quads can sample scene_tex (which now
-        // contains main tree content). The scroll RTT blits then composite the
-        // scroll content over the main tree at their final screen positions.
+        // Phase ordering note: the main tree renders BEFORE scroll RTTs so
+        // that scroll-internal backdrop quads can sample scene_tex (which now
+        // contains main tree content). The scroll RTT blits then composite
+        // the scroll content over the main tree at their final screen
+        // positions — between band 0 and the first text band, so scroll
+        // containers keep their pre-band position under lifted main content.
         self.render_clipped_quad_groups(
             encoder,
             &scene_view,
@@ -5515,6 +5699,7 @@ impl Compositor {
                 gr.overlay_index.is_none()
                     && gr.screen_layer.is_none()
                     && gr.scroll_container_key.is_none()
+                    && gr.z_band == 0
             },
         )?;
 
@@ -5752,6 +5937,43 @@ impl Compositor {
             height,
         )?;
 
+        // Main z-bands above 0: each holds content lifted above the text
+        // band(s) beneath it — quads and atomic filter layers that paint over
+        // that text (the gel button's top shine washing its label) — followed
+        // by the band's own text. Absent with no cuts (the common case).
+        for band in 1..num_main_bands {
+            let band_marker = band as u32;
+            self.render_clipped_quad_groups(
+                encoder,
+                &scene_view,
+                &group_ranges,
+                wgpu::LoadOp::Load,
+                frame_uniforms_offset,
+                width,
+                height,
+                scale,
+                time,
+                textures,
+                needs_stencil,
+                |gr| {
+                    gr.overlay_index.is_none()
+                        && gr.screen_layer.is_none()
+                        && gr.scroll_container_key.is_none()
+                        && gr.z_band == band_marker
+                },
+            )?;
+            self.draw_clipped_text_phase(
+                &device,
+                encoder,
+                &scene_view,
+                &phase_plain_groups[band],
+                &phase_styled_groups[band],
+                &phase_vibrant_groups[band],
+                width,
+                height,
+            )?;
+        }
+
         // Edit decoration quads (caret, selection) render AFTER text so the caret
         // appears on top of text glyphs. The non-clipped path handles this via
         // z-sorted interleaving, but the clipped path renders quads and text in
@@ -5840,9 +6062,9 @@ impl Compositor {
                 &device,
                 encoder,
                 &scene_view,
-                &phase_plain_groups[1 + layer],
-                &phase_styled_groups[1 + layer],
-                &phase_vibrant_groups[1 + layer],
+                &phase_plain_groups[num_main_bands + layer],
+                &phase_styled_groups[num_main_bands + layer],
+                &phase_vibrant_groups[num_main_bands + layer],
                 width,
                 height,
             )?;
@@ -5868,9 +6090,9 @@ impl Compositor {
                 &device,
                 encoder,
                 &scene_view,
-                &phase_plain_groups[1 + num_screen_layers + overlay_idx],
-                &phase_styled_groups[1 + num_screen_layers + overlay_idx],
-                &phase_vibrant_groups[1 + num_screen_layers + overlay_idx],
+                &phase_plain_groups[num_main_bands + num_screen_layers + overlay_idx],
+                &phase_styled_groups[num_main_bands + num_screen_layers + overlay_idx],
+                &phase_vibrant_groups[num_main_bands + num_screen_layers + overlay_idx],
                 width,
                 height,
             )?;
