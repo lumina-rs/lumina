@@ -7,7 +7,9 @@
 //! `overflow: hidden` — the clip applies to the *already-blurred* result).
 //! This file builds the whole button from the public `View`/`Style` API — no
 //! hand-built quads — walks it through the real scene generation, and renders
-//! it through the compositor: every §6 table row exercised in one image.
+//! it through the compositor: every §6 table row exercised in one image, plus
+//! the z-band contract — the shine's `z-index: 2` lifts it *above* the label,
+//! so the blurred gloss washes the glyph tops exactly as Aqua's did.
 //!
 //! Faithful to the reference implementation (`font-size: 3rem`, so 1em = 48px;
 //! every length below is the CSS value × 48):
