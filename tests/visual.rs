@@ -57,6 +57,9 @@ mod premult_drop_shadow;
 #[path = "visual/gel.rs"]
 mod gel;
 
+#[path = "visual/z_order.rs"]
+mod z_order;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
