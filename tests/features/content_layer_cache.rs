@@ -942,3 +942,132 @@ fn alpha_mask_content_matches_uncached_render() {
         edge_flips.len()
     );
 }
+
+/// Vibrant text inside a cached scroll container must render into the RTT
+/// (slice 4.3) — previously it was accumulated and then dropped
+/// (`let _ = vg;`), disappearing entirely. The vibrant pass samples a copy
+/// of the container's own content, so on this dark backdrop the config's
+/// primary (white) color must appear inside the container window.
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_renders_inside_cached_container() {
+    use lumina::TextOverflow;
+    use lumina::api::{Quad, Style, View};
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::compositor::VibrantTextConfig;
+    use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
+
+    let config = HeadlessConfig::new(W, H).with_text().force_software(true);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
+
+    // Vibrant text is opt-in (apps call enable_vibrant_text); prewarm the
+    // pipeline the way the renderer would.
+    {
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        ctx.compositor_mut()
+            .prewarm_pipelines(
+                &device,
+                &queue,
+                lumina::backend::pipelines::PipelineSet::empty()
+                    .with(lumina::backend::pipelines::Pipeline::VibrantText),
+            )
+            .expect("prewarm vibrant pipeline");
+    }
+
+    // Vibrant text routed to the cached container.
+    let text = PositionedText {
+        view_id: View::new().id(),
+        text: "VIBRANT".to_string(),
+        x: 10.0,
+        y: 30.0,
+        z_index: 1.0,
+        width: 130.0,
+        height: 30.0,
+        font_size: 22.0,
+        line_height: 1.2,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: Some(VibrantTextConfig::default()),
+        font_family: None,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        letter_spacing: 0.0,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: Some("scroller".to_string()),
+        filter_layer: None,
+        view_key: None,
+        edit_info: None,
+    };
+    ctx.compositor_mut().queue_positioned_text(&[text]);
+
+    // A dark opaque backdrop quad inside the container, so the vibrant
+    // shader adapts toward the primary (white) color.
+    let backdrop_quad = Quad {
+        position: [0.0, 0.0, 0.0],
+        size: [150.0, 100.0],
+        style: Style::new().background(Color::srgb(0.05, 0.05, 0.1)),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let groups = vec![ClippedQuadGroup {
+        clip_rect: Some([0.0, 0.0, 150.0, 100.0]),
+        quads: vec![backdrop_quad],
+        scroll_container_key: Some("scroller".to_string()),
+        ..Default::default()
+    }];
+    let infos = vec![ScrollContainerInfo {
+        key: "scroller".to_string(),
+        bounds: [0.0, 0.0, 150.0, 100.0],
+        clip: [0.0, 0.0, 150.0, 100.0],
+        offset: (0.0, 0.0),
+        overscan: [0.0; 4],
+    }];
+
+    let device = ctx.device().clone();
+    let queue = ctx.queue().clone();
+    let target_view = ctx.render_target().view.clone();
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("vibrant scroll test"),
+    });
+    ctx.compositor_mut()
+        .render_clipped_quads(
+            &mut encoder,
+            &target_view,
+            &groups,
+            Some(Color::srgb(0.3, 0.3, 0.3)),
+            0.0,
+            None,
+            1,
+            &infos,
+            &[],
+            true,
+        )
+        .expect("render");
+    queue.submit(std::iter::once(encoder.finish()));
+    let pixels = ctx.read_pixels().expect("read pixels");
+
+    // Count bright (near-white) pixels inside the container window — the
+    // vibrant glyphs. Zero means the text was dropped again.
+    let stride = (W * 4) as usize;
+    let mut bright = 0usize;
+    for y in 0..100usize {
+        for x in 0..150usize {
+            let o = y * stride + x * 4;
+            if pixels[o] > 200 && pixels[o + 1] > 200 && pixels[o + 2] > 200 {
+                bright += 1;
+            }
+        }
+    }
+    assert!(
+        bright > 20,
+        "vibrant text inside a cached scroll container must render into the RTT; \
+         found only {bright} bright pixels"
+    );
+}

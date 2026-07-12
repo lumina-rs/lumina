@@ -302,9 +302,17 @@ glass-parity precedent; exact compare where the path is resample-free).
   with a `tracing::warn` naming the workaround (disable `cache_scroll_content`) — the one named
   fidelity gap left in Phase 4. Equivalence test `alpha_mask_content_matches_uncached_render`
   (verified to fail with 848 divergent pixels pre-fix; ≤16 mask-edge pixels post-fix).
-- [ ] **Slice 4.3** — Vibrant text in RTTs. Vibrant pass targets the RTT, sampling a copy of the
-  RTT's prior content (precedent: in-scroll backdrop sub-pass). Delete `let _ = vg;`; fix the
-  stale "no styled text" doc on `render_text_groups_to_target`.
+- [x] **Slice 4.3** — Vibrant text in RTTs. *(committed — hash in log)*
+  `let _ = vg;` deleted: Phase 0b now copies the container RTT to the scene scratch texture
+  (a texture can't be sampled while it's the render target) and runs
+  `render_vibrant_text_instance_range` into the RTT with the container's `viewport_offset` —
+  the helper gained that parameter (main-pass callers send `[0,0]`), riding the slice 2.2
+  uniforms whose backdrop `screen_pos` is already target-local. The stale doc on
+  `render_text_groups_to_target` now says why vibrant isn't handled there (needs
+  `&mut Compositor` for the backdrop copy). Test
+  `vibrant_text_renders_inside_cached_container` (verified: 0 bright pixels pre-fix). Note:
+  no view-tree API produces vibrant text yet (`PositionedText.vibrant` is always `None` from
+  layout) — the compositor-level plumbing is complete for when one does.
 
 ### Phase 5 — Docs and dead-code cleanup
 

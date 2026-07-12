@@ -874,8 +874,16 @@ impl Compositor {
                                 )?;
 
                                 self.render_vibrant_text_instance_range(
-                                    device, encoder, target, start, count, &config, is_first,
-                                    width, height,
+                                    device,
+                                    encoder,
+                                    target,
+                                    start,
+                                    count,
+                                    &config,
+                                    is_first,
+                                    width,
+                                    height,
+                                    [0.0, 0.0],
                                 )?;
                             }
                             is_first = false;

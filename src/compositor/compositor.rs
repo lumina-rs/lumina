@@ -3161,6 +3161,7 @@ impl Compositor {
                                     first_batch,
                                     width,
                                     height,
+                                    [0.0, 0.0],
                                 )?;
                                 first_batch = false;
                             }
@@ -3960,6 +3961,7 @@ impl Compositor {
     /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_vibrant_text_instance_range(
         &self,
         device: &wgpu::Device,
@@ -3971,6 +3973,7 @@ impl Compositor {
         is_first: bool,
         width: u32,
         height: u32,
+        viewport_offset: [f32; 2],
     ) -> Result<(), CompositorError> {
         use crate::backend::pipelines::VibrantTextUniforms;
 
@@ -4027,7 +4030,7 @@ impl Compositor {
                 config.contrast_boost,
                 0.0, // reserved
             ],
-            viewport_offset: [0.0, 0.0],
+            viewport_offset,
             _padding: [0.0, 0.0],
         };
         let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(&queue, &uniforms);
@@ -5604,7 +5607,36 @@ impl Compositor {
                         target.height,
                         *origin,
                     )?;
-                    let _ = vg;
+                    // Vibrant text adapts to what's behind it — here, the
+                    // container's own content. Copy the RTT to the scene
+                    // texture (a texture can't be sampled while it's the
+                    // render target) and run the vibrant pass into the RTT
+                    // with this container's origin.
+                    for &(start, count, ref config) in vg {
+                        if count == 0 {
+                            continue;
+                        }
+                        self.blit_output_to_scene(
+                            &device,
+                            queue,
+                            encoder,
+                            &target.view,
+                            target.width,
+                            target.height,
+                        )?;
+                        self.render_vibrant_text_instance_range(
+                            &device,
+                            encoder,
+                            &target.view,
+                            start,
+                            count,
+                            config,
+                            false,
+                            target.width,
+                            target.height,
+                            *origin,
+                        )?;
+                    }
                 }
             }
 
@@ -8041,7 +8073,16 @@ impl Compositor {
 
             // Render vibrant text instances
             self.render_vibrant_text_instance_range(
-                device, encoder, target, start, count, config, false, width, height,
+                device,
+                encoder,
+                target,
+                start,
+                count,
+                config,
+                false,
+                width,
+                height,
+                [0.0, 0.0],
             )?;
         }
 
@@ -10185,10 +10226,12 @@ impl Compositor {
     }
 }
 
-/// Renders plain text groups to an arbitrary target texture.
+/// Renders plain and styled text groups to an arbitrary target texture.
 ///
-/// Free function to avoid borrow conflicts when rendering text to RTT targets.
-/// Handles plain text only (no styled or vibrant text in scroll containers for now).
+/// Free function to avoid borrow conflicts when rendering text to RTT
+/// targets. Vibrant text is not handled here — it needs `&mut Compositor`
+/// to copy the target for backdrop sampling, so the Phase 0b caller runs it
+/// directly after this.
 #[cfg(feature = "text")]
 #[allow(clippy::too_many_arguments)]
 fn render_text_groups_to_target(
