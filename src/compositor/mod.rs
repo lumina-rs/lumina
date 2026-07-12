@@ -63,6 +63,7 @@ mod state;
 #[cfg(feature = "text")]
 mod text_builder;
 pub(crate) mod texture_batching;
+mod z_band;
 
 // Re-export all public types
 pub use backdrop::{BackdropRegion, PartitionedQuads, partition_quads, regions_from_quads};
