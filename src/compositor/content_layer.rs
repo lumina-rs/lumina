@@ -1,20 +1,43 @@
 //! Content layer caching for scroll containers.
 //!
-//! Renders static scroll content to an offscreen texture once, then scrolls
-//! by blitting the texture at a new offset. Only re-renders when content
-//! changes (ViewTree rebuild) or scroll moves past the overscan margin.
+//! A `cache_scroll_content` container renders once at a **canonical offset**
+//! into a texture sized to its clip rect plus **overscan margins** (up to one
+//! viewport per scrolled axis, clamped to the content that exists beyond the
+//! current offset). Scrolling is then served by **moving the blit source
+//! window** across that texture — zero re-rendering while the offset stays
+//! within the recorded coverage. The blit delta snaps to whole physical
+//! pixels in motion; a scroll resting at a fractional delta re-renders once,
+//! exactly at the rest offset, so resting content is pixel-perfect.
 //!
 //! # Architecture
 //!
-//! Each `Overflow::Scroll` container gets an independent content layer.
-//! Cache entries own their render target via `Arc<ViewTreeTarget>`, so the
-//! GPU texture stays alive as long as the cache entry exists — no pool index
-//! bookkeeping or per-frame re-acquisition needed.
+//! Each opted-in `Overflow::Scroll` container gets an independent
+//! [`ContentLayerEntry`]. Entries own their render target via
+//! `Arc<ViewTreeTarget>`, so the GPU texture stays alive as long as the
+//! entry exists — no pool index bookkeeping or per-frame re-acquisition.
 //!
-//! Cache validity is determined by the ViewTree rebuild counter — all content
-//! changes flow through Signal-driven rebuilds that increment this counter.
-//! During active interaction (hover/pressed), the rebuild counter increments
-//! and the cache falls back to direct rendering via Phase 1+2.
+//! **Validity is level-based and per container**
+//! ([`ContentLayerCache::valid_keys_for_frame`]): an entry serves a frame iff
+//!
+//! 1. its content epoch matches (the ViewTree rebuild counter — all content
+//!    changes flow through Signal-driven rebuilds),
+//! 2. it was rendered on a **quiescent** frame (no springs, state flips,
+//!    ripples/reveals, continuous or presence animations — so the texture
+//!    holds settled values; in-motion renders serve their own frame's blit
+//!    but never validate),
+//! 3. the current interpolated offset lies within the recorded coverage,
+//!    and the offset isn't resting at a fractional pixel delta,
+//! 4. no *descendant* view's scroll offset is stale relative to the texture
+//!    (descendant offsets are content), and
+//! 5. every descendant cached container is itself valid — an outer skip
+//!    would make an inner re-render impossible.
+//!
+//! When a container is served, scene generation skips its whole subtree and
+//! the compositor blits [`ContentLayerEntry::blit_source_window`]. When it
+//! isn't, the subtree regenerates and Phase 0b re-renders the texture in
+//! full fidelity — stencil clips, SDF alpha masks, backdrop blur, and plain,
+//! styled, and vibrant text all render inside the RTT
+//! (`render_scroll_container_content`).
 
 use std::sync::Arc;
 
@@ -25,7 +48,6 @@ use super::resources::ViewTreeTarget;
 /// Tracks cache validity, rendered scroll offset, and owned render target.
 /// Keyed by the scroll container's stable string key (survives ViewTree rebuilds).
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ContentLayerEntry {
     /// The cached render target texture. `None` if not yet rendered.
     /// Owned via `Arc` so the GPU texture stays alive as long as the cache
@@ -59,7 +81,6 @@ pub struct ContentLayerEntry {
 /// side (1.0 = up to one full viewport before and after the visible window).
 pub const DEFAULT_OVERSCAN_FACTOR: f32 = 1.0;
 
-#[allow(dead_code)]
 impl ContentLayerEntry {
     /// Creates a new content layer entry with no cached texture.
     pub fn new(viewport_width: f32, viewport_height: f32) -> Self {
@@ -71,18 +92,6 @@ impl ContentLayerEntry {
             viewport: (viewport_width, viewport_height),
             coverage: [0.0; 4],
         }
-    }
-
-    /// Returns the total texture width covered: viewport plus the horizontal
-    /// coverage margins.
-    pub fn texture_width(&self) -> f32 {
-        self.viewport.0 + self.coverage[0] + self.coverage[2]
-    }
-
-    /// Returns the total texture height covered: viewport plus the vertical
-    /// coverage margins.
-    pub fn texture_height(&self) -> f32 {
-        self.viewport.1 + self.coverage[1] + self.coverage[3]
     }
 
     /// Returns true if the cached texture can serve the given scroll offset
@@ -109,25 +118,6 @@ impl ContentLayerEntry {
             && dx <= self.coverage[2]
             && -self.coverage[1] <= dy
             && dy <= self.coverage[3]
-    }
-
-    /// Returns true if the scroll offset is within the overscan margin but
-    /// the content needs re-rendering (rebuild counter changed).
-    pub fn needs_content_rerender(&self, current_rebuild: u64) -> bool {
-        self.rendered_at_rebuild != current_rebuild
-    }
-
-    /// Returns true if the scroll moved past the recorded coverage and the
-    /// cached texture can't serve the new position (needs a full re-render
-    /// at a new canonical offset).
-    pub fn needs_offset_rerender(&self, scroll_offset: (f32, f32)) -> bool {
-        let dx = self.rendered_offset.0 - scroll_offset.0;
-        let dy = self.rendered_offset.1 - scroll_offset.1;
-        self.target.is_some()
-            && (dx < -self.coverage[0]
-                || dx > self.coverage[2]
-                || dy < -self.coverage[1]
-                || dy > self.coverage[3])
     }
 
     /// Computes the texture-space source window (in physical pixels) for
@@ -202,7 +192,6 @@ pub struct ContentLayerCache {
     entries: std::collections::HashMap<String, ContentLayerEntry>,
 }
 
-#[allow(dead_code)]
 impl ContentLayerCache {
     /// Creates a new empty cache.
     pub fn new() -> Self {
@@ -312,6 +301,7 @@ impl ContentLayerCache {
     }
 
     /// Gets a mutable reference to an existing content layer entry.
+    #[cfg(test)]
     pub fn get_mut(&mut self, key: &str) -> Option<&mut ContentLayerEntry> {
         self.entries.get_mut(key)
     }
@@ -333,6 +323,7 @@ impl ContentLayerCache {
     }
 
     /// Returns the number of cached entries.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -425,7 +416,6 @@ mod tests {
 
         // Rebuild counter advanced → invalid
         assert!(!entry.is_valid((0.0, 100.0), 6));
-        assert!(entry.needs_content_rerender(6));
     }
 
     #[test]
@@ -436,24 +426,10 @@ mod tests {
 
         // Scroll down 400px (offset -400) — exceeds the 300px trailing margin
         assert!(!entry.is_valid((0.0, -400.0), 5));
-        assert!(entry.needs_offset_rerender((0.0, -400.0)));
 
         // Coverage is asymmetric: rendered at the top of the list, there is
         // no leading margin, so any upward drift is out too.
         assert!(!entry.is_valid((0.0, 10.0), 5));
-    }
-
-    #[test]
-    fn texture_dimensions() {
-        let mut entry = ContentLayerEntry::new(400.0, 300.0);
-        // No coverage recorded yet: the texture is exactly the viewport.
-        assert_eq!(entry.texture_width(), 400.0);
-        assert_eq!(entry.texture_height(), 300.0);
-
-        // Coverage extends per side: viewport + leading + trailing margins.
-        entry.mark_rendered((0.0, -100.0), [0.0, 100.0, 0.0, 300.0], 1, true);
-        assert_eq!(entry.texture_width(), 400.0);
-        assert_eq!(entry.texture_height(), 700.0);
     }
 
     #[test]

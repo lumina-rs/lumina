@@ -1,6 +1,7 @@
 # Scroll Content-Layer Cache: Correctness + Blit-Scrolling Plan
 
-**Status:** IN PROGRESS (Phase 1)
+**Status:** COMPLETE — all five phases implemented and merged; per-slice notes below record
+as-built deviations from the original design.
 **Worktree:** `<workspace>/lumina-scroll-blit-cache`, branch `scroll-blit-cache`
 **Golden-suite baseline (main @ 59b519d):** all golden image tests pass. Known failures under
 `cargo test --features testing --no-fail-fast -- --ignored`: 1 environmental
@@ -186,7 +187,7 @@ RTT design. Independently shippable; everything here survives Phases 2–3 intac
 The structural change, executed with zero visual difference so the existing golden suite proves
 the coordinate transform exact. Refactor rule applies: run goldens before and after every slice.
 
-- [x] **Slice 2.1** — Per-pass text uniforms. *(committed — hash in log)*
+- [x] **Slice 2.1** — Per-pass text uniforms. *(397fd7c)*
   `TextPipeline`, `StyledTextPipeline`, `VibrantTextPipeline` converted to dynamic-offset slots
   (`write_uniforms(queue, &u) -> offset`, 64 aligned slots, wrap-around counter — matching
   `SdfPipeline::write_frame_uniforms`, which has no explicit per-frame reset either; 64 slots
@@ -194,14 +195,14 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   The pre-existing `create_rtt_uniform_resources` workaround (fresh buffer+bind group per RTT
   pass, in fade-layer and layer-filter text) is deleted — dynamic offsets subsume it. Goldens
   pixel-identical.
-- [x] **Slice 2.2** — Text `viewport_offset`. *(committed — hash in log)*
+- [x] **Slice 2.2** — Text `viewport_offset`. *(f507095)*
   `TextUniforms._padding` → `viewport_offset`; `VibrantTextUniforms` had no padding, so it
   gained a proper `viewport_offset: [f32; 2]` + `_padding` (64 → 80 bytes, WGSL struct updated
   to match). All three vertex shaders subtract it before NDC; the vibrant shader's
   backdrop-sampling `screen_pos` is target-local (`view_pos / viewport_size`) so it stays
   aligned with the backdrop copy in offset targets. All passes send `[0,0]`. Goldens
   pixel-identical.
-- [x] **Slice 2.3** — Container-sized scroll RTTs, overscan 0. *(committed — hash in log)*
+- [x] **Slice 2.3** — Container-sized scroll RTTs, overscan 0. *(98f9eee)*
   Validation test first as planned: `sdf_viewport_offset_is_crop_equivalent` proves the
   primitive byte-exact (offset render == cropped full render). `scroll_rtt_geometry` maps each
   container to (texture origin floored to physical px, size ceiled) so RTT texels stay aligned
@@ -215,7 +216,7 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   geometry, and `ScrollRtt` dims all agree; text clips ride the blit window as before. Phase 0c
   samples texture-space `(clip - origin)`. Memory drops from full-window to clip-sized per
   container as a side effect. Goldens pixel-identical.
-- [x] **Slice 2.4** — Overscan rendering. *(committed — hash in log)*
+- [x] **Slice 2.4** — Overscan rendering. *(a3e4765)*
   `ScrollContainerInfo` gains `overscan: [l,t,r,b]` (per-axis margins, factor 1.0, clamped to
   content extent from the current offset; zero on unscrollable axes) and `clip` (bounds ∩
   ancestor clips — the blit destination). Cached containers clip children to the *coverage
@@ -231,7 +232,7 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
 
 ### Phase 3 — Blit-scrolling (bug #5's promised design)
 
-- [x] **Slice 3.1** — Per-container validity. *(committed — hash in log)*
+- [x] **Slice 3.1** — Per-container validity. *(25b97ff)*
   `ContentLayerCache::valid_keys_for_frame(tree, alpha, rebuild)` is the per-frame decision:
   `is_valid` (now epoch + quiescent + offset-within-coverage) at each container's interpolated
   offset, descendant-offset staleness via the level-based `baked` comparison from slice 1.2
@@ -245,7 +246,7 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   Behavioral tests, all four from the plan, in `content_layer.rs::frame_sequence`. Between this
   slice and 3.2 the blit shows the canonical window during in-coverage scrolls — no golden
   animates a cached container, and 3.2's moving source rect lands next.
-- [x] **Slice 3.2** — Moving source rect. *(committed — hash in log)*
+- [x] **Slice 3.2** — Moving source rect. *(95784ed)*
   `source_uv_rect` (logical UV, unsnapped) replaced by the live
   `ContentLayerEntry::blit_source_window`: texture-space physical-pixel window derived from the
   *entry's* recorded canonical offset + coverage (this frame's geometry can't serve blit frames
@@ -254,7 +255,7 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   fresh renders have a zero delta and reproduce the plain crop. **Master invariant test**
   (`blit_scrolled_frame_matches_fresh_render`): a blit-scrolled frame at an integer offset is
   byte-identical (max channel diff 0) to an independent fresh render at the same offset.
-- [x] **Slice 3.3** — Settle re-render. *(committed — hash in log)*
+- [x] **Slice 3.3** — Settle re-render. *(66eb13c)*
   Implemented as a *level* check rather than the planned edge, and sharper than planned: a
   container at rest (`prev == current` — `scroll_offset_at_rest`) whose position delta from the
   canonical offset is a **fractional** physical-pixel count re-renders once at the exact rest
@@ -264,7 +265,7 @@ the coordinate transform exact. Refactor rule applies: run goldens before and af
   (frame sequence) and `fractional_rest_frame_matches_fresh_render` (GPU: the settle frame
   *and* the cache-served frame after it are byte-identical to an independent fresh render at
   the rest offset).
-- [x] **Slice 3.4** — Boundary sweep + frame scheduling. *(committed — hash in log)*
+- [x] **Slice 3.4** — Boundary sweep + frame scheduling. *(8270fb4)*
   `scroll_across_coverage_boundary_matches_fresh_render_every_frame`: a five-step integer sweep
   crossing the coverage boundary asserts *every* frame byte-identical to an independent fresh
   render, and that exactly the crossing frame re-renders — stronger than a stored golden
@@ -280,7 +281,7 @@ Each sub-slice ships with a **cached-vs-uncached equivalence golden**: the same 
 with and without `cache_scroll_content` must match (SSIM via `compute_ssim`, threshold per the
 glass-parity precedent; exact compare where the path is resample-free).
 
-- [x] **Slice 4.1** — Stencil groups in RTTs. *(committed — hash in log)*
+- [x] **Slice 4.1** — Stencil groups in RTTs. *(fd866e7)*
   Phase 0b's per-container body restructured into `render_scroll_container_content`: one
   document-ordered dispatch per group (plain pass / backdrop strata / stencil write-then-test),
   reusing the existing stencil pipelines against a transient stencil buffer sized to the RTT
@@ -293,7 +294,7 @@ glass-parity precedent; exact compare where the path is resample-free).
   rendering exactly; the `clipped_backdrop_scroll/single_panel` baseline was re-captured (it
   had recorded the darker composite). Equivalence test `stencil_content_matches_uncached_render`:
   cached vs uncached exact except ±1 fringe quantization and ≤8 binary-stencil edge pixels.
-- [x] **Slice 4.2** — Real alpha masks in RTTs. *(committed — hash in log)*
+- [x] **Slice 4.2** — Real alpha masks in RTTs. *(9287c29)*
   `render_scroll_container_content` gains a standalone (uncoalesced — re-renders are rare under
   coverage validity) alpha-mask arm mirroring the main pass: content into a pool RTT in
   mask-local space, mask shape written with the feather-in-alpha contract, masked blit into the
@@ -302,7 +303,7 @@ glass-parity precedent; exact compare where the path is resample-free).
   with a `tracing::warn` naming the workaround (disable `cache_scroll_content`) — the one named
   fidelity gap left in Phase 4. Equivalence test `alpha_mask_content_matches_uncached_render`
   (verified to fail with 848 divergent pixels pre-fix; ≤16 mask-edge pixels post-fix).
-- [x] **Slice 4.3** — Vibrant text in RTTs. *(committed — hash in log)*
+- [x] **Slice 4.3** — Vibrant text in RTTs. *(9b3a16c)*
   `let _ = vg;` deleted: Phase 0b now copies the container RTT to the scene scratch texture
   (a texture can't be sampled while it's the render target) and runs
   `render_vibrant_text_instance_range` into the RTT with the container's `viewport_offset` —
@@ -316,10 +317,12 @@ glass-parity precedent; exact compare where the path is resample-free).
 
 ### Phase 5 — Docs and dead-code cleanup
 
-- [ ] **Slice 5.1** — Rewrite the `content_layer.rs` module docs to describe the now-real design
-  (canonical offset, coverage, quiescence, settle re-render, integer-snap blits); remove the
-  `#[allow(dead_code)]`s; replace the dead-machinery unit tests with ones covering the live
-  semantics; full suite + ignored goldens green.
+- [x] **Slice 5.1** — Docs and dead-code cleanup. *(final commit on the branch)*
+  Module docs rewritten to the as-built design (canonical offset, coverage, quiescence rules
+  1–5, settle re-render, integer-snap blits, full-fidelity re-renders). Both
+  `#[allow(dead_code)]`s removed; genuinely dead machinery deleted
+  (`needs_content_rerender`, `needs_offset_rerender`, `texture_width/height`) along with its
+  tests; `get_mut`/`len` gated `#[cfg(test)]`. Full suite + ignored goldens green.
 
 ## Testing strategy
 
