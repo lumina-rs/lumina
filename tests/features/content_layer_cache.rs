@@ -1071,3 +1071,87 @@ fn vibrant_text_renders_inside_cached_container() {
          found only {bright} bright pixels"
     );
 }
+
+/// Regression: many cached containers re-rendering in ONE frame (the
+/// inspector-populates-then-rebuild pattern in lumina-builder) used to
+/// exhaust the SDF pipeline's 16 frame-uniform slots. The slot counter
+/// wrapped, later writes clobbered earlier passes' viewports — buffer
+/// writes are immediate, passes deferred — and the affected passes
+/// rendered hugely zoomed at other containers' offsets. Twenty fresh
+/// containers cost 21 slot writes (main + one per container RTT), past
+/// the old budget; the frame must still match the uncached render.
+#[test]
+#[ignore = "requires GPU backend"]
+fn many_containers_rerendering_in_one_frame_dont_clobber_uniform_slots() {
+    fn tree_with(cache: bool) -> ViewTree {
+        let mut root = View::new().with_style(|s| s.width_percent(100.0).height_percent(100.0));
+        for i in 0..20 {
+            let rounded = View::new()
+                .key(format!("rounded-{i}"))
+                .with_style(|s| {
+                    s.width(40.0)
+                        .height(20.0)
+                        .corner_radius(8.0)
+                        .overflow(lumina::api::Overflow::Hidden)
+                })
+                .child(View::new().with_style(move |s| {
+                    s.width_percent(100.0)
+                        .height_percent(100.0)
+                        .background(Color::srgb(0.1 * i as f32, 0.6, 0.4))
+                }));
+            let filler = View::new().with_style(move |s| {
+                s.width(45.0)
+                    .height(60.0)
+                    .background(Color::srgb(0.8, 0.1 * i as f32, 0.3))
+            });
+            let scroller = View::new()
+                .key(format!("scroller-{i}"))
+                .with_style(move |s| {
+                    s.width(45.0)
+                        .height(30.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(cache)
+                })
+                .child(filler)
+                .child(rounded);
+            root = root.child(scroller);
+        }
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree
+    }
+
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    let render = |cache: bool| -> Vec<u8> {
+        let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+        let mut tree = tree_with(cache);
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness
+            .render_clipped_groups_cached(
+                &scene.quad_groups,
+                CLEAR,
+                1,
+                &scene.scroll_containers,
+                true,
+            )
+            .expect("render")
+    };
+
+    let cached = render(true);
+    let uncached = render(false);
+    let edge_flips = cached
+        .iter()
+        .zip(uncached.iter())
+        .enumerate()
+        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
+        .map(|(i, _)| i / 4)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        edge_flips.len() <= 64,
+        "a frame that re-renders many cached containers diverged from the uncached \
+         render: {} pixels differ by more than 1 — frame-uniform slots clobbered?",
+        edge_flips.len()
+    );
+}

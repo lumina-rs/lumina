@@ -325,6 +325,8 @@ pub struct SdfPipeline {
     frame_uniforms_alignment: u32,
     /// Current slot index for frame uniforms writes
     frame_uniforms_slot: Cell<u32>,
+    /// Slots written since `begin_frame_uniforms` — the overflow detector.
+    frame_uniforms_writes: Cell<u32>,
     /// Stored for creating pipeline variants
     pipeline_layout: wgpu::PipelineLayout,
     /// Stored for creating pipeline variants
@@ -724,6 +726,7 @@ impl SdfPipeline {
             frame_uniforms_bind_group,
             frame_uniforms_alignment,
             frame_uniforms_slot: Cell::new(0),
+            frame_uniforms_writes: Cell::new(0),
             pipeline_layout,
             shader_source: SHADER_SOURCE,
             surface_format,
@@ -780,14 +783,47 @@ impl SdfPipeline {
 
     /// Maximum number of frame uniform slots per frame.
     ///
-    /// Supports up to 16 different viewport contexts (main + RTT) per submission.
-    const MAX_FRAME_UNIFORMS_SLOTS: u32 = 16;
+    /// Every render pass with its own viewport context consumes one slot:
+    /// the main pass, each fresh scroll content-layer RTT, two per
+    /// alpha-masked group (content + mask write), and the layer-filter and
+    /// alpha-mask arms of the main pass. A rebuild that re-renders many
+    /// cached scroll containers in one frame is the high-water mark, so the
+    /// budget is sized well above any realistic pass count. 64 slots × the
+    /// 256-byte alignment is 16 KB.
+    const MAX_FRAME_UNIFORMS_SLOTS: u32 = 64;
+
+    /// Resets the per-frame overflow counter. Called from
+    /// `CompositorResources::begin_frame`.
+    ///
+    /// Deliberately does NOT reset the slot cursor: RTT-tree passes write
+    /// their uniforms *before* the terminal render call reaches
+    /// `begin_frame`, within the same submission — resetting the cursor
+    /// there would hand the main pass the RTT pass's slot. Continuous
+    /// wrap-around keeps every in-flight write on a distinct slot as long
+    /// as fewer than [`Self::MAX_FRAME_UNIFORMS_SLOTS`] are live at once,
+    /// which is what the counter's debug assertion guards.
+    pub(crate) fn begin_frame_uniforms(&self) {
+        self.frame_uniforms_writes.set(0);
+    }
 
     /// Writes frame uniforms to the next available buffer slot.
     ///
     /// Returns the dynamic offset to pass to `set_bind_group(2, ..., &[offset])`.
-    /// The slot counter wraps around after [`Self::MAX_FRAME_UNIFORMS_SLOTS`].
+    ///
+    /// Buffer writes are immediate while render passes are deferred, so a
+    /// slot must never be written twice within one frame — the pass recorded
+    /// against the first write would read the second's values (the classic
+    /// last-write-wins clobber: every pass in the frame renders with some
+    /// other pass's viewport, which shows up as wildly zoomed, misplaced
+    /// quads). Debug builds assert the per-frame budget instead of wrapping.
     pub fn write_frame_uniforms(&self, queue: &wgpu::Queue, uniforms: &SdfFrameUniforms) -> u32 {
+        let writes = self.frame_uniforms_writes.get() + 1;
+        self.frame_uniforms_writes.set(writes);
+        debug_assert!(
+            writes <= Self::MAX_FRAME_UNIFORMS_SLOTS,
+            "SDF frame-uniform slots exhausted: {writes} writes in one frame (budget {}) —              the wrap would clobber an earlier pass's viewport; raise              MAX_FRAME_UNIFORMS_SLOTS",
+            Self::MAX_FRAME_UNIFORMS_SLOTS,
+        );
         let slot = self.frame_uniforms_slot.get();
         let offset = slot * self.frame_uniforms_alignment;
         queue.write_buffer(
@@ -1412,21 +1448,23 @@ mod tests {
     #[test]
     fn frame_uniforms_slot_offset_arithmetic() {
         // Verify the offset calculation that write_frame_uniforms uses.
-        // With typical 256-byte alignment and 16 slots:
+        // With typical 256-byte alignment and the 64-slot budget (one slot
+        // per viewport context per frame; a rebuild re-rendering many cached
+        // scroll containers is the high-water mark):
         let alignment: u32 = 256;
         let max_slots: u32 = SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS;
-        assert_eq!(max_slots, 16);
+        assert_eq!(max_slots, 64);
 
         // slot_offset(slot) = slot * alignment
         let slot_offset = |slot: u32| slot * alignment;
 
         assert_eq!(slot_offset(0), 0); // Slot 0 → offset 0
         assert_eq!(slot_offset(1), 256); // Slot 1 → offset 256
-        assert_eq!(slot_offset(15), 3840); // Slot 15 → offset 3840
-        // Slot wraps: (15 + 1) % 16 = 0
-        assert_eq!((15 + 1) % max_slots, 0);
-        // Total buffer size = 16 * 256 = 4096
-        assert_eq!(max_slots * alignment, 4096);
+        assert_eq!(slot_offset(63), 16128); // Slot 63 → offset 16128
+        // Slot wraps: (63 + 1) % 64 = 0
+        assert_eq!((63 + 1) % max_slots, 0);
+        // Total buffer size = 64 * 256 = 16 KB
+        assert_eq!(max_slots * alignment, 16384);
     }
 
     #[test]

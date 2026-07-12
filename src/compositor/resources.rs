@@ -1334,8 +1334,22 @@ impl CompositorResources {
         self.foreground_buffer.begin_frame();
         self.solid_region_buffer.begin_frame();
         self.rtt_buffer.begin_frame();
+        // Per-frame uniform slot cursors: writes are immediate while passes
+        // are deferred, so a slot must never be reused within one frame —
+        // resetting here makes use deterministic and lets the write-side
+        // debug assertions catch an overflow instead of a silent clobber.
+        self.sdf_pipeline.begin_frame_uniforms();
         #[cfg(feature = "text")]
         {
+            if let Some(p) = self.text_pipeline.as_ref() {
+                p.begin_frame_uniforms();
+            }
+            if let Some(p) = self.styled_text_pipeline.as_ref() {
+                p.begin_frame_uniforms();
+            }
+            if let Some(p) = self.vibrant_text_pipeline.as_ref() {
+                p.begin_frame_uniforms();
+            }
             self.rtt_text_append_cursor = 0;
         }
     }

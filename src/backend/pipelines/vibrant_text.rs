@@ -111,6 +111,9 @@ pub struct VibrantTextPipeline {
     /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
     /// [`MAX_UNIFORM_SLOTS`](Self::MAX_UNIFORM_SLOTS).
     uniform_slot: Cell<u32>,
+    /// Slots written since [`begin_frame_uniforms`](Self::begin_frame_uniforms)
+    /// — the overflow detector.
+    uniform_writes: Cell<u32>,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     backdrop_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -344,6 +347,7 @@ impl VibrantTextPipeline {
             uniform_bind_group,
             uniform_alignment,
             uniform_slot: Cell::new(0),
+            uniform_writes: Cell::new(0),
             atlas_bind_group_layout,
             backdrop_bind_group_layout,
             sampler,
@@ -378,7 +382,26 @@ impl VibrantTextPipeline {
     /// pass must own a slot: sharing one write would let the last pass's
     /// values win for all of them. The slot counter wraps after
     /// [`Self::MAX_UNIFORM_SLOTS`].
+    /// Resets the per-frame overflow counter. Called from
+    /// `CompositorResources::begin_frame`.
+    ///
+    /// Deliberately does NOT reset the slot cursor — passes recorded before
+    /// the terminal render call (RTT trees, fade layers) share the
+    /// submission with passes recorded after it, so the cursor must keep
+    /// wrapping continuously to keep in-flight writes on distinct slots.
+    pub(crate) fn begin_frame_uniforms(&self) {
+        self.uniform_writes.set(0);
+    }
+
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &VibrantTextUniforms) -> u32 {
+        let writes = self.uniform_writes.get() + 1;
+        self.uniform_writes.set(writes);
+        debug_assert!(
+            writes <= Self::MAX_UNIFORM_SLOTS,
+            "vibrant text pipeline uniform slots exhausted: {writes} writes in one frame (budget {}) — \
+             the wrap would clobber an earlier pass's viewport; raise MAX_UNIFORM_SLOTS",
+            Self::MAX_UNIFORM_SLOTS,
+        );
         let slot = self.uniform_slot.get();
         let offset = slot * self.uniform_alignment;
         queue.write_buffer(
