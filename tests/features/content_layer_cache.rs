@@ -70,8 +70,8 @@ const CLEAR: wgpu::Color = wgpu::Color {
 #[test]
 #[ignore = "requires GPU backend"]
 fn cache_hit_frame_matches_cache_miss_frame() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -96,6 +96,7 @@ fn cache_hit_frame_matches_cache_miss_frame() {
         "Should have scroll container quads"
     );
 
+    harness.compositor_mut().queue_positioned_text(&scene1.text);
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -126,6 +127,7 @@ fn cache_hit_frame_matches_cache_miss_frame() {
         "scroll_containers should still be populated even when subtree is skipped"
     );
 
+    harness.compositor_mut().queue_positioned_text(&scene2.text);
     let pixels2 = harness
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -164,8 +166,8 @@ fn cache_hit_frame_matches_cache_miss_frame() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn surface_cleared_when_all_content_in_scroll_container() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
 
     // Render with NO quads at all but a valid clear color.
     // This simulates the cache-hit case where all content was in scroll containers
@@ -203,8 +205,8 @@ fn surface_cleared_when_all_content_in_scroll_container() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn removing_last_cached_container_empties_cache() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
 
     // Frame 1: a cached scroll container populates the cache.
     let ui = scrollable_app_tree();
@@ -214,6 +216,7 @@ fn removing_last_cached_container_empties_cache() {
     let state = InteractionContext::new();
     let scene =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
+    harness.compositor_mut().queue_positioned_text(&scene.text);
     harness
         .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
         .expect("Frame 1 failed");
@@ -239,8 +242,8 @@ fn removing_last_cached_container_empties_cache() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn cache_invalidated_on_rebuild_counter_change() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -252,6 +255,7 @@ fn cache_invalidated_on_rebuild_counter_change() {
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
 
+    harness.compositor_mut().queue_positioned_text(&scene1.text);
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -271,6 +275,7 @@ fn cache_invalidated_on_rebuild_counter_change() {
         &std::collections::HashSet::new(), // no valid cache at rebuild 2
     );
 
+    harness.compositor_mut().queue_positioned_text(&scene2.text);
     let pixels2 = harness
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -304,8 +309,8 @@ fn cache_invalidated_on_rebuild_counter_change() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn content_layer_cache_cleared_on_resize() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -316,6 +321,7 @@ fn content_layer_cache_cleared_on_resize() {
     // Frame 1: render at original size (populates content layer cache)
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
+    harness.compositor_mut().queue_positioned_text(&scene1.text);
     let _pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -388,8 +394,8 @@ fn scene_cache_cleared_on_viewport_resize() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn three_frame_cache_lifecycle() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
 
     let ui = scrollable_app_tree();
     let mut tree = ViewTree::new(ui).expect("tree");
@@ -401,6 +407,7 @@ fn three_frame_cache_lifecycle() {
     // Frame 1: cache miss
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
+    harness.compositor_mut().queue_positioned_text(&scene1.text);
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -420,6 +427,7 @@ fn three_frame_cache_lifecycle() {
 
     // Frame 2: cache hit
     let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
+    harness.compositor_mut().queue_positioned_text(&scene2.text);
     let pixels2 = harness
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -432,6 +440,7 @@ fn three_frame_cache_lifecycle() {
 
     // Frame 3: cache hit again (tests that re-acquire works across multiple hits)
     let scene3 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
+    harness.compositor_mut().queue_positioned_text(&scene3.text);
     let pixels3 = harness
         .render_clipped_groups_cached(
             &scene3.quad_groups,
@@ -478,11 +487,20 @@ fn striped_tree() -> ViewTree {
     ];
     let items: Vec<View> = (0..12)
         .map(|i| {
-            View::new().key(format!("row-{i}")).with_style(|s| {
-                s.width_percent(100.0)
-                    .height(25.0)
-                    .background(palette[i % palette.len()])
-            })
+            // Every row carries text: glyphs exercise the atlas, the text
+            // uniform slots, and the per-instance clip test — the paths
+            // where cache regressions actually hid. Quad-only fixtures
+            // proved nothing about them.
+            View::new()
+                .key(format!("row-{i}"))
+                .text(format!("Row {i}"))
+                .font_size(14.0)
+                .with_style(|s| {
+                    s.width_percent(100.0)
+                        .height(25.0)
+                        .background(palette[i % palette.len()])
+                        .text_color(Color::WHITE)
+                })
         })
         .collect();
     let scroller = View::new()
@@ -510,9 +528,18 @@ fn blit_scrolled_frame_matches_fresh_render() {
     let empty = std::collections::HashSet::new();
 
     // Harness A: cache at offset 0, then serve offset -40 from the blit.
-    let mut harness_a = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness A");
+    let mut harness_a =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness A");
     let mut tree_a = striped_tree();
     let scene1 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    assert!(
+        !scene1.text.is_empty(),
+        "fixture must produce text — equivalence can't catch a path that drops \
+         glyphs on both sides, so the fixture guards its own coverage"
+    );
+    harness_a
+        .compositor_mut()
+        .queue_positioned_text(&scene1.text);
     harness_a
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -539,6 +566,9 @@ fn blit_scrolled_frame_matches_fresh_render() {
             .all(|g| g.scroll_container_key.is_none()),
         "blit-served frame must produce zero fresh quad groups"
     );
+    harness_a
+        .compositor_mut()
+        .queue_positioned_text(&scene2.text);
     let blit_pixels = harness_a
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -550,10 +580,14 @@ fn blit_scrolled_frame_matches_fresh_render() {
         .expect("frame A2 (blit-scrolled)");
 
     // Harness B: fresh render at offset -40, nothing cached.
-    let mut harness_b = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness B");
+    let mut harness_b =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness B");
     let mut tree_b = striped_tree();
     tree_b.set_scroll_offset_by_key("scroller", 0.0, -40.0);
     let scene_fresh = tree_b.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness_b
+        .compositor_mut()
+        .queue_positioned_text(&scene_fresh.text);
     let fresh_pixels = harness_b
         .render_clipped_groups_cached(
             &scene_fresh.quad_groups,
@@ -587,9 +621,13 @@ fn fractional_rest_frame_matches_fresh_render() {
     let empty = std::collections::HashSet::new();
 
     // Harness A: cache at 0, blit-serve some motion, rest at -62.5.
-    let mut harness_a = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness A");
+    let mut harness_a =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness A");
     let mut tree_a = striped_tree();
     let scene1 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness_a
+        .compositor_mut()
+        .queue_positioned_text(&scene1.text);
     harness_a
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -619,6 +657,9 @@ fn fractional_rest_frame_matches_fresh_render() {
             .any(|g| g.scroll_container_key.is_some()),
         "settle frame re-renders the container"
     );
+    harness_a
+        .compositor_mut()
+        .queue_positioned_text(&scene2.text);
     let settled_pixels = harness_a
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -638,6 +679,9 @@ fn fractional_rest_frame_matches_fresh_render() {
         "re-centred cache serves the rest"
     );
     let scene3 = tree_a.generate_clipped_scene_with_cache(&state, 1.0, &cached);
+    harness_a
+        .compositor_mut()
+        .queue_positioned_text(&scene3.text);
     let cached_pixels = harness_a
         .render_clipped_groups_cached(
             &scene3.quad_groups,
@@ -649,10 +693,14 @@ fn fractional_rest_frame_matches_fresh_render() {
         .expect("frame A3 (cache-served rest)");
 
     // Harness B: independent fresh render at -62.5.
-    let mut harness_b = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness B");
+    let mut harness_b =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness B");
     let mut tree_b = striped_tree();
     tree_b.set_scroll_offset_by_key("scroller", 0.0, -62.5);
     let scene_fresh = tree_b.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness_b
+        .compositor_mut()
+        .queue_positioned_text(&scene_fresh.text);
     let fresh_pixels = harness_b
         .render_clipped_groups_cached(
             &scene_fresh.quad_groups,
@@ -690,11 +738,13 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
     let state = InteractionContext::new();
     let empty = std::collections::HashSet::new();
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("cached harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("cached harness");
     let mut tree = striped_tree();
 
     // Initial render at 0: canonical (0,0), coverage one viewport below.
     let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness.compositor_mut().queue_positioned_text(&scene.text);
     harness
         .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
         .expect("initial frame");
@@ -718,6 +768,7 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
         {
             rerenders += 1;
         }
+        harness.compositor_mut().queue_positioned_text(&scene.text);
         let pixels = harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
@@ -730,10 +781,13 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
 
         // Independent fresh render at the same offset.
         let mut fresh_harness =
-            pollster::block_on(CompositorTestHarness::new(W, H)).expect("fresh harness");
+            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("fresh harness");
         let mut fresh_tree = striped_tree();
         fresh_tree.set_scroll_offset_by_key("scroller", 0.0, offset);
         let fresh_scene = fresh_tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        fresh_harness
+            .compositor_mut()
+            .queue_positioned_text(&fresh_scene.text);
         let fresh_pixels = fresh_harness
             .render_clipped_groups_cached(
                 &fresh_scene.quad_groups,
@@ -816,10 +870,12 @@ fn stencil_content_matches_uncached_render() {
     let empty = std::collections::HashSet::new();
     // Scroll down 60 so the clipped box (rows 80..140 of content) is in view.
     let render = |cache: bool| -> Vec<u8> {
-        let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
         let mut tree = tree_with(cache);
         tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness.compositor_mut().queue_positioned_text(&scene.text);
         harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
@@ -880,11 +936,15 @@ fn alpha_mask_content_matches_uncached_render() {
                     .height_percent(100.0)
                     .background(Color::srgb(0.9, 0.4, 0.1))
             }));
-        let filler = View::new().with_style(|s| {
-            s.width(150.0)
-                .height(80.0)
-                .background(Color::srgb(0.2, 0.5, 0.8))
-        });
+        let filler = View::new()
+            .text("Filler text")
+            .font_size(14.0)
+            .with_style(|s| {
+                s.width(150.0)
+                    .height(80.0)
+                    .background(Color::srgb(0.2, 0.5, 0.8))
+                    .text_color(Color::WHITE)
+            });
         let scroller = View::new()
             .key("scroller")
             .with_style(move |s| {
@@ -907,10 +967,12 @@ fn alpha_mask_content_matches_uncached_render() {
     let state = InteractionContext::new();
     let empty = std::collections::HashSet::new();
     let render = |cache: bool| -> Vec<u8> {
-        let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
         let mut tree = tree_with(cache);
         tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness.compositor_mut().queue_positioned_text(&scene.text);
         harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
@@ -1099,11 +1161,15 @@ fn many_containers_rerendering_in_one_frame_dont_clobber_uniform_slots() {
                         .height_percent(100.0)
                         .background(Color::srgb(0.1 * i as f32, 0.6, 0.4))
                 }));
-            let filler = View::new().with_style(move |s| {
-                s.width(45.0)
-                    .height(60.0)
-                    .background(Color::srgb(0.8, 0.1 * i as f32, 0.3))
-            });
+            let filler = View::new()
+                .text(format!("C{i}"))
+                .font_size(10.0)
+                .with_style(move |s| {
+                    s.width(45.0)
+                        .height(60.0)
+                        .background(Color::srgb(0.8, 0.1 * i as f32, 0.3))
+                        .text_color(Color::WHITE)
+                });
             let scroller = View::new()
                 .key(format!("scroller-{i}"))
                 .with_style(move |s| {
@@ -1125,9 +1191,11 @@ fn many_containers_rerendering_in_one_frame_dont_clobber_uniform_slots() {
     let state = InteractionContext::new();
     let empty = std::collections::HashSet::new();
     let render = |cache: bool| -> Vec<u8> {
-        let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
         let mut tree = tree_with(cache);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness.compositor_mut().queue_positioned_text(&scene.text);
         harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
