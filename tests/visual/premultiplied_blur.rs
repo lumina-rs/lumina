@@ -12,10 +12,11 @@
 //! Two kinds of artifact here:
 //!   1. Pixel-sampling assertions (GPU-environment independent, like
 //!      `output_filter.rs`) — the regression gate.
-//!   2. A viewable side-by-side PNG written to
+//!   2. A viewable side-by-side golden at
 //!      `tests/golden/premultiplied_blur/premult_vs_straight.png` — so the effect
 //!      can be inspected by eye: a crisp disc, then the premult blur (clean glow),
-//!      then the naive straight composite (dirty dark fringe).
+//!      then the naive straight composite (dirty dark fringe). Compared like any
+//!      other golden; regenerate with `UPDATE_GOLDEN=1`.
 //!
 //! `BlurPipeline` is format-agnostic, so the blur runs at **linear `Rgba8Unorm`**
 //! (premult maths needs no 16-bit precision for these cases, and linear means no
@@ -23,9 +24,7 @@
 
 use lumina::backend::pipelines::{BlurPassParams, BlurPipeline};
 use lumina::backend::readback::TextureReadback;
-use lumina::testing::CompositorTestHarness;
-
-use crate::common::save_png;
+use lumina::testing::{CompositorTestHarness, GoldenTest};
 
 /// Opaque mid-grey, premultiplied: straight (0.5, 0.5, 0.5, 1.0) → bytes
 /// (128, 128, 128, 255). Unpremultiplying any blurred fraction must recover the
@@ -445,9 +444,10 @@ fn composited_luma(premult: [f32; 4], straight: bool) -> f32 {
 }
 
 /// Renders an opaque-white disc on transparent, blurs it through the real GPU
-/// pipeline, and writes a three-panel PNG: crisp source ▸ premult blur (clean
-/// glow) ▸ naive straight composite (dark fringe). The assertion guards that the
-/// image actually shows the effect.
+/// pipeline, and builds a three-panel image: crisp source ▸ premult blur (clean
+/// glow) ▸ naive straight composite (dark fringe). Assertions guard that the
+/// image actually shows the effect; the image itself is a golden, checked
+/// against the stored baseline (regenerate with `UPDATE_GOLDEN=1`).
 #[test]
 #[ignore = "requires GPU backend"]
 fn premult_vs_straight_comparison_image() {
@@ -502,17 +502,6 @@ fn premult_vs_straight_comparison_image() {
         }
     }
 
-    save_png(
-        "tests/golden/premultiplied_blur/premult_vs_straight.png",
-        &img,
-        total_w,
-        DH,
-    );
-    println!(
-        "wrote tests/golden/premultiplied_blur/premult_vs_straight.png \
-         ({total_w}x{DH}: source | premult | straight)"
-    );
-
     // Guard that the image shows the effect: on the soft halo the premult
     // composite is clearly brighter than the naive straight one (no fringe),
     // while the opaque core is identical (α=1 ⇒ both equal the source colour).
@@ -540,5 +529,19 @@ fn premult_vs_straight_comparison_image() {
     assert!(
         (composited_luma(core, false) - composited_luma(core, true)).abs() <= 0.01,
         "opaque core must be identical under both composites"
+    );
+
+    // Content verified — now pin the pixels as a regular golden. On mismatch
+    // this writes `_actual`/`_diff` images beside the baseline for inspection.
+    let golden = GoldenTest::new("tests/golden")
+        .with_tolerance(2)
+        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+    let result = golden
+        .compare("premultiplied_blur/premult_vs_straight", &img, total_w, DH)
+        .expect("golden comparison should run");
+    assert!(
+        result.matches,
+        "premult_vs_straight differs from baseline: {} of {} pixels (max error {})",
+        result.differing_pixels, result.total_pixels, result.max_error
     );
 }
