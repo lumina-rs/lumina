@@ -293,9 +293,15 @@ glass-parity precedent; exact compare where the path is resample-free).
   rendering exactly; the `clipped_backdrop_scroll/single_panel` baseline was re-captured (it
   had recorded the darker composite). Equivalence test `stencil_content_matches_uncached_render`:
   cached vs uncached exact except ±1 fringe quantization and ≤8 binary-stencil edge pixels.
-- [ ] **Slice 4.2** — Real alpha masks in RTTs. Replace the scissor-only approximation with the
-  full SDF mask path (mask pool + masked blit) targeting the RTT; rounded clips inside cached
-  containers render rounded.
+- [x] **Slice 4.2** — Real alpha masks in RTTs. *(committed — hash in log)*
+  `render_scroll_container_content` gains a standalone (uncoalesced — re-renders are rare under
+  coverage validity) alpha-mask arm mirroring the main pass: content into a pool RTT in
+  mask-local space, mask shape written with the feather-in-alpha contract, masked blit into the
+  scroll RTT at the origin-translated dest. Rounded clips inside cached containers render
+  rounded. Backdrop blur *inside* an alpha-masked group of a cached container renders unblurred
+  with a `tracing::warn` naming the workaround (disable `cache_scroll_content`) — the one named
+  fidelity gap left in Phase 4. Equivalence test `alpha_mask_content_matches_uncached_render`
+  (verified to fail with 848 divergent pixels pre-fix; ≤16 mask-edge pixels post-fix).
 - [ ] **Slice 4.3** — Vibrant text in RTTs. Vibrant pass targets the RTT, sampling a copy of the
   RTT's prior content (precedent: in-scroll backdrop sub-pass). Delete `let _ = vg;`; fix the
   stale "no styled text" doc on `render_text_groups_to_target`.

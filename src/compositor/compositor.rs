@@ -5552,6 +5552,7 @@ impl Compositor {
                     &key_ref,
                     &group_ranges,
                     rtt_frame_uniforms_offset,
+                    *origin,
                     needs_stencil,
                     textures,
                     time,
@@ -9494,6 +9495,7 @@ impl Compositor {
         key: &str,
         group_ranges: &[ClippedGroupRange],
         rtt_frame_uniforms_offset: u32,
+        origin: [f32; 2],
         needs_stencil: bool,
         textures: Option<&crate::backend::textures::TextureManager>,
         time: f32,
@@ -9717,6 +9719,324 @@ impl Compositor {
                             scale,
                         )?;
                     }
+                }
+            } else if gr.has_alpha_mask
+                && gr.filter.is_none()
+                && gr.alpha_mask.as_ref().is_some_and(|m| {
+                    (m.bounds[2] * scale).ceil() >= 1.0 && (m.bounds[3] * scale).ceil() >= 1.0
+                })
+                && gr.content_count() > 0
+            {
+                // Alpha-masked group: the full SDF mask path the main target
+                // uses — content into a pool RTT in mask-local space, the
+                // mask shape into the pool's mask texture, then a masked
+                // blit into the scroll RTT. Rounded clips inside cached
+                // containers render rounded, not square. Rendered standalone
+                // (no coalescing): container re-renders are rare under
+                // coverage validity, so the batching optimization isn't
+                // worth a second copy of that machinery here.
+                if gr.has_backdrop() {
+                    // Backdrop blur inside an alpha-masked group inside a
+                    // cached container isn't composed yet; content renders
+                    // unblurred rather than not at all.
+                    tracing::warn!(
+                        container = key,
+                        "backdrop blur inside an alpha-masked group of a cached scroll                          container renders unblurred; disable cache_scroll_content on                          this container if the blur matters"
+                    );
+                }
+                ensure_cleared!();
+
+                let mask_region = gr.alpha_mask.clone().expect("checked above");
+                let mask_x = (mask_region.bounds[0] * scale) as u32;
+                let mask_y = (mask_region.bounds[1] * scale) as u32;
+                let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
+                let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
+
+                // Lazily initialize the mask pipelines and pool (the main
+                // pass only initializes them when *it* sees a mask group).
+                {
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    if resources.sdf_mask_write.is_none() {
+                        resources.sdf_mask_write =
+                            Some(resources.sdf_pipeline.create_mask_write_variant(&device));
+                    }
+                    if resources.masked_blit.is_none() {
+                        resources.masked_blit =
+                            Some(resources.blit_pipeline.create_masked_variant(
+                                &device,
+                                resources.sdf_pipeline.surface_format(),
+                            ));
+                    }
+                    if resources.alpha_mask_pool.is_none() {
+                        resources.alpha_mask_pool =
+                            Some(crate::compositor::resources::AlphaMaskTargetPool::new(
+                                resources.sdf_pipeline.surface_format(),
+                            ));
+                    }
+                }
+
+                let target_idx = {
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
+                        CompositorError::RenderFailed("alpha mask pool not initialized".into())
+                    })?;
+                    pool.acquire(&device, mask_w, mask_h).ok_or_else(|| {
+                        CompositorError::RenderFailed("alpha mask target pool exhausted".into())
+                    })?
+                };
+
+                // The mask shape instance, pre-scaled to physical pixels and
+                // appended to the foreground buffer (the writer owns the
+                // per-frame cursor, so this can't clobber the main pass's
+                // mask instances).
+                // The mask-write shader reads the feather width from the
+                // mask color's alpha channel — same contract as the main
+                // pass's mask quads.
+                let mask_quad = crate::api::Quad {
+                    position: [0.0, 0.0, 0.5],
+                    size: [mask_w as f32, mask_h as f32],
+                    style: crate::api::Style::new()
+                        .background(crate::api::Color::linear(
+                            1.0,
+                            1.0,
+                            1.0,
+                            mask_region.feather * scale,
+                        ))
+                        .corner_radii([
+                            mask_region.corner_radii[0] * scale,
+                            mask_region.corner_radii[1] * scale,
+                            mask_region.corner_radii[2] * scale,
+                            mask_region.corner_radii[3] * scale,
+                        ])
+                        .shape(mask_region.shape),
+                    render_layer: Default::default(),
+                    camera: None,
+                };
+                let mask_instances = self.convert_quads(&[mask_quad]);
+                let (mask_instance_start, mask_instance_count) = {
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let compact: Vec<crate::backend::buffers::CompactInstance> = mask_instances
+                        .iter()
+                        .map(|q| {
+                            let style = crate::backend::buffers::InstanceStyle::from_quad(q);
+                            let style_id = resources.styles.add_or_get(style);
+                            crate::backend::buffers::CompactInstance::from_quad(q, style_id)
+                        })
+                        .collect();
+                    let base = resources
+                        .foreground_buffer
+                        .append_writer(&device)
+                        .write(&queue, &compact);
+                    let style_sync = resources
+                        .styles
+                        .sync(&device, &queue)
+                        .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                    if style_sync.needs_bind_group_rebuild() {
+                        resources.materials_gradients_bind_group = resources
+                            .sdf_pipeline
+                            .create_materials_gradients_bind_group(
+                                &device,
+                                resources.materials.gpu_buffer(),
+                                resources.gradients.gpu_buffer(),
+                                resources.polygons.gpu_buffer(),
+                                resources.styles.gpu_buffer(),
+                                resources.materials.shadow_gpu_buffer(),
+                            );
+                    }
+                    (base, compact.len() as u32)
+                };
+
+                let (rtt_view, mask_view, tex_w, tex_h) = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let pool_target = resources
+                        .alpha_mask_pool
+                        .as_ref()
+                        .ok_or_else(|| {
+                            CompositorError::RenderFailed("alpha mask pool not available".into())
+                        })?
+                        .get(target_idx);
+                    (
+                        pool_target.rtt_view.clone(),
+                        pool_target.mask_view.clone(),
+                        pool_target.width,
+                        pool_target.height,
+                    )
+                };
+
+                // Pass 1: content into the pool RTT, in mask-local space.
+                let mut mask_local_uniforms =
+                    SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                        .with_debug_mode(self.state.debug_mode);
+                mask_local_uniforms.viewport_offset = [mask_x as f32, mask_y as f32];
+                let mask_local_offset = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources
+                        .sdf_pipeline
+                        .write_frame_uniforms(&queue, &mask_local_uniforms)
+                };
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Scroll RTT Alpha Mask Content Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &rtt_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    rtt_pass.set_bind_group(
+                        2,
+                        resources.sdf_pipeline.frame_uniforms_bind_group(),
+                        &[mask_local_offset],
+                    );
+                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                    // Group clip as a scissor in pool-texture space (the pool
+                    // texture may be power-of-2 larger than the mask).
+                    if let Some([x, y, w, h]) = gr.clip_rect {
+                        let scale_x = tex_w as f32 / mask_w as f32;
+                        let scale_y = tex_h as f32 / mask_h as f32;
+                        let sx = (((x * scale) - mask_x as f32) * scale_x).max(0.0) as u32;
+                        let sy = (((y * scale) - mask_y as f32) * scale_y).max(0.0) as u32;
+                        let sw = ((w * scale) * scale_x).ceil() as u32;
+                        let sh = ((h * scale) * scale_y).ceil() as u32;
+                        if let Some((cx, cy, cw, ch)) =
+                            super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
+                        {
+                            rtt_pass.set_scissor_rect(cx, cy, cw, ch);
+                        }
+                    }
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut rtt_pass,
+                        &self.state.scaled_quad_buffer,
+                        gr.content_start(),
+                        gr.content_count(),
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                }
+
+                // Pass 2: the mask shape into the pool's mask texture.
+                let mask_uniforms =
+                    SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                        .with_debug_mode(self.state.debug_mode);
+                let mask_uniforms_offset = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources
+                        .sdf_pipeline
+                        .write_frame_uniforms(&queue, &mask_uniforms)
+                };
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mask_write_pipeline =
+                        resources.sdf_mask_write.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "mask write pipeline not initialized".into(),
+                            )
+                        })?;
+                    let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Scroll RTT Alpha Mask Write Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &mask_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    mask_pass.set_pipeline(mask_write_pipeline.pipeline());
+                    mask_pass.set_bind_group(
+                        0,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                        &[],
+                    );
+                    mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    mask_pass.set_bind_group(
+                        2,
+                        resources.sdf_pipeline.frame_uniforms_bind_group(),
+                        &[mask_uniforms_offset],
+                    );
+                    mask_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
+                    mask_pass.draw(
+                        0..6,
+                        mask_instance_start..mask_instance_start + mask_instance_count,
+                    );
+                }
+
+                // Pass 3: masked blit into the scroll RTT, dest translated
+                // into its space.
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let masked_blit = resources.masked_blit.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed("masked blit pipeline not initialized".into())
+                    })?;
+                    masked_blit.encode(
+                        encoder,
+                        &device,
+                        &crate::backend::pipelines::MaskedBlitParams {
+                            source: &rtt_view,
+                            mask: &mask_view,
+                            target: &target.view,
+                            source_rect: [0.0, 0.0, 1.0, 1.0],
+                            dest_rect: [
+                                mask_x as f32 - origin[0],
+                                mask_y as f32 - origin[1],
+                                mask_w as f32,
+                                mask_h as f32,
+                            ],
+                            viewport_size: [target.width as f32, target.height as f32],
+                            opacity: 1.0,
+                            corner_radii: [0.0; 4],
+                            clear: false,
+                        },
+                    );
                 }
             } else if gr.has_backdrop() {
                 // Backdrop group: per-stratum passes with blur sub-passes

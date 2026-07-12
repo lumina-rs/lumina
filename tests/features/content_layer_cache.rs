@@ -856,3 +856,89 @@ fn stencil_content_matches_uncached_render() {
         edge_flips.len()
     );
 }
+
+/// Cached-vs-uncached equivalence for alpha-masked content (slice 4.2): a
+/// rounded clip (`overflow: hidden` + corner radius auto-promotes to an
+/// alpha mask) inside a cached scroll container must render through the
+/// full SDF mask path — previously it degraded to a square clip.
+#[test]
+#[ignore = "requires GPU backend"]
+fn alpha_mask_content_matches_uncached_render() {
+    fn tree_with(cache: bool) -> ViewTree {
+        // A rounded box whose child fills it edge-to-edge: without the mask
+        // path the corners render square and diverge from the uncached path.
+        let rounded = View::new()
+            .key("rounded")
+            .with_style(|s| {
+                s.width(120.0)
+                    .height(60.0)
+                    .corner_radius(24.0)
+                    .overflow(lumina::api::Overflow::Hidden)
+            })
+            .child(View::new().with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .background(Color::srgb(0.9, 0.4, 0.1))
+            }));
+        let filler = View::new().with_style(|s| {
+            s.width(150.0)
+                .height(80.0)
+                .background(Color::srgb(0.2, 0.5, 0.8))
+        });
+        let scroller = View::new()
+            .key("scroller")
+            .with_style(move |s| {
+                s.width(150.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(cache)
+            })
+            .child(filler)
+            .child(rounded);
+        let root = View::new()
+            .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+            .child(scroller);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree
+    }
+
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    let render = |cache: bool| -> Vec<u8> {
+        let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+        let mut tree = tree_with(cache);
+        tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness
+            .render_clipped_groups_cached(
+                &scene.quad_groups,
+                CLEAR,
+                1,
+                &scene.scroll_containers,
+                true,
+            )
+            .expect("render")
+    };
+
+    let cached = render(true);
+    let uncached = render(false);
+    // Same tolerance structure as the stencil equivalence: exact everywhere
+    // except ±1 fringe quantization through the RTT roundtrip and a handful
+    // of mask-edge pixels where half-ulp NDC differences shift the SDF
+    // threshold.
+    let edge_flips = cached
+        .iter()
+        .zip(uncached.iter())
+        .enumerate()
+        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
+        .map(|(i, _)| i / 4)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        edge_flips.len() <= 16,
+        "alpha-masked content inside a cached container diverges from the uncached \
+         render beyond fringe quantization: {} pixels differ by more than 1",
+        edge_flips.len()
+    );
+}
