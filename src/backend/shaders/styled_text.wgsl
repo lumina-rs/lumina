@@ -309,7 +309,13 @@ fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Fragment-shader clipping — replaces hardware scissor rects.
-    let frag = in.clip_position.xy;
+    // clip_position.xy is in render-target pixels; adding viewport_offset
+    // maps it back to content space, where instance clip rects live. A no-op
+    // for the main pass (offset 0,0); required inside content-space RTTs
+    // (scroll content layers), or every glyph with a real clip rect would be
+    // discarded — the clip rect sits at window coordinates the texture-local
+    // fragment position never reaches. Mirrors the same mapping in sdf.wgsl.
+    let frag = in.clip_position.xy + uniforms.viewport_offset;
     let cr = in.clip_rect;
     if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
         discard;

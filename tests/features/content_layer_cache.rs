@@ -1155,3 +1155,131 @@ fn many_containers_rerendering_in_one_frame_dont_clobber_uniform_slots() {
         edge_flips.len()
     );
 }
+
+/// Text inside a cached scroll container must render into the RTT and
+/// survive the blit — the builder regression where every panel's text
+/// vanished while main-pass (canvas) text rendered fine. The container
+/// sits away from the window origin and the text carries a real
+/// window-space `clip_bounds`, the two conditions that exposed it: the
+/// text shaders clipped texture-local fragments against window-space
+/// rects, discarding every glyph.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_renders_inside_cached_container() {
+    use lumina::TextOverflow;
+    use lumina::api::{Quad, Style, View};
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
+
+    let config = HeadlessConfig::new(W, H).with_text().force_software(true);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
+
+    let make_text = |scroll_key: Option<String>| PositionedText {
+        view_id: View::new().id(),
+        text: "HELLO PANELS".to_string(),
+        x: 165.0,
+        y: 55.0,
+        z_index: 1.0,
+        width: 130.0,
+        height: 30.0,
+        font_size: 22.0,
+        line_height: 1.2,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: TextOverflow::Clip,
+        clip_bounds: Some([160.0, 30.0, 150.0, 100.0]),
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        letter_spacing: 0.0,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: scroll_key,
+        filter_layer: None,
+        view_key: None,
+        edit_info: None,
+    };
+
+    let bright_pixels = |pixels: &[u8]| -> usize {
+        let stride = (W * 4) as usize;
+        let mut n = 0;
+        for y in 30..130usize {
+            for x in 160..200usize {
+                let o = y * stride + x * 4;
+                if pixels[o] > 180 && pixels[o + 1] > 180 && pixels[o + 2] > 180 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    let mut render = |scroll_key: Option<String>| -> Vec<u8> {
+        ctx.compositor_mut()
+            .queue_positioned_text(&[make_text(scroll_key.clone())]);
+        let quad = Quad {
+            position: [160.0, 30.0, 0.0],
+            size: [150.0, 100.0],
+            style: Style::new().background(Color::srgb(0.05, 0.05, 0.1)),
+            render_layer: Default::default(),
+            camera: None,
+        };
+        let groups = vec![ClippedQuadGroup {
+            clip_rect: Some([160.0, 30.0, 150.0, 100.0]),
+            quads: vec![quad],
+            scroll_container_key: scroll_key.clone(),
+            ..Default::default()
+        }];
+        let infos: Vec<ScrollContainerInfo> = scroll_key
+            .iter()
+            .map(|k| ScrollContainerInfo {
+                key: k.clone(),
+                bounds: [160.0, 30.0, 150.0, 100.0],
+                clip: [160.0, 30.0, 150.0, 100.0],
+                offset: (0.0, 0.0),
+                overscan: [0.0; 4],
+            })
+            .collect();
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        let target_view = ctx.render_target().view.clone();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("text scroll test"),
+        });
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &target_view,
+                &groups,
+                Some(Color::srgb(0.3, 0.3, 0.3)),
+                0.0,
+                None,
+                1,
+                &infos,
+                &[],
+                true,
+            )
+            .expect("render");
+        queue.submit(std::iter::once(encoder.finish()));
+        ctx.read_pixels().expect("read pixels")
+    };
+
+    // Reference: same text through the main (non-scroll) path.
+    let main_path = bright_pixels(&render(None));
+    assert!(
+        main_path > 20,
+        "sanity: main-path text renders ({main_path} px)"
+    );
+
+    // Under test: routed to the cached container's RTT.
+    let cached_path = bright_pixels(&render(Some("scroller".to_string())));
+    assert!(
+        cached_path > 20,
+        "text inside a cached scroll container must render \
+         (main path: {main_path} bright px, cached path: {cached_path})"
+    );
+}
