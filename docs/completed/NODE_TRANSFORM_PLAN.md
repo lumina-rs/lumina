@@ -1,6 +1,6 @@
 # Per-Node Render Transform (`NodeTransform`)
 
-> **Status:** NOT STARTED
+> **Status:** COMPLETE — shipped as the substrate of the presence/layout-animation work (`87e8628`, merged to main in `3cace57`)
 >
 > **Estimated scope:** ~2-3 days (storage + rendering + hit testing + bounds + persistence + tests)
 

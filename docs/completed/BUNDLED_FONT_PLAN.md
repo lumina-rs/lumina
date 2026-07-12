@@ -1,6 +1,6 @@
 # Bundled Default Font Plan
 
-> **Status:** PROPOSED
+> **Status:** COMPLETE — implemented as designed: all four Inter weights load behind the `default-fonts` feature (`src/text/renderer.rs`) with the fallback probe for `default-fonts = false`, and lumina-ui's theme resolves its system font family to Inter.
 >
 > **Problem:** lumina currently relies on system fonts for native builds, leading to platform-specific rendering (Helvetica Neue on macOS, Segoe UI on Windows, whatever sans-serif exists on Linux), variable font weight-matching failures, and no guarantee that any particular font — or any font at all — is available. This contradicts lumina's core promise of identical visuals everywhere.
 >

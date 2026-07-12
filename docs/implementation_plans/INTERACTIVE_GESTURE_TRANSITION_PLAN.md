@@ -3,7 +3,7 @@
 > **Status:** **Proposed** (engine primitive + lumina-ui consumers). This is the
 > larger half of the remaining navigation/presentation runtime work; the smaller,
 > self-contained half is
-> [`OVERLAY_EXIT_ANIMATION_PLAN.md`](OVERLAY_EXIT_ANIMATION_PLAN.md). Realizes
+> [`OVERLAY_EXIT_ANIMATION_PLAN.md`](../completed/OVERLAY_EXIT_ANIMATION_PLAN.md). Realizes
 > [`SCREEN_TRANSITION_PLAN.md`](SCREEN_TRANSITION_PLAN.md) Phase 4's
 > interactive-swipe bullet and lumina-ui `docs/NAVIGATION_PLAN.md` (→ "Deferred —
 > Interactive swipe-back").
@@ -90,7 +90,7 @@ The three gaps are independent additions; none breaks an existing path.
   spring-to-`0`-then-remove exit (`update_overlay_animations`,
   `view_tree.rs:2561`). Swipe-to-dismiss drives `animation_progress` directly,
   then releases into the existing closing path. Builds directly on
-  [`OVERLAY_EXIT_ANIMATION_PLAN.md`](OVERLAY_EXIT_ANIMATION_PLAN.md) — the exit
+  [`OVERLAY_EXIT_ANIMATION_PLAN.md`](../completed/OVERLAY_EXIT_ANIMATION_PLAN.md) — the exit
   animation *is* the release tail of the gesture.
 - **Pointer capture** — `ConsumeAndCapture` / `Release` and `captured_view`,
   preserved across the per-frame rebuilds (`view_tree.rs:581-625`) so a drag that

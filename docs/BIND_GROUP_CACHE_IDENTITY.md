@@ -25,7 +25,7 @@ that points at the **wrong texture**, and a render pass silently samples stale
 or unrelated pixels.
 
 This is the sibling of the buffer-overwrite bug class documented in
-[`GPU_BUFFER_OWNERSHIP.md`](GPU_BUFFER_OWNERSHIP.md). That doc explicitly
+[`GPU_BUFFER_OWNERSHIP.md`](completed/GPU_BUFFER_OWNERSHIP.md). That doc explicitly
 deferred this one:
 
 > *What this does not fix: bind-group cache pointer reuse (`2fac84d`'s root
@@ -312,7 +312,7 @@ regression.
   operation; nothing here uses native-only paths.
 - **What this does *not* fix.** The deferred-write buffer-overwrite class
   (shared `queue.write_buffer` offsets) is a different mechanism — see
-  [`GPU_BUFFER_OWNERSHIP.md`](GPU_BUFFER_OWNERSHIP.md). The two docs share a
+  [`GPU_BUFFER_OWNERSHIP.md`](completed/GPU_BUFFER_OWNERSHIP.md). The two docs share a
   philosophy (make the bug unrepresentable, don't rely on remembered
   invariants) but no code.
 
@@ -320,7 +320,7 @@ regression.
 
 ## See Also
 
-- [`GPU_BUFFER_OWNERSHIP.md`](GPU_BUFFER_OWNERSHIP.md) — the sibling bug class
+- [`GPU_BUFFER_OWNERSHIP.md`](completed/GPU_BUFFER_OWNERSHIP.md) — the sibling bug class
   (shared GPU buffers written from multiple sites per frame). Same "we keep
   rediscovering the same shape" energy; read it for the layered-fix template
   this doc follows.
