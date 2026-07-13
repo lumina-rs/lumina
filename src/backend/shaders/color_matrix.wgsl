@@ -17,8 +17,10 @@
 //     transparent-black, so no colour bleeds across an alpha edge.
 //
 // Mirrors `ColorMatrixUniforms` in `pipelines/color_matrix.rs` and `ColorMatrix`
-// in `api/filter.rs`. Colours are transformed in the pipeline's working (linear)
-// space; the identity alpha row carries alpha through unchanged.
+// in `api/filter.rs`. The matrix runs on linear light by default (the SVG
+// `color-interpolation-filters: linearRGB` spec default); `space_flags.x`
+// selects gamma-encoded application instead. The identity alpha row carries
+// alpha through unchanged in either space.
 
 // Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
 // blow up. Any residual error at tiny alpha is re-suppressed by the multiply-back
@@ -34,6 +36,11 @@ struct FilterUniforms {
     row3: vec4<f32>,
     // Per-channel bias added after the matrix multiply.
     offset: vec4<f32>,
+    // x: 1 = apply the matrix to gamma-encoded values (SVG
+    // `color-interpolation-filters: sRGB`), 0 = linear light (spec default).
+    // Samples arrive linear (the textures are sRGB-format), so gamma mode
+    // encodes straight colour before the matrix and decodes after. yzw unused.
+    space_flags: vec4<u32>,
 }
 
 @group(0) @binding(0)
@@ -75,12 +82,38 @@ fn apply_matrix(color: vec4<f32>) -> vec4<f32> {
     ) + color_filter.offset;
 }
 
+// sRGB transfer functions (IEC 61966-2-1) for gamma-space matrix application.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.04045);
+    let linear_low = c / 12.92;
+    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(linear_high, linear_low, c <= cutoff);
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
+}
+
+// Matrix + clamp on straight colour, in the configured space. Alpha is never
+// gamma-encoded; only rgb round-trips through the transfer functions.
+fn matrix_in_space(straight: vec4<f32>) -> vec4<f32> {
+    if color_filter.space_flags.x == 1u {
+        let encoded = vec4<f32>(linear_to_srgb(max(straight.rgb, vec3<f32>(0.0))), straight.a);
+        let transformed = clamp(apply_matrix(encoded), vec4<f32>(0.0), vec4<f32>(1.0));
+        return vec4<f32>(srgb_to_linear(transformed.rgb), transformed.a);
+    }
+    return clamp(apply_matrix(straight), vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
 // Straight-colour apply (whole-frame output filter): matrix the sampled colour
 // directly and clamp to the displayable range.
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let color = textureSample(source_texture, source_sampler, in.uv);
-    return clamp(apply_matrix(color), vec4<f32>(0.0), vec4<f32>(1.0));
+    return matrix_in_space(color);
 }
 
 // Premultiplied-colour apply (layer-filter chain stage): the working buffer holds
@@ -94,6 +127,6 @@ fn fs_premult(in: VertexOutput) -> @location(0) vec4<f32> {
     let premult = textureSample(source_texture, source_sampler, in.uv);
     let a = premult.a;
     let straight = vec4<f32>(premult.rgb / max(a, EPSILON), a);
-    let transformed = clamp(apply_matrix(straight), vec4<f32>(0.0), vec4<f32>(1.0));
+    let transformed = matrix_in_space(straight);
     return vec4<f32>(transformed.rgb * transformed.a, transformed.a);
 }

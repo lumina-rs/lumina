@@ -96,9 +96,9 @@ struct MipPyramid {
 /// when the source size changes.
 pub struct DualFilterPipeline {
     downsample_pipeline: wgpu::RenderPipeline,
-    downsample_pipeline_linear: wgpu::RenderPipeline,
+    downsample_pipeline_gamma: wgpu::RenderPipeline,
     upsample_pipeline: wgpu::RenderPipeline,
-    upsample_pipeline_linear: wgpu::RenderPipeline,
+    upsample_pipeline_gamma: wgpu::RenderPipeline,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -204,8 +204,8 @@ impl DualFilterPipeline {
             cache: None,
         });
 
-        // Downsample pipeline (linear)
-        let downsample_pipeline_linear =
+        // Downsample pipeline (gamma-space, browser-parity)
+        let downsample_pipeline_gamma =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("DualFilter Downsample Pipeline (Linear)"),
                 layout: Some(&pipeline_layout),
@@ -217,7 +217,7 @@ impl DualFilterPipeline {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_downsample_linear"),
+                    entry_point: Some("fs_downsample_gamma"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: target_format,
                         blend: None,
@@ -275,8 +275,8 @@ impl DualFilterPipeline {
             cache: None,
         });
 
-        // Upsample pipeline (linear)
-        let upsample_pipeline_linear =
+        // Upsample pipeline (gamma-space, browser-parity)
+        let upsample_pipeline_gamma =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("DualFilter Upsample Pipeline (Linear)"),
                 layout: Some(&pipeline_layout),
@@ -288,7 +288,7 @@ impl DualFilterPipeline {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_upsample_linear"),
+                    entry_point: Some("fs_upsample_gamma"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: target_format,
                         blend: None,
@@ -324,9 +324,9 @@ impl DualFilterPipeline {
 
         Self {
             downsample_pipeline,
-            downsample_pipeline_linear,
+            downsample_pipeline_gamma,
             upsample_pipeline,
-            upsample_pipeline_linear,
+            upsample_pipeline_gamma,
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
@@ -416,7 +416,7 @@ impl DualFilterPipeline {
         width: u32,
         height: u32,
         levels: u32,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
     ) -> bool {
         let levels = (levels.max(1) as usize).min(MAX_MIP_LEVELS);
         self.ensure_pyramid(device, region_slot, width, height, levels);
@@ -435,7 +435,7 @@ impl DualFilterPipeline {
             encoder,
             device,
             true,
-            linear_space,
+            filter_space,
             source,
             &m0.view,
             m0.width,
@@ -448,7 +448,7 @@ impl DualFilterPipeline {
                 encoder,
                 device,
                 true,
-                linear_space,
+                filter_space,
                 &src.view,
                 &dst.view,
                 dst.width,
@@ -464,7 +464,7 @@ impl DualFilterPipeline {
                 encoder,
                 device,
                 false,
-                linear_space,
+                filter_space,
                 &src.view,
                 &dst.view,
                 dst.width,
@@ -477,7 +477,7 @@ impl DualFilterPipeline {
             encoder,
             device,
             false,
-            linear_space,
+            filter_space,
             &m0.view,
             target,
             width,
@@ -496,7 +496,7 @@ impl DualFilterPipeline {
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         downsample: bool,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
         source: &wgpu::TextureView,
         target: &wgpu::TextureView,
         dst_width: u32,
@@ -536,11 +536,15 @@ impl DualFilterPipeline {
             ],
         });
 
-        let pipeline = match (downsample, linear_space) {
-            (true, false) => &self.downsample_pipeline,
-            (true, true) => &self.downsample_pipeline_linear,
-            (false, false) => &self.upsample_pipeline,
-            (false, true) => &self.upsample_pipeline_linear,
+        let effective = crate::backend::BlendSpace::effective_filter_space(
+            filter_space,
+            crate::backend::BlendSpace::of_format(self.target_format),
+        );
+        let pipeline = match (downsample, effective.is_linear()) {
+            (true, true) => &self.downsample_pipeline,
+            (true, false) => &self.downsample_pipeline_gamma,
+            (false, true) => &self.upsample_pipeline,
+            (false, false) => &self.upsample_pipeline_gamma,
         };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -706,8 +710,8 @@ impl DualFilterPipeline {
             cache: None,
         });
 
-        // Upsample pipeline with stencil (linear)
-        let upsample_pipeline_linear =
+        // Upsample pipeline with stencil (gamma-space, browser-parity)
+        let upsample_pipeline_gamma =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("DualFilter Upsample Pipeline (Stencil, Linear)"),
                 layout: Some(&pipeline_layout),
@@ -719,7 +723,7 @@ impl DualFilterPipeline {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_upsample_linear"),
+                    entry_point: Some("fs_upsample_gamma"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: target_format,
                         blend: None,
@@ -754,8 +758,9 @@ impl DualFilterPipeline {
         });
 
         DualFilterStencilPipeline {
+            target_format,
             upsample_pipeline,
-            upsample_pipeline_linear,
+            upsample_pipeline_gamma,
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
@@ -777,11 +782,13 @@ impl DualFilterPipeline {
 /// blur propagation across the entire image.
 pub struct DualFilterStencilPipeline {
     upsample_pipeline: wgpu::RenderPipeline,
-    upsample_pipeline_linear: wgpu::RenderPipeline,
+    upsample_pipeline_gamma: wgpu::RenderPipeline,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     compare: StencilCompare,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl DualFilterStencilPipeline {
@@ -791,10 +798,10 @@ impl DualFilterStencilPipeline {
         &self.upsample_pipeline
     }
 
-    /// Returns a reference to the linear color space upsample pipeline.
+    /// Returns a reference to the gamma-space upsample pipeline.
     #[inline]
-    pub fn pipeline_linear(&self) -> &wgpu::RenderPipeline {
-        &self.upsample_pipeline_linear
+    pub fn pipeline_gamma(&self) -> &wgpu::RenderPipeline {
+        &self.upsample_pipeline_gamma
     }
 
     /// Returns the stencil comparison function used by this pipeline.
@@ -817,7 +824,7 @@ impl DualFilterStencilPipeline {
     /// * `target` - Final output target
     /// * `target_width` - Target width in pixels
     /// * `target_height` - Target height in pixels
-    /// * `linear_space` - Whether to use linear color space
+    /// * `filter_space` - Color space the blur averages in
     /// * `stencil_view` - Stencil buffer view
     /// * `stencil_reference` - Reference value for stencil test
     #[allow(clippy::too_many_arguments)]
@@ -829,7 +836,7 @@ impl DualFilterStencilPipeline {
         target: &wgpu::TextureView,
         target_width: u32,
         target_height: u32,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
         stencil_view: &wgpu::TextureView,
         stencil_reference: u32,
     ) {
@@ -894,10 +901,14 @@ impl DualFilterStencilPipeline {
             multiview_mask: None,
         });
 
-        let pipeline = if linear_space {
-            &self.upsample_pipeline_linear
-        } else {
+        let effective = crate::backend::BlendSpace::effective_filter_space(
+            filter_space,
+            crate::backend::BlendSpace::of_format(self.target_format),
+        );
+        let pipeline = if effective.is_linear() {
             &self.upsample_pipeline
+        } else {
+            &self.upsample_pipeline_gamma
         };
 
         render_pass.set_pipeline(pipeline);

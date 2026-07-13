@@ -65,21 +65,31 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return color / 5.0;
 }
 
-// Variant with linear color space conversion for high-quality blur
-// Prevents dark halos around bright objects
+// Gamma-space variant: averages gamma-encoded values, the way browsers run
+// backdrop blurs — darker at bright-dark boundaries than linear light.
+//
+// The working textures are sRGB-*format*, so `textureSample` already yields
+// linear values and the plain `fs_main` above IS the linear-light blur.
+// This variant therefore encodes each tap back to sRGB, averages, and
+// decodes the result (the render target's sRGB view re-encodes on write).
+// Alpha stays linear — it is coverage, never gamma-encoded.
 @fragment
-fn fs_main_linear(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
     let offset = uniforms.offset * uniforms.texel_size;
 
-    // Sample in sRGB, convert to linear, blur, convert back
-    var color = srgb_to_linear(textureSample(input_texture, input_sampler, in.uv).rgb);
-    color += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x, -offset.y)).rgb);
-    color += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2( offset.x, -offset.y)).rgb);
-    color += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x,  offset.y)).rgb);
-    color += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2( offset.x,  offset.y)).rgb);
+    var color = encode_taps(textureSample(input_texture, input_sampler, in.uv));
+    color += encode_taps(textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x, -offset.y)));
+    color += encode_taps(textureSample(input_texture, input_sampler, in.uv + vec2( offset.x, -offset.y)));
+    color += encode_taps(textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x,  offset.y)));
+    color += encode_taps(textureSample(input_texture, input_sampler, in.uv + vec2( offset.x,  offset.y)));
 
     let blurred = color / 5.0;
-    return vec4(linear_to_srgb(blurred), 1.0);
+    return vec4(srgb_to_linear(blurred.rgb), blurred.a);
+}
+
+// Encodes a tap's rgb to gamma sRGB for encoded-space averaging.
+fn encode_taps(c: vec4<f32>) -> vec4<f32> {
+    return vec4(linear_to_srgb(c.rgb), c.a);
 }
 
 // sRGB to linear color space conversion

@@ -358,14 +358,14 @@ fn golden_oklab_vs_srgb_comparison() {
     let srgb_gradient = Gradient::linear(0.0)
         .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
         .stop(Color::srgb(0.0, 1.0, 0.0), 1.0)
-        .srgb()
+        .in_srgb_linear()
         .build();
 
     // Bottom: Oklab (will go through yellow, look more natural)
     let oklab_gradient = Gradient::linear(0.0)
         .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
         .stop(Color::srgb(0.0, 1.0, 0.0), 1.0)
-        .oklab()
+        .in_oklab()
         .build();
 
     let srgb_id = harness.add_gradient(srgb_gradient);
@@ -416,7 +416,7 @@ fn golden_gradient_gallery() {
     let linear = Gradient::linear(45.0)
         .stop(Color::srgb(0.9, 0.2, 0.4), 0.0)
         .stop(Color::srgb(0.2, 0.4, 0.9), 1.0)
-        .oklab()
+        .in_oklab()
         .build();
 
     let radial = Gradient::radial()
@@ -482,6 +482,155 @@ fn golden_gradient_gallery() {
     assert!(
         result.matches,
         "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+// =============================================================================
+// Interpolation Color Space Tests
+// =============================================================================
+
+/// Renders a full-quad black→white gradient and returns the midpoint pixel.
+fn midpoint_of(harness: &mut GradientTestHarness, gradient: lumina::GradientDefinition) -> [u8; 4] {
+    let grad_id = harness.add_gradient(gradient);
+    let mat_id = harness.add_material(grad_id);
+    let quads = [QuadInstance::new()
+        .at(0.0, 0.0)
+        .size(256.0, 64.0)
+        .material(mat_id)];
+    harness.context.render(&quads, wgpu::Color::BLACK);
+    let pixels = harness.context.read_pixels().expect("read pixels");
+    crate::common::pixel_at(&pixels, 128, 32, 256).expect("midpoint in bounds")
+}
+
+/// The contract for `ColorSpace::Srgb`: a black→white gradient's midpoint
+/// encodes to ~128 (what every browser renders for CSS `linear-gradient`),
+/// while linear-light interpolation encodes the same midpoint to ~188.
+#[test]
+#[ignore = "requires GPU backend"]
+fn srgb_interpolation_midpoint_is_browser_encoded() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(256, 64)).expect("Failed to create harness");
+
+    let stops =
+        |g: lumina::backend::gradients::Gradient| g.stop(Color::BLACK, 0.0).stop(Color::WHITE, 1.0);
+
+    let linear = midpoint_of(&mut harness, stops(Gradient::linear(0.0)).build());
+    let srgb = midpoint_of(&mut harness, stops(Gradient::linear(0.0)).in_srgb().build());
+
+    assert!(
+        (linear[0] as i32 - 188).abs() <= 3,
+        "linear-light midpoint should encode to ~188, got {}",
+        linear[0]
+    );
+    assert!(
+        (srgb[0] as i32 - 128).abs() <= 3,
+        "gamma-sRGB midpoint should encode to ~128 (browser parity), got {}",
+        srgb[0]
+    );
+}
+
+/// End-to-end promotion: a *simple* Style gradient with a non-default color
+/// space must route through the multi-stop sampler via `Quad::to_instance`
+/// and render the browser-encoded midpoint.
+#[test]
+#[ignore = "requires GPU backend"]
+fn promoted_style_gradient_matches_browser_midpoint() {
+    use lumina::api::{Quad, Style};
+    use lumina::backend::gradients::ColorSpace;
+
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(256, 64)).expect("Failed to create harness");
+
+    let style = Style::new()
+        .background(Color::WHITE)
+        .gradient(Color::BLACK, Color::WHITE)
+        .gradient_color_space(ColorSpace::Srgb);
+    let instance = Quad::new()
+        .at(0.0, 0.0)
+        .size(256.0, 64.0)
+        .with_style(style)
+        .to_instance(harness.context.compositor_mut());
+
+    harness.context.render(&[instance], wgpu::Color::BLACK);
+    let pixels = harness.context.read_pixels().expect("read pixels");
+    let mid = crate::common::pixel_at(&pixels, 128, 32, 256).expect("midpoint in bounds");
+
+    assert!(
+        (mid[0] as i32 - 128).abs() <= 3,
+        "promoted simple gradient should render the gamma-sRGB midpoint ~128, got {}",
+        mid[0]
+    );
+}
+
+/// Golden: the same red→blue gradient in all three interpolation spaces,
+/// labelled, driven entirely through the Style API (the srgb and oklab strips
+/// exercise the simple-gradient promotion through real scene generation).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_gradient_interpolation_spaces() {
+    use lumina::api::{TextAlign, TextValign, View};
+    use lumina::backend::gradients::ColorSpace;
+    use lumina::layout::{InteractionContext, ViewTree};
+    use lumina::testing::CompositorTestHarness;
+
+    const W: u32 = 360;
+    const H: u32 = 200;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+
+    let strip = |space: ColorSpace, label: &'static str| {
+        View::new()
+            .with_style(move |s| {
+                s.width(320.0)
+                    .height(48.0)
+                    .gradient(Color::rgb(255, 0, 0), Color::rgb(0, 0, 255))
+                    .gradient_color_space(space)
+                    .corner_radius(6.0)
+            })
+            .text(label)
+            .text_color(Color::WHITE)
+            .text_align(TextAlign::Center)
+            .text_valign(TextValign::Center)
+    };
+
+    let root = View::new()
+        .with_style(|s| {
+            s.width(W as f32)
+                .height(H as f32)
+                .column()
+                .center()
+                .gap(12.0)
+        })
+        .child(strip(ColorSpace::LinearSrgb, "in srgb-linear"))
+        .child(strip(ColorSpace::Srgb, "in srgb"))
+        .child(strip(ColorSpace::Oklab, "in oklab"));
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    {
+        let text_renderer = harness
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
+        tree.compute_layout_with_text(W as f32, H as f32, text_renderer)
+            .expect("layout");
+    }
+    let interaction = InteractionContext::new();
+    let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
+
+    harness.compositor_mut().queue_positioned_text(&scene.text);
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "gradients/interpolation_spaces",
+            &scene.quad_groups,
+            wgpu::Color::WHITE,
+        )
+        .expect("render interpolation spaces");
+
+    assert!(
+        result.matches,
+        "interpolation spaces golden regressed: {:.2}% of pixels differ",
         result.diff_percentage()
     );
 }

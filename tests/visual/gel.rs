@@ -184,8 +184,19 @@ fn gel_button(focused: bool) -> View {
 
 /// Renders the gel over the body pinstripe and compares against `golden_name`.
 fn render_gel(golden_name: &str, focused: bool) {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+    render_gel_in(golden_name, focused, wgpu::TextureFormat::Rgba8UnormSrgb);
+}
+
+/// Same fixture with an explicit render format — a raw UNORM format selects
+/// gamma-sRGB compositing (`BlendSpace::of_format`), the browser behavior
+/// the reference screenshot was captured under.
+fn render_gel_in(golden_name: &str, focused: bool, format: wgpu::TextureFormat) {
+    let config = lumina::backend::headless::HeadlessConfig::new(W, H).format(format);
+    let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(
+        config,
+        "tests/golden",
+    ))
+    .expect("create harness");
 
     // body { background: repeating-linear-gradient(#F0F0F0 0 4px, #FFF 4px 8px) }
     // — an 8px pattern with hard stops, repeated down the canvas.
@@ -236,6 +247,20 @@ fn render_gel(golden_name: &str, focused: bool) {
 #[ignore = "requires GPU backend"]
 fn golden_gel_button() {
     render_gel("gel/gel_button", false);
+}
+
+/// The same resting button composited in gamma sRGB — the browser-parity
+/// mode. Its body saturation and shine translucency match the reference
+/// browser screenshot instead of linear light's washed-out rendering
+/// (§7.3 item 11: body over white reads (96,136,211), not (168,174,215)).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_gel_button_srgb() {
+    render_gel_in(
+        "gel/gel_button_srgb",
+        false,
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
 }
 
 /// `:focus` — the same button with the fifth shadow (a soft blue outer glow)

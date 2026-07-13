@@ -129,6 +129,7 @@ fn run_pass(content: &[u8], blurred: &[u8], offset: [f32; 2], color: [f32; 4]) -
             width: W,
             height: H,
             offset,
+            filter_space: lumina::BlendSpace::Linear,
             color,
         },
     );

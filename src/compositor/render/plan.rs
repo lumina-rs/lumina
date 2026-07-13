@@ -245,7 +245,7 @@ pub enum Effect {
         /// Blur radius in logical pixels.
         radius: f32,
         /// Whether to use linear color space for blur calculations.
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
     },
     /// Apply feedback transform (zoom, rotation, warp, fade).
     ///

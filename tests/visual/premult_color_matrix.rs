@@ -128,6 +128,7 @@ fn apply_premult(w: u32, h: u32, source: &[u8], matrix: &ColorMatrix) -> Vec<u8>
             target: &tgt_view,
             matrix,
             clear: true,
+            filter_space: lumina::BlendSpace::Linear,
         },
     );
 

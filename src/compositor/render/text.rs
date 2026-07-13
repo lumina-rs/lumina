@@ -383,6 +383,11 @@ fn render_plain_text(
     let text_uniforms = TextUniforms {
         viewport_size: [width as f32, height as f32],
         viewport_offset: [0.0, 0.0],
+        blend_space: u32::from(
+            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                .is_linear(),
+        ),
+        _pad: [0; 3],
     };
     let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -593,6 +598,11 @@ fn render_styled_text(
     let text_uniforms = TextUniforms {
         viewport_size: [width as f32, height as f32],
         viewport_offset: [0.0, 0.0],
+        blend_space: u32::from(
+            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                .is_linear(),
+        ),
+        _pad: [0; 3],
     };
     let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -793,7 +803,10 @@ fn render_sdf_text(
         [width as f32, height as f32],
         [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
         4.0, // SDF range - should match generator config
-    );
+    )
+    .with_blend_space(crate::backend::BlendSpace::of_format(
+        resources.sdf_pipeline.surface_format(),
+    ));
     sdf_text_pipeline.update_uniforms(queue, &sdf_uniforms);
 
     // Check buffer capacity, flag growth if overflow

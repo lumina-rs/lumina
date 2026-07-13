@@ -10,6 +10,19 @@ struct Uniforms {
     // positions before NDC, so content-space instances can render into a
     // texture whose origin isn't the window's (0,0). (0,0) for the main pass.
     viewport_offset: vec2<f32>,
+    // 1 = raw (non-sRGB) target: gamma-encode the output rgb; 0 = sRGB view.
+    blend_space: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+
+// sRGB encode (IEC 61966-2-1) for raw UNORM targets.
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
 }
 
 @group(0) @binding(0)
@@ -156,6 +169,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample the glyph alpha from the atlas (R channel)
     let glyph_alpha = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
 
-    // Multiply glyph alpha with text color
-    return vec4<f32>(in.color.rgb, in.color.a * glyph_alpha);
+    // Multiply glyph alpha with text color. On raw targets the color is
+    // gamma-encoded so the hardware coverage blend runs on encoded bytes
+    // (heavier dark-on-light glyphs — the browser/legacy rendering).
+    var rgb = in.color.rgb;
+    if uniforms.blend_space == 1u {
+        rgb = linear_to_srgb(max(rgb, vec3<f32>(0.0)));
+    }
+    return vec4<f32>(rgb, in.color.a * glyph_alpha);
 }

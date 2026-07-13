@@ -1555,3 +1555,147 @@ fn style_apply_override_rotation_3d_slerps() {
         );
     }
 }
+
+// === Gradient Color Space Promotion Tests ===
+
+#[test]
+fn gradient_color_space_defaults_to_linear_and_never_promotes() {
+    use crate::backend::gradients::ColorSpace;
+
+    let style = Style::new().gradient(Color::BLACK, Color::WHITE);
+    assert_eq!(style.gradient_color_space, ColorSpace::LinearSrgb);
+    assert!(
+        style
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
+
+    // Explicitly selecting the default space is also a no-op.
+    let explicit = style.gradient_color_space(ColorSpace::LinearSrgb);
+    assert!(
+        explicit
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
+}
+
+#[test]
+fn srgb_gradient_promotes_to_equivalent_two_stop_definition() {
+    use crate::backend::gradients::{ColorSpace, GradientType};
+
+    let style = Style::new()
+        .gradient(Color::BLACK, Color::WHITE)
+        .gradient_angle(std::f32::consts::FRAC_PI_2)
+        .gradient_color_space(ColorSpace::Srgb);
+
+    let def = style
+        .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+        .expect("non-default space must promote");
+
+    // config = [type, tile, color_space, stop_count]
+    assert_eq!(def.config[0] as u32, GradientType::Linear as u32);
+    assert_eq!(def.config[2] as u32, ColorSpace::Srgb as u32);
+    assert_eq!(def.config[3] as u32, 2);
+    // Angle survives the degrees round-trip.
+    assert!((def.params0[0] - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    // Stops carry the style colors at t = 0 and t = 1.
+    assert_eq!(def.stop_colors[0], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(def.stop_colors[1], [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(def.stop_positions[0][0], 0.0);
+    assert_eq!(def.stop_positions[0][1], 1.0);
+}
+
+#[test]
+fn conic_promotion_shifts_start_angle_a_quarter_turn() {
+    use crate::backend::gradients::{ColorSpace, GradientType};
+
+    // The simple conic path measures clockwise from the top; the multi-stop
+    // sampler measures from +x. Equal rendering requires start + PI/2.
+    let style = Style::new()
+        .conic_gradient(Color::RED, Color::BLUE)
+        .gradient_angle(0.0)
+        .gradient_color_space(ColorSpace::Oklab);
+
+    let def = style
+        .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+        .expect("non-default space must promote");
+
+    assert_eq!(def.config[0] as u32, GradientType::Conic as u32);
+    assert_eq!(def.config[2] as u32, ColorSpace::Oklab as u32);
+    // params0 = [center_x, center_y, start_angle, 0]
+    assert_eq!(def.params0[0], 0.5);
+    assert_eq!(def.params0[1], 0.5);
+    assert!((def.params0[2] - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+}
+
+#[test]
+fn promotion_defers_to_advanced_and_inline_gradients() {
+    use crate::backend::gradients::{ColorSpace, Gradient};
+
+    // An advanced gradient id carries its own color space; never override it.
+    let advanced = Style::new()
+        .gradient(Color::BLACK, Color::WHITE)
+        .gradient_color_space(ColorSpace::Srgb)
+        .advanced_gradient(7);
+    assert!(
+        advanced
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
+
+    // Same for an inline definition.
+    let inline = Style::new()
+        .gradient(Color::BLACK, Color::WHITE)
+        .gradient_color_space(ColorSpace::Srgb)
+        .inline_gradient(
+            Gradient::linear(0.0)
+                .stop(Color::RED, 0.0)
+                .stop(Color::BLUE, 1.0)
+                .build(),
+        );
+    assert!(
+        inline
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
+
+    // And a disabled gradient promotes nothing.
+    let disabled = Style::new().gradient_color_space(ColorSpace::Srgb);
+    assert!(
+        disabled
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
+}
+
+#[test]
+fn gradient_color_space_changes_visual_hash() {
+    use crate::backend::gradients::ColorSpace;
+
+    let base = Style::new().gradient(Color::BLACK, Color::WHITE);
+    let srgb = base.clone().gradient_color_space(ColorSpace::Srgb);
+    assert_ne!(base.visual_hash(), srgb.visual_hash());
+}
+
+#[test]
+fn default_gradient_space_follows_gamma_compositing() {
+    use crate::backend::BlendSpace;
+    use crate::backend::gradients::ColorSpace;
+
+    // Browsers interpolate default gradients on encoded values: under gamma
+    // compositing an unset gradient space promotes as Srgb.
+    let style = Style::new().gradient(Color::BLACK, Color::WHITE);
+    let def = style
+        .promoted_simple_gradient(BlendSpace::Srgb)
+        .expect("default space must follow gamma compositing");
+    assert_eq!(def.config[2] as u32, ColorSpace::Srgb as u32);
+
+    // Explicit spaces are authored decisions and stay put.
+    let oklab = Style::new()
+        .gradient(Color::BLACK, Color::WHITE)
+        .gradient_color_space(ColorSpace::Oklab);
+    let def = oklab
+        .promoted_simple_gradient(BlendSpace::Srgb)
+        .expect("explicit space still promotes");
+    assert_eq!(def.config[2] as u32, ColorSpace::Oklab as u32);
+}

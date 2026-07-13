@@ -51,6 +51,7 @@ impl SyncResult {
     }
 }
 
+pub mod blend_space;
 pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
@@ -74,6 +75,7 @@ pub mod platform_trait;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,

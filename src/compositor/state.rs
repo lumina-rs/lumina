@@ -1231,8 +1231,7 @@ pub struct BlurCacheEntry {
     pub algorithm: BlurAlgorithm,
     /// Blur radius used to produce this result.
     pub radius: f32,
-    /// Whether linear color space was used.
-    pub linear_space: bool,
+    pub filter_space: crate::backend::BlendSpace,
     /// Blit source rect (UV coordinates) used to sample the scene.
     /// Invalidated if the region moves, since the source area changes.
     pub source_rect: [f32; 4],

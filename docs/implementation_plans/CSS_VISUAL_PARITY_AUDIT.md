@@ -79,7 +79,8 @@ text-appearance stack (§5). The gaps are concentrated, not diffuse.
 | `Style::filter()` per-element | ❌ | — | needs the keystone layer (§1) |
 | `backdrop-filter: blur` | ✅ | `compositor/config.rs`, `backdrop_subpass.rs` | Gaussian/Kawase/DualFilter |
 | Backdrop vibrancy / adaptive / displacement / glass | ✅➕ | `config.rs` `AdaptiveVibrancyConfig`, presets | beyond CSS `backdrop-filter` |
-| Multiple blur algorithms + linear-space blur | ✅➕ | `pipelines/{blur,kawase,dual_filter}.rs`, `config.linear_space` | |
+| Multiple blur algorithms + selectable filter space | ✅➕ | `pipelines/{blur,kawase,dual_filter}.rs`, `config.filter_space` (`BlendSpace`) | gamma mode = browser blur |
+| Gamma-sRGB compositing opt-in (browser parity) | ✅➕ | `RendererConfig::css_compat_colors()`, `BlendSpace::of_format` | gel body reads browser (96,136,211) |
 | **Specular / Fresnel / dynamic lighting / surface FX** | ✅➕ | `materials.rs:1018,1040,1053,1080,1180` | PBR-ish optics; **not in CSS** |
 
 ## 5. Blend, compositing, color, motion

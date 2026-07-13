@@ -23,30 +23,40 @@
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-/// GPU uniform block for the drop-shadow shader: the shadow offset in UV units
-/// plus the straight-linear tint.
+/// GPU uniform block for the drop-shadow shader: the shadow offset in UV
+/// units, the compositing-space flag, and the straight-linear tint.
 ///
-/// Mirrors `ShadowUniforms` in `drop_shadow.wgsl`: a `vec2` + explicit pad +
+/// Mirrors `ShadowUniforms` in `drop_shadow.wgsl`: a `vec2` + flag + pad +
 /// `vec4` = 32 bytes, satisfying uniform-buffer alignment (the `vec4` needs a
 /// 16-byte offset).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct DropShadowUniforms {
     offset_uv: [f32; 2],
-    _pad: [f32; 2],
+    /// 1 = composite on gamma-encoded values, 0 = premultiplied-linear.
+    gamma_space: u32,
+    _pad: u32,
     color: [f32; 4],
 }
 
 impl DropShadowUniforms {
     /// Packs a pixel-space offset and a straight-linear tint for upload,
-    /// converting the offset to UV units of a `width`×`height` buffer.
-    pub fn new(offset_px: [f32; 2], width: u32, height: u32, color: [f32; 4]) -> Self {
+    /// converting the offset to UV units of a `width`×`height` buffer, with
+    /// the composite running in `filter_space`.
+    pub fn new(
+        offset_px: [f32; 2],
+        width: u32,
+        height: u32,
+        color: [f32; 4],
+        filter_space: crate::backend::BlendSpace,
+    ) -> Self {
         Self {
             offset_uv: [
                 offset_px[0] / (width.max(1) as f32),
                 offset_px[1] / (height.max(1) as f32),
             ],
-            _pad: [0.0; 2],
+            gamma_space: u32::from(!filter_space.is_linear()),
+            _pad: 0,
             color,
         }
     }
@@ -72,6 +82,8 @@ pub struct DropShadowParams<'a> {
     /// Shadow tint, straight linear RGBA (a [`Color`](crate::api::Color)'s
     /// fields verbatim — it stores linear components).
     pub color: [f32; 4],
+    /// Color space the shadow composite runs in (linear light or gamma sRGB).
+    pub filter_space: crate::backend::BlendSpace,
 }
 
 /// Pipeline compositing a layer's content over its own tinted, offset,
@@ -81,6 +93,8 @@ pub struct DropShadowPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl DropShadowPipeline {
@@ -192,6 +206,7 @@ impl DropShadowPipeline {
         });
 
         Self {
+            target_format,
             pipeline,
             uniform_bind_group_layout,
             texture_bind_group_layout,
@@ -210,8 +225,16 @@ impl DropShadowPipeline {
         device: &wgpu::Device,
         params: &DropShadowParams<'_>,
     ) {
-        let uniforms =
-            DropShadowUniforms::new(params.offset, params.width, params.height, params.color);
+        let uniforms = DropShadowUniforms::new(
+            params.offset,
+            params.width,
+            params.height,
+            params.color,
+            crate::backend::BlendSpace::effective_filter_space(
+                params.filter_space,
+                crate::backend::BlendSpace::of_format(self.target_format),
+            ),
+        );
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Drop Shadow Uniform Buffer"),
             contents: bytemuck::bytes_of(&uniforms),
@@ -276,7 +299,13 @@ mod tests {
 
     #[test]
     fn uniforms_convert_pixel_offset_to_uv() {
-        let u = DropShadowUniforms::new([8.0, -4.0], 160, 80, [0.1, 0.2, 0.3, 0.4]);
+        let u = DropShadowUniforms::new(
+            [8.0, -4.0],
+            160,
+            80,
+            [0.1, 0.2, 0.3, 0.4],
+            crate::backend::BlendSpace::Linear,
+        );
         assert_eq!(u.offset_uv, [8.0 / 160.0, -4.0 / 80.0]);
         assert_eq!(u.color, [0.1, 0.2, 0.3, 0.4]);
     }
@@ -284,7 +313,13 @@ mod tests {
     #[test]
     fn uniforms_guard_zero_size() {
         // A degenerate buffer must not divide by zero (no panics, crate-wide).
-        let u = DropShadowUniforms::new([5.0, 5.0], 0, 0, [0.0; 4]);
+        let u = DropShadowUniforms::new(
+            [5.0, 5.0],
+            0,
+            0,
+            [0.0; 4],
+            crate::backend::BlendSpace::Linear,
+        );
         assert!(u.offset_uv.iter().all(|v| v.is_finite()));
     }
 

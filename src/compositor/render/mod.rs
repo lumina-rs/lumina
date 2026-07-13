@@ -693,7 +693,8 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
-                .with_debug_mode(self.state.debug_mode);
+                .with_debug_mode(self.state.debug_mode)
+                .with_blend_space(self.blend_space());
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -1184,7 +1185,8 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
-                .with_debug_mode(self.state.debug_mode);
+                .with_debug_mode(self.state.debug_mode)
+                .with_blend_space(self.blend_space());
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -1631,7 +1633,8 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             SdfFrameUniforms::new([width as f32, height as f32], time, request.cursor)
-                .with_debug_mode(self.state.debug_mode);
+                .with_debug_mode(self.state.debug_mode)
+                .with_blend_space(self.blend_space());
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -2007,7 +2010,7 @@ impl Compositor {
                             config.vibrancy,
                             config.brightness,
                             config.noise_intensity,
-                            config.linear_space,
+                            config.filter_space,
                             config.noise_stable,
                             config.blue_noise,
                             time,
@@ -2147,7 +2150,8 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
-                .with_debug_mode(self.state.debug_mode);
+                .with_debug_mode(self.state.debug_mode)
+                .with_blend_space(self.blend_space());
         let frame_uniforms_offset = {
             let resources = self
                 .resources

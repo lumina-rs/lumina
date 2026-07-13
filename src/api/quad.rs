@@ -342,7 +342,7 @@ impl Quad {
     ///         .stop(Color::hex(0xFF6B6B), 0.0)
     ///         .stop(Color::hex(0xFFE66D), 0.5)
     ///         .stop(Color::hex(0x4ECDC4), 1.0)
-    ///         .oklab()
+    ///         .in_oklab()
     ///         .build()
     /// );
     ///
@@ -612,11 +612,22 @@ impl Quad {
         use crate::api::Rotation3D;
         use crate::backend::buffers::QuadInstance;
 
-        // Resolve inline gradient → gradient_id (auto-register with GradientBuffer)
+        // Resolve inline gradient → gradient_id (auto-register with GradientBuffer).
+        // A simple gradient with a non-default interpolation space is promoted to
+        // an equivalent 2-stop definition here, since only the multi-stop sampler
+        // interpolates in Oklab or gamma sRGB.
         let resolved_gradient_id = if let Some(ref gradient_def) = self.style.inline_gradient {
             compositor
                 .gradients_mut()
                 .map(|g| g.add(**gradient_def))
+                .unwrap_or(0)
+        } else if let Some(promoted) = self
+            .style
+            .promoted_simple_gradient(compositor.blend_space())
+        {
+            compositor
+                .gradients_mut()
+                .map(|g| g.add(promoted))
                 .unwrap_or(0)
         } else {
             0

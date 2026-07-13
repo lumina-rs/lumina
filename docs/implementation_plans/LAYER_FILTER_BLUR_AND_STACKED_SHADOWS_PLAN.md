@@ -837,9 +837,12 @@ voice; no as-built code or test backs them — treat each as unknown until verif
    chain's RTT (the §5.4 "depth stack", never built). Now a tracked deferral, not an unknown.
 6. **Root/window-level filter (§5.4, §8 item 4).** Allowed by construction (the root is an
    element) but never exercised; the pool has no budget test for one window-sized target.
-7. **Per-op `color-interpolation-filters` override (§5.5, §9).** The `linearRGB | sRGB`
-   legacy-match escape hatch is design-mentioned, unbuilt. All ops currently run linearRGB
-   (the spec default) only.
+7. **Per-op `color-interpolation-filters` override (§5.5, §9) — ✅ DONE (2026-07-13,
+   `color-space` branch).** `FilterChain::filter_space(BlendSpace)` per element and
+   `BackdropConfig::filter_space`; `Srgb` runs blur/colour-matrix/drop-shadow on
+   gamma-encoded values. Building it exposed that the old `linear_space` shader variants
+   double-decoded sRGB-format samples (default backdrop blur ran in ~γ4.8 space) — fixed,
+   all backdrop goldens regenerated. See `PER_OPERATION_COLOR_SPACE_PLAN.md`.
 
 **Capstone + consumers (the point of the plan):**
 8. **Reassemble the gel (§6) — ✅ DONE (2026-07-03).** `tests/visual/gel.rs` + two goldens
@@ -852,13 +855,18 @@ voice; no as-built code or test backs them — treat each as unknown until verif
     (`13b9c0f`) since the branch's last merge-in, so expect formatting-only conflicts.
 
 **Browser-parity gaps surfaced by the gel reassembly (engine-wide, beyond this plan's §5):**
-11. **Gamma-sRGB compositing/interpolation option.** Lumina blends translucent layers and
-    interpolates gradients in linear light (physically correct, HDR-consistent); browsers do
-    both on gamma-encoded values, so faithful CSS recreations render lighter/less saturated
-    (`rgba(0,65,184,.625)` over white: browser `(96,136,211)`, linear `(168,174,215)`). The
-    biggest visible delta in the gel. Same family as item 7's `color-interpolation-filters`
-    override — the fix is a deliberate opt-in gamma-space story (gradient `ColorSpace::Srgb`
-    is the easy half; blend-space is the real decision), not per-demo colour tuning.
+11. **Gamma-sRGB compositing/interpolation option — ✅ DONE (2026-07-13, `color-space`
+    branch).** As built: `RendererConfig::css_compat_colors()` /
+    `with_blend_space(BlendSpace::Srgb)` renders through a raw UNORM view so hardware
+    blends encoded bytes; fragments gamma-encode output; the blend space is *derived*
+    from the render format (`BlendSpace::of_format`), never stored. Gradient
+    `ColorSpace::Srgb` (`in_srgb()`) covers interpolation; simple-gradient defaults
+    follow the blend space. Acceptance: `rgba(0,65,184,.625)` over white reads the
+    browser `(96,136,211)` under gamma vs. linear's `(168,174,215)` —
+    `tests/visual/blend_space.rs` computes both from the transfer functions;
+    `gel/gel_button_srgb.png` is the browser-parity capstone golden. See
+    `PER_OPERATION_COLOR_SPACE_PLAN.md` for the full as-built (including the blur
+    inversion fix this uncovered).
 12. **Corner arcs taller than half the box — ✅ DONE (2026-07-05, `corner-radius` branch).**
     As built: `math::normalize_corner_radii` implements the CSS overlap rule (all four radii
     scale by the one factor `min(edge / adjacent-radii sum)`), applied at `Quad::to_instance`

@@ -237,7 +237,7 @@ impl Compositor {
                     },
                     algorithm: config.algorithm,
                     radius: config.blur_radius,
-                    linear_space: config.linear_space,
+                    filter_space: config.filter_space,
                 }),
                 load_op: LoadOp::Load,
             });

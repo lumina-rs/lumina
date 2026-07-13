@@ -1563,19 +1563,20 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Captured after fill so effect intensity mix blends filled-blur vs processed-filled-blur.
     let raw_blur = color.rgb;
 
-    // Convert to linear space if enabled (prevents dark halos in vibrancy)
-    if use_linear {
-        color = vec4(srgb_to_linear(color.rgb), color.a);
+    // Samples arrive linear (the textures are sRGB-format), so linear mode
+    // needs no conversion; gamma mode encodes so vibrancy runs on encoded
+    // values, consistent with the rest of the gamma filter path.
+    if !use_linear {
+        color = vec4(linear_to_srgb(color.rgb), color.a);
     }
 
-    // Apply vibrancy (selective saturation boost) - works best in linear space
+    // Apply vibrancy (selective saturation boost)
     if abs(vibrancy - 1.0) > 0.001 {
         color = vec4(apply_vibrancy(color.rgb, vibrancy), color.a);
     }
 
-    // Convert back to sRGB before brightness adjustment
-    if use_linear {
-        color = vec4(linear_to_srgb(color.rgb), color.a);
+    if !use_linear {
+        color = vec4(srgb_to_linear(color.rgb), color.a);
     }
 
     if abs(brightness) > 0.001 {
@@ -1653,9 +1654,10 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample current frame
     var color = textureSample(source_texture, source_sampler, in.uv);
 
-    // Convert to linear space if enabled
-    if use_linear {
-        color = vec4(srgb_to_linear(color.rgb), color.a);
+    // Samples arrive linear (the textures are sRGB-format); gamma mode
+    // encodes so the ops below run on encoded values.
+    if !use_linear {
+        color = vec4(linear_to_srgb(color.rgb), color.a);
     }
 
     if abs(brightness) > 0.001 {
@@ -1678,9 +1680,9 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
         );
     }
 
-    // Convert back to sRGB if we were in linear
-    if use_linear {
-        color = vec4(linear_to_srgb(color.rgb), color.a);
+    // Return to linear for the sRGB render-target write
+    if !use_linear {
+        color = vec4(srgb_to_linear(color.rgb), color.a);
     }
 
     // Temporal blending with previous frame

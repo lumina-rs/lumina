@@ -27,9 +27,10 @@ use wgpu::util::DeviceExt;
 
 use crate::api::ColorMatrix;
 
-/// GPU uniform block for the colour-matrix shader: four matrix rows + a bias.
+/// GPU uniform block for the colour-matrix shader: four matrix rows, a bias,
+/// and the application-space flags.
 ///
-/// Mirrors `FilterUniforms` in `color_matrix.wgsl`. Five `vec4`s = 80 bytes, a
+/// Mirrors `FilterUniforms` in `color_matrix.wgsl`. Six `vec4`s = 96 bytes, a
 /// multiple of 16, so it satisfies uniform-buffer alignment with no padding.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -39,24 +40,28 @@ pub struct ColorMatrixUniforms {
     row2: [f32; 4],
     row3: [f32; 4],
     offset: [f32; 4],
+    /// x: 1 = matrix on gamma-encoded values, 0 = linear light. yzw unused.
+    space_flags: [u32; 4],
 }
 
 impl ColorMatrixUniforms {
-    /// Packs a [`ColorMatrix`] for upload (rows verbatim, then the bias).
-    pub fn from_matrix(m: &ColorMatrix) -> Self {
+    /// Packs a [`ColorMatrix`] for upload (rows verbatim, then the bias),
+    /// applied in the given color space.
+    pub fn from_matrix(m: &ColorMatrix, filter_space: crate::backend::BlendSpace) -> Self {
         Self {
             row0: m.matrix[0],
             row1: m.matrix[1],
             row2: m.matrix[2],
             row3: m.matrix[3],
             offset: m.offset,
+            space_flags: [u32::from(!filter_space.is_linear()), 0, 0, 0],
         }
     }
 }
 
 impl Default for ColorMatrixUniforms {
     fn default() -> Self {
-        Self::from_matrix(&ColorMatrix::identity())
+        Self::from_matrix(&ColorMatrix::identity(), crate::backend::BlendSpace::Linear)
     }
 }
 
@@ -70,6 +75,8 @@ pub struct ColorMatrixParams<'a> {
     pub matrix: &'a ColorMatrix,
     /// Clear the target first, vs. loading its existing contents.
     pub clear: bool,
+    /// Color space the matrix is applied in (linear light or gamma sRGB).
+    pub filter_space: crate::backend::BlendSpace,
 }
 
 /// Pipeline applying a [`ColorMatrix`] to a texture in one fullscreen pass.
@@ -78,6 +85,8 @@ pub struct ColorMatrixPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl ColorMatrixPipeline {
@@ -205,6 +214,7 @@ impl ColorMatrixPipeline {
         });
 
         Self {
+            target_format,
             pipeline,
             uniform_bind_group_layout,
             texture_bind_group_layout,
@@ -222,7 +232,13 @@ impl ColorMatrixPipeline {
         device: &wgpu::Device,
         params: &ColorMatrixParams<'_>,
     ) {
-        let uniforms = ColorMatrixUniforms::from_matrix(params.matrix);
+        let uniforms = ColorMatrixUniforms::from_matrix(
+            params.matrix,
+            crate::backend::BlendSpace::effective_filter_space(
+                params.filter_space,
+                crate::backend::BlendSpace::of_format(self.target_format),
+            ),
+        );
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Color Matrix Uniform Buffer"),
             contents: bytemuck::bytes_of(&uniforms),
@@ -290,7 +306,7 @@ mod tests {
     #[test]
     fn uniforms_pack_matrix_rows_then_offset() {
         let m = ColorMatrix::sepia(0.5);
-        let u = ColorMatrixUniforms::from_matrix(&m);
+        let u = ColorMatrixUniforms::from_matrix(&m, crate::backend::BlendSpace::Linear);
         assert_eq!(u.row0, m.matrix[0]);
         assert_eq!(u.row1, m.matrix[1]);
         assert_eq!(u.row2, m.matrix[2]);
@@ -301,7 +317,7 @@ mod tests {
     #[test]
     fn uniforms_are_a_16_byte_aligned_block() {
         // 5 × vec4 = 80 bytes, a multiple of 16 (uniform-buffer requirement).
-        assert_eq!(std::mem::size_of::<ColorMatrixUniforms>(), 80);
+        assert_eq!(std::mem::size_of::<ColorMatrixUniforms>(), 96);
         assert_eq!(std::mem::size_of::<ColorMatrixUniforms>() % 16, 0);
     }
 

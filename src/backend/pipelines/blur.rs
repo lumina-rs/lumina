@@ -21,8 +21,8 @@ pub struct BlurUniforms {
     pub texel_size: [f32; 2],
     /// Blur sigma (controls kernel size and spread)
     pub sigma: f32,
-    /// Padding for alignment
-    pub _padding: f32,
+    /// 1 = average gamma-encoded values (browser-parity), 0 = linear light.
+    pub gamma_space: u32,
 }
 
 impl Default for BlurUniforms {
@@ -31,7 +31,7 @@ impl Default for BlurUniforms {
             direction: [1.0, 0.0],
             texel_size: [1.0 / 800.0, 1.0 / 600.0],
             sigma: 8.0,
-            _padding: 0.0,
+            gamma_space: 0,
         }
     }
 }
@@ -48,6 +48,8 @@ pub struct BlurPassParams<'a> {
     pub height: u32,
     /// Blur sigma (controls kernel size and spread).
     pub sigma: f32,
+    /// Color space the blur averages in (linear light or gamma sRGB).
+    pub filter_space: crate::backend::BlendSpace,
 }
 
 /// Pipeline for Gaussian blur rendering.
@@ -70,6 +72,8 @@ pub struct BlurPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl BlurPipeline {
@@ -179,6 +183,7 @@ impl BlurPipeline {
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
+            target_format,
         }
     }
 
@@ -263,7 +268,13 @@ impl BlurPipeline {
             direction,
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            _padding: 0.0,
+            gamma_space: u32::from(
+                !crate::backend::BlendSpace::effective_filter_space(
+                    params.filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                )
+                .is_linear(),
+            ),
         };
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -459,6 +470,7 @@ impl BlurPipeline {
         });
 
         BlurStencilPipeline {
+            target_format,
             pipeline,
             uniform_bind_group_layout,
             texture_bind_group_layout,
@@ -479,6 +491,8 @@ pub struct BlurStencilPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     compare: StencilCompare,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl BlurStencilPipeline {
@@ -508,7 +522,13 @@ impl BlurStencilPipeline {
             direction: [1.0, 0.0],
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            _padding: 0.0,
+            gamma_space: u32::from(
+                !crate::backend::BlendSpace::effective_filter_space(
+                    params.filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                )
+                .is_linear(),
+            ),
         };
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -586,7 +606,13 @@ impl BlurStencilPipeline {
             direction: [0.0, 1.0],
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            _padding: 0.0,
+            gamma_space: u32::from(
+                !crate::backend::BlendSpace::effective_filter_space(
+                    params.filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                )
+                .is_linear(),
+            ),
         };
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

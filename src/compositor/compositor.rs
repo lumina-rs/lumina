@@ -2151,13 +2151,15 @@ impl Compositor {
     /// The folded colour matrix for the active output filter, or `None` when no
     /// filter is set or it folds to a no-op. `None` means "render straight to the
     /// target"; `Some` means a colour-matrix finalize pass is required.
-    pub(crate) fn active_output_filter_matrix(&self) -> Option<ColorMatrix> {
+    pub(crate) fn active_output_filter_matrix(
+        &self,
+    ) -> Option<(ColorMatrix, crate::backend::BlendSpace)> {
         let chain = self.state.output_filter.as_ref()?;
         if chain.is_empty() {
             return None;
         }
         let matrix = chain.to_color_matrix();
-        (!matrix.is_identity()).then_some(matrix)
+        (!matrix.is_identity()).then_some((matrix, chain.filter_space))
     }
 
     /// Ensures the offscreen scene target for the output filter exists at the
@@ -2216,7 +2218,7 @@ impl Compositor {
         width: u32,
         height: u32,
     ) -> Result<(), CompositorError> {
-        let matrix = self.active_output_filter_matrix();
+        let folded = self.active_output_filter_matrix();
         let format = self
             .state
             .surface_format
@@ -2225,8 +2227,8 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        match matrix {
-            Some(matrix) => {
+        match folded {
+            Some((matrix, filter_space)) => {
                 // Lazily compile the colour-matrix pipeline if it wasn't
                 // pre-warmed, so setting a filter always takes effect (the cost
                 // is a one-time shader compile on the first filtered frame).
@@ -2246,6 +2248,7 @@ impl Compositor {
                         target,
                         matrix: &matrix,
                         clear: false,
+                        filter_space,
                     },
                 );
             }
@@ -2279,6 +2282,17 @@ impl Compositor {
     /// Returns the current backdrop configuration.
     pub fn backdrop_config(&self) -> &BackdropConfig {
         &self.state.backdrop_config
+    }
+
+    /// The blend space the render format implies — derived, never stored,
+    /// so configuration can never disagree with what the hardware does
+    /// (see [`BlendSpace::of_format`](crate::backend::BlendSpace::of_format)).
+    /// `Linear` until the compositor is initialized with a format.
+    pub fn blend_space(&self) -> crate::backend::BlendSpace {
+        self.state
+            .surface_format
+            .map(crate::backend::BlendSpace::of_format)
+            .unwrap_or_default()
     }
 
     /// Sets the maximum number of simultaneous backdrop regions.
@@ -2551,7 +2565,7 @@ impl Compositor {
     ///     .stop(Color::hex("#FF6B6B"), 0.0)
     ///     .stop(Color::hex("#FFE66D"), 0.5)
     ///     .stop(Color::hex("#845EC2"), 1.0)
-    ///     .oklab()  // Perceptually smooth transitions
+    ///     .in_oklab()  // Perceptually smooth transitions
     ///     .build();
     ///
     /// // Add to gradient buffer and get ID
@@ -2785,6 +2799,7 @@ impl Compositor {
 
         // Prepare frame uniforms
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
+            .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let queue = self
@@ -3808,6 +3823,8 @@ impl Compositor {
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -3946,6 +3963,8 @@ impl Compositor {
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -5070,6 +5089,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
+            .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = resources
             .sdf_pipeline
@@ -5909,6 +5929,7 @@ impl Compositor {
                     [target.width as f32, target.height as f32],
                     time,
                 )
+                .with_blend_space(self.blend_space())
                 .with_debug_mode(self.state.debug_mode);
                 rtt_uniforms.viewport_offset = *origin;
                 resources
@@ -6895,6 +6916,7 @@ impl Compositor {
                     // the no-op sentinel, so the subtree renders unclipped and full-bleed.
                     let mut rtt_uniforms =
                         SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
+                            .with_blend_space(self.blend_space())
                             .with_debug_mode(self.state.debug_mode);
                     rtt_uniforms.viewport_offset = [origin_x, origin_y];
                     let rtt_uniforms_offset = {
@@ -7011,6 +7033,7 @@ impl Compositor {
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 blur.encode_vertical_pass(
@@ -7022,6 +7045,7 @@ impl Compositor {
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = out;
@@ -7053,6 +7077,7 @@ impl Compositor {
                                         target: &bufs[target],
                                         matrix,
                                         clear: true,
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = target;
@@ -7098,6 +7123,7 @@ impl Compositor {
                                             width: rtt_w,
                                             height: rtt_h,
                                             sigma: sigma_px,
+                                            filter_space: chain.filter_space,
                                         },
                                     );
                                     blur_pipeline.encode_vertical_pass(
@@ -7109,6 +7135,7 @@ impl Compositor {
                                             width: rtt_w,
                                             height: rtt_h,
                                             sigma: sigma_px,
+                                            filter_space: chain.filter_space,
                                         },
                                     );
                                     out
@@ -7136,6 +7163,7 @@ impl Compositor {
                                         height: rtt_h,
                                         offset: [offset[0] * scale, offset[1] * scale],
                                         color: [color.r, color.g, color.b, color.a],
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = target;
@@ -7638,6 +7666,7 @@ impl Compositor {
                         [coalesced.mask_w as f32, coalesced.mask_h as f32],
                         time,
                     )
+                    .with_blend_space(self.blend_space())
                     .with_debug_mode(self.state.debug_mode);
                     rtt_uniforms.viewport_offset =
                         [coalesced.mask_x as f32, coalesced.mask_y as f32];
@@ -7928,6 +7957,7 @@ impl Compositor {
                         [coalesced.mask_w as f32, coalesced.mask_h as f32],
                         time,
                     )
+                    .with_blend_space(self.blend_space())
                     .with_debug_mode(self.state.debug_mode);
                     let mask_uniforms_offset = {
                         let resources = self
@@ -8338,6 +8368,11 @@ impl Compositor {
             let text_uniforms = crate::TextUniforms {
                 viewport_size: [width as f32, height as f32],
                 viewport_offset: [0.0, 0.0],
+                blend_space: u32::from(
+                    !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                        .is_linear(),
+                ),
+                _pad: [0; 3],
             };
             let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -8428,6 +8463,11 @@ impl Compositor {
             let text_uniforms = crate::TextUniforms {
                 viewport_size: [width as f32, height as f32],
                 viewport_offset: [0.0, 0.0],
+                blend_space: u32::from(
+                    !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                        .is_linear(),
+                ),
+                _pad: [0; 3],
             };
             let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -8885,6 +8925,8 @@ impl Compositor {
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
@@ -8989,6 +9031,8 @@ impl Compositor {
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
@@ -9615,6 +9659,7 @@ impl Compositor {
 
         // Frame uniforms for the offscreen target size
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], 0.0)
+            .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self
@@ -9849,6 +9894,8 @@ impl Compositor {
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &uniforms);
 
@@ -10366,6 +10413,7 @@ impl Compositor {
                 // Pass 1: content into the pool RTT, in mask-local space.
                 let mut mask_local_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                        .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode);
                 mask_local_uniforms.viewport_offset = [mask_x as f32, mask_y as f32];
                 let mask_local_offset = {
@@ -10437,6 +10485,7 @@ impl Compositor {
                 // Pass 2: the mask shape into the pool's mask texture.
                 let mask_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                        .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode);
                 let mask_uniforms_offset = {
                     let resources = self
@@ -10712,6 +10761,11 @@ fn render_text_groups_to_target(
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset,
+            blend_space: u32::from(
+                !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                    .is_linear(),
+            ),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -10777,6 +10831,11 @@ fn render_text_groups_to_target(
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset,
+            blend_space: u32::from(
+                !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                    .is_linear(),
+            ),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -10861,6 +10920,11 @@ fn render_text_ranges_to_rtt(
     let uniforms = crate::TextUniforms {
         viewport_size: [width as f32, height as f32],
         viewport_offset: [0.0, 0.0],
+        blend_space: u32::from(
+            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                .is_linear(),
+        ),
+        _pad: [0; 3],
     };
 
     // Plain text.

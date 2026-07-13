@@ -63,6 +63,9 @@ mod z_order;
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
+#[path = "visual/blend_space.rs"]
+mod blend_space;
+
 #[path = "visual/rtt_transform.rs"]
 mod rtt_transform;
 
@@ -155,6 +158,9 @@ mod clipped_backdrop_overlay;
 
 #[path = "visual/clipped_backdrop_cascade_groups.rs"]
 mod clipped_backdrop_cascade_groups;
+
+#[path = "visual/filter_space.rs"]
+mod filter_space;
 
 #[path = "visual/layer_filter.rs"]
 mod layer_filter;

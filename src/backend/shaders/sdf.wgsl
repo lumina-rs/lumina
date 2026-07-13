@@ -203,7 +203,7 @@ struct FrameUniforms {
     cursor_pressure: f32,        // Cursor pressure (0.0-1.0) for stylus/touch
     viewport_offset: vec2<f32>,  // Viewport offset for RTT rendering (world-space origin)
     debug_mode: u32,             // 0=none, 1=z_heatmap, 2=layer, 3=material, 4=wireframe
-    _pad_debug_a: u32,
+    blend_space: u32,            // 1 = raw (non-sRGB) target: encode output; 0 = sRGB view
     _pad_debug_b: u32,
     _pad_debug_c: u32,
 }
@@ -320,9 +320,10 @@ const TILE_CLAMP: u32 = 0u;
 const TILE_REPEAT: u32 = 1u;
 const TILE_MIRROR: u32 = 2u;
 
-// Color space constants (matches Rust ColorSpace enum)
+// Color space constants (matches Rust ColorSpace enum — append-only, never reorder)
 const COLORSPACE_LINEAR_SRGB: u32 = 0u;
 const COLORSPACE_OKLAB: u32 = 1u;
+const COLORSPACE_SRGB: u32 = 2u;
 
 // Shape type constants (matches Rust Shape enum / QuadInstance flags bits 0-7)
 const SHAPE_ROUNDED_RECT: u32 = 0u;
@@ -1315,6 +1316,22 @@ fn oklab_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// sRGB transfer functions (IEC 61966-2-1), used by COLORSPACE_SRGB to
+// interpolate on gamma-encoded values like browser-default CSS gradients.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.04045);
+    let linear_low = c / 12.92;
+    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(linear_high, linear_low, c <= cutoff);
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
+}
+
 // Compute t for linear gradient based on angle
 fn gradient_compute_linear_t(local_uv: vec2<f32>, angle: f32) -> f32 {
     let direction = vec2<f32>(cos(angle), sin(angle));
@@ -1432,6 +1449,8 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
 
     local_t = pow(local_t, easing);
 
+    // Alpha always mixes linearly — it is coverage, never gamma-encoded.
+    // Keep this branch in sync with gradient_sample in gradient_utils.wgsl.
     var result: vec4<f32>;
 
     if color_space == COLORSPACE_OKLAB {
@@ -1441,6 +1460,13 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
         let rgb = oklab_to_linear_srgb(mixed_lab);
         let alpha = mix(lower_color.a, upper_color.a, local_t);
         result = vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+    } else if color_space == COLORSPACE_SRGB {
+        // Gamma-encoded interpolation (browser-default CSS gradients)
+        let lower_enc = linear_to_srgb(max(lower_color.rgb, vec3<f32>(0.0)));
+        let upper_enc = linear_to_srgb(max(upper_color.rgb, vec3<f32>(0.0)));
+        let mixed_enc = mix(lower_enc, upper_enc, local_t);
+        let alpha = mix(lower_color.a, upper_color.a, local_t);
+        result = vec4<f32>(srgb_to_linear(mixed_enc), alpha);
     } else {
         result = mix(lower_color, upper_color, local_t);
     }
@@ -1776,8 +1802,10 @@ fn calculate_surface_effect(
 // 5. Specular highlight (if specular_intensity > 0) - glossy surface
 // 6. Displacement overlay (if displacement_strength > 0) - animated distortion
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+// The full quad shading path. Wrapped by fs_main, which gamma-encodes the
+// result when the render target is a raw (non-sRGB) view — everything in
+// here works in linear light either way.
+fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // Fragment-shader clipping — replaces hardware scissor rects.
     // clip_position.xy is in framebuffer coordinates (physical pixels of the
     // *render target*); adding viewport_offset maps it back to content space,
@@ -2295,4 +2323,16 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = 1.0 - smoothstep(lo, hi, dist);
 
     return vec4<f32>(alpha, 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    var color = shade_quad(in);
+    // Gamma-encoded output for raw UNORM targets (BlendSpace::Srgb): the
+    // hardware then blends the stored bytes, the way browsers composite
+    // SDR. Alpha is coverage and never gamma-encoded.
+    if frame.blend_space == 1u {
+        color = vec4<f32>(linear_to_srgb(max(color.rgb, vec3<f32>(0.0))), color.a);
+    }
+    return color;
 }

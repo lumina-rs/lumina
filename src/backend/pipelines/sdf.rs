@@ -48,8 +48,12 @@ pub struct SdfFrameUniforms {
     /// Debug overlay mode (0 = none, 1 = z-index heatmap, 2 = layer view,
     /// 3 = material ID, 4 = wireframe). Set via `Compositor::set_debug_overlay`.
     pub debug_mode: u32,
+    /// 1 = the render target is a raw (non-sRGB) view and fragments must
+    /// gamma-encode their output; 0 = sRGB view, hardware encodes (default).
+    /// Derived from the render format via `BlendSpace::of_format`.
+    pub blend_space: u32,
     /// Padding to maintain 48-byte size (multiple of 16 for WebGPU alignment).
-    pub _pad_debug: [u32; 3],
+    pub _pad_debug: [u32; 2],
 }
 
 impl Default for SdfFrameUniforms {
@@ -62,7 +66,8 @@ impl Default for SdfFrameUniforms {
             cursor_pressure: 1.0,
             viewport_offset: [0.0, 0.0],
             debug_mode: 0,
-            _pad_debug: [0; 3],
+            blend_space: 0,
+            _pad_debug: [0; 2],
         }
     }
 }
@@ -84,8 +89,17 @@ impl SdfFrameUniforms {
             cursor_pressure,
             viewport_offset: [0.0, 0.0],
             debug_mode: 0,
-            _pad_debug: [0; 3],
+            blend_space: 0,
+            _pad_debug: [0; 2],
         }
+    }
+
+    /// Tags the frame with the blend space the render format implies, so
+    /// fragments gamma-encode their output when the target view is raw UNORM.
+    #[must_use]
+    pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.blend_space = u32::from(!space.is_linear());
+        self
     }
 
     /// Creates frame uniforms without cursor (cursor at origin, pressure 1.0).
@@ -98,7 +112,8 @@ impl SdfFrameUniforms {
             cursor_pressure: 1.0,
             viewport_offset: [0.0, 0.0],
             debug_mode: 0,
-            _pad_debug: [0; 3],
+            blend_space: 0,
+            _pad_debug: [0; 2],
         }
     }
 

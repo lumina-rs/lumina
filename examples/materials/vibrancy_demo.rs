@@ -142,7 +142,11 @@ impl VibrancyApp {
             vibrancy: self.vibrancy,
             brightness: self.brightness,
             noise_intensity: self.noise_intensity,
-            linear_space: self.linear_space,
+            filter_space: if self.linear_space {
+                lumina::BlendSpace::Linear
+            } else {
+                lumina::BlendSpace::Srgb
+            },
             reduced_transparency: self.reduced_transparency,
             ..Default::default()
         };
