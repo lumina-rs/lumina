@@ -13,8 +13,10 @@ struct BlurUniforms {
     texel_size: vec2<f32>,
     // Blur sigma (controls kernel size and weights)
     sigma: f32,
-    // Padding for alignment
-    _padding: f32,
+    // 1 = average gamma-encoded values (browser-parity), 0 = linear light.
+    // The textures are sRGB-format, so samples arrive linear; gamma mode
+    // encodes each tap, averages, and decodes the result for the sRGB write.
+    gamma_space: u32,
 }
 
 @group(0) @binding(0)
@@ -55,9 +57,35 @@ fn gaussian_weight(offset: f32, sigma: f32) -> f32 {
     return exp(-offset * offset / two_sigma_sq);
 }
 
+// sRGB transfer functions (IEC 61966-2-1) for gamma-space averaging.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.04045);
+    let linear_low = c / 12.92;
+    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(linear_high, linear_low, c <= cutoff);
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
+}
+
+// In gamma mode, re-encodes a tap's rgb so the weighted average runs on
+// encoded values (browser-parity). Alpha stays linear — it is coverage.
+fn tap(uv: vec2<f32>, gamma: bool) -> vec4<f32> {
+    let c = textureSample(input_texture, input_sampler, uv);
+    if gamma {
+        return vec4(linear_to_srgb(c.rgb), c.a);
+    }
+    return c;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let sigma = max(uniforms.sigma, 0.001);
+    let gamma = uniforms.gamma_space == 1u;
 
     // Kernel radius: 3 * sigma captures 99.7% of the distribution
     let radius = i32(ceil(sigma * 3.0));
@@ -71,7 +99,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Center sample
     let center_weight = gaussian_weight(0.0, sigma);
-    color += textureSample(input_texture, input_sampler, in.uv) * center_weight;
+    color += tap(in.uv, gamma) * center_weight;
     weight_sum += center_weight;
 
     // Symmetric samples (exploit symmetry for efficiency)
@@ -79,56 +107,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let offset = f32(i);
         let weight = gaussian_weight(offset, sigma);
 
-        let uv_pos = in.uv + step * offset;
-        let uv_neg = in.uv - step * offset;
-
-        color += textureSample(input_texture, input_sampler, uv_pos) * weight;
-        color += textureSample(input_texture, input_sampler, uv_neg) * weight;
+        color += tap(in.uv + step * offset, gamma) * weight;
+        color += tap(in.uv - step * offset, gamma) * weight;
         weight_sum += weight * 2.0;
     }
 
     // Normalize to preserve energy
-    return color / weight_sum;
-}
-
-// Alternative optimized version using linear sampling
-// This halves the number of texture samples by exploiting bilinear filtering
-// Can be enabled for better performance on bandwidth-limited GPUs
-
-@fragment
-fn fs_main_linear(in: VertexOutput) -> @location(0) vec4<f32> {
-    let sigma = max(uniforms.sigma, 0.001);
-
-    // For linear sampling, we use pairs of samples
-    // Optimal for sigma around 1.5-3.0
-    let radius = i32(ceil(sigma * 2.0));
-
-    let step = uniforms.direction * uniforms.texel_size;
-
-    var color = vec4<f32>(0.0);
-    var weight_sum = 0.0;
-
-    // Center sample
-    let center_weight = gaussian_weight(0.0, sigma);
-    color += textureSample(input_texture, input_sampler, in.uv) * center_weight;
-    weight_sum += center_weight;
-
-    // Paired linear samples
-    for (var i = 1; i <= radius; i += 2) {
-        let w0 = gaussian_weight(f32(i), sigma);
-        let w1 = gaussian_weight(f32(i + 1), sigma);
-        let combined_weight = w0 + w1;
-
-        // Offset that takes advantage of bilinear filtering
-        let linear_offset = (f32(i) * w0 + f32(i + 1) * w1) / combined_weight;
-
-        let uv_pos = in.uv + step * linear_offset;
-        let uv_neg = in.uv - step * linear_offset;
-
-        color += textureSample(input_texture, input_sampler, uv_pos) * combined_weight;
-        color += textureSample(input_texture, input_sampler, uv_neg) * combined_weight;
-        weight_sum += combined_weight * 2.0;
+    var result = color / weight_sum;
+    if gamma {
+        result = vec4(srgb_to_linear(result.rgb), result.a);
     }
-
-    return color / weight_sum;
+    return result;
 }

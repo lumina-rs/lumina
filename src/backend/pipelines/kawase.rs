@@ -77,7 +77,7 @@ pub struct KawaseBlurParams<'a> {
 /// bind group that points at the wrong texture.
 pub struct KawasePipeline {
     pipeline: wgpu::RenderPipeline,
-    pipeline_linear: wgpu::RenderPipeline,
+    pipeline_gamma: wgpu::RenderPipeline,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
@@ -174,9 +174,9 @@ impl KawasePipeline {
             cache: None,
         });
 
-        // Linear color space pipeline (prevents dark halos)
-        let pipeline_linear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Kawase Pipeline (Linear)"),
+        // Gamma-space pipeline (browser-parity blur; encoded-value averaging)
+        let pipeline_gamma = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Kawase Pipeline (Gamma)"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -186,7 +186,7 @@ impl KawasePipeline {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main_linear"),
+                entry_point: Some("fs_main_gamma"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: None,
@@ -222,7 +222,7 @@ impl KawasePipeline {
 
         Self {
             pipeline,
-            pipeline_linear,
+            pipeline_gamma,
             texture_bind_group_layout,
             sampler,
         }
@@ -250,7 +250,7 @@ impl KawasePipeline {
         width: u32,
         height: u32,
         iterations: u32,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
     ) -> bool {
         let iterations = iterations.max(1);
         let mut result_in_a = false;
@@ -331,10 +331,10 @@ impl KawasePipeline {
                 multiview_mask: None,
             });
 
-            let pipeline = if linear_space {
-                &self.pipeline_linear
-            } else {
+            let pipeline = if filter_space.is_linear() {
                 &self.pipeline
+            } else {
+                &self.pipeline_gamma
             };
 
             render_pass.set_pipeline(pipeline);
@@ -366,8 +366,8 @@ impl KawasePipeline {
 
     /// Returns a reference to the linear color space render pipeline.
     #[inline]
-    pub fn pipeline_linear(&self) -> &wgpu::RenderPipeline {
-        &self.pipeline_linear
+    pub fn pipeline_gamma(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline_gamma
     }
 
     /// Creates a stencil-enabled pipeline variant.
@@ -402,7 +402,7 @@ impl KawasePipeline {
     ///     width,
     ///     height,
     ///     iterations,
-    ///     linear_space,
+    ///     filter_space,
     ///     &stencil_view,
     ///     1, // reference value
     /// );
@@ -527,7 +527,7 @@ impl KawasePipeline {
         });
 
         // Linear color space pipeline with stencil
-        let pipeline_linear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline_gamma = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Kawase Pipeline Linear (Stencil)"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -538,7 +538,7 @@ impl KawasePipeline {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main_linear"),
+                entry_point: Some("fs_main_gamma"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: None,
@@ -563,7 +563,7 @@ impl KawasePipeline {
 
         KawaseStencilPipeline {
             pipeline,
-            pipeline_linear,
+            pipeline_gamma,
             texture_bind_group_layout,
             compare,
         }
@@ -617,7 +617,7 @@ impl KawasePipeline {
 /// ```
 pub struct KawaseStencilPipeline {
     pipeline: wgpu::RenderPipeline,
-    pipeline_linear: wgpu::RenderPipeline,
+    pipeline_gamma: wgpu::RenderPipeline,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     compare: StencilCompare,
 }
@@ -631,8 +631,8 @@ impl KawaseStencilPipeline {
 
     /// Returns a reference to the linear color space render pipeline.
     #[inline]
-    pub fn pipeline_linear(&self) -> &wgpu::RenderPipeline {
-        &self.pipeline_linear
+    pub fn pipeline_gamma(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline_gamma
     }
 
     /// Returns the stencil comparison function used by this pipeline.
@@ -678,7 +678,7 @@ impl KawaseStencilPipeline {
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `iterations` - Number of blur iterations
-    /// * `linear_space` - Whether to use linear color space (prevents dark halos)
+    /// * `filter_space` - Color space the blur averages in (linear light or gamma sRGB)
     /// * `stencil_view` - Stencil buffer view
     /// * `stencil_reference` - Reference value for stencil test
     ///
@@ -695,7 +695,7 @@ impl KawaseStencilPipeline {
         width: u32,
         height: u32,
         iterations: u32,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
         stencil_view: &wgpu::TextureView,
         stencil_reference: u32,
     ) -> bool {
@@ -773,10 +773,10 @@ impl KawaseStencilPipeline {
                 multiview_mask: None,
             });
 
-            let pipeline = if linear_space {
-                &self.pipeline_linear
-            } else {
+            let pipeline = if filter_space.is_linear() {
                 &self.pipeline
+            } else {
+                &self.pipeline_gamma
             };
 
             render_pass.set_pipeline(pipeline);

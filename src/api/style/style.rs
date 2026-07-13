@@ -2574,6 +2574,7 @@ impl Style {
         for f in self.filter.filters() {
             hash_filter(f, &mut hasher);
         }
+        (self.filter.filter_space as u32).hash(&mut hasher);
         self.opacity.to_bits().hash(&mut hasher);
         self.backdrop.hash(&mut hasher);
         self.backdrop_blur.to_bits().hash(&mut hasher);

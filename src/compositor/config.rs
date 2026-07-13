@@ -46,7 +46,7 @@ impl BlurAlgorithm {
 /// Material quality presets for performance scaling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MaterialQuality {
-    /// Fastest. Kawase 2 iterations, no linear space.
+    /// Fastest. Kawase 2 iterations, gamma-space blur.
     /// Target: integrated GPU, mobile, battery-conscious.
     Performance,
     /// Good balance. Kawase 4 iterations.
@@ -336,10 +336,13 @@ pub struct BackdropConfig {
     pub layer: u32,
 
     // === Advanced ===
-    /// Process blur in linear color space.
-    /// Prevents dark halos around bright objects.
-    /// Default: true
-    pub linear_space: bool,
+    /// Color space the blur runs in.
+    ///
+    /// `Linear` (default) averages light, preventing dark halos around
+    /// bright objects. `Srgb` convolves gamma-encoded values — the browser
+    /// behavior, with its characteristic dark fringe — and skips the
+    /// transfer functions, which is also marginally cheaper.
+    pub filter_space: crate::backend::BlendSpace,
 
     // === Accessibility ===
     /// Reduced transparency mode for accessibility.
@@ -461,7 +464,7 @@ impl Default for BackdropConfig {
             noise_stable: true,
             blue_noise: false,
             layer: 0,
-            linear_space: true,
+            filter_space: crate::backend::BlendSpace::Linear,
             reduced_transparency: false,
             solid_fallback_color: Color::linear(0.95, 0.95, 0.95, 1.0),
             adaptive: None,
@@ -489,7 +492,8 @@ impl BackdropConfig {
             MaterialQuality::Performance => Self {
                 algorithm: BlurAlgorithm::Kawase,
                 blur_radius: 16.0,
-                linear_space: false,
+                // Gamma-space blur skips the sRGB transfer functions per tap.
+                filter_space: crate::backend::BlendSpace::Srgb,
                 noise_intensity: 0.0,
                 ..Default::default()
             },
@@ -828,16 +832,17 @@ impl BackdropConfig {
         self
     }
 
-    /// Sets whether to process blur in linear color space.
+    /// Sets the color space the blur runs in.
     ///
-    /// When true, prevents dark halos around bright objects.
+    /// `Linear` (default) averages light and prevents dark halos around
+    /// bright objects; `Srgb` matches browser backdrop-filter output.
     ///
     /// # Example
     /// ```ignore
-    /// let config = BackdropConfig::default().linear_space(false);
+    /// let config = BackdropConfig::default().filter_space(BlendSpace::Srgb);
     /// ```
-    pub fn linear_space(mut self, enable: bool) -> Self {
-        self.linear_space = enable;
+    pub fn filter_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.filter_space = space;
         self
     }
 
@@ -1192,7 +1197,7 @@ mod tests {
         assert!((config.noise_intensity - 0.0).abs() < 0.001);
         assert!(config.noise_stable);
         assert_eq!(config.layer, 0);
-        assert!(config.linear_space);
+        assert!(config.filter_space.is_linear());
     }
 
     #[test]

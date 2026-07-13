@@ -2151,13 +2151,15 @@ impl Compositor {
     /// The folded colour matrix for the active output filter, or `None` when no
     /// filter is set or it folds to a no-op. `None` means "render straight to the
     /// target"; `Some` means a colour-matrix finalize pass is required.
-    pub(crate) fn active_output_filter_matrix(&self) -> Option<ColorMatrix> {
+    pub(crate) fn active_output_filter_matrix(
+        &self,
+    ) -> Option<(ColorMatrix, crate::backend::BlendSpace)> {
         let chain = self.state.output_filter.as_ref()?;
         if chain.is_empty() {
             return None;
         }
         let matrix = chain.to_color_matrix();
-        (!matrix.is_identity()).then_some(matrix)
+        (!matrix.is_identity()).then_some((matrix, chain.filter_space))
     }
 
     /// Ensures the offscreen scene target for the output filter exists at the
@@ -2216,7 +2218,7 @@ impl Compositor {
         width: u32,
         height: u32,
     ) -> Result<(), CompositorError> {
-        let matrix = self.active_output_filter_matrix();
+        let folded = self.active_output_filter_matrix();
         let format = self
             .state
             .surface_format
@@ -2225,8 +2227,8 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        match matrix {
-            Some(matrix) => {
+        match folded {
+            Some((matrix, filter_space)) => {
                 // Lazily compile the colour-matrix pipeline if it wasn't
                 // pre-warmed, so setting a filter always takes effect (the cost
                 // is a one-time shader compile on the first filtered frame).
@@ -2246,6 +2248,7 @@ impl Compositor {
                         target,
                         matrix: &matrix,
                         clear: false,
+                        filter_space,
                     },
                 );
             }
@@ -7011,6 +7014,7 @@ impl Compositor {
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 blur.encode_vertical_pass(
@@ -7022,6 +7026,7 @@ impl Compositor {
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = out;
@@ -7053,6 +7058,7 @@ impl Compositor {
                                         target: &bufs[target],
                                         matrix,
                                         clear: true,
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = target;
@@ -7098,6 +7104,7 @@ impl Compositor {
                                             width: rtt_w,
                                             height: rtt_h,
                                             sigma: sigma_px,
+                                            filter_space: chain.filter_space,
                                         },
                                     );
                                     blur_pipeline.encode_vertical_pass(
@@ -7109,6 +7116,7 @@ impl Compositor {
                                             width: rtt_w,
                                             height: rtt_h,
                                             sigma: sigma_px,
+                                            filter_space: chain.filter_space,
                                         },
                                     );
                                     out
@@ -7136,6 +7144,7 @@ impl Compositor {
                                         height: rtt_h,
                                         offset: [offset[0] * scale, offset[1] * scale],
                                         color: [color.r, color.g, color.b, color.a],
+                                        filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = target;

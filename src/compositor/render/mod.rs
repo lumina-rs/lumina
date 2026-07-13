@@ -2007,7 +2007,7 @@ impl Compositor {
                             config.vibrancy,
                             config.brightness,
                             config.noise_intensity,
-                            config.linear_space,
+                            config.filter_space,
                             config.noise_stable,
                             config.blue_noise,
                             time,

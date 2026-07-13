@@ -50,7 +50,7 @@ pub struct MaterialUniforms {
     /// x: vibrancy (0.0-2.0, 1.0 = neutral)
     /// y: brightness offset (-1.0 = black, 0.0 = neutral, +1.0 = 2x; applied as `color *= 1 + brightness`)
     /// z: noise_intensity (0.0-0.15)
-    /// w: flags (bit 0 = linear_space, bit 1 = stable_noise, bit 2 = blue_noise)
+    /// w: flags (bit 0 = linear filter space, bit 1 = stable_noise, bit 2 = blue_noise)
     pub material: [f32; 4],
     /// Screen offset for animated noise
     pub screen_offset: [f32; 2],
@@ -141,7 +141,7 @@ impl MaterialUniforms {
     /// * `vibrancy` - Vibrancy adjustment (0.0-2.0, 1.0 = neutral)
     /// * `brightness` - Brightness offset (-1.0 = black, 0.0 = neutral, +1.0 = 2x; multiplicative)
     /// * `noise_intensity` - Dithering intensity (0.0-0.15)
-    /// * `linear_space` - Process in linear color space
+    /// * `filter_space` - Color space vibrancy runs in (linear light or gamma sRGB)
     /// * `stable_noise` - Use temporally stable noise
     /// * `blue_noise` - Use blue noise texture instead of procedural white noise
     /// * `time` - Current time for animated noise offset
@@ -151,13 +151,13 @@ impl MaterialUniforms {
         vibrancy: f32,
         brightness: f32,
         noise_intensity: f32,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
         stable_noise: bool,
         blue_noise: bool,
         time: f32,
     ) -> Self {
         let mut flags = 0.0f32;
-        if linear_space {
+        if filter_space.is_linear() {
             flags += 1.0;
         }
         if stable_noise {
@@ -278,8 +278,8 @@ pub struct MaterialCompositeParams<'a> {
     pub brightness: f32,
     /// Noise intensity for anti-banding (0.0-0.15).
     pub noise_intensity: f32,
-    /// Process in linear color space.
-    pub linear_space: bool,
+    /// Color space vibrancy runs in (linear light or gamma sRGB).
+    pub filter_space: crate::backend::BlendSpace,
     /// Use temporally stable noise.
     pub stable_noise: bool,
     /// Use blue noise texture instead of procedural white noise.
@@ -1081,7 +1081,7 @@ impl MaterialPipeline {
             params.vibrancy,
             params.brightness,
             params.noise_intensity,
-            params.linear_space,
+            params.filter_space,
             params.stable_noise,
             params.blue_noise,
             params.time,
@@ -1175,7 +1175,7 @@ impl MaterialPipeline {
             params.vibrancy,
             params.brightness,
             params.noise_intensity,
-            params.linear_space,
+            params.filter_space,
             params.stable_noise,
             params.blue_noise,
             params.time,
@@ -1279,7 +1279,7 @@ impl MaterialPipeline {
             base.vibrancy,
             base.brightness,
             base.noise_intensity,
-            base.linear_space,
+            base.filter_space,
             base.stable_noise,
             base.blue_noise,
             base.time,
@@ -1381,7 +1381,7 @@ impl MaterialPipeline {
             base.vibrancy,
             base.brightness,
             base.noise_intensity,
-            base.linear_space,
+            base.filter_space,
             base.stable_noise,
             base.blue_noise,
             base.time,
@@ -1974,9 +1974,9 @@ mod tests {
             1.4,
             -0.1,
             0.025,
-            true,  // linear_space
-            true,  // stable_noise
-            false, // blue_noise
+            crate::backend::BlendSpace::Linear, // filter_space
+            true,                               // stable_noise
+            false,                              // blue_noise
             0.5,
         );
         assert_eq!(uniforms.tint, [1.0, 0.5, 0.0, 0.8]);
@@ -1993,9 +1993,9 @@ mod tests {
             1.0,
             0.0,
             0.03,
-            true, // linear_space
-            true, // stable_noise
-            true, // blue_noise
+            crate::backend::BlendSpace::Linear, // filter_space
+            true,                               // stable_noise
+            true,                               // blue_noise
             0.0,
         );
         // flags = 1 (linear) + 2 (stable) + 4 (blue_noise) = 7

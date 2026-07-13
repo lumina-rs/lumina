@@ -49,7 +49,7 @@ fn compositor_backdrop_config_default() {
         BlurAlgorithm::Kawase
     );
     assert!((compositor.backdrop_config().blur_radius - 10.0).abs() < 0.001);
-    assert!(compositor.backdrop_config().linear_space);
+    assert!(compositor.backdrop_config().filter_space.is_linear());
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn compositor_set_backdrop_config() {
     let config = BackdropConfig {
         blur_radius: 30.0,
         algorithm: BlurAlgorithm::DualFilter,
-        linear_space: false,
+        filter_space: crate::backend::BlendSpace::Srgb,
         ..Default::default()
     };
     compositor.set_backdrop_config(config);
@@ -227,7 +227,7 @@ fn compositor_set_backdrop_config() {
         compositor.backdrop_config().algorithm,
         BlurAlgorithm::DualFilter
     );
-    assert!(!compositor.backdrop_config().linear_space);
+    assert!(!compositor.backdrop_config().filter_space.is_linear());
 }
 
 // ========================================================================

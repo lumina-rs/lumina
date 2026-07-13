@@ -193,7 +193,7 @@ impl Compositor {
     ///
     /// Scans the plan for Blur effect steps and checks each region against the
     /// blur cache. A cache entry is valid when:
-    /// - The blur parameters (algorithm, radius, linear_space) haven't changed
+    /// - The blur parameters (algorithm, radius, filter_space) haven't changed
     /// - The blit source rect hasn't changed (region hasn't moved)
     /// - Damage tracking is active and the damage doesn't overlap the source area
     ///
@@ -213,7 +213,7 @@ impl Compositor {
                 source,
                 algorithm,
                 radius,
-                linear_space,
+                filter_space,
             }) = &step.effect
             else {
                 continue;
@@ -236,7 +236,7 @@ impl Compositor {
             // Validate parameters match
             let params_match = entry.algorithm == *algorithm
                 && (entry.radius - *radius).abs() < f32::EPSILON
-                && entry.linear_space == *linear_space
+                && entry.filter_space == *filter_space
                 && entry.source_rect == source_rect;
 
             if !params_match {
@@ -1125,7 +1125,7 @@ impl Compositor {
                 source,
                 algorithm,
                 radius,
-                linear_space,
+                filter_space,
             } => {
                 // Extract region index from source (must be a RegionBlur target)
                 let region_index = match source {
@@ -1165,7 +1165,7 @@ impl Compositor {
                                 blur_width,
                                 blur_height,
                                 iterations,
-                                *linear_space,
+                                *filter_space,
                             )
                         } else {
                             tracing::warn!("No Kawase pipeline available — backdrop blur disabled");
@@ -1186,6 +1186,7 @@ impl Compositor {
                                         width: blur_width,
                                         height: blur_height,
                                         sigma: *radius,
+                                        filter_space: *filter_space,
                                     },
                                 );
                                 blur_pipeline.encode_vertical_pass(
@@ -1197,6 +1198,7 @@ impl Compositor {
                                         width: blur_width,
                                         height: blur_height,
                                         sigma: *radius,
+                                        filter_space: *filter_space,
                                     },
                                 );
                                 true // Gaussian result ends in A (H: A→B, V: B→A)
@@ -1227,7 +1229,7 @@ impl Compositor {
                                         blur_width,
                                         blur_height,
                                         levels,
-                                        *linear_space,
+                                        *filter_space,
                                     )
                                 },
                             );
@@ -1256,7 +1258,7 @@ impl Compositor {
                         result_in_a,
                         algorithm: *algorithm,
                         radius: *radius,
-                        linear_space: *linear_space,
+                        filter_space: *filter_space,
                         source_rect: cache_source_rect,
                     },
                 );
@@ -1614,7 +1616,7 @@ mod tests {
                     source: RenderTarget::Scene,
                     algorithm: BlurAlgorithm::Kawase,
                     radius: blur_radius,
-                    linear_space: false,
+                    filter_space: crate::backend::BlendSpace::Srgb,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1755,7 +1757,7 @@ mod tests {
                     source: RenderTarget::Scene,
                     algorithm: BlurAlgorithm::Kawase,
                     radius: 50.0, // Large blur radius
-                    linear_space: false,
+                    filter_space: crate::backend::BlendSpace::Srgb,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1802,7 +1804,7 @@ mod tests {
                         source: RenderTarget::Scene,
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 10.0,
-                        linear_space: false,
+                        filter_space: crate::backend::BlendSpace::Srgb,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -1933,7 +1935,7 @@ mod tests {
                     },
                     algorithm: BlurAlgorithm::Kawase,
                     radius: 10.0,
-                    linear_space: false,
+                    filter_space: crate::backend::BlendSpace::Srgb,
                 }),
                 load_op: LoadOp::Load,
             };
@@ -2011,7 +2013,7 @@ mod tests {
                         },
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
-                        linear_space: false,
+                        filter_space: crate::backend::BlendSpace::Srgb,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2039,14 +2041,14 @@ mod tests {
     fn make_cache_entry(
         algorithm: BlurAlgorithm,
         radius: f32,
-        linear_space: bool,
+        filter_space: crate::backend::BlendSpace,
         source_rect: [f32; 4],
     ) -> BlurCacheEntry {
         BlurCacheEntry {
             result_in_a: true,
             algorithm,
             radius,
-            linear_space,
+            filter_space,
             source_rect,
         }
     }
@@ -2094,12 +2096,17 @@ mod tests {
 
     #[test]
     fn test_blur_cache_entry_invalidated_on_parameter_change() {
-        let entry = make_cache_entry(BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8]);
+        let entry = make_cache_entry(
+            BlurAlgorithm::Kawase,
+            20.0,
+            crate::backend::BlendSpace::Srgb,
+            [0.1, 0.1, 0.8, 0.8],
+        );
 
         // Same params → valid
         assert_eq!(entry.algorithm, BlurAlgorithm::Kawase);
         assert!((entry.radius - 20.0).abs() < f32::EPSILON);
-        assert!(!entry.linear_space);
+        assert_eq!(entry.filter_space, crate::backend::BlendSpace::Srgb);
 
         // Different algorithm → would not match
         let different_algo = BlurAlgorithm::Gaussian;
@@ -2109,13 +2116,18 @@ mod tests {
         let different_radius = 30.0;
         assert!((entry.radius - different_radius).abs() > f32::EPSILON);
 
-        // Different linear_space → would not match
-        assert!(!entry.linear_space);
+        // Different filter_space → would not match
+        assert_eq!(entry.filter_space, crate::backend::BlendSpace::Srgb);
     }
 
     #[test]
     fn test_blur_cache_entry_invalidated_on_source_rect_change() {
-        let entry = make_cache_entry(BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8]);
+        let entry = make_cache_entry(
+            BlurAlgorithm::Kawase,
+            20.0,
+            crate::backend::BlendSpace::Srgb,
+            [0.1, 0.1, 0.8, 0.8],
+        );
 
         // Same source rect → valid
         assert_eq!(entry.source_rect, [0.1, 0.1, 0.8, 0.8]);
@@ -2177,7 +2189,7 @@ mod tests {
                         },
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
-                        linear_space: false,
+                        filter_space: crate::backend::BlendSpace::Srgb,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2209,7 +2221,7 @@ mod tests {
                         },
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
-                        linear_space: false,
+                        filter_space: crate::backend::BlendSpace::Srgb,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2259,7 +2271,12 @@ mod tests {
         let mut state = CompositorState::new(800, 600, 1.0);
         state.blur_cache.insert(
             0,
-            make_cache_entry(BlurAlgorithm::Kawase, 20.0, false, [0.1, 0.1, 0.8, 0.8]),
+            make_cache_entry(
+                BlurAlgorithm::Kawase,
+                20.0,
+                crate::backend::BlendSpace::Srgb,
+                [0.1, 0.1, 0.8, 0.8],
+            ),
         );
         assert_eq!(state.blur_cache.len(), 1);
 

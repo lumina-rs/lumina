@@ -191,6 +191,11 @@ impl Filter {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FilterChain {
     filters: Vec<Filter>,
+    /// Color space every op in the chain runs in — the analogue of SVG
+    /// `color-interpolation-filters: linearRGB | sRGB`. `Linear` (the
+    /// default, matching the SVG spec default) averages light; `Srgb`
+    /// convolves gamma-encoded values for browser-parity output.
+    pub filter_space: crate::backend::BlendSpace,
 }
 
 impl FilterChain {
@@ -198,6 +203,7 @@ impl FilterChain {
     pub fn new(first: Filter) -> Self {
         Self {
             filters: vec![first],
+            filter_space: crate::backend::BlendSpace::Linear,
         }
     }
 
@@ -205,6 +211,7 @@ impl FilterChain {
     pub const fn empty() -> Self {
         Self {
             filters: Vec::new(),
+            filter_space: crate::backend::BlendSpace::Linear,
         }
     }
 
@@ -212,6 +219,15 @@ impl FilterChain {
     #[must_use]
     pub fn then(mut self, next: Filter) -> Self {
         self.filters.push(next);
+        self
+    }
+
+    /// Sets the color space the whole chain runs in (SVG
+    /// `color-interpolation-filters`). See the field docs on
+    /// [`filter_space`](Self::filter_space).
+    #[must_use]
+    pub fn filter_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.filter_space = space;
         self
     }
 
@@ -332,6 +348,7 @@ impl FilterChain {
         for f in &self.filters {
             f.hash_params(hasher);
         }
+        (self.filter_space as u32).hash(hasher);
     }
 }
 
@@ -363,7 +380,10 @@ impl From<Filter> for FilterChain {
 
 impl From<Vec<Filter>> for FilterChain {
     fn from(filters: Vec<Filter>) -> Self {
-        Self { filters }
+        Self {
+            filters,
+            filter_space: crate::backend::BlendSpace::Linear,
+        }
     }
 }
 

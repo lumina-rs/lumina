@@ -129,6 +129,7 @@ fn blur(w: u32, h: u32, sigma: f32, source: &[u8]) -> Vec<u8> {
             width: w,
             height: h,
             sigma,
+            filter_space: lumina::BlendSpace::Linear,
         },
     );
     blur.encode_vertical_pass(
@@ -140,6 +141,7 @@ fn blur(w: u32, h: u32, sigma: f32, source: &[u8]) -> Vec<u8> {
             width: w,
             height: h,
             sigma,
+            filter_space: lumina::BlendSpace::Linear,
         },
     );
 
@@ -326,6 +328,7 @@ fn blur_two_in_one_encoder(
             width: w,
             height: h,
             sigma,
+            filter_space: lumina::BlendSpace::Linear,
         };
         if horizontal {
             blur.encode_horizontal_pass(enc, device, &params);

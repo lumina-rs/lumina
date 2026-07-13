@@ -72,7 +72,7 @@ pub(super) fn composite_region_standard(
                     vibrancy: config.vibrancy,
                     brightness: config.brightness,
                     noise_intensity: config.noise_intensity,
-                    linear_space: config.linear_space,
+                    filter_space: config.filter_space,
                     stable_noise: config.noise_stable,
                     blue_noise: config.blue_noise,
                     time: 0.0, // Not used - already baked into uniforms
@@ -158,7 +158,7 @@ pub(super) fn composite_region_standard_stencil(
                 vibrancy: config.vibrancy,
                 brightness: config.brightness,
                 noise_intensity: config.noise_intensity,
-                linear_space: config.linear_space,
+                filter_space: config.filter_space,
                 stable_noise: config.noise_stable,
                 blue_noise: config.blue_noise,
                 time: 0.0,
@@ -262,7 +262,7 @@ pub(super) fn composite_region_adaptive(
                     vibrancy: config.vibrancy,
                     brightness: config.brightness,
                     noise_intensity: config.noise_intensity,
-                    linear_space: config.linear_space,
+                    filter_space: config.filter_space,
                     stable_noise: config.noise_stable,
                     blue_noise: config.blue_noise,
                     time: 0.0, // Not used - already baked into uniforms

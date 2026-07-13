@@ -656,7 +656,7 @@ impl ApplicationHandler for GameHudApp {
                     vibrancy: 1.4,
                     brightness: 0.05,
                     noise_intensity: 0.02,
-                    linear_space: true,
+                    filter_space: lumina::BlendSpace::Linear,
                     adaptive,
                     ..Default::default()
                 };

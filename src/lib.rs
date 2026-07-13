@@ -232,6 +232,8 @@ pub use backend::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
 };
+// Backend re-exports - compositing/filter color space
+pub use backend::BlendSpace;
 // Platform trait re-exports (requires platform-trait feature)
 #[cfg(feature = "platform-trait")]
 pub use backend::{PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers};

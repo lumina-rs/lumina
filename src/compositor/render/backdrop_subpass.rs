@@ -152,7 +152,7 @@ pub(crate) fn build_material_uniforms(
         config.vibrancy,
         config.brightness,
         config.noise_intensity,
-        config.linear_space,
+        config.filter_space,
         config.noise_stable,
         config.blue_noise,
         time,
@@ -456,6 +456,7 @@ fn encode_one_region(
                         width: blur_w,
                         height: blur_h,
                         sigma: config.blur_radius,
+                        filter_space: config.filter_space,
                     },
                 );
                 blur_pipeline.encode_vertical_pass(
@@ -467,6 +468,7 @@ fn encode_one_region(
                         width: blur_w,
                         height: blur_h,
                         sigma: config.blur_radius,
+                        filter_space: config.filter_space,
                     },
                 );
                 true // H: A→B, V: B→A → result in A
@@ -480,7 +482,7 @@ fn encode_one_region(
                     blur_w,
                     blur_h,
                     config.blur_radius,
-                    config.linear_space,
+                    config.filter_space,
                 )
             }
         }
@@ -493,7 +495,7 @@ fn encode_one_region(
             blur_w,
             blur_h,
             config.blur_radius,
-            config.linear_space,
+            config.filter_space,
         ),
         BlurAlgorithm::DualFilter => dual_filter_blur(
             resources,
@@ -505,7 +507,7 @@ fn encode_one_region(
             blur_w,
             blur_h,
             config.blur_radius,
-            config.linear_space,
+            config.filter_space,
         ),
     };
 
@@ -583,7 +585,7 @@ fn kawase_fallback(
     blur_w: u32,
     blur_h: u32,
     radius: f32,
-    linear_space: bool,
+    filter_space: crate::backend::BlendSpace,
 ) -> bool {
     if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
         let iterations = KawasePipeline::radius_to_iterations(radius);
@@ -595,7 +597,7 @@ fn kawase_fallback(
             blur_w,
             blur_h,
             iterations,
-            linear_space,
+            filter_space,
         )
     } else {
         tracing::warn!(
@@ -624,7 +626,7 @@ fn dual_filter_blur(
     blur_w: u32,
     blur_h: u32,
     radius: f32,
-    linear_space: bool,
+    filter_space: crate::backend::BlendSpace,
 ) -> bool {
     if let Some(ref dual_filter) = resources.dual_filter_pipeline {
         let levels = DualFilterPipeline::radius_to_levels(radius);
@@ -637,7 +639,7 @@ fn dual_filter_blur(
             blur_w,
             blur_h,
             levels,
-            linear_space,
+            filter_space,
         ) {
             return false; // result written to blur_b
         }
@@ -651,7 +653,7 @@ fn dual_filter_blur(
         blur_w,
         blur_h,
         radius,
-        linear_space,
+        filter_space,
     )
 }
 

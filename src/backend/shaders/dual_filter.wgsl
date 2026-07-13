@@ -92,40 +92,52 @@ fn fs_upsample(in: VertexOutput) -> @location(0) vec4<f32> {
     return sum / 16.0;
 }
 
-// Linear color space variant - downsample
-@fragment
-fn fs_downsample_linear(in: VertexOutput) -> @location(0) vec4<f32> {
-    let halfpixel = uniforms.texel_size * uniforms.offset;
+// Gamma-space variants: average gamma-encoded values, the way browsers run
+// backdrop blurs — darker at bright-dark boundaries than linear light.
+//
+// The working textures are sRGB-*format*, so `textureSample` already yields
+// linear values and the plain variants above ARE the linear-light blur.
+// These variants encode each tap back to sRGB, average, and decode the
+// result (the render target's sRGB view re-encodes on write). Alpha stays
+// linear — it is coverage, never gamma-encoded.
 
-    var sum = srgb_to_linear(textureSample(input_texture, input_sampler, in.uv).rgb) * 4.0;
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x, -halfpixel.y)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x,  halfpixel.y)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x,  halfpixel.y)).rgb);
-
-    return vec4(linear_to_srgb(sum / 8.0), 1.0);
+// Encodes a tap's rgb to gamma sRGB for encoded-space averaging.
+fn encode_tap(c: vec4<f32>) -> vec4<f32> {
+    return vec4(linear_to_srgb(c.rgb), c.a);
 }
 
-// Linear color space variant - upsample
 @fragment
-fn fs_upsample_linear(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_downsample_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
     let halfpixel = uniforms.texel_size * uniforms.offset;
 
-    var sum = srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0)).rgb);
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)).rgb);
+    var sum = encode_tap(textureSample(input_texture, input_sampler, in.uv)) * 4.0;
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)));
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x, -halfpixel.y)));
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x,  halfpixel.y)));
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x,  halfpixel.y)));
 
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y)).rgb) * 2.0;
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y)).rgb) * 2.0;
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y)).rgb) * 2.0;
-    sum += srgb_to_linear(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)).rgb) * 2.0;
+    let blurred = sum / 8.0;
+    return vec4(srgb_to_linear(blurred.rgb), blurred.a);
+}
 
-    return vec4(linear_to_srgb(sum / 16.0), 1.0);
+@fragment
+fn fs_upsample_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
+    let halfpixel = uniforms.texel_size * uniforms.offset;
+
+    // Same tent kernel as fs_upsample: axial taps weight 1, diagonal taps
+    // weight 3 (1 + 2), total 16 — only the averaging space differs.
+    var sum = encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0)));
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0)));
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0)));
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0)));
+
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y))) * 3.0;
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y))) * 3.0;
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y))) * 3.0;
+    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y))) * 3.0;
+
+    let blurred = sum / 16.0;
+    return vec4(srgb_to_linear(blurred.rgb), blurred.a);
 }
 
 // sRGB to linear color space conversion

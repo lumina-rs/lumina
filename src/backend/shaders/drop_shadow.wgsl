@@ -25,7 +25,11 @@
 struct ShadowUniforms {
     // Shadow offset in UV units of the working buffer (physical px / buffer size).
     offset_uv: vec2<f32>,
-    _pad: vec2<f32>,
+    // 1 = composite on gamma-encoded values (chain runs in BlendSpace::Srgb),
+    // 0 = premultiplied-linear (default). Samples arrive linear either way
+    // (sRGB-format textures); gamma mode encodes around the OVER.
+    gamma_space: u32,
+    _pad: u32,
     // Shadow tint, straight linear RGBA.
     color: vec4<f32>,
 }
@@ -59,9 +63,24 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
+// sRGB transfer functions (IEC 61966-2-1) for gamma-space compositing.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.04045);
+    let linear_low = c / 12.92;
+    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(linear_high, linear_low, c <= cutoff);
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let content = textureSample(content_texture, source_sampler, in.uv);
+    var content = textureSample(content_texture, source_sampler, in.uv);
     let shadow_uv = in.uv - shadow.offset_uv;
     let blurred = textureSample(blurred_texture, source_sampler, shadow_uv);
 
@@ -70,6 +89,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         * step(0.0, shadow_uv.y) * step(shadow_uv.y, 1.0);
     let coverage = blurred.a * in_bounds;
 
-    let tinted = vec4<f32>(shadow.color.rgb * shadow.color.a, shadow.color.a) * coverage;
-    return content + tinted * (1.0 - content.a);
+    // In gamma mode the tint premultiplies and the OVER runs on encoded rgb
+    // (how a browser composites a drop-shadow); alpha is untouched.
+    var tint_rgb = shadow.color.rgb;
+    let gamma = shadow.gamma_space == 1u;
+    if gamma {
+        content = vec4<f32>(linear_to_srgb(content.rgb), content.a);
+        tint_rgb = linear_to_srgb(tint_rgb);
+    }
+
+    let tinted = vec4<f32>(tint_rgb * shadow.color.a, shadow.color.a) * coverage;
+    var out = content + tinted * (1.0 - content.a);
+    if gamma {
+        out = vec4<f32>(srgb_to_linear(out.rgb), out.a);
+    }
+    return out;
 }
