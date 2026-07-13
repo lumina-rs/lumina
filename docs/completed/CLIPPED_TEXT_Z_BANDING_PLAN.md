@@ -1,6 +1,26 @@
 # Clipped Pipeline: Z-Banded Text Phases
 
-**Status:** NOT STARTED
+**Status:** COMPLETE (2026-07-12, branch `text-z-banding`)
+
+**As built — deviations from the plan below:**
+
+- Groups are split at cut boundaries in `render_clipped_quads`' conversion
+  loop (one converted tuple per band), not inside the range-building loop.
+  Consequence discovered during implementation: the stencil clip-shape
+  instances must be accumulated from the *split* group sequence — the range
+  loop consumes them with a per-group cursor, and a split group writes its
+  clip shapes once per band piece.
+- Steps 6 and 7 landed together as one generalization: `PhaseCuts` holds
+  per-phase cut lists (main, per screen layer, per overlay, per scroll
+  container) and `for_group` routes each group to its phase's cuts. The phase
+  text vectors became `[phase][band]` nested vectors, which removed the
+  `1 + num_screen_layers + i` offset arithmetic the risk section worried
+  about — no `PhaseIndex` helper needed.
+- `render_scroll_container_content` gained `z_band` and `clear_rtt`
+  parameters; the first band into a container's RTT clears, later bands (and
+  text bands between them) compose over it.
+- Golden audit result: only the two gel goldens changed. No other stored
+  golden had a quad lifted above overlapping text.
 
 **Problem:** In the clipped rendering path, a quad with a z-index above a text
 item's z-index still renders *underneath* that text. Painter-correct CSS order

@@ -1,6 +1,11 @@
 # Clipped Pipeline: Overlay Z-Order Fix
 
-**Status:** NOT STARTED
+**Status:** IMPLEMENTED — the per-overlay phase design below shipped
+(`overlay_index` on `ClippedQuadGroup`, per-overlay quad/text phases in
+`render_clipped_quads`); the status line was never updated. The remaining
+*intra-phase* gap (a quad lifted above text within one phase) was closed by
+z-band cuts — see `docs/completed/CLIPPED_TEXT_Z_BANDING_PLAN.md`, which
+generalizes this plan's phase splitting to every phase.
 
 **Problem:** In the clipped rendering path (`animated_clipped_view_tree` → `render_clipped_quads`), main-tree text renders on top of overlay quad backgrounds (e.g., menu dropdown backgrounds). The non-clipped path (`animated_view_tree` → `render_with_auto_backdrop` → `render_simple`) does not have this issue.
 
