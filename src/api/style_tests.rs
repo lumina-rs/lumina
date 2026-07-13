@@ -1564,11 +1564,19 @@ fn gradient_color_space_defaults_to_linear_and_never_promotes() {
 
     let style = Style::new().gradient(Color::BLACK, Color::WHITE);
     assert_eq!(style.gradient_color_space, ColorSpace::LinearSrgb);
-    assert!(style.promoted_simple_gradient().is_none());
+    assert!(
+        style
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
 
     // Explicitly selecting the default space is also a no-op.
     let explicit = style.gradient_color_space(ColorSpace::LinearSrgb);
-    assert!(explicit.promoted_simple_gradient().is_none());
+    assert!(
+        explicit
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1581,7 +1589,7 @@ fn srgb_gradient_promotes_to_equivalent_two_stop_definition() {
         .gradient_color_space(ColorSpace::Srgb);
 
     let def = style
-        .promoted_simple_gradient()
+        .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
         .expect("non-default space must promote");
 
     // config = [type, tile, color_space, stop_count]
@@ -1609,7 +1617,7 @@ fn conic_promotion_shifts_start_angle_a_quarter_turn() {
         .gradient_color_space(ColorSpace::Oklab);
 
     let def = style
-        .promoted_simple_gradient()
+        .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
         .expect("non-default space must promote");
 
     assert_eq!(def.config[0] as u32, GradientType::Conic as u32);
@@ -1629,7 +1637,11 @@ fn promotion_defers_to_advanced_and_inline_gradients() {
         .gradient(Color::BLACK, Color::WHITE)
         .gradient_color_space(ColorSpace::Srgb)
         .advanced_gradient(7);
-    assert!(advanced.promoted_simple_gradient().is_none());
+    assert!(
+        advanced
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
 
     // Same for an inline definition.
     let inline = Style::new()
@@ -1641,11 +1653,19 @@ fn promotion_defers_to_advanced_and_inline_gradients() {
                 .stop(Color::BLUE, 1.0)
                 .build(),
         );
-    assert!(inline.promoted_simple_gradient().is_none());
+    assert!(
+        inline
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
 
     // And a disabled gradient promotes nothing.
     let disabled = Style::new().gradient_color_space(ColorSpace::Srgb);
-    assert!(disabled.promoted_simple_gradient().is_none());
+    assert!(
+        disabled
+            .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1655,4 +1675,27 @@ fn gradient_color_space_changes_visual_hash() {
     let base = Style::new().gradient(Color::BLACK, Color::WHITE);
     let srgb = base.clone().gradient_color_space(ColorSpace::Srgb);
     assert_ne!(base.visual_hash(), srgb.visual_hash());
+}
+
+#[test]
+fn default_gradient_space_follows_gamma_compositing() {
+    use crate::backend::BlendSpace;
+    use crate::backend::gradients::ColorSpace;
+
+    // Browsers interpolate default gradients on encoded values: under gamma
+    // compositing an unset gradient space promotes as Srgb.
+    let style = Style::new().gradient(Color::BLACK, Color::WHITE);
+    let def = style
+        .promoted_simple_gradient(BlendSpace::Srgb)
+        .expect("default space must follow gamma compositing");
+    assert_eq!(def.config[2] as u32, ColorSpace::Srgb as u32);
+
+    // Explicit spaces are authored decisions and stay put.
+    let oklab = Style::new()
+        .gradient(Color::BLACK, Color::WHITE)
+        .gradient_color_space(ColorSpace::Oklab);
+    let def = oklab
+        .promoted_simple_gradient(BlendSpace::Srgb)
+        .expect("explicit space still promotes");
+    assert_eq!(def.config[2] as u32, ColorSpace::Oklab as u32);
 }

@@ -166,7 +166,7 @@ fn render_blend_space_golden(
 ) {
     use lumina::api::{Filter, TextAlign, TextValign, View};
     use lumina::layout::{InteractionContext, ViewTree};
-    use lumina::{BlendSpace, ColorSpace, FilterChain};
+    use lumina::{BlendSpace, FilterChain};
 
     const GW: u32 = 320;
     const GH: u32 = 220;
@@ -201,14 +201,22 @@ fn render_blend_space_golden(
         .text_align(TextAlign::Center)
         .text_valign(TextValign::Center);
 
-    // Simple gradient strip in the default (linear) interpolation space —
-    // interpolation is orthogonal to blending and must not shift with it.
+    // Inline gradient with an *authored* linear-light interpolation space.
+    // Simple-gradient defaults follow the blend space (browsers interpolate
+    // default gradients on encoded values), but the inline/advanced path
+    // keeps explicit spaces — this strip must render identically in both
+    // modes, pinning that escape hatch.
     let gradient_strip = View::new().with_style(|s| {
         s.width(280.0)
             .height(28.0)
-            .gradient(Color::rgb(255, 0, 0), Color::rgb(0, 0, 255))
-            .gradient_color_space(ColorSpace::LinearSrgb)
             .corner_radius(6.0)
+            .inline_gradient(
+                lumina::Gradient::linear(0.0)
+                    .stop(Color::rgb(255, 0, 0), 0.0)
+                    .stop(Color::rgb(0, 0, 255), 1.0)
+                    .in_srgb_linear()
+                    .build(),
+            )
     });
 
     // Blurred copy of a small white card — the layer-filter composite arm.

@@ -306,6 +306,15 @@ pub struct Style {
     /// at quad conversion, since only the multi-stop sampler interpolates in
     /// Oklab or gamma sRGB. Ignored when `advanced_gradient_id` or
     /// `inline_gradient` is set — those carry their own color space.
+    ///
+    /// Under gamma compositing
+    /// ([`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb)) the default
+    /// follows the blend space: browsers interpolate default CSS gradients
+    /// on encoded values. An explicit `LinearSrgb` is indistinguishable from
+    /// the default — for authored linear-light interpolation under gamma
+    /// compositing, use [`inline_gradient`](Self::inline_gradient) with
+    /// [`in_srgb_linear`](crate::Gradient::in_srgb_linear), which keeps its
+    /// space in every mode.
     pub gradient_color_space: crate::backend::gradients::ColorSpace,
     /// Advanced gradient ID into GradientBuffer.
     ///
@@ -1939,13 +1948,26 @@ impl Style {
     /// spaces route through it as an equivalent 2-stop definition. Returns
     /// `None` when the simple path already renders this gradient correctly,
     /// or when an advanced/inline gradient takes precedence.
+    ///
+    /// Under gamma compositing (`blend_space == Srgb`) an unset gradient
+    /// space follows the blend space: browsers interpolate default CSS
+    /// gradients on encoded values, so that is what "default" means there.
+    /// Advanced and inline gradients keep their explicitly authored spaces.
     pub(crate) fn promoted_simple_gradient(
         &self,
+        blend_space: crate::backend::BlendSpace,
     ) -> Option<crate::backend::gradients::GradientDefinition> {
         use crate::backend::gradients::{ColorSpace, Gradient};
 
+        let space =
+            if self.gradient_color_space == ColorSpace::LinearSrgb && !blend_space.is_linear() {
+                ColorSpace::Srgb
+            } else {
+                self.gradient_color_space
+            };
+
         if !self.gradient_enabled
-            || self.gradient_color_space == ColorSpace::LinearSrgb
+            || space == ColorSpace::LinearSrgb
             || self.advanced_gradient_id > 0
             || self.inline_gradient.is_some()
         {
@@ -1962,7 +1984,7 @@ impl Style {
             Gradient::linear(self.gradient_angle.to_degrees())
         };
 
-        let graded = match self.gradient_color_space {
+        let graded = match space {
             ColorSpace::Oklab => base.in_oklab(),
             ColorSpace::Srgb => base.in_srgb(),
             // Unreachable: the guard above returned for the default space.

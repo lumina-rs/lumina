@@ -621,7 +621,10 @@ impl Quad {
                 .gradients_mut()
                 .map(|g| g.add(**gradient_def))
                 .unwrap_or(0)
-        } else if let Some(promoted) = self.style.promoted_simple_gradient() {
+        } else if let Some(promoted) = self
+            .style
+            .promoted_simple_gradient(compositor.blend_space())
+        {
             compositor
                 .gradients_mut()
                 .map(|g| g.add(promoted))

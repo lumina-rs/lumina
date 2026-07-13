@@ -272,6 +272,25 @@ impl RendererConfig {
         self.blend_space = space;
         self
     }
+
+    /// Configures rendering so verbatim CSS colors match browser output.
+    ///
+    /// One call: compositing switches to gamma-encoded sRGB
+    /// ([`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb)), and
+    /// everything downstream follows by derivation — filters run on encoded
+    /// values (as browsers run CSS filters) and simple gradients without an
+    /// explicit [`ColorSpace`](crate::ColorSpace) interpolate in `in srgb`
+    /// (the CSS default). Explicitly authored gradient spaces are respected.
+    ///
+    /// Lumina's default stays linear light — physically correct and
+    /// HDR-consistent. Use this preset when recreating CSS designs whose
+    /// colors were tuned against browser compositing:
+    /// `rgba(0,65,184,.625)` over white renders the browser's `(96,136,211)`
+    /// under this preset instead of linear light's `(168,174,215)`.
+    #[must_use]
+    pub fn css_compat_colors(self) -> Self {
+        self.with_blend_space(crate::backend::BlendSpace::Srgb)
+    }
 }
 
 /// The main renderer that manages GPU state and rendering.
