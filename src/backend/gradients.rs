@@ -6,7 +6,8 @@
 //! - **Multi-stop gradients** (up to 8 color stops)
 //! - **Gradient types:** Linear, radial, and conic/sweep
 //! - **Tile modes:** Clamp, repeat, and mirror
-//! - **Color spaces:** Linear sRGB (fast) or Oklab (perceptually uniform)
+//! - **Color spaces:** linear sRGB (fast), Oklab (perceptually uniform), or
+//!   gamma sRGB (browser-parity)
 //! - **Per-stop easing** for non-linear color transitions
 //!
 //! # Architecture
@@ -27,7 +28,7 @@
 //!     .stop(Color::hex(0xFF6B6B), 0.0)
 //!     .stop(Color::hex(0xFFE66D), 0.5)
 //!     .stop(Color::hex(0x4ECDC4), 1.0)
-//!     .oklab()
+//!     .in_oklab()
 //!     .build();
 //!
 //! // Register with the buffer
@@ -93,14 +94,15 @@ pub enum GradientTile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
 pub enum ColorSpace {
-    /// Linear sRGB interpolation (current behavior, fast).
+    /// Linear-light sRGB interpolation (CSS `in srgb-linear`; the default, fast).
     ///
-    /// Can produce muddy colors when interpolating between
-    /// complementary colors (e.g., red to green).
+    /// Physically correct light mixing, but perceptually too light on the
+    /// black↔white axis and can produce muddy colors between complementary
+    /// hues (e.g., red to green).
     #[default]
     LinearSrgb = 0,
 
-    /// Oklab perceptual color space interpolation.
+    /// Oklab perceptual color space interpolation (CSS `in oklab`).
     ///
     /// Produces more natural-looking gradients, especially for:
     /// - Red to green (avoids brown/gray in the middle)
@@ -109,6 +111,15 @@ pub enum ColorSpace {
     ///
     /// Costs ~20 additional ALU operations per pixel.
     Oklab = 1,
+
+    /// Gamma-encoded sRGB interpolation (CSS `in srgb` — the browser default).
+    ///
+    /// Mixes the encoded channel values the way browsers interpolate CSS
+    /// gradients that don't specify a color space. Use for pixel parity with
+    /// verbatim CSS ports; a browser's `linear-gradient(a, b)` midpoint only
+    /// matches Lumina's in this space. Alpha interpolates linearly (alpha is
+    /// never gamma-encoded).
+    Srgb = 2,
 }
 
 // ============================================================================
@@ -220,7 +231,7 @@ impl Default for GradientDefinition {
 ///     .stop(Color::hex(0xFF6B6B), 0.0)
 ///     .stop(Color::hex(0xFFE66D), 0.5)
 ///     .stop(Color::hex(0x4ECDC4), 1.0)
-///     .oklab()
+///     .in_oklab()
 ///     .build();
 /// ```
 ///
@@ -454,7 +465,7 @@ impl Gradient {
     // Color Space
     // =========================================================================
 
-    /// Enables Oklab perceptual color interpolation.
+    /// Interpolates in Oklab perceptual color space (CSS `in oklab`).
     ///
     /// Oklab produces more natural-looking gradients, especially for:
     /// - Red to green (avoids brown/gray in the middle)
@@ -471,20 +482,31 @@ impl Gradient {
     /// Gradient::linear(0.0)
     ///     .stop(Color::RED, 0.0)
     ///     .stop(Color::GREEN, 1.0)
-    ///     .oklab()
+    ///     .in_oklab()
     ///     .build();
     /// ```
-    pub fn oklab(mut self) -> Self {
+    pub fn in_oklab(mut self) -> Self {
         self.color_space = ColorSpace::Oklab;
         self
     }
 
-    /// Enables linear sRGB interpolation (default, faster).
+    /// Interpolates in linear-light sRGB (CSS `in srgb-linear`; the default).
     ///
-    /// This is the traditional RGB interpolation. It's faster but can
-    /// produce muddy or desaturated colors between complementary hues.
-    pub fn srgb(mut self) -> Self {
+    /// Physically correct light mixing — fast, but can produce muddy or
+    /// desaturated colors between complementary hues.
+    pub fn in_srgb_linear(mut self) -> Self {
         self.color_space = ColorSpace::LinearSrgb;
+        self
+    }
+
+    /// Interpolates on gamma-encoded values (CSS `in srgb` — the browser
+    /// default for gradients that don't specify a color space).
+    ///
+    /// Use this for pixel parity when porting CSS verbatim: a browser's
+    /// `linear-gradient(black, white)` midpoint is encoded 128, which only
+    /// this space reproduces.
+    pub fn in_srgb(mut self) -> Self {
+        self.color_space = ColorSpace::Srgb;
         self
     }
 
@@ -666,7 +688,7 @@ pub enum GradientError {
 ///         .stop(Color::CYAN, 0.6)
 ///         .stop(Color::BLUE, 0.8)
 ///         .stop(Color::MAGENTA, 1.0)
-///         .oklab()
+///         .in_oklab()
 ///         .build()
 /// );
 ///
@@ -928,19 +950,39 @@ mod tests {
 
     #[test]
     fn test_gradient_color_spaces() {
-        let srgb = Gradient::linear(0.0)
+        let linear = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
-            .srgb()
+            .in_srgb_linear()
             .build();
-        assert_eq!(srgb.config[2] as u32, ColorSpace::LinearSrgb as u32);
+        assert_eq!(linear.config[2] as u32, ColorSpace::LinearSrgb as u32);
 
         let oklab = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
-            .oklab()
+            .in_oklab()
             .build();
         assert_eq!(oklab.config[2] as u32, ColorSpace::Oklab as u32);
+
+        let srgb = Gradient::linear(0.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .in_srgb()
+            .build();
+        assert_eq!(srgb.config[2] as u32, ColorSpace::Srgb as u32);
+
+        // The default space is linear-light sRGB.
+        let default = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
+        assert_eq!(default.config[2] as u32, ColorSpace::LinearSrgb as u32);
+    }
+
+    #[test]
+    fn colorspace_discriminants_are_shader_abi() {
+        // These values are read by name (COLORSPACE_*) in gradient_utils.wgsl
+        // and sdf.wgsl — append-only, never reorder.
+        assert_eq!(ColorSpace::LinearSrgb as u32, 0);
+        assert_eq!(ColorSpace::Oklab as u32, 1);
+        assert_eq!(ColorSpace::Srgb as u32, 2);
     }
 
     #[test]

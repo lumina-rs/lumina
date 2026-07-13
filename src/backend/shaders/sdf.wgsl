@@ -320,9 +320,10 @@ const TILE_CLAMP: u32 = 0u;
 const TILE_REPEAT: u32 = 1u;
 const TILE_MIRROR: u32 = 2u;
 
-// Color space constants (matches Rust ColorSpace enum)
+// Color space constants (matches Rust ColorSpace enum — append-only, never reorder)
 const COLORSPACE_LINEAR_SRGB: u32 = 0u;
 const COLORSPACE_OKLAB: u32 = 1u;
+const COLORSPACE_SRGB: u32 = 2u;
 
 // Shape type constants (matches Rust Shape enum / QuadInstance flags bits 0-7)
 const SHAPE_ROUNDED_RECT: u32 = 0u;
@@ -1315,6 +1316,22 @@ fn oklab_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// sRGB transfer functions (IEC 61966-2-1), used by COLORSPACE_SRGB to
+// interpolate on gamma-encoded values like browser-default CSS gradients.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.04045);
+    let linear_low = c / 12.92;
+    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(linear_high, linear_low, c <= cutoff);
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
+}
+
 // Compute t for linear gradient based on angle
 fn gradient_compute_linear_t(local_uv: vec2<f32>, angle: f32) -> f32 {
     let direction = vec2<f32>(cos(angle), sin(angle));
@@ -1432,6 +1449,8 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
 
     local_t = pow(local_t, easing);
 
+    // Alpha always mixes linearly — it is coverage, never gamma-encoded.
+    // Keep this branch in sync with gradient_sample in gradient_utils.wgsl.
     var result: vec4<f32>;
 
     if color_space == COLORSPACE_OKLAB {
@@ -1441,6 +1460,13 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
         let rgb = oklab_to_linear_srgb(mixed_lab);
         let alpha = mix(lower_color.a, upper_color.a, local_t);
         result = vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+    } else if color_space == COLORSPACE_SRGB {
+        // Gamma-encoded interpolation (browser-default CSS gradients)
+        let lower_enc = linear_to_srgb(max(lower_color.rgb, vec3<f32>(0.0)));
+        let upper_enc = linear_to_srgb(max(upper_color.rgb, vec3<f32>(0.0)));
+        let mixed_enc = mix(lower_enc, upper_enc, local_t);
+        let alpha = mix(lower_color.a, upper_color.a, local_t);
+        result = vec4<f32>(srgb_to_linear(mixed_enc), alpha);
     } else {
         result = mix(lower_color, upper_color, local_t);
     }

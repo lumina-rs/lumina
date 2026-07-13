@@ -298,6 +298,15 @@ pub struct Style {
     pub gradient_enabled: bool,
     /// Whether the simple gradient is conic (angular sweep) rather than linear.
     pub gradient_conic: bool,
+    /// Interpolation color space for the simple 2-color gradient.
+    ///
+    /// The default (`LinearSrgb`) mixes on the GPU's simple gradient path.
+    /// Any other space promotes the gradient to a full
+    /// [`GradientDefinition`](crate::backend::gradients::GradientDefinition)
+    /// at quad conversion, since only the multi-stop sampler interpolates in
+    /// Oklab or gamma sRGB. Ignored when `advanced_gradient_id` or
+    /// `inline_gradient` is set — those carry their own color space.
+    pub gradient_color_space: crate::backend::gradients::ColorSpace,
     /// Advanced gradient ID into GradientBuffer.
     ///
     /// When non-zero, overrides the simple 2-color gradient with a multi-stop
@@ -541,6 +550,7 @@ impl Style {
             gradient_angle: 0.0,
             gradient_enabled: false,
             gradient_conic: false,
+            gradient_color_space: crate::backend::gradients::ColorSpace::LinearSrgb,
             advanced_gradient_id: 0,
             inline_gradient: None,
             // Material defaults
@@ -1806,6 +1816,33 @@ impl Style {
         self
     }
 
+    /// Sets the interpolation color space for the simple 2-color gradient.
+    ///
+    /// Mirrors CSS `linear-gradient(in <space>, …)`:
+    /// - [`ColorSpace::LinearSrgb`](crate::ColorSpace::LinearSrgb) — linear
+    ///   light (CSS `in srgb-linear`; the default)
+    /// - [`ColorSpace::Srgb`](crate::ColorSpace::Srgb) — gamma-encoded (CSS
+    ///   `in srgb`, the browser default; use for verbatim CSS ports)
+    /// - [`ColorSpace::Oklab`](crate::ColorSpace::Oklab) — perceptually
+    ///   uniform (CSS `in oklab`)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // CSS: linear-gradient(in srgb, black, white)
+    /// Style::new()
+    ///     .gradient(Color::BLACK, Color::WHITE)
+    ///     .gradient_color_space(ColorSpace::Srgb);
+    /// ```
+    #[inline]
+    pub const fn gradient_color_space(
+        mut self,
+        space: crate::backend::gradients::ColorSpace,
+    ) -> Self {
+        self.gradient_color_space = space;
+        self
+    }
+
     /// Disables the gradient, reverting to solid background color.
     #[inline]
     pub const fn no_gradient(mut self) -> Self {
@@ -1836,7 +1873,7 @@ impl Style {
     ///     .stop(Color::hex("#FF6B6B"), 0.0)
     ///     .stop(Color::hex("#FFE66D"), 0.5)
     ///     .stop(Color::hex("#845EC2"), 1.0)
-    ///     .oklab()
+    ///     .in_oklab()
     ///     .build();
     ///
     /// // Add to gradient buffer and use in style
@@ -1892,6 +1929,52 @@ impl Style {
         self.inline_gradient = Some(Box::new(gradient));
         self.gradient_enabled = true;
         self
+    }
+
+    /// Promotes the simple 2-color gradient to a full `GradientDefinition`
+    /// when it needs a non-default interpolation space.
+    ///
+    /// The GPU's simple gradient path only mixes in linear light; Oklab and
+    /// gamma-sRGB interpolation live in the multi-stop sampler, so those
+    /// spaces route through it as an equivalent 2-stop definition. Returns
+    /// `None` when the simple path already renders this gradient correctly,
+    /// or when an advanced/inline gradient takes precedence.
+    pub(crate) fn promoted_simple_gradient(
+        &self,
+    ) -> Option<crate::backend::gradients::GradientDefinition> {
+        use crate::backend::gradients::{ColorSpace, Gradient};
+
+        if !self.gradient_enabled
+            || self.gradient_color_space == ColorSpace::LinearSrgb
+            || self.advanced_gradient_id > 0
+            || self.inline_gradient.is_some()
+        {
+            return None;
+        }
+
+        let base = if self.gradient_conic {
+            // The simple conic path sweeps clockwise from the top, while the
+            // multi-stop sampler measures from the +x axis: shift the start
+            // by a quarter turn so both render identically.
+            Gradient::conic()
+                .start_angle((self.gradient_angle + std::f32::consts::FRAC_PI_2).to_degrees())
+        } else {
+            Gradient::linear(self.gradient_angle.to_degrees())
+        };
+
+        let graded = match self.gradient_color_space {
+            ColorSpace::Oklab => base.in_oklab(),
+            ColorSpace::Srgb => base.in_srgb(),
+            // Unreachable: the guard above returned for the default space.
+            ColorSpace::LinearSrgb => return None,
+        };
+
+        Some(
+            graded
+                .stop(self.gradient_start, 0.0)
+                .stop(self.gradient_end, 1.0)
+                .build(),
+        )
     }
 
     // === Material Builders ===
@@ -2547,6 +2630,7 @@ impl Style {
         self.gradient_angle.to_bits().hash(&mut hasher);
         self.gradient_enabled.hash(&mut hasher);
         self.gradient_conic.hash(&mut hasher);
+        (self.gradient_color_space as u32).hash(&mut hasher);
         self.advanced_gradient_id.hash(&mut hasher);
         self.inline_gradient.is_some().hash(&mut hasher);
         if let Some(ref grad) = self.inline_gradient {

@@ -306,7 +306,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                     .stop(Color::srgba(1.0, 0.9, 0.43, 1.0), 0.5) // Yellow
                     .stop(Color::srgba(0.52, 0.37, 0.76, 1.0), 0.75) // Purple
                     .stop(Color::srgba(0.17, 0.24, 0.31, 1.0), 1.0) // Dark blue
-                    .oklab()
+                    .in_oklab()
                     .build()
             },
         ),
@@ -322,7 +322,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                     .stop(Color::srgba(0.0, 1.0, 0.64, 1.0), 0.6) // Bright green
                     .stop(Color::srgba(0.0, 0.85, 1.0, 1.0), 0.8) // Cyan
                     .stop(Color::srgba(0.7, 0.53, 1.0, 1.0), 1.0) // Lavender
-                    .oklab()
+                    .in_oklab()
                     .build()
             },
         )
@@ -354,7 +354,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                     .stop(Color::srgba(0.18, 0.55, 0.55, 1.0), 0.6) // Teal
                     .stop(Color::srgba(0.28, 0.82, 0.8, 1.0), 0.85) // Turquoise
                     .stop(Color::srgba(0.5, 1.0, 0.83, 1.0), 1.0) // Aquamarine
-                    .oklab()
+                    .in_oklab()
                     .build()
             },
         ),
@@ -395,7 +395,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                     .stop(Color::srgba(0.25, 0.41, 0.88, 1.0), 0.0) // Royal blue
                     .stop(Color::srgba(0.12, 0.23, 0.54, 1.0), 0.5) // Deep blue
                     .stop(Color::srgba(0.06, 0.09, 0.16, 1.0), 1.0) // Near black
-                    .oklab()
+                    .in_oklab()
                     .build()
             },
         )
@@ -460,7 +460,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                     .stop(Color::srgba(0.0, 0.0, 1.0, 1.0), 0.666) // Blue
                     .stop(Color::srgba(1.0, 0.0, 1.0, 1.0), 0.833) // Magenta
                     .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 1.0) // Red again
-                    .oklab()
+                    .in_oklab()
                     .build()
             },
         )
@@ -540,7 +540,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                     .stop(Color::srgba(0.95, 0.92, 0.96, 1.0), 0.3)
                     .stop(Color::srgba(0.92, 0.95, 0.98, 1.0), 0.6)
                     .stop(Color::srgba(0.96, 0.94, 0.92, 1.0), 1.0)
-                    .oklab()
+                    .in_oklab()
                     .build()
             },
         )
@@ -925,7 +925,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                     .stop(Color::srgba(0.08, 0.14, 0.26, 1.0), 0.55)
                     .stop(Color::srgba(0.04, 0.10, 0.18, 1.0), 0.8)
                     .stop(Color::srgba(0.02, 0.06, 0.12, 1.0), 1.0)
-                    .oklab()
+                    .in_oklab()
                     .build(),
             );
 

@@ -2551,7 +2551,7 @@ impl Compositor {
     ///     .stop(Color::hex("#FF6B6B"), 0.0)
     ///     .stop(Color::hex("#FFE66D"), 0.5)
     ///     .stop(Color::hex("#845EC2"), 1.0)
-    ///     .oklab()  // Perceptually smooth transitions
+    ///     .in_oklab()  // Perceptually smooth transitions
     ///     .build();
     ///
     /// // Add to gradient buffer and get ID
