@@ -169,3 +169,164 @@ fn lifted_blur_layer_composites_over_text() {
          interior pixels are not the cover's red"
     );
 }
+
+/// A hand-positioned white glyph run for the compositor-level fixtures below
+/// (scroll RTT and overlay phases hand-build their groups, so the text is
+/// hand-queued too).
+fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::PositionedText {
+    lumina::layout::PositionedText {
+        view_id: View::new().id(),
+        text: "XOXO".to_string(),
+        x: 20.0,
+        y: 30.0,
+        z_index: z,
+        width: 120.0,
+        height: 40.0,
+        font_size: 32.0,
+        line_height: 1.2,
+        color: [1.0, 1.0, 1.0, 1.0],
+        overflow: lumina::api::text_content::TextOverflow::Clip,
+        clip_bounds: None,
+        shadow: None,
+        outline: None,
+        vibrant: None,
+        font_family: None,
+        font_weight: None,
+        font_style: None,
+        font_features: None,
+        letter_spacing: 0.0,
+        render_layer: Default::default(),
+        text_scale: 1.0,
+        scroll_container_key: scroll_key.map(str::to_string),
+        filter_layer: None,
+        view_key: None,
+        edit_info: None,
+    }
+}
+
+/// Counts bright (glyph-white) pixels in a rect of an RGBA buffer.
+fn bright_pixels_in(pixels: &[u8], rect: [u32; 4]) -> usize {
+    let mut count = 0;
+    for y in rect[1]..rect[1] + rect[3] {
+        for x in rect[0]..rect[0] + rect[2] {
+            let px = pixel_at(pixels, x, y, W).expect("in bounds");
+            if pixel_luminance(px) > 0.7 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Inside a scroll container's RTT, a quad lifted above the container's text
+/// must occlude it — each container is z-banded by its own cuts.
+#[test]
+#[ignore = "requires GPU backend"]
+fn lifted_quad_occludes_text_inside_scroll_container() {
+    use lumina::api::{Quad, Style};
+    use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[positioned_text(0.0, Some("scroller"))]);
+
+    // The container's content: a dark floor at z 0 and a red cover at z 1
+    // spanning the whole container — above the text's z.
+    let floor = Quad {
+        position: [0.0, 0.0, 0.0],
+        size: [160.0, 90.0],
+        style: Style::new().background(Color::rgb(10, 10, 10)),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let cover = Quad {
+        position: [0.0, 0.0, 1.0],
+        size: [160.0, 90.0],
+        style: Style::new().background(Color::rgb(220, 30, 30)),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let groups = vec![ClippedQuadGroup {
+        clip_rect: Some([0.0, 0.0, 160.0, 90.0]),
+        quads: vec![floor, cover],
+        scroll_container_key: Some("scroller".to_string()),
+        ..Default::default()
+    }];
+    let infos = vec![ScrollContainerInfo {
+        key: "scroller".to_string(),
+        bounds: [0.0, 0.0, 160.0, 90.0],
+        clip: [0.0, 0.0, 160.0, 90.0],
+        offset: (0.0, 0.0),
+        overscan: [0.0; 4],
+    }];
+
+    let pixels = harness
+        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &infos, true)
+        .expect("render scroll scene");
+
+    let glyphs = bright_pixels_in(&pixels, [10, 20, 140, 60]);
+    assert_eq!(
+        glyphs, 0,
+        "quad at z 1 inside the scroll container must occlude the container's \
+         text at z 0, but {glyphs} bright glyph pixels are visible"
+    );
+}
+
+/// Inside an overlay, a quad lifted above the overlay's text must occlude it
+/// — each overlay phase is z-banded independently.
+#[test]
+#[ignore = "requires GPU backend"]
+fn lifted_quad_occludes_text_inside_overlay() {
+    use lumina::api::{Quad, Style};
+    use lumina::layout::ClippedQuadGroup;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+
+    // Overlay 0's text lives in the [1000, 2000) band.
+    harness
+        .compositor_mut()
+        .queue_positioned_text(&[positioned_text(1200.0, None)]);
+
+    // Main-tree floor, plus an overlay-0 red cover lifted above the overlay
+    // text's z.
+    let floor = Quad {
+        position: [0.0, 0.0, 0.0],
+        size: [W as f32, H as f32],
+        style: Style::new().background(Color::rgb(10, 10, 10)),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let cover = Quad {
+        position: [0.0, 0.0, 1500.0],
+        size: [W as f32, H as f32],
+        style: Style::new().background(Color::rgb(220, 30, 30)),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let groups = vec![
+        ClippedQuadGroup {
+            quads: vec![floor],
+            ..Default::default()
+        },
+        ClippedQuadGroup {
+            quads: vec![cover],
+            overlay_index: Some(0),
+            ..Default::default()
+        },
+    ];
+
+    let pixels = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("render overlay scene");
+
+    let glyphs = bright_pixels_in(&pixels, [10, 20, 140, 60]);
+    assert_eq!(
+        glyphs, 0,
+        "overlay quad at z 1500 must occlude the overlay's text at z 1200, \
+         but {glyphs} bright glyph pixels are visible"
+    );
+}
