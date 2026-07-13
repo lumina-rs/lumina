@@ -39,6 +39,35 @@ use crate::compositor::state::CachedPlanType;
 use crate::compositor::state::SortedRenderData;
 
 impl Compositor {
+    /// Builds the per-frame SDF uniforms, applying cursor smoothing when enabled.
+    ///
+    /// This is the single point where the raw late-latched cursor becomes the
+    /// cursor shaders see. With smoothing enabled the spring steps at most once
+    /// per frame timestamp, so every pass built from the same `time` sees one
+    /// consistent smoothed position.
+    pub(crate) fn frame_uniforms(
+        &mut self,
+        viewport_size: [f32; 2],
+        time: f32,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
+    ) -> SdfFrameUniforms {
+        let uniforms = match (self.state.cursor_smoothing.as_mut(), cursor) {
+            (Some(smoother), Some(cursor)) => {
+                let (raw_x, raw_y, pressure) = cursor.read_with_pressure();
+                let (x, y) = smoother.sample(raw_x, raw_y, time);
+                let mut uniforms = SdfFrameUniforms::new(viewport_size, time, None);
+                uniforms.cursor_x = x;
+                uniforms.cursor_y = y;
+                uniforms.cursor_pressure = pressure;
+                uniforms
+            }
+            _ => SdfFrameUniforms::new(viewport_size, time, cursor),
+        };
+        uniforms
+            .with_debug_mode(self.state.debug_mode)
+            .with_blend_space(self.blend_space())
+    }
+
     /// Converts a slice of Quads to QuadInstances, auto-registering materials.
     ///
     /// This is the batch conversion that makes the ergonomic Quad API work.
@@ -692,9 +721,7 @@ impl Compositor {
 
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
-            SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
-                .with_debug_mode(self.state.debug_mode)
-                .with_blend_space(self.blend_space());
+            self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -1184,9 +1211,7 @@ impl Compositor {
 
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
-            SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
-                .with_debug_mode(self.state.debug_mode)
-                .with_blend_space(self.blend_space());
+            self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -1632,9 +1657,7 @@ impl Compositor {
 
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
-            SdfFrameUniforms::new([width as f32, height as f32], time, request.cursor)
-                .with_debug_mode(self.state.debug_mode)
-                .with_blend_space(self.blend_space());
+            self.frame_uniforms([width as f32, height as f32], time, request.cursor);
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -2149,9 +2172,7 @@ impl Compositor {
 
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
-            SdfFrameUniforms::new([width as f32, height as f32], request.time, request.cursor)
-                .with_debug_mode(self.state.debug_mode)
-                .with_blend_space(self.blend_space());
+            self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
         let frame_uniforms_offset = {
             let resources = self
                 .resources

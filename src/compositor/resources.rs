@@ -1061,6 +1061,14 @@ pub struct CompositorResources {
     /// Render target manager for offscreen textures
     pub render_targets: RenderTargetManager,
 
+    /// Group-2 frame data bind group with `render_targets.scene` bound as
+    /// the caustic-shadow scene capture. Owned beside its texture and
+    /// rebuilt whenever the scene target is recreated (resize), so it can
+    /// never alias a stale view. The executor binds it in place of the SDF
+    /// pipeline's dummy variant for passes that run after the scene capture
+    /// — never for the pass rendering *to* the scene (usage conflict).
+    pub scene_frame_bind_group: wgpu::BindGroup,
+
     /// Instance buffer for background quads (Pass 1a/1b - scene rendering).
     ///
     /// Separate from foreground to prevent buffer overwrites between passes.

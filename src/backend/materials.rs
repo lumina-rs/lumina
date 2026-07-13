@@ -237,6 +237,23 @@ pub struct QuadMaterial {
     /// Padding for GPU alignment (completes the 16-byte row).
     pub _pad1: [u32; 2],
 
+    // === Caustic Shadows (Liquid Glass backdrop-tinted shadows) ===
+    /// Shadow rendering mode: 0 = solid color (default), 1 = caustic.
+    ///
+    /// Caustic shadows tint their color from the scene behind the glass —
+    /// light passing through picks up the backdrop's color and focuses it
+    /// under the shape. Applies to all outer shadows of this material.
+    /// See [`ShadowMode`].
+    pub shadow_mode: u32,
+    /// Caustic saturation boost (1.0 = neutral, 1.2 = vibrant).
+    /// Only read when `shadow_mode == 1`.
+    pub shadow_saturation_boost: f32,
+    /// Caustic brightness boost (0.0 = neutral, 0.1 = slight brightening).
+    /// Only read when `shadow_mode == 1`.
+    pub shadow_brightness_boost: f32,
+    /// Padding for GPU alignment (completes the 16-byte row).
+    pub _pad_shadow_mode: f32,
+
     // === Gradient (zero alpha on both colors = disabled) ===
     /// Simple gradient start color [r, g, b, a].
     ///
@@ -482,10 +499,10 @@ impl Default for QuadMaterial {
 /// Expected size of QuadMaterial in WGSL (in bytes).
 /// This value is computed by counting the struct fields in sdf.wgsl.
 /// 336 (base, after collapsing the old 48-byte shadow block to a 16-byte
-/// (offset, count) range) + 16 (ripple_count) + 16 (ripple_color) + 48
-/// (3×ripple) + 32 (reveal) + 16 (blur dispatch: algorithm/downsample + pad)
-/// = 464
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 464;
+/// (offset, count) range) + 16 (shadow mode: caustic params + pad)
+/// + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
+/// + 16 (blur dispatch: algorithm/downsample + pad) = 480
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 480;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -529,6 +546,34 @@ pub struct Shadow {
     pub color: Color,
     /// `true` = inset shadow (painted inside the shape), `false` = outer.
     pub inset: bool,
+}
+
+/// How a material's outer shadows are colored.
+///
+/// Set via [`Material::shadow_mode`]. Applies to every outer shadow of the
+/// material; inset shadows are always solid.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ShadowMode {
+    /// Standard solid-color shadow (default). The shadow renders in the
+    /// color given to [`Material::shadow`] / [`Material::box_shadow`].
+    #[default]
+    Solid,
+    /// Caustic shadow tinted by the scene behind the glass.
+    ///
+    /// Light passing through glass picks up the color of what's visible
+    /// through it and focuses onto the surface below — a leaf's shadow under
+    /// a glass paperweight is green-tinted. The shader samples the captured
+    /// backdrop scene around the shape's center, averages it, and tints the
+    /// shadow with the boosted result. Where no backdrop scene is available
+    /// (paths without backdrop capture), the shadow falls back to solid.
+    Caustic {
+        /// Saturation boost applied to the sampled backdrop color.
+        /// 1.0 = neutral, 1.2 = vibrant. Typical: 1.1-1.3.
+        saturation_boost: f32,
+        /// Brightness boost added to the sampled backdrop color.
+        /// 0.0 = neutral, 0.1 = slight brightening. Typical: 0.0-0.15.
+        brightness_boost: f32,
+    },
 }
 
 impl Shadow {
@@ -604,6 +649,10 @@ impl QuadMaterial {
         shadow_offset: 0,
         shadow_count: 0,
         _pad1: [0; 2],
+        shadow_mode: 0,
+        shadow_saturation_boost: 1.0,
+        shadow_brightness_boost: 0.0,
+        _pad_shadow_mode: 0.0,
         gradient_start: [0.0, 0.0, 0.0, 0.0],
         gradient_end: [0.0, 0.0, 0.0, 0.0],
         gradient_angle: 0.0,
@@ -711,6 +760,9 @@ impl QuadMaterial {
         // so equal ranges imply equal shadows.
         self.shadow_offset.hash(&mut hasher);
         self.shadow_count.hash(&mut hasher);
+        self.shadow_mode.hash(&mut hasher);
+        self.shadow_saturation_boost.to_bits().hash(&mut hasher);
+        self.shadow_brightness_boost.to_bits().hash(&mut hasher);
         for c in &self.gradient_start {
             c.to_bits().hash(&mut hasher);
         }
@@ -896,6 +948,43 @@ impl Material {
     /// The box-shadow list set on this builder (before interning).
     pub fn shadows(&self) -> &[Shadow] {
         &self.shadows
+    }
+
+    /// Sets how this material's outer shadows are colored.
+    ///
+    /// [`ShadowMode::Caustic`] tints the shadow from the backdrop scene
+    /// behind the shape, as if light focused through the glass onto the
+    /// surface below. Requires a backdrop-capturing render path (any
+    /// material with backdrop blur qualifies); elsewhere the shadow
+    /// falls back to its solid color.
+    ///
+    /// # Example
+    /// ```ignore
+    /// Material::new()
+    ///     .backdrop_blur(BackdropConfig::default())
+    ///     .shadow(20.0, Color::BLACK.with_alpha(0.25), [0.0, 10.0])
+    ///     .shadow_mode(ShadowMode::Caustic {
+    ///         saturation_boost: 1.15,
+    ///         brightness_boost: 0.05,
+    ///     })
+    /// ```
+    pub fn shadow_mode(mut self, mode: ShadowMode) -> Self {
+        match mode {
+            ShadowMode::Solid => {
+                self.inner.shadow_mode = 0;
+                self.inner.shadow_saturation_boost = 1.0;
+                self.inner.shadow_brightness_boost = 0.0;
+            }
+            ShadowMode::Caustic {
+                saturation_boost,
+                brightness_boost,
+            } => {
+                self.inner.shadow_mode = 1;
+                self.inner.shadow_saturation_boost = saturation_boost;
+                self.inner.shadow_brightness_boost = brightness_boost;
+            }
+        }
+        self
     }
 
     /// Sets a simple linear gradient fill.
@@ -1455,6 +1544,51 @@ impl Material {
     /// Apple-style liquid glass (light mode). Alias for [`glass_regular()`](Self::glass_regular).
     pub fn liquid_glass() -> Self {
         Self::glass_regular()
+    }
+
+    /// Full Liquid Glass with every optical feature enabled.
+    ///
+    /// Where [`liquid_glass`](Self::liquid_glass) is the heavy frosted panel,
+    /// v2 is the complete "thick optical glass" treatment:
+    /// - G3-continuous squircle corners (smooth refraction seams)
+    /// - Convex-lens refraction — center magnification, Snell edge bending
+    /// - Light blur (24px) so content ghosts through instead of frosting out
+    /// - Sharp "wet" specular highlights that follow the cursor
+    /// - Caustic shadows tinted by the backdrop behind the glass
+    /// - Thin light edge
+    ///
+    /// Pair with
+    /// [`Compositor::enable_cursor_smoothing`](crate::Compositor::enable_cursor_smoothing)
+    /// so the cursor-driven highlight trails the pointer with fluid inertia
+    /// instead of rigid tracking.
+    ///
+    /// Best for: Premium floating panels, modals, system UI.
+    pub fn liquid_glass_v2() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(24.0)
+            .vibrancy(1.05)
+            .brightness(-0.05);
+        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
+        backdrop.displacement_strength = 0.45;
+        backdrop.displacement_edge_strength = 0.30;
+        backdrop.displacement_ior = 1.45;
+
+        Self::new()
+            .corner_smoothing(0.6)
+            .backdrop_blur(backdrop)
+            .specular(0.75, 8.0)
+            .fresnel(0.3)
+            .light_position(0.5, 0.0)
+            .dynamic_lighting(LightingMode::Cursor, 0.5)
+            .bevel(0.12, 16.0)
+            .shadow(20.0, Color::BLACK.with_alpha(0.25), [0.0, 10.0])
+            .shadow_mode(ShadowMode::Caustic {
+                saturation_boost: 1.15,
+                brightness_boost: 0.05,
+            })
+            .border(1.0, Color::WHITE.with_alpha(0.1))
     }
 
     /// Heavy frosted glass — Apple's `.regular` variant (light mode).
@@ -2407,10 +2541,11 @@ mod tests {
             0,
             "QuadMaterial size {size} is not 16-byte aligned"
         );
-        // 336 (base; shadow block collapsed to a 16-byte range) + 16 (ripple_count)
+        // 336 (base; shadow block collapsed to a 16-byte range)
+        // + 16 (caustic shadow mode) + 16 (ripple_count)
         // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
-        // + 16 (blur dispatch: algorithm/downsample + pad) = 464
-        assert_eq!(size, 464, "QuadMaterial size changed unexpectedly");
+        // + 16 (blur dispatch: algorithm/downsample + pad) = 480
+        assert_eq!(size, 480, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2440,117 +2575,123 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, shadow_count), 36);
         assert_eq!(offset_of!(QuadMaterial, _pad1), 40);
 
-        // Row 3: gradient_start (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_start), 48);
+        // Row 3: caustic shadow mode + boosts + pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_mode), 48);
+        assert_eq!(offset_of!(QuadMaterial, shadow_saturation_boost), 52);
+        assert_eq!(offset_of!(QuadMaterial, shadow_brightness_boost), 56);
+        assert_eq!(offset_of!(QuadMaterial, _pad_shadow_mode), 60);
 
-        // Row 4: gradient_end (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_end), 64);
+        // Row 4: gradient_start (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_start), 64);
 
-        // Row 5: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 80);
-        assert_eq!(offset_of!(QuadMaterial, gradient_id), 84);
-        assert_eq!(offset_of!(QuadMaterial, gradient_type), 88);
-        assert_eq!(offset_of!(QuadMaterial, _pad3), 92);
+        // Row 5: gradient_end (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_end), 80);
 
-        // Row 6: skew + distortion + _pad4 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, skew), 96);
-        assert_eq!(offset_of!(QuadMaterial, distortion), 104);
-        assert_eq!(offset_of!(QuadMaterial, _pad4), 108);
+        // Row 6: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 96);
+        assert_eq!(offset_of!(QuadMaterial, gradient_id), 100);
+        assert_eq!(offset_of!(QuadMaterial, gradient_type), 104);
+        assert_eq!(offset_of!(QuadMaterial, _pad3), 108);
 
-        // Row 7: texture_id + texture_is_template + _pad5 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, texture_id), 112);
-        assert_eq!(offset_of!(QuadMaterial, texture_is_template), 116);
-        assert_eq!(offset_of!(QuadMaterial, _pad5), 120);
+        // Row 7: skew + distortion + _pad4 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, skew), 112);
+        assert_eq!(offset_of!(QuadMaterial, distortion), 120);
+        assert_eq!(offset_of!(QuadMaterial, _pad4), 124);
 
-        // Row 8: texture_blend + texture_scale + _pad6 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, texture_blend), 128);
-        assert_eq!(offset_of!(QuadMaterial, texture_scale), 132);
-        assert_eq!(offset_of!(QuadMaterial, _pad6), 140);
+        // Row 8: texture_id + texture_is_template + _pad5 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_id), 128);
+        assert_eq!(offset_of!(QuadMaterial, texture_is_template), 132);
+        assert_eq!(offset_of!(QuadMaterial, _pad5), 136);
 
-        // Row 9: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 144);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 148);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 152);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 156);
+        // Row 9: texture_blend + texture_scale + _pad6 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_blend), 144);
+        assert_eq!(offset_of!(QuadMaterial, texture_scale), 148);
+        assert_eq!(offset_of!(QuadMaterial, _pad6), 156);
 
-        // Row 10: backdrop_noise + _pad7 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 160);
-        assert_eq!(offset_of!(QuadMaterial, _pad7), 164);
+        // Row 10: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 160);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 164);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 168);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 172);
 
-        // Row 11: backdrop_tint (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 176);
+        // Row 11: backdrop_noise + _pad7 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 176);
+        assert_eq!(offset_of!(QuadMaterial, _pad7), 180);
 
-        // Row 12: specular_intensity/power + light_position_x/y (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 192);
-        assert_eq!(offset_of!(QuadMaterial, specular_power), 196);
-        assert_eq!(offset_of!(QuadMaterial, light_position_x), 200);
-        assert_eq!(offset_of!(QuadMaterial, light_position_y), 204);
+        // Row 12: backdrop_tint (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 192);
 
-        // Row 13: surface_effect fields (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 208);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 212);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect), 216);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 220);
+        // Row 13: specular_intensity/power + light_position_x/y (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 208);
+        assert_eq!(offset_of!(QuadMaterial, specular_power), 212);
+        assert_eq!(offset_of!(QuadMaterial, light_position_x), 216);
+        assert_eq!(offset_of!(QuadMaterial, light_position_y), 220);
 
-        // Row 14: bevel_intensity/spread + fresnel_intensity + pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, bevel_intensity), 224);
-        assert_eq!(offset_of!(QuadMaterial, bevel_spread), 228);
-        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 232);
-        assert_eq!(offset_of!(QuadMaterial, _pad_bevel_b), 236);
+        // Row 14: surface_effect fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 224);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 228);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect), 232);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 236);
 
-        // Row 15: bevel_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, bevel_color), 240);
+        // Row 15: bevel_intensity/spread + fresnel_intensity + pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, bevel_intensity), 240);
+        assert_eq!(offset_of!(QuadMaterial, bevel_spread), 244);
+        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 248);
+        assert_eq!(offset_of!(QuadMaterial, _pad_bevel_b), 252);
 
-        // Row 16: lighting_mode/strength + _pad_lighting (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 256);
-        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 260);
-        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 264);
+        // Row 16: bevel_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, bevel_color), 256);
 
-        // Row 17: corner_smoothing + _pad_corner (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 272);
-        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 276);
+        // Row 17: lighting_mode/strength + _pad_lighting (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 272);
+        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 276);
+        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 280);
 
-        // Row 18: displacement fields (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 288);
-        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 292);
-        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 296);
-        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 300);
+        // Row 18: corner_smoothing + _pad_corner (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 288);
+        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 292);
 
-        // Row 19: glass fill color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 304);
+        // Row 19: displacement fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 304);
+        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 308);
+        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 312);
+        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 316);
 
-        // Row 20: glass tint color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 320);
+        // Row 20: glass fill color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 320);
 
-        // Row 21: ripple_count + _pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_count), 336);
-        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 340);
+        // Row 21: glass tint color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 336);
 
-        // Row 22: ripple_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_color), 352);
+        // Row 22: ripple_count + _pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_count), 352);
+        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 356);
 
-        // Row 23: ripple_0 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_0), 368);
+        // Row 23: ripple_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_color), 368);
 
-        // Row 24: ripple_1 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_1), 384);
+        // Row 24: ripple_0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_0), 384);
 
-        // Row 25: ripple_2 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_2), 400);
+        // Row 25: ripple_1 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_1), 400);
 
-        // Row 26: reveal (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal), 416);
+        // Row 26: ripple_2 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_2), 416);
 
-        // Row 27: reveal_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal_color), 432);
+        // Row 27: reveal (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal), 432);
 
-        // Row 28: backdrop_algorithm + backdrop_downsample_factor + _pad_blur_dispatch (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 448);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 452);
-        assert_eq!(offset_of!(QuadMaterial, _pad_blur_dispatch), 456);
+        // Row 28: reveal_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal_color), 448);
 
-        // Final size check (29 rows × 16 bytes = 464 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 464);
+        // Row 29: backdrop_algorithm + backdrop_downsample_factor + _pad_blur_dispatch (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 464);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 468);
+        assert_eq!(offset_of!(QuadMaterial, _pad_blur_dispatch), 472);
+
+        // Final size check (30 rows × 16 bytes = 480 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 480);
     }
 
     #[test]
@@ -2965,6 +3106,65 @@ mod tests {
         assert_eq!(mat.border_width, 1.0);
         assert_eq!(mat.ripple_count, 1);
         assert_eq!(mat.reveal[2], 0.5);
+    }
+
+    #[test]
+    fn shadow_mode_caustic_sets_material_fields() {
+        let mat = Material::new()
+            .shadow(10.0, Color::BLACK.with_alpha(0.5), [0.0, 4.0])
+            .shadow_mode(ShadowMode::Caustic {
+                saturation_boost: 1.2,
+                brightness_boost: 0.1,
+            });
+        assert_eq!(mat.inner.shadow_mode, 1);
+        assert_eq!(mat.inner.shadow_saturation_boost, 1.2);
+        assert_eq!(mat.inner.shadow_brightness_boost, 0.1);
+
+        // Solid resets to neutral values.
+        let solid = Material::new()
+            .shadow_mode(ShadowMode::Caustic {
+                saturation_boost: 1.2,
+                brightness_boost: 0.1,
+            })
+            .shadow_mode(ShadowMode::Solid)
+            .build();
+        assert_eq!(solid.shadow_mode, 0);
+        assert_eq!(solid.shadow_saturation_boost, 1.0);
+        assert_eq!(solid.shadow_brightness_boost, 0.0);
+    }
+
+    #[test]
+    fn shadow_mode_participates_in_content_hash() {
+        // Same shadow list, different mode — the cache must not dedupe them.
+        let solid = Material::new().shadow(10.0, Color::BLACK.with_alpha(0.5), [0.0, 4.0]);
+        let caustic = solid.clone().shadow_mode(ShadowMode::Caustic {
+            saturation_boost: 1.2,
+            brightness_boost: 0.1,
+        });
+        assert_ne!(solid.inner.content_hash(), caustic.inner.content_hash());
+    }
+
+    #[test]
+    fn liquid_glass_v2_composes_all_optical_features() {
+        let mat = Material::liquid_glass_v2();
+        // One caustic outer shadow…
+        assert_eq!(mat.shadows().len(), 1);
+        assert!(!mat.shadows()[0].inset);
+        let built = &mat.inner;
+        assert_eq!(built.shadow_mode, 1, "caustic shadows");
+        // …over squircle geometry with convex-lens refraction,
+        assert_eq!(built.corner_smoothing, 0.6);
+        assert_eq!(
+            built.displacement_shape,
+            DisplacementShape::ConvexLens as u32
+        );
+        assert!(built.displacement_strength > 0.0);
+        assert_eq!(built.backdrop_blur_enabled, 1);
+        // …cursor-driven wet highlights,
+        assert_eq!(built.lighting_mode, LightingMode::Cursor as u32);
+        assert!(built.specular_intensity > 0.0);
+        // …and a thin light edge.
+        assert_eq!(built.border_width, 1.0);
     }
 
     #[test]

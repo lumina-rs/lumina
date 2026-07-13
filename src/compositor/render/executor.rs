@@ -159,6 +159,11 @@ impl Compositor {
         #[cfg(feature = "text")]
         let mut vibrant_range_idx = 0;
 
+        // Whether the Scene target holds this frame's backdrop capture yet.
+        // Steps executed after the scene render may bind it for caustic
+        // shadow tinting; earlier steps get the dummy (solid fallback).
+        let mut scene_captured = false;
+
         for (step_idx, step) in plan.steps.iter().enumerate() {
             // Skip Blit and Blur steps for regions with valid cached results
             if self.is_cached_blur_step(step, &cached_regions) {
@@ -179,11 +184,16 @@ impl Compositor {
                     height,
                     scale,
                 },
+                scene_captured,
                 #[cfg(feature = "text")]
                 &mut text_range_idx,
                 #[cfg(feature = "text")]
                 &mut vibrant_range_idx,
             )?;
+
+            if step.target == RenderTarget::Scene && step.content.is_some() {
+                scene_captured = true;
+            }
         }
 
         Ok(())
@@ -373,6 +383,7 @@ impl Compositor {
         ctx: &ExecutionContext,
         damage: Option<DamageRegion>,
         viewport: super::Viewport,
+        scene_captured: bool,
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
@@ -432,6 +443,7 @@ impl Compositor {
                 step.load_op,
                 damage,
                 viewport,
+                scene_captured,
                 #[cfg(feature = "text")]
                 text_range_idx,
                 #[cfg(feature = "text")]
@@ -534,6 +546,7 @@ impl Compositor {
         load_op: LoadOp,
         damage: Option<DamageRegion>,
         viewport: super::Viewport,
+        scene_captured: bool,
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
@@ -542,6 +555,10 @@ impl Compositor {
             height,
             scale,
         } = viewport;
+        // Caustic shadows may sample the scene capture only in passes that
+        // run after it exists and don't render into it.
+        let use_scene_capture = scene_captured
+            && !matches!(target_type, RenderTarget::Scene | RenderTarget::Feedback(_));
         // Handle SolidRegions special case - renders from solid_region_buffer
         if let super::ContentSelector::SolidRegions { count } = selector {
             if *count > 0 {
@@ -705,6 +722,7 @@ impl Compositor {
                             ctx.clear_color,
                             ctx.frame_uniforms_offset,
                             is_first,
+                            use_scene_capture,
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
@@ -1004,6 +1022,7 @@ impl Compositor {
                     ctx.clear_color,
                     ctx.frame_uniforms_offset,
                     true,
+                    use_scene_capture,
                     ctx.texture,
                     ctx.textures,
                     &ctx.sorted_data.sorted_quads,

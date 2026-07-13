@@ -334,8 +334,14 @@ pub struct SdfPipeline {
     default_materials_gradients_bind_group: wgpu::BindGroup,
     /// Frame uniforms buffer (Group 2) with multiple slots for dynamic offsets
     frame_uniforms_buffer: wgpu::Buffer,
-    /// Frame uniforms bind group (Group 2, dynamic offset)
+    /// Frame data bind group (Group 2, dynamic offset): uniforms + a 1x1
+    /// transparent dummy scene capture (caustic shadows fall back to solid)
     frame_uniforms_bind_group: wgpu::BindGroup,
+    /// Frame data bind group layout (Group 2), kept for building the
+    /// scene-capture variant beside the compositor's Scene target
+    frame_data_bind_group_layout: wgpu::BindGroupLayout,
+    /// Sampler for the scene capture binding (clamp, bilinear)
+    scene_capture_sampler: wgpu::Sampler,
     /// Dynamic offset alignment (from device limits)
     frame_uniforms_alignment: u32,
     /// Current slot index for frame uniforms writes
@@ -452,21 +458,71 @@ impl SdfPipeline {
                 ],
             });
 
-        // Frame uniforms bind group layout (group 2) - dynamic offset for multi-viewport support
+        // Frame data bind group layout (group 2): per-frame uniforms with a
+        // dynamic offset, plus the frame's backdrop scene capture for caustic
+        // shadows (a 1x1 transparent dummy outside backdrop render plans).
         let frame_uniforms_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("SDF Frame Uniforms Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
+                label: Some("SDF Frame Data Bind Group Layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: true,
+                            min_binding_size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    // Binding 1: backdrop scene capture (caustic shadow tint source)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    // Binding 2: scene capture sampler
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
             });
+
+        // 1x1 transparent dummy scene capture. Caustic shadows weight their
+        // tint by the sampled alpha, so passes that bind this dummy (simple
+        // path, RTT, the scene render itself) degrade caustic to solid.
+        let dummy_scene_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SDF Dummy Scene Capture"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let dummy_scene_view =
+            dummy_scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let scene_capture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("SDF Scene Capture Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         // Create frame uniforms buffer with multiple slots for dynamic offsets.
         // Each slot is aligned to the device's minimum uniform buffer offset alignment.
@@ -479,16 +535,26 @@ impl SdfPipeline {
         });
 
         let frame_uniforms_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Frame Uniforms Bind Group"),
+            label: Some("SDF Frame Data Bind Group (dummy scene)"),
             layout: &frame_uniforms_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &frame_uniforms_buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
-                }),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &frame_uniforms_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&dummy_scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&scene_capture_sampler),
+                },
+            ],
         });
 
         // Pipeline layout with 3 bind groups (no push constants)
@@ -739,6 +805,8 @@ impl SdfPipeline {
             default_materials_gradients_bind_group,
             frame_uniforms_buffer,
             frame_uniforms_bind_group,
+            frame_data_bind_group_layout: frame_uniforms_bind_group_layout,
+            scene_capture_sampler,
             frame_uniforms_alignment,
             frame_uniforms_slot: Cell::new(0),
             frame_uniforms_writes: Cell::new(0),
@@ -861,6 +929,43 @@ impl SdfPipeline {
     #[inline]
     pub fn frame_uniforms_bind_group(&self) -> &wgpu::BindGroup {
         &self.frame_uniforms_bind_group
+    }
+
+    /// Creates the group-2 frame data bind group with a real scene capture
+    /// bound, enabling caustic shadow tinting.
+    ///
+    /// The compositor builds this beside its Scene render target (and
+    /// rebuilds it whenever that target is recreated), then binds it in
+    /// place of [`frame_uniforms_bind_group`](Self::frame_uniforms_bind_group)
+    /// for passes that run after the scene capture — never for the pass that
+    /// renders *to* the scene texture, which would be a usage conflict.
+    pub fn create_frame_bind_group_with_scene(
+        &self,
+        device: &wgpu::Device,
+        scene_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF Frame Data Bind Group (scene capture)"),
+            layout: &self.frame_data_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.frame_uniforms_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.scene_capture_sampler),
+                },
+            ],
+        })
     }
 
     /// Creates a combined materials + gradients + polygons bind group from the provided buffers.

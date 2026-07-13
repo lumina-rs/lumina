@@ -1,10 +1,88 @@
 # Liquid Glass Implementation Plan
 
-**Status: IN PROGRESS (Phases 0-2 complete, additional displacement shapes added)**
+**Status: COMPLETE (2026-07-13, `liquid-glass` branch)**
 
-**Remaining:** Phase 3 (highlight inertia), Phase 4 (caustic shadows), Phase 5 (v2 preset)
+All five phases are implemented, unit-tested, and goldened. As-built notes below
+record where the implementation deviated from this plan — read them before the
+per-phase sections, which are kept as originally written.
 
-**Physics upgrade (consolidated from liquid_glass_physics_upgrade.md):** Current convex lens uses linear falloff (`1.0 - dist`). Should be replaced with spherical cap profile (`sqrt(1 - r²)`) plus Fresnel-based rim distortion for the "Apple" thick glass look. Same upgrade needed for concave lens (inverse spherical), ripple (geometric decay `1/r`), and heat haze (blue noise turbulence instead of trig noise). Apply during Phase 3-4 work.
+## As-Built Notes (2026-07-13)
+
+### Phase 3 — Highlight Inertia (spring-damped cursor)
+
+- The plan's `SmoothedInput` became **`SmoothedCursor`** in `src/backend/cursors.rs`,
+  wrapping the existing 2D `math::Spring`. The plan's `SpringConfig` type never
+  existed; the API takes the existing **`Transition`**
+  (`compositor.enable_cursor_smoothing(Transition::GENTLE)`).
+- Smoothing is applied at a single choke point: `Compositor::frame_uniforms()`
+  in `src/compositor/render/mod.rs`, which replaced four duplicated
+  `SdfFrameUniforms::new(...)` call sites. The spring steps at most once per
+  frame timestamp (repeat calls in one frame re-target but don't re-step), the
+  first sample snaps to the raw position (no swoop-in from origin), and dt is
+  clamped to 0.1s so a hitched frame glides instead of teleporting. Pressure
+  passes through raw.
+
+### Phase 4 — Caustic Shadows
+
+- `ShadowMode` is per-material (`Material::shadow_mode`), stored as three new
+  `QuadMaterial` fields (`shadow_mode`, `shadow_saturation_boost`,
+  `shadow_brightness_boost`) — one new 16-byte row after the shadow range,
+  total 480 bytes. `ShadowInstance` is untouched.
+- The tint source is the **Scene render target** (the full background capture
+  that backdrop plans already produce for blur), not a new texture. It is bound
+  as part of **bind group 2 (frame data)** alongside the frame uniforms — the
+  SDF pipeline's default group carries a 1x1 *transparent* dummy, and the
+  compositor owns a scene-view variant (`CompositorResources::scene_frame_bind_group`,
+  rebuilt beside its texture on resize). The executor binds the scene variant
+  only for steps that run after the scene capture and don't render into it,
+  so the render-to-scene pass can never hit a usage conflict.
+- The shader samples **per-fragment** (a 5-tap cross via `textureSampleLevel`,
+  legal in non-uniform control flow, WebGPU-safe) rather than the plan's
+  single averaged tint at the shadow center — the shadow becomes a soft
+  projection of the backdrop under it, which reads more like a real caustic
+  and works under rotation without extra varyings. Tint weight is the sampled
+  alpha, so the transparent dummy degrades caustic to solid automatically —
+  no mode flag in the uniforms. Raw-UNORM targets decode via `srgb_to_linear`
+  to match the write-side gamma encoding.
+- **Known limitation:** the clipped render path (scroll containers) binds the
+  dummy scene, so caustic shadows there fall back to solid. Wiring its separate
+  `clipped_scene_target` through the same variant mechanism is a scoped
+  follow-up (~20 bind sites across the z-banded phases to audit). Simple-path,
+  RTT, and feedback passes fall back by design.
+
+### Phase 5 — Preset
+
+- The plan's `.inset(0.12, 16.0)` maps to today's `.bevel(0.12, 16.0)` (the
+  inset concept was renamed before this phase). `Material::liquid_glass_v2()`
+  otherwise matches the sketch: squircle 0.6, 24px blur, convex-lens
+  displacement, cursor specular 0.75/8.0, caustic shadow 1.15/0.05, 1px border.
+- Note `liquid_glass()` itself now aliases `glass_regular()` (the Apple glass
+  preset family landed between this plan and Phase 5); v2 is the lighter,
+  fully-optical variant.
+
+### Physics upgrade (header note)
+
+Already landed **before** Phase 3-4 work began, despite the header note below:
+`material.wgsl` has the spherical-cap profile + `pow(fresnel, 4)` rim kick in
+`displacement_convex_lens`, inverse-spherical concave, `1/r` capillary ripple
+decay, and blue-noise heat haze. No further action was needed.
+
+### Tests
+
+- Unit: `SmoothedCursor` behavior (snap/lag/convergence/re-step/clamp),
+  compositor wiring (`cursor_smoothing_*` in `compositor_tests.rs`),
+  `ShadowMode` field mapping + content-hash participation, v2 preset
+  composition, QuadMaterial 480-byte layout offsets.
+- Golden: `backdrop/caustic_shadow_solid` + `backdrop/caustic_shadow_tint`
+  (same scene, both modes, plus a behavioral pixel assertion that the caustic
+  core is brighter green than the solid one over a green field) and
+  `backdrop/liquid_glass_v2_static`. The plan's `highlight_inertia_frames`
+  golden was replaced by the deterministic unit tests — spring lag is data,
+  not pixels.
+
+---
+
+**Physics upgrade (consolidated from liquid_glass_physics_upgrade.md):** Current convex lens uses linear falloff (`1.0 - dist`). Should be replaced with spherical cap profile (`sqrt(1 - r²)`) plus Fresnel-based rim distortion for the "Apple" thick glass look. Same upgrade needed for concave lens (inverse spherical), ripple (geometric decay `1/r`), and heat haze (blue noise turbulence instead of trig noise). ~~Apply during Phase 3-4 work.~~ *(Already implemented — see as-built notes.)*
 
 ## Overview
 
@@ -31,8 +109,8 @@ This plan implements the Liquid Glass design language in Lumina. Liquid Glass di
 | **Corner smoothing** | ✅ Complete | `Material::corner_smoothing()` |
 | **True UV displacement** | ✅ Complete | `Material::displacement()`, `material.wgsl` |
 | **Convex lens shape** | ✅ Complete | `DisplacementShape::ConvexLens` |
-| **Highlight inertia** | ❌ Not implemented | Needs spring-damped cursor |
-| **Caustic shadows** | ❌ Not implemented | Needs backdrop sampling |
+| **Highlight inertia** | ✅ Complete | `Compositor::enable_cursor_smoothing`, `SmoothedCursor` |
+| **Caustic shadows** | ✅ Complete | `ShadowMode::Caustic`, scene capture in frame data group |
 
 ---
 
@@ -590,9 +668,9 @@ impl Material {
 | ~~0~~ | ~~Rename displacement → surface_effect~~ | ~~None~~ | ✅ **Complete** |
 | ~~1~~ | ~~Corner Smoothing~~ | ~~None~~ | ✅ **Complete** |
 | ~~2~~ | ~~Convex Lens Displacement~~ | ~~Compositor changes~~ | ✅ **Complete** |
-| 3 | Highlight Inertia | Spring math (exists) | Small (wiring only) |
-| 4 | Caustic Shadows | Backdrop texture access | Medium (shader work) |
-| 5 | Preset | Phases 1-4 | Trivial |
+| ~~3~~ | ~~Highlight Inertia~~ | ~~Spring math (exists)~~ | ✅ **Complete** |
+| ~~4~~ | ~~Caustic Shadows~~ | ~~Backdrop texture access~~ | ✅ **Complete** |
+| ~~5~~ | ~~Preset~~ | ~~Phases 1-4~~ | ✅ **Complete** |
 
 **Recommended order**: 1 → 3 → 4 → 2 → 5
 

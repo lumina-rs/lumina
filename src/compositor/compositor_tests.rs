@@ -19,6 +19,47 @@ fn compositor_create_empty_has_correct_size() {
 }
 
 #[test]
+fn cursor_smoothing_disabled_passes_raw_cursor_through() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    assert!(!compositor.cursor_smoothing_enabled());
+    let cursor = crate::backend::CursorPosition::at(200.0, 100.0);
+    let uniforms = compositor.frame_uniforms([800.0, 600.0], 0.0, Some(&cursor));
+    assert_eq!((uniforms.cursor_x, uniforms.cursor_y), (200.0, 100.0));
+}
+
+#[test]
+fn cursor_smoothing_lags_shader_cursor_behind_pointer_jump() {
+    let mut compositor = Compositor::create_empty(800, 600, 1.0);
+    compositor.enable_cursor_smoothing(crate::Transition::GENTLE);
+    assert!(compositor.cursor_smoothing_enabled());
+
+    let cursor = crate::backend::CursorPosition::at(0.0, 0.0);
+    let settled = compositor.frame_uniforms([800.0, 600.0], 0.0, Some(&cursor));
+    assert_eq!((settled.cursor_x, settled.cursor_y), (0.0, 0.0));
+
+    // Pointer jumps 400px; one 60fps frame later the shader cursor has moved
+    // toward it but not caught up — the highlight trails the pointer.
+    cursor.update_with_pressure(400.0, 0.0, 0.5);
+    let next = compositor.frame_uniforms([800.0, 600.0], 1.0 / 60.0, Some(&cursor));
+    assert!(
+        next.cursor_x > 0.0 && next.cursor_x < 400.0,
+        "expected lag between 0 and 400, got {}",
+        next.cursor_x
+    );
+    // Pressure is not smoothed; it passes through raw.
+    assert_eq!(next.cursor_pressure, 0.5);
+
+    // A second pass built in the same frame sees the identical position.
+    let repeat = compositor.frame_uniforms([800.0, 600.0], 1.0 / 60.0, Some(&cursor));
+    assert_eq!(next.cursor_x, repeat.cursor_x);
+
+    // Disabling restores rigid tracking.
+    compositor.disable_cursor_smoothing();
+    let raw = compositor.frame_uniforms([800.0, 600.0], 2.0 / 60.0, Some(&cursor));
+    assert_eq!(raw.cursor_x, 400.0);
+}
+
+#[test]
 fn compositor_default_scale_factor() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
     assert!((compositor.scale_factor() - 1.0).abs() < 0.001);

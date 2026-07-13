@@ -1746,3 +1746,158 @@ fn golden_glass_clear_rotated() {
         result.diff_percentage()
     );
 }
+
+/// Caustic shadows tint from the backdrop scene; solid shadows only darken.
+///
+/// Renders the same glass panel twice over a saturated green backdrop — once
+/// with a solid black shadow, once with `ShadowMode::Caustic` — and asserts
+/// behaviorally that the caustic shadow region is brighter in green than the
+/// solid one (focused light, not darkening). Both renders are also golden-
+/// compared for regression.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_caustic_shadow_tint() {
+    use lumina::{Material, Quad, ShadowMode};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+
+    let solid_mat = Material::new()
+        .backdrop_blur(BackdropConfig::default().blur_radius(16.0))
+        .shadow(30.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 40.0]);
+    let caustic_mat = solid_mat.clone().shadow_mode(ShadowMode::Caustic {
+        saturation_boost: 1.2,
+        brightness_boost: 0.1,
+    });
+
+    let (solid_id, caustic_id) = {
+        let materials = harness.materials_mut().expect("materials");
+        (
+            materials.get_or_insert(solid_mat),
+            materials.get_or_insert(caustic_mat),
+        )
+    };
+
+    let scene = |mat_id: u32| {
+        vec![
+            // Saturated green backdrop everywhere the shadow falls
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(400.0, 300.0)
+                .z(0.0)
+                .color(Color::srgb(0.1, 0.7, 0.2)),
+            // Glass panel casting a large soft shadow downward
+            Quad::new()
+                .at(150.0, 60.0)
+                .size(100.0, 80.0)
+                .z(1.0)
+                .color(Color::TRANSPARENT)
+                .corner_radius(16.0)
+                .material(mat_id),
+        ]
+    };
+
+    let solid_pixels = harness
+        .render_auto_backdrop(&scene(solid_id), wgpu::Color::WHITE, 0.0)
+        .expect("solid render failed");
+    let caustic_pixels = harness
+        .render_auto_backdrop(&scene(caustic_id), wgpu::Color::WHITE, 0.0)
+        .expect("caustic render failed");
+
+    // Sample the shadow core below the panel (panel bottom y=140, offset 40,
+    // strongest around y≈150-175 before the gaussian tail fades).
+    let sample = |pixels: &[u8], x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * 400 + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let solid_px = sample(&solid_pixels, 200, 165);
+    let caustic_px = sample(&caustic_pixels, 200, 165);
+
+    // The solid shadow darkens the green field; the caustic shadow projects
+    // boosted backdrop color instead, so its green channel must be brighter.
+    assert!(
+        caustic_px[1] > solid_px[1].saturating_add(15),
+        "caustic shadow should be brighter green than solid: caustic={caustic_px:?} solid={solid_px:?}"
+    );
+    // And the caustic shadow must still read green, not gray.
+    assert!(
+        caustic_px[1] > caustic_px[0] && caustic_px[1] > caustic_px[2],
+        "caustic shadow should carry the backdrop hue: {caustic_px:?}"
+    );
+
+    let result = harness
+        .compare_golden("backdrop/caustic_shadow_solid", &solid_pixels)
+        .expect("golden compare failed");
+    assert!(
+        result.matches,
+        "Visual regression (solid): {:.2}% different",
+        result.diff_percentage()
+    );
+    let result = harness
+        .compare_golden("backdrop/caustic_shadow_tint", &caustic_pixels)
+        .expect("golden compare failed");
+    assert!(
+        result.matches,
+        "Visual regression (caustic): {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Full liquid_glass_v2 preset: squircle corners, convex-lens refraction,
+/// light blur, specular highlights, caustic shadow, thin border — static
+/// frame (cursor at origin, time 0).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_liquid_glass_v2_static() {
+    use lumina::{Material, Quad};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+
+    let mat_id = harness
+        .materials_mut()
+        .expect("materials")
+        .get_or_insert(Material::liquid_glass_v2());
+
+    let quads = vec![
+        // Colorful backdrop: field + shapes to refract and to tint the shadow
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(400.0, 300.0)
+            .z(0.0)
+            .color(Color::srgb(0.95, 0.9, 0.8)),
+        Quad::new()
+            .at(60.0, 40.0)
+            .size(120.0, 220.0)
+            .z(0.1)
+            .color(Color::srgb(0.9, 0.25, 0.2)),
+        Quad::new()
+            .at(220.0, 40.0)
+            .size(120.0, 220.0)
+            .z(0.1)
+            .color(Color::srgb(0.15, 0.4, 0.9)),
+        // The glass panel
+        Quad::new()
+            .at(100.0, 70.0)
+            .size(200.0, 120.0)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(24.0)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_auto_backdrop_and_compare(
+            "backdrop/liquid_glass_v2_static",
+            &quads,
+            wgpu::Color::WHITE,
+            0.0,
+        )
+        .expect("Render failed");
+
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
