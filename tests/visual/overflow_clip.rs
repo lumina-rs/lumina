@@ -253,3 +253,76 @@ fn golden_viewtree_overflow_rect_only() {
         result.diff_percentage()
     );
 }
+
+/// Text inside an overflow:hidden rounded container must flow through the
+/// clip-group path and render (sibling of the goldened tests above, so
+/// their baselines stay untouched).
+///
+/// The container sits at x=160 with width 120 — past its own texture-local
+/// coordinate range on the x axis, the geometry that masked the window-space
+/// vs texture-local clip bug the first time. Note text under a shape clip is
+/// rect-clipped, not shape-clipped, in both paths (pre-existing), so this
+/// asserts glyph presence, not corner cutting.
+#[test]
+#[ignore = "requires GPU backend"]
+fn viewtree_overflow_rounded_renders_text() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(300, 200))
+        .expect("Failed to create harness");
+
+    let label = View::new().text("Clip").font_size(24.0).with_style(|s| {
+        s.width_percent(100.0)
+            .height_percent(100.0)
+            .background(Color::srgb(0.1, 0.1, 0.2))
+            .text_color(Color::WHITE)
+    });
+
+    let container = View::new()
+        .with_style(|s| {
+            s.absolute()
+                .top(60.0)
+                .left(160.0)
+                .width(120.0)
+                .height(100.0)
+                .overflow(Overflow::Hidden)
+                .corner_radius(24.0)
+                .background(Color::srgb(0.2, 0.4, 0.9))
+        })
+        .child(label);
+
+    let root = View::new()
+        .with_style(|s| s.width(300.0).height(200.0).background(Color::BLACK))
+        .child(container);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 200.0).unwrap();
+
+    let interaction = InteractionContext::new();
+    let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
+
+    // Fixture self-guard: a quad-only scene here would silently skip the
+    // entire text path and this test would prove nothing.
+    assert!(
+        !scene.text.is_empty(),
+        "fixture must produce text through scene generation"
+    );
+
+    harness.compositor_mut().queue_positioned_text(&scene.text);
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+        .expect("Render failed");
+
+    let mut bright = 0usize;
+    for y in 60..160usize {
+        for x in 160..280usize {
+            let o = y * 300 * 4 + x * 4;
+            if pixels[o] > 180 && pixels[o + 1] > 180 && pixels[o + 2] > 180 {
+                bright += 1;
+            }
+        }
+    }
+    assert!(
+        bright > 20,
+        "text inside an overflow:hidden rounded container must render \
+         through the clip-group path; found {bright} bright pixels"
+    );
+}

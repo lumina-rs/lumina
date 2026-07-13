@@ -1,13 +1,17 @@
 //! Tests for overflow:hidden + corner_radius clipping.
 //!
 //! Verifies that children of a container with `overflow: Hidden` and non-zero
-//! `corner_radii` are clipped to the parent's rounded rectangle boundary.
+//! `corner_radii` are clipped to the parent's rounded rectangle boundary,
+//! through both the headless path (`render_clipped_view_tree`) and the live
+//! path (`generate_clipped_scene_with_cache` → `render_clipped_quads`),
+//! including at scale 2.0 (the Retina renderer conditions where the live
+//! path once rejected every stencil-clipped pixel).
 //!
-//! The headless path (`render_clipped_view_tree`) is known to work correctly.
-//! The live path (`generate_clipped_scene_with_cache` → `render_clipped_quads`)
-//! has a bug where stencil-clipped children disappear entirely.
+//! The fixtures carry text so the glyph route through the clip groups is
+//! exercised alongside the quads — quad-only fixtures let two builder
+//! regressions ship while this suite stayed green.
 
-use lumina::api::{AlignItems, Color, JustifyContent, Overflow, View};
+use lumina::api::{AlignItems, Color, JustifyContent, Overflow, TextAlign, TextValign, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::ViewTree;
 
@@ -15,13 +19,25 @@ const W: u32 = 200;
 const H: u32 = 100;
 const BG: wgpu::Color = wgpu::Color::BLACK;
 
-/// Build a container with overflow:hidden + corner_radius, containing a red child
-/// that fills it entirely. The child should be clipped to the rounded rect.
+/// Build a container with overflow:hidden + corner_radius, containing a red
+/// child that fills it entirely plus a text label. The child should be
+/// clipped to the rounded rect; the label rides through the same clip group
+/// as the quads. Its position (container-local 60,48) keeps the glyphs away
+/// from every pixel the tests sample for quad colors.
 fn rounded_clip_container() -> View {
     let child = View::new().with_style(|s| {
         s.width_percent(100.0)
             .height_percent(100.0)
             .background(Color::RED)
+    });
+
+    let label = View::new().text("Clip").font_size(16.0).with_style(|s| {
+        s.absolute()
+            .top(48.0)
+            .left(60.0)
+            .width(80.0)
+            .height(24.0)
+            .text_color(Color::WHITE)
     });
 
     View::new()
@@ -32,6 +48,16 @@ fn rounded_clip_container() -> View {
                 .corner_radius(16.0)
         })
         .child(child)
+        .child(label)
+}
+
+/// Counts pixels whose channels are all above 200 — white glyph ink; the
+/// fixtures' quads (red/green/blue fills, gray border) never reach that.
+fn white_pixel_count(pixels: &[u8]) -> usize {
+    pixels
+        .chunks_exact(4)
+        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+        .count()
 }
 
 /// Wraps the test content in a full-viewport container for layout.
@@ -53,7 +79,7 @@ fn test_scene() -> View {
 #[test]
 #[ignore = "requires GPU backend"]
 fn overflow_hidden_corner_radius_clips_child_headless() {
-    let config = HeadlessConfig::new(W, H);
+    let config = HeadlessConfig::new(W, H).with_text();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -106,6 +132,13 @@ fn overflow_hidden_corner_radius_clips_child_headless() {
     assert!(
         r > 200 && g < 50 && b < 50,
         "Interior point should be red, got ({r}, {g}, {b})"
+    );
+
+    // The label must ride through the clip group with the quads.
+    let glyphs = white_pixel_count(&pixels);
+    assert!(
+        glyphs > 20,
+        "text inside the clipped container must render: {glyphs} white pixels"
     );
 }
 
@@ -225,7 +258,7 @@ fn overflow_hidden_corner_radius_at_scale_2() {
     let phys_h = H * 2;
 
     // Create headless context at 2x physical size
-    let config = HeadlessConfig::new(phys_w, phys_h);
+    let config = HeadlessConfig::new(phys_w, phys_h).with_text();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -240,6 +273,14 @@ fn overflow_hidden_corner_radius_at_scale_2() {
     let interaction = lumina::layout::InteractionContext::new();
     let cached_keys = std::collections::HashSet::new();
     let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
+
+    // Fixture self-guard: the pixel assertions below can't tell "no text in
+    // the scene" apart from "text dropped by the renderer".
+    assert!(
+        !scene.text.is_empty(),
+        "fixture must produce text through scene generation"
+    );
+    ctx.compositor_mut().queue_positioned_text(&scene.text);
 
     // Feed groups into render_clipped_quads (the path both headless & live use)
     let device = ctx.device().clone();
@@ -294,6 +335,13 @@ fn overflow_hidden_corner_radius_at_scale_2() {
         r > 200 && g < 50 && b < 50,
         "Interior should be red at scale 2.0, got ({r}, {g}, {b})"
     );
+
+    // The label must survive the clip group at scale 2.0 as well.
+    let glyphs = white_pixel_count(&pixels);
+    assert!(
+        glyphs > 20,
+        "text inside the clipped container must render at scale 2.0: {glyphs} white pixels"
+    );
 }
 
 // =============================================================================
@@ -314,11 +362,20 @@ fn number_input_like() -> View {
             .align(AlignItems::Center)
     });
 
-    let value_area = View::new().with_style(|s| {
-        s.flex_grow(1.0)
-            .height_percent(100.0)
-            .background(Color::srgb(0.15, 0.15, 0.2))
-    });
+    // The value text rides through the same clip group as the button quads.
+    // White on the dark value background; the color-sample assertions only
+    // check floors ("not pure black") there, so glyphs can't disturb them.
+    let value_area = View::new()
+        .text("42")
+        .font_size(18.0)
+        .text_align(TextAlign::Center)
+        .text_valign(TextValign::Center)
+        .with_style(|s| {
+            s.flex_grow(1.0)
+                .height_percent(100.0)
+                .background(Color::srgb(0.15, 0.15, 0.2))
+                .text_color(Color::WHITE)
+        });
 
     let right_btn = View::new().with_style(|s| {
         s.width(40.0)
@@ -348,7 +405,7 @@ fn number_input_buttons_visible_headless() {
     let w = 200u32;
     let h = 60u32;
 
-    let config = HeadlessConfig::new(w, h);
+    let config = HeadlessConfig::new(w, h).with_text();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -400,6 +457,13 @@ fn number_input_buttons_visible_headless() {
         r > 10 || g > 10 || b > 10,
         "Value area should be visible (dark bg, not pure black), got ({r}, {g}, {b})"
     );
+
+    // The value text must ride through the clip group with the quads.
+    let glyphs = white_pixel_count(&pixels);
+    assert!(
+        glyphs > 10,
+        "value text inside the clipped input must render: {glyphs} white pixels"
+    );
 }
 
 #[test]
@@ -410,7 +474,7 @@ fn number_input_buttons_visible_at_scale_2() {
     let phys_w = w * 2;
     let phys_h = h * 2;
 
-    let config = HeadlessConfig::new(phys_w, phys_h);
+    let config = HeadlessConfig::new(phys_w, phys_h).with_text();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -431,6 +495,14 @@ fn number_input_buttons_visible_at_scale_2() {
     let interaction = lumina::layout::InteractionContext::new();
     let cached_keys = std::collections::HashSet::new();
     let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
+
+    // Fixture self-guard: the pixel assertions below can't tell "no text in
+    // the scene" apart from "text dropped by the renderer".
+    assert!(
+        !scene.text.is_empty(),
+        "fixture must produce text through scene generation"
+    );
+    ctx.compositor_mut().queue_positioned_text(&scene.text);
 
     let device = ctx.device().clone();
     let queue = ctx.queue().clone();
@@ -481,5 +553,12 @@ fn number_input_buttons_visible_at_scale_2() {
     assert!(
         b > 100,
         "Right button should be blue at scale 2.0, got ({r}, {g}, {b})"
+    );
+
+    // The value text must survive the clip group at scale 2.0 as well.
+    let glyphs = white_pixel_count(&pixels);
+    assert!(
+        glyphs > 10,
+        "value text inside the clipped input must render at scale 2.0: {glyphs} white pixels"
     );
 }
