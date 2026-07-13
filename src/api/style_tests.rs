@@ -933,6 +933,54 @@ fn style_apply_override_brightness_darken() {
 }
 
 #[test]
+fn style_apply_override_brightness_darkens_simple_gradient() {
+    let base = Style::new()
+        .gradient(Color::linear_rgb(0.5, 0.5, 0.5), Color::linear_rgb(0.8, 0.8, 0.8));
+    let so = StyleOverride::new().brightness(-0.5);
+
+    let result = base.apply_override(&so, 1.0);
+    assert!(result.gradient_start.r < 0.5);
+    assert!(result.gradient_end.r < 0.8);
+}
+
+#[test]
+fn style_apply_override_brightness_darkens_inline_gradient_stops() {
+    let base = Style::new().inline_gradient(
+        crate::Gradient::linear(90.0)
+            .stop(Color::linear_rgb(0.5, 0.5, 0.5), 0.0)
+            .stop(Color::linear_rgb(0.8, 0.8, 0.8), 1.0)
+            .build(),
+    );
+    let so = StyleOverride::new().brightness(-0.5);
+
+    let result = base.apply_override(&so, 1.0);
+    let gradient = result.inline_gradient.expect("inline gradient preserved");
+    assert!(gradient.stop_colors[0][0] < 0.5);
+    assert!(gradient.stop_colors[1][0] < 0.8);
+    // Alpha untouched.
+    assert_eq!(gradient.stop_colors[0][3], 1.0);
+}
+
+#[test]
+fn style_apply_override_brightness_lightens_premultiplied_stops_toward_alpha() {
+    // A 50%-alpha mid-gray stop: premultiplied channels are 0.25. Full
+    // lighten must move rgb toward the premultiplied white (= alpha), not
+    // toward 1.0, or translucent stops would gain energy.
+    let base = Style::new().inline_gradient(
+        crate::Gradient::linear(90.0)
+            .stop(Color::linear_rgb(0.5, 0.5, 0.5).with_alpha(0.5), 0.0)
+            .stop(Color::linear_rgb(0.5, 0.5, 0.5).with_alpha(0.5), 1.0)
+            .build(),
+    );
+    let so = StyleOverride::new().brightness(1.0);
+
+    let result = base.apply_override(&so, 1.0);
+    let gradient = result.inline_gradient.expect("inline gradient preserved");
+    let stop = gradient.stop_colors[0];
+    assert!((stop[0] - stop[3]).abs() < 1e-6, "rgb capped at alpha, got {stop:?}");
+}
+
+#[test]
 fn style_apply_override_saturation_desaturate() {
     let base = Style::new().background(Color::linear_rgb(1.0, 0.0, 0.0)); // Pure red
     let so = StyleOverride::new().saturation(0.0); // Grayscale

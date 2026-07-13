@@ -2418,20 +2418,32 @@ impl Style {
             });
         }
 
-        // Color adjustments (brightness/saturation applied to background)
+        // Color adjustments (brightness/saturation applied to the fill:
+        // background and any gradient the view fills with)
         if let Some(brightness) = override_style.brightness {
             // Interpolate brightness adjustment (0.0 = no change)
             let adj = brightness * t;
-            if adj > 0.0 {
-                // Lighten: lerp toward white
-                result.background.r = lerp_f32(result.background.r, 1.0, adj);
-                result.background.g = lerp_f32(result.background.g, 1.0, adj);
-                result.background.b = lerp_f32(result.background.b, 1.0, adj);
-            } else if adj < 0.0 {
-                // Darken: lerp toward black
-                result.background.r = lerp_f32(result.background.r, 0.0, -adj);
-                result.background.g = lerp_f32(result.background.g, 0.0, -adj);
-                result.background.b = lerp_f32(result.background.b, 0.0, -adj);
+            if adj != 0.0 {
+                adjust_brightness(&mut result.background, adj);
+                if result.gradient_enabled {
+                    adjust_brightness(&mut result.gradient_start, adj);
+                    adjust_brightness(&mut result.gradient_end, adj);
+                }
+                if let Some(gradient) = result.inline_gradient.as_mut() {
+                    let stop_count = (gradient.config[3] as usize)
+                        .min(gradient.stop_colors.len());
+                    for stop in &mut gradient.stop_colors[..stop_count] {
+                        // Stops are premultiplied: white is (a, a, a, a).
+                        let a = stop[3];
+                        for channel in &mut stop[..3] {
+                            if adj > 0.0 {
+                                *channel = lerp_f32(*channel, a, adj);
+                            } else {
+                                *channel = lerp_f32(*channel, 0.0, -adj);
+                            }
+                        }
+                    }
+                }
             }
         }
         if let Some(saturation) = override_style.saturation {
@@ -2783,6 +2795,16 @@ fn hash_color(c: &Color, hasher: &mut impl std::hash::Hasher) {
     c.g.to_bits().hash(hasher);
     c.b.to_bits().hash(hasher);
     c.a.to_bits().hash(hasher);
+}
+
+/// Lightens (`adj > 0`, toward white) or darkens (`adj < 0`, toward black)
+/// a straight-alpha color in place. Alpha is preserved.
+fn adjust_brightness(color: &mut Color, adj: f32) {
+    let target = if adj > 0.0 { 1.0 } else { 0.0 };
+    let amount = adj.abs();
+    color.r = lerp_f32(color.r, target, amount);
+    color.g = lerp_f32(color.g, target, amount);
+    color.b = lerp_f32(color.b, target, amount);
 }
 
 fn hash_shadow(s: &Shadow, hasher: &mut impl std::hash::Hasher) {
