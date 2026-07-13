@@ -1457,6 +1457,11 @@ pub struct CompositorState {
     /// Written into `SdfFrameUniforms::debug_mode` each frame.
     pub debug_mode: u32,
 
+    /// Spring-damped cursor smoothing for Liquid Glass highlight inertia.
+    /// `None` = disabled (raw cursor position reaches shaders unmodified).
+    /// Set via [`Compositor::enable_cursor_smoothing`](crate::Compositor::enable_cursor_smoothing).
+    pub cursor_smoothing: Option<crate::backend::cursors::SmoothedCursor>,
+
     /// Delta upload statistics for the most recent frame (Phase 7).
     ///
     /// Stats are forwarded from [`InstanceBuffer::upload_delta`] after each upload.
@@ -1523,6 +1528,7 @@ impl CompositorState {
             cached_plan_type: None,
             plan_dirty: true, // Start dirty to force initial plan build
             debug_mode: 0,
+            cursor_smoothing: None,
             delta_tracker: DeltaUploadTracker::new(),
         }
     }

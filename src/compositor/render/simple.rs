@@ -22,6 +22,10 @@ use super::Viewport;
 /// scans the instances to find different `texture_id` values and issues separate
 /// draw calls for each texture sub-batch. When `None`, the legacy single-texture
 /// path is used.
+///
+/// `use_scene_capture` binds the frame data variant carrying the Scene
+/// target's view (caustic shadow tinting). Pass `false` for any pass that
+/// renders *to* the scene texture or runs before it is captured.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_quad_batch(
     resources: &CompositorResources,
@@ -32,6 +36,7 @@ pub(super) fn render_quad_batch(
     clear_color: wgpu::Color,
     frame_uniforms_offset: u32,
     is_first_batch: bool,
+    use_scene_capture: bool,
     texture: Option<&wgpu::BindGroup>,
     textures: Option<&TextureManager>,
     instances: &[QuadInstance],
@@ -95,11 +100,12 @@ pub(super) fn render_quad_batch(
 
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-    render_pass.set_bind_group(
-        2,
-        resources.sdf_pipeline.frame_uniforms_bind_group(),
-        &[frame_uniforms_offset],
-    );
+    let frame_bind_group = if use_scene_capture {
+        &resources.scene_frame_bind_group
+    } else {
+        resources.sdf_pipeline.frame_uniforms_bind_group()
+    };
+    render_pass.set_bind_group(2, frame_bind_group, &[frame_uniforms_offset]);
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 

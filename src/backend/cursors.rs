@@ -46,6 +46,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use glam::Vec2;
+
+use crate::math::Spring;
+
 /// Thread-safe cursor position using atomic operations.
 ///
 /// Uses `Acquire`/`Release` ordering to ensure proper synchronization
@@ -157,6 +161,70 @@ impl CursorPosition {
     #[inline]
     pub fn has_moved_since(&self, last_sequence: u64) -> bool {
         self.sequence() != last_sequence
+    }
+}
+
+/// Spring-damped smoothing over the raw cursor position.
+///
+/// Cursor-driven lighting (`LightingMode::Cursor`) normally tracks the pointer
+/// rigidly. For Liquid Glass surfaces the highlight should trail the pointer
+/// slightly, reading as fluid mass and surface tension. `SmoothedCursor` runs
+/// the raw position through a critically-damped spring once per frame; every
+/// render pass in that frame sees the same smoothed position.
+///
+/// Enabled on the compositor via
+/// [`Compositor::enable_cursor_smoothing`](crate::Compositor::enable_cursor_smoothing).
+#[derive(Debug, Clone)]
+pub struct SmoothedCursor {
+    spring: Spring,
+    /// Timestamp of the last spring step, in seconds. `None` until the first
+    /// sample, which snaps to the raw position instead of swooping in from
+    /// the spring's default origin.
+    last_time: Option<f32>,
+}
+
+impl SmoothedCursor {
+    /// Maximum time step fed to the spring, in seconds. A paused or hitched
+    /// frame glides the highlight toward the pointer instead of teleporting.
+    const MAX_STEP: f32 = 0.1;
+
+    /// Creates a smoother with the given spring parameters.
+    ///
+    /// `stiffness` and `damping` follow the same convention as
+    /// [`Transition`](crate::Transition): damping 1.0 is critically damped,
+    /// below 1.0 overshoots (the highlight "sloshes" past the pointer).
+    pub fn new(stiffness: f32, damping: f32) -> Self {
+        Self {
+            spring: Spring::new(Vec2::ZERO).configure(stiffness, damping),
+            last_time: None,
+        }
+    }
+
+    /// Advances the spring toward the raw cursor position and returns the
+    /// smoothed position.
+    ///
+    /// `time` is the frame timestamp in seconds. Repeated calls with the same
+    /// timestamp (several passes in one frame) re-target the spring but do not
+    /// re-step it, so all passes see one consistent position per frame.
+    pub fn sample(&mut self, raw_x: f32, raw_y: f32, time: f32) -> (f32, f32) {
+        let target = Vec2::new(raw_x, raw_y);
+        self.spring.set_target(target);
+        match self.last_time {
+            None => {
+                self.spring.current = target;
+                self.spring.velocity = Vec2::ZERO;
+                self.last_time = Some(time);
+            }
+            Some(last) => {
+                let dt = time - last;
+                if dt > 0.0 {
+                    self.spring.update(dt.min(Self::MAX_STEP));
+                    self.last_time = Some(time);
+                }
+            }
+        }
+        let pos = self.spring.position();
+        (pos.x, pos.y)
     }
 }
 
@@ -324,5 +392,66 @@ mod tests {
     fn test_late_uniforms_size() {
         // Must be 16 bytes for GPU alignment
         assert_eq!(std::mem::size_of::<LateUniforms>(), 16);
+    }
+
+    #[test]
+    fn smoothed_cursor_first_sample_snaps_to_raw() {
+        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        let (x, y) = smoother.sample(300.0, 400.0, 0.0);
+        assert_eq!((x, y), (300.0, 400.0));
+    }
+
+    #[test]
+    fn smoothed_cursor_lags_behind_a_jump() {
+        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        smoother.sample(0.0, 0.0, 0.0);
+        // Cursor jumps 100px; one 60fps frame later the highlight has moved
+        // toward it but not caught up.
+        let (x, _) = smoother.sample(100.0, 0.0, 1.0 / 60.0);
+        assert!(x > 0.0, "should move toward target, got {x}");
+        assert!(x < 100.0, "should lag behind target, got {x}");
+    }
+
+    #[test]
+    fn smoothed_cursor_converges_to_stationary_target() {
+        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        smoother.sample(0.0, 0.0, 0.0);
+        let mut pos = (0.0, 0.0);
+        for frame in 1..=120 {
+            pos = smoother.sample(100.0, 50.0, frame as f32 / 60.0);
+        }
+        assert!(
+            (pos.0 - 100.0).abs() < 0.5 && (pos.1 - 50.0).abs() < 0.5,
+            "should converge within 2s, got {pos:?}"
+        );
+    }
+
+    #[test]
+    fn smoothed_cursor_same_timestamp_does_not_restep() {
+        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        smoother.sample(0.0, 0.0, 0.0);
+        let first = smoother.sample(100.0, 0.0, 1.0 / 60.0);
+        // Second pass in the same frame: identical position.
+        let second = smoother.sample(100.0, 0.0, 1.0 / 60.0);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn smoothed_cursor_clamps_hitched_frames() {
+        let mut fast = SmoothedCursor::new(630.0, 1.0);
+        fast.sample(0.0, 0.0, 0.0);
+        // A 5-second stall steps the spring by at most MAX_STEP, so the
+        // highlight glides in over subsequent frames instead of teleporting.
+        let (x, _) = fast.sample(100.0, 0.0, 5.0);
+
+        let mut reference = SmoothedCursor::new(630.0, 1.0);
+        reference.sample(0.0, 0.0, 0.0);
+        let (rx, _) = reference.sample(100.0, 0.0, SmoothedCursor::MAX_STEP);
+
+        assert!(
+            (x - rx).abs() < 1e-4,
+            "hitched step {x} != clamped step {rx}"
+        );
+        assert!(x < 100.0, "must not teleport to target, got {x}");
     }
 }

@@ -991,10 +991,14 @@ impl Compositor {
                     materials.shadow_gpu_buffer(),
                 );
 
+            let scene_frame_bind_group = sdf_pipeline
+                .create_frame_bind_group_with_scene(&device, &render_targets.scene.view);
+
             Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
                 render_targets,
+                scene_frame_bind_group,
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
@@ -1174,10 +1178,14 @@ impl Compositor {
                     materials.shadow_gpu_buffer(),
                 );
 
+            let scene_frame_bind_group =
+                sdf_pipeline.create_frame_bind_group_with_scene(device, &render_targets.scene.view);
+
             self.resources = Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
                 render_targets,
+                scene_frame_bind_group,
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
@@ -1496,10 +1504,14 @@ impl Compositor {
             materials.shadow_gpu_buffer(),
         );
 
+        let scene_frame_bind_group =
+            sdf_pipeline.create_frame_bind_group_with_scene(&device, &render_targets.scene.view);
+
         let resources = CompositorResources {
             sdf_pipeline,
             blit_pipeline,
             render_targets,
+            scene_frame_bind_group,
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
@@ -1824,6 +1836,42 @@ impl Compositor {
             .unwrap_or_default()
     }
 
+    /// Enables spring-damped cursor smoothing for Liquid Glass effects.
+    ///
+    /// When enabled, the cursor position that reaches shaders (for
+    /// [`LightingMode::Cursor`](crate::LightingMode::Cursor) highlights and
+    /// other cursor-driven effects) trails the real pointer through a spring,
+    /// so highlights move with fluid inertia instead of rigid tracking.
+    ///
+    /// The smoothed position advances once per rendered frame using the
+    /// frame's `time`. Calling this again replaces the spring parameters and
+    /// restarts smoothing from the next raw cursor sample.
+    ///
+    /// # Example
+    /// ```ignore
+    /// // Liquid Glass: gentle trailing highlight
+    /// compositor.enable_cursor_smoothing(Transition::GENTLE);
+    ///
+    /// // Underdamped: highlight "sloshes" past the pointer
+    /// compositor.enable_cursor_smoothing(Transition::spring(250.0, 0.6));
+    /// ```
+    pub fn enable_cursor_smoothing(&mut self, transition: crate::Transition) {
+        self.state.cursor_smoothing = Some(crate::backend::cursors::SmoothedCursor::new(
+            transition.stiffness,
+            transition.damping,
+        ));
+    }
+
+    /// Disables cursor smoothing; shaders see the raw pointer position again.
+    pub fn disable_cursor_smoothing(&mut self) {
+        self.state.cursor_smoothing = None;
+    }
+
+    /// Returns whether cursor smoothing is currently enabled.
+    pub fn cursor_smoothing_enabled(&self) -> bool {
+        self.state.cursor_smoothing.is_some()
+    }
+
     /// Returns the logical viewport size.
     ///
     /// This is the physical size divided by the scale factor. Use this for
@@ -1989,10 +2037,14 @@ impl Compositor {
             ))
         };
 
+        let scene_frame_bind_group =
+            sdf_pipeline.create_frame_bind_group_with_scene(device, &render_targets.scene.view);
+
         self.resources = Some(CompositorResources {
             sdf_pipeline,
             blit_pipeline,
             render_targets,
+            scene_frame_bind_group,
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
@@ -2086,6 +2138,11 @@ impl Compositor {
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
             resources.render_targets.resize(device, width, height);
+            // The scene target may have been swapped for a new bucket size;
+            // rebuild the caustic-shadow frame bind group against its view.
+            resources.scene_frame_bind_group = resources
+                .sdf_pipeline
+                .create_frame_bind_group_with_scene(device, &resources.render_targets.scene.view);
             // Resize region blur pool to match new blur target dimensions
             if let Some(ref mut pool) = resources.region_blur_pool {
                 let (blur_w, blur_h) = resources.render_targets.blur_size();

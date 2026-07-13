@@ -34,6 +34,13 @@ struct QuadMaterial {
     shadow_count: u32,
     _pad1a: u32, _pad1b: u32,
 
+    // Caustic shadows (Liquid Glass): outer shadows tint from the backdrop
+    // scene behind the shape, as if light focused through the glass.
+    shadow_mode: u32,             // 0 = solid, 1 = caustic
+    shadow_saturation_boost: f32, // 1.0 = neutral
+    shadow_brightness_boost: f32, // 0.0 = neutral
+    _pad_shadow_mode: f32,
+
     // Gradient (zero alpha on both colors = disabled, or use gradient_id for advanced)
     gradient_start: vec4<f32>,
     gradient_end: vec4<f32>,
@@ -210,6 +217,19 @@ struct FrameUniforms {
 
 @group(2) @binding(0)
 var<uniform> frame: FrameUniforms;
+
+// Backdrop scene capture for caustic shadows (part of the per-frame data
+// group). In backdrop render plans this is the Scene texture — the
+// background content captured before blur. In passes without a scene
+// capture (simple path, RTT, the scene render itself) a 1x1 transparent
+// dummy is bound; caustic shadows weight their tint by sampled alpha, so
+// the dummy degrades them to their solid color automatically.
+// Sampled with textureSampleLevel (no derivatives), so it is safe in
+// non-uniform control flow — WebGPU included.
+@group(2) @binding(1)
+var scene_capture: texture_2d<f32>;
+@group(2) @binding(2)
+var scene_capture_sampler: sampler;
 
 // Texture bindings for material system (Group 0)
 // Note: Use texture_array_bind_group_layout() for TextureArray support.
@@ -1946,6 +1966,34 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // Coverage of the actual shape at this fragment (1 inside, 0 outside).
     let inside_shape = 1.0 - smoothstep(-aa_width, aa_width, dist);
 
+    // Caustic shadow tint: light focused through the glass projects the
+    // backdrop's color onto the surface below. Average a small cross of
+    // scene-capture samples at this fragment (per-fragment, so the tint
+    // varies across the shadow like a real caustic). The scene texture is
+    // captured in framebuffer coordinates, so clip_position maps onto it
+    // 1:1; textureSampleLevel needs no derivatives and is legal here even
+    // though shadow_mode is per-material (non-uniform) control flow.
+    // Sampled alpha weights the effect: the 1x1 transparent dummy bound in
+    // passes without a scene capture yields alpha 0 → solid fallback.
+    var caustic_light = vec4<f32>(0.0);
+    if (mat.shadow_mode == 1u && mat.shadow_count > 0u) {
+        let scene_dims = vec2<f32>(textureDimensions(scene_capture));
+        let base_px = in.clip_position.xy;
+        let r = 6.0;
+        var sum = textureSampleLevel(scene_capture, scene_capture_sampler, base_px / scene_dims, 0.0);
+        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(-r, 0.0)) / scene_dims, 0.0);
+        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(r, 0.0)) / scene_dims, 0.0);
+        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(0.0, -r)) / scene_dims, 0.0);
+        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(0.0, r)) / scene_dims, 0.0);
+        caustic_light = sum / 5.0;
+        // Raw UNORM scene targets store gamma-encoded bytes (the same
+        // encoding fs_main applies on write); decode back to linear so the
+        // tint math matches sRGB-view targets.
+        if (frame.blend_space == 1u) {
+            caustic_light = vec4<f32>(srgb_to_linear(caustic_light.rgb), caustic_light.a);
+        }
+    }
+
     for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
         let s = shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)];
         if (s.inset != 0u) {
@@ -1970,7 +2018,17 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             );
             cov = gaussian_coverage(sd, s.sigma);
         }
-        let src = vec4<f32>(s.color.rgb, s.color.a * cov * (1.0 - inside_shape));
+        var shadow_rgb = s.color.rgb;
+        if (mat.shadow_mode == 1u) {
+            // Boost saturation around luma, then lift brightness — the
+            // focused light reads more vivid than the diffuse backdrop.
+            let luma = dot(caustic_light.rgb, vec3<f32>(0.299, 0.587, 0.114));
+            let saturated = mix(vec3<f32>(luma), caustic_light.rgb, mat.shadow_saturation_boost);
+            let caustic_rgb = saturated + vec3<f32>(mat.shadow_brightness_boost);
+            // Weight by sampled alpha: no scene capture → solid fallback.
+            shadow_rgb = mix(s.color.rgb, caustic_rgb, caustic_light.a);
+        }
+        let src = vec4<f32>(shadow_rgb, s.color.a * cov * (1.0 - inside_shape));
         result = blend_over(result, src);
     }
 

@@ -76,7 +76,7 @@ pub mod platform_trait;
 pub mod web;
 
 pub use blend_space::BlendSpace;
-pub use cursors::{CursorPosition, LateUniforms};
+pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
@@ -84,7 +84,7 @@ pub use gradients::{
 pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 pub use materials::{
     DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
-    QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, SurfaceEffect,
+    QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use readback::{ReadbackError, TextureReadback};
