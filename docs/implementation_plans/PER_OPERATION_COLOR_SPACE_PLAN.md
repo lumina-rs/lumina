@@ -1,8 +1,40 @@
 # Per-Operation Color Space
 
-**Status:** Approved (open questions resolved §6) — implementation not started
-**Closes:** filter plan §7.3 items 7 (`color-interpolation-filters` override) and 11 (gamma-sRGB compositing/interpolation option)
+**Status:** Phases 4.1 + 4.3 DONE on `color-space` branch (2026-07-13, `ac07f7c` + `fd602be`, unmerged); 4.2 and 4.4 not started
+**Closes:** filter plan §7.3 items 7 (`color-interpolation-filters` override — ✅ built in 4.3) and 11 (gamma-sRGB compositing/interpolation option — gradients done, blend space pending 4.2)
 **Prereq reading:** `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §7.3, `CSS_VISUAL_PARITY_AUDIT.md`
+
+**As-built notes (read before starting 4.2):**
+
+1. **4.1 shipped as planned** plus one extra decision: `Style::gradient_color_space`
+   promotes simple gradients via the inline path (zero GPU layout change); conic
+   promotion shifts the start angle a quarter turn (the simple and multi-stop conic
+   samplers measure angles differently — pinned by unit test).
+2. **4.3 uncovered and fixed a long-standing inversion.** The blur working textures
+   are sRGB-*format* — hardware sampling already returns linear values — but the
+   kawase/dual_filter "linear" shader variants decoded those samples again, blurring
+   in a super-linear ~γ4.8 space (measured 222 at a black/white edge vs. true
+   linear's 188; the mode named "not linear" was the actually-linear one). Same
+   double conversion around the composite pass's vibrancy. Fixed: `Linear` = plain
+   shaders, `Srgb` = encode-per-tap/decode-result (conversions inverted from the old
+   `_linear` variants). All 35 backdrop-family goldens regenerated — new renders keep
+   blurred color saturated where old ones washed toward white.
+3. **Internal plumbing carries `BlendSpace` end-to-end**, not a bool (revised from
+   the original 4.3 sketch): the inversion bug came precisely from bool-meaning
+   flips between layers, so `is_linear()` is evaluated only at pipeline-selection /
+   uniform-packing sites.
+4. **New follow-up (backdrop gamma dilution):** backdrop blur copies the scene into
+   globally half-res buffers through the hardware sampler, which mixes texels in
+   linear light before the gamma blur runs. `Srgb` backdrop therefore reads ~147 on
+   a 50% stripe field instead of pure gamma 128 (layer filters run full-res and hit
+   133 ≈ pure). Full-fidelity backdrop gamma needs a gamma-aware downsample blit or
+   full-res buffers. Also: per-region `downsample_factor` does not re-size the
+   globally allocated blur targets — pre-existing, discovered while measuring.
+5. **Verification instrument that works:** 50%-coverage stripe fields (16px stripes,
+   σ ≫ period) give position-independent space readouts (linear 188 / gamma 128
+   encoded). Edge-midpoint probes don't — the blurred profile sits ~2px off the
+   geometric edge (unexplained pre-existing offset), and 1px stripes rasterise to
+   flat grey through SDF AA. See `tests/visual/filter_space.rs` module docs.
 
 ## 1. Motivation
 
