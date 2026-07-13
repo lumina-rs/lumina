@@ -143,3 +143,72 @@ fn golden_over_half_clip() {
 
     render_views("corner_radius/over_half_clip", 300, 140, root);
 }
+
+/// Text inside an over-half-radius clip container must flow through the
+/// auto-promoted alpha-mask path and render (sibling of the goldened tests
+/// above, so their baselines stay untouched).
+///
+/// The container sits at x=160 with width 120 — past its own texture-local
+/// coordinate range on the x axis, the geometry that masked the window-space
+/// vs texture-local clip bug the first time.
+#[test]
+#[ignore = "requires GPU backend"]
+fn over_half_clip_renders_text() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(300, 140)).expect("create harness");
+
+    let label = View::new().text("Mask").font_size(24.0).with_style(|s| {
+        s.width_percent(100.0)
+            .height_percent(100.0)
+            .background(Color::srgb(0.15, 0.1, 0.25))
+            .text_color(Color::WHITE)
+    });
+
+    let container = View::new()
+        .with_style(|s| {
+            s.absolute()
+                .top(20.0)
+                .left(160.0)
+                .width(120.0)
+                .height(100.0)
+                .corner_radii([96.0, 96.0, 24.0, 24.0])
+                .overflow(Overflow::Hidden)
+        })
+        .child(label);
+
+    let root = View::new()
+        .with_style(|s| s.width(300.0).height(140.0))
+        .child(container);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 140.0).expect("layout");
+    let interaction = InteractionContext::new();
+    let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
+
+    // Fixture self-guard: a quad-only scene here would silently skip the
+    // entire text path and this test would prove nothing.
+    assert!(
+        !scene.text.is_empty(),
+        "fixture must produce text through scene generation"
+    );
+
+    harness.compositor_mut().queue_positioned_text(&scene.text);
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+        .expect("render");
+
+    let mut bright = 0usize;
+    for y in 20..120usize {
+        for x in 160..280usize {
+            let o = y * 300 * 4 + x * 4;
+            if pixels[o] > 180 && pixels[o + 1] > 180 && pixels[o + 2] > 180 {
+                bright += 1;
+            }
+        }
+    }
+    assert!(
+        bright > 20,
+        "text inside an over-half alpha-mask clip container must render; \
+         found {bright} bright pixels"
+    );
+}

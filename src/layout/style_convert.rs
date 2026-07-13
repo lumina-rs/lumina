@@ -118,22 +118,22 @@ pub fn convert_flex_direction(dir: FlexDirection) -> taffy::FlexDirection {
 /// Converts Lumina JustifyContent to Taffy JustifyContent.
 pub fn convert_justify_content(jc: JustifyContent) -> taffy::JustifyContent {
     match jc {
-        JustifyContent::Start => taffy::JustifyContent::Start,
-        JustifyContent::End => taffy::JustifyContent::End,
-        JustifyContent::Center => taffy::JustifyContent::Center,
-        JustifyContent::SpaceBetween => taffy::JustifyContent::SpaceBetween,
-        JustifyContent::SpaceAround => taffy::JustifyContent::SpaceAround,
-        JustifyContent::SpaceEvenly => taffy::JustifyContent::SpaceEvenly,
+        JustifyContent::Start => taffy::JustifyContent::START,
+        JustifyContent::End => taffy::JustifyContent::END,
+        JustifyContent::Center => taffy::JustifyContent::CENTER,
+        JustifyContent::SpaceBetween => taffy::JustifyContent::SPACE_BETWEEN,
+        JustifyContent::SpaceAround => taffy::JustifyContent::SPACE_AROUND,
+        JustifyContent::SpaceEvenly => taffy::JustifyContent::SPACE_EVENLY,
     }
 }
 
 /// Converts Lumina AlignItems to Taffy AlignItems.
 pub fn convert_align_items(ai: AlignItems) -> taffy::AlignItems {
     match ai {
-        AlignItems::Stretch => taffy::AlignItems::Stretch,
-        AlignItems::Start => taffy::AlignItems::Start,
-        AlignItems::End => taffy::AlignItems::End,
-        AlignItems::Center => taffy::AlignItems::Center,
+        AlignItems::Stretch => taffy::AlignItems::STRETCH,
+        AlignItems::Start => taffy::AlignItems::START,
+        AlignItems::End => taffy::AlignItems::END,
+        AlignItems::Center => taffy::AlignItems::CENTER,
     }
 }
 

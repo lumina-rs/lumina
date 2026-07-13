@@ -4750,11 +4750,23 @@ impl Compositor {
             .view
             .clone();
 
-        // Compute global max_z across all groups for consistent normalization
+        // Compute global max_z across all groups for consistent normalization.
+        // Queued glyphs participate in the same depth range as quads: text may
+        // legitimately sit above every quad in the frame (a label over the top
+        // panel), and normalizing against a quad-only max would push its depth
+        // past the far plane and silently clip it. The auto-backdrop path folds
+        // text into max_z the same way (`SortedRenderData::from_items`).
         let max_z = converted_groups
             .iter()
             .flat_map(|(_, _, _, _, _, instances, _, _, _)| instances.iter().map(|q| q.position[2]))
             .fold(1.0_f32, |acc, z| acc.max(z));
+        #[cfg(feature = "text")]
+        let max_z = self
+            .state
+            .queued_text
+            .iter()
+            .map(|t| t.z_index)
+            .fold(max_z, f32::max);
 
         // Store global max_z so text rendering normalizes z-values against the same
         // range as quads, preventing overlay text from using a disconnected z-scale.
