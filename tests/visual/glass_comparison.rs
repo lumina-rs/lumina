@@ -374,14 +374,47 @@ fn golden_glass_comparison_clear_tinted() {
 /// `render_clipped_quads`, then asserts SSIM > 0.97. This validates that the
 /// clipped path's backdrop blur implementation produces visually equivalent
 /// output to the established auto-path.
+///
+/// The scene carries text — a label under the glass (part of the backdrop
+/// input) and one on top of it — so the comparison covers the glyph route
+/// through both paths, not just quads. A path that drops or mis-orders text
+/// diverges structurally and fails the SSIM bound.
 #[test]
 #[ignore = "requires GPU backend"]
 fn glass_parity_auto_vs_clipped() {
     use lumina::layout::ClippedQuadGroup;
     use lumina::testing::{CompositorTestHarness, compute_ssim};
 
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
+
+    // The queue drains on every render, so re-queue before each path.
+    fn queue_parity_text(compositor: &mut Compositor) {
+        // Under the glass panel (200, 340, 200x120): blurred by the backdrop.
+        compositor
+            .text("Under glass")
+            .at(220.0, 380.0)
+            .size(28.0)
+            .color(Color::BLACK)
+            .z(0.5)
+            .queue();
+        // On top of the glass: composited after the blur.
+        compositor
+            .text("Test123")
+            .at(235.0, 460.0)
+            .size(36.0)
+            .color(Color::BLACK)
+            .z(2.0)
+            .queue();
+        // Control label away from the panel: plain main-pass text.
+        compositor
+            .text("Control")
+            .at(40.0, 600.0)
+            .size(28.0)
+            .color(Color::BLACK)
+            .z(0.5)
+            .queue();
+    }
 
     // Background content + glass panel with glass_regular_dark
     let mut quads = background_quads();
@@ -399,6 +432,7 @@ fn glass_parity_auto_vs_clipped() {
     );
 
     // Reference: auto-backdrop path
+    queue_parity_text(harness.compositor_mut());
     let auto_pixels = harness
         .render_auto_backdrop(&quads, wgpu::Color::WHITE, 0.0)
         .expect("Auto-backdrop render failed");
@@ -414,6 +448,7 @@ fn glass_parity_auto_vs_clipped() {
         screen_layer: None,
         scroll_container_key: None,
     }];
+    queue_parity_text(harness.compositor_mut());
     let clipped_pixels = harness
         .render_clipped_groups(&groups, wgpu::Color::WHITE)
         .expect("Clipped render failed");
@@ -421,6 +456,30 @@ fn glass_parity_auto_vs_clipped() {
     // Save both for visual inspection
     save_image("parity_auto", &auto_pixels);
     save_image("parity_clipped", &clipped_pixels);
+
+    // Fixture self-guard: the parity comparison can't catch text dropped on
+    // BOTH sides. The control label at (40, 600) must have left dark glyph
+    // pixels on the white background in each render.
+    let control_glyph_pixels = |pixels: &[u8]| -> usize {
+        let stride = (W * 4) as usize;
+        let mut n = 0;
+        for y in 595..640usize {
+            for x in 35..170usize {
+                let o = y * stride + x * 4;
+                if pixels[o] < 100 && pixels[o + 1] < 100 && pixels[o + 2] < 100 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let auto_glyphs = control_glyph_pixels(&auto_pixels);
+    let clipped_glyphs = control_glyph_pixels(&clipped_pixels);
+    assert!(
+        auto_glyphs > 20 && clipped_glyphs > 20,
+        "fixture must render text through both paths \
+         (auto: {auto_glyphs} glyph px, clipped: {clipped_glyphs} glyph px)"
+    );
 
     let ssim = compute_ssim(&auto_pixels, &clipped_pixels, W, H);
     println!("SSIM(auto, clipped) = {ssim:.6}");
