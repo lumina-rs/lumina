@@ -1,6 +1,6 @@
 # Per-Operation Color Space
 
-**Status:** Phases 4.1 + 4.3 DONE on `color-space` branch (2026-07-13, `ac07f7c` + `fd602be`, unmerged); 4.2 and 4.4 not started
+**Status:** ✅ ALL PHASES DONE on `color-space` branch (2026-07-13, `ac07f7c` → `0086845`, unmerged)
 **Closes:** filter plan §7.3 items 7 (`color-interpolation-filters` override — ✅ built in 4.3) and 11 (gamma-sRGB compositing/interpolation option — gradients done, blend space pending 4.2)
 **Prereq reading:** `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §7.3, `CSS_VISUAL_PARITY_AUDIT.md`
 
@@ -35,6 +35,28 @@
    encoded). Edge-midpoint probes don't — the blurred profile sits ~2px off the
    geometric edge (unexplained pre-existing offset), and 1px stripes rasterise to
    flat grey through SDF AA. See `tests/visual/filter_space.rs` module docs.
+6. **4.2 shipped derived, not stored.** The blend space is `BlendSpace::of_format(render
+   format)` everywhere — `RendererConfig::blend_space` only picks the format strategy
+   (`remove_srgb_suffix` vs `add`); compositor, pipelines, and tests derive. Fragments
+   gamma-encode output on raw targets via per-pipeline uniform flags (sdf wraps its
+   shading in an encoding `fs_main`; text/sdf_text/material carry flags). Filter
+   pipelines clamp their conversion requests **internally against their own stored
+   target format** (`effective_filter_space`) — under gamma compositing pass-through IS
+   gamma filtering, and no call site can get the direction wrong. The mixed-content
+   golden's opaque-pixel invariants caught nine missed `SdfFrameUniforms::without_cursor`
+   sites the `::new`-only audit overlooked — keep those invariants when adding writers.
+7. **4.4 collapsed into one call:** `RendererConfig::css_compat_colors()` =
+   `with_blend_space(Srgb)`; filters and simple-gradient defaults follow by derivation
+   (browsers interpolate default gradients on encoded values). Explicit spaces on
+   inline/advanced gradients are respected in every mode — the authored-linear escape
+   hatch under gamma compositing. Capstone: `gel/gel_button_srgb.png` matches the
+   browser reference's saturated body and tinted shine; `tests/visual/blend_space.rs`
+   computes the gel numbers from the transfer functions ((96,136,211) browser triple,
+   (137,165,219) shine stack, integer-exact).
+8. **Known v1 gaps under gamma compositing:** backdrop tint/fill colors reach the
+   composite shader as linear values (exact for the neutral default tint; colored
+   glass tints deviate); vibrant text samples the live backdrop assuming linear
+   values. Both need per-shader encode plumbing if a consumer demands them.
 
 ## 1. Motivation
 
