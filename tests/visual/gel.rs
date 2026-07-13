@@ -147,10 +147,10 @@ fn gel_button(focused: bool) -> View {
     });
 
     // The label: default button ink (black), tracked .0375em, with the
-    // primary variant's blue-tinted shadow (0 .25em .2em). The CSS also
-    // strokes the glyphs .025em black — imperceptible at 1.2px on black ink,
-    // and our outline path renders sub-pixel strokes as a soft halo, so it is
-    // deliberately omitted rather than mis-rendered.
+    // primary variant's blue-tinted shadow (0 .25em .2em), and the CSS
+    // `.025em #000` stroke. `-webkit-text-stroke` is centered on the glyph
+    // edge while our outline grows outward only, so the 1.2px CSS stroke maps
+    // to 0.6px outside — a subtle fattening of the black ink.
     View::new()
         .with_style(|s| {
             s.width(BTN_W)
@@ -176,6 +176,7 @@ fn gel_button(focused: bool) -> View {
         .text_align(TextAlign::Center)
         .text_valign(TextValign::Center)
         .letter_spacing(0.0375 * EM)
+        .text_outline(Color::BLACK, 0.025 * EM / 2.0)
         .text_blur_shadow(Color::rgba(30, 77, 161, 128), [0.0, 0.25 * EM], 0.2 * EM)
         .child(shine)
         .child(glow)

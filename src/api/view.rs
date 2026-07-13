@@ -1410,6 +1410,10 @@ impl View {
 
     /// Adds an outline/stroke to the text.
     ///
+    /// The outline grows outward from the glyph edge and renders under the
+    /// fill; to match CSS `-webkit-text-stroke` (a centered stroke), use half
+    /// the CSS width.
+    ///
     /// If no text content exists, creates one with an empty string.
     ///
     /// # Example

@@ -459,11 +459,12 @@ both visually inspected against the reference screenshot.
 **Named deviations from the browser render** (mechanisms identified, ledgered — not
 mysteries): the gel reads lighter/less saturated because Lumina composites and interpolates
 in linear light while browsers do both in gamma sRGB (§7.3 item 11 — e.g.
-`rgba(0,65,184,.625)` over white is `(96,136,211)` in a browser, `(168,174,215)` linear);
-and the `.025em` text stroke is omitted — imperceptible at 1.2px, and sub-pixel outlines
-currently render as a soft halo (§7.3 item 13). *(The shine's over-half corner arcs were a
-third deviation until §7.3 item 12 landed: the goldens now use the raw CSS radii
-`2em 2em .5em .5em`, normalized by the engine's border-radius overlap rule.)*
+`rgba(0,65,184,.625)` over white is `(96,136,211)` in a browser, `(168,174,215)` linear).
+*(Two earlier deviations have since closed: the shine's over-half corner arcs (§7.3 item 12
+— the goldens use the raw CSS radii `2em 2em .5em .5em`, normalized by the engine's
+border-radius overlap rule), and the `.025em` text stroke (§7.3 item 13 — in the goldens as
+a 0.6px outside-only same-color outline, the centered→outside width mapping, now that the
+partitioned-coverage fix renders sub-pixel strokes as a crisp fattening, not a halo).)*
 
 | CSS | Lumina primitive | Status |
 |---|---|---|
@@ -476,6 +477,7 @@ third deviation until §7.3 item 12 landed: the goldens now use the raw CSS radi
 | `:after` bottom glow: gradient + `filter: blur(3px)` | child view, `inline_gradient` + `.filter(Blur(3.0))` | ✅ §5, in the golden |
 | `2em 2em .5em .5em` asymmetric radii on shine | `corner_radii` per-corner | ✅ in the golden |
 | `text-shadow` on the label | `View::text_blur_shadow` → `TextShadow` | ✅ audit resolved: exists, in the golden |
+| `-webkit-text-stroke: .025em #000` | `View::text_outline` at half the CSS width | ✅ §7.3 item 13, in the golden |
 
 Every layer is an instanced quad or one cached filter RTT; nothing required a hack.
 
@@ -875,9 +877,36 @@ voice; no as-built code or test backs them — treat each as unknown until verif
     the true arcs). Gel goldens regenerated at the raw CSS radii — workaround gone. Boundary
     exactness is proven against a brute-force CSS boundary polyline; `corner_radius/` goldens
     pin over-half fills and an over-half `overflow:hidden` clip end-to-end.
-13. **Sub-pixel text outlines render as a soft halo.** The styled-text outline path turns a
-    <1px stroke (`-webkit-text-stroke: .025em`) into a translucent fringe around the glyphs
-    instead of a crisp fattening; the gel omits its stroke because of this.
+13. **Sub-pixel text outlines render as a soft halo — ✅ DONE (2026-07-12,
+    `text-stroke-compositing` branch).**
+    As built: the bug was compositing, not sampling. The ring (`dilated − fill`) and the
+    fill are nested coverages of one shape — their union IS the dilated glyph — but both
+    outline shaders stacked them as independent alpha layers (`alpha_over` in
+    `styled_text.wgsl`, `outline_visible·(1−fill_alpha)` in `sdf_text.wgsl`),
+    under-covering wherever both are fractional: dilated 1.0 + fill 0.5 + same-color
+    opaque stroke composited to 0.75 instead of 1.0. At ≥3px widths only a ~1px sliver of
+    the ring sits in that regime; at sub-pixel widths the entire stroke does — the halo.
+    Fixed by partitioning the pixel instead: with `D = max(outline, fill)`, `F = fill`,
+    straight paints `(c_f, a_f)`/`(c_s, a_s)`, the glyph+stroke layer accumulates
+    premultiplied as `rgb = c_s·a_s·(D−F) + (c_f·a_f + c_s·a_s·(1−a_f))·F`,
+    `a = a_s·(D−F) + (a_f + a_s·(1−a_f))·F` — a same-color opaque stroke becomes pure edge
+    displacement. The 16-tap dilation is untouched (near-exact at sub-pixel widths); the
+    shadow stays an independent layer; the `width == 0` branch is the old fill-only path
+    bit-for-bit (plain-text golden corpus byte-identical). Semantics documented on
+    `TextStyle::outline`/`TextOutline`/`View::text_outline`: outside-only under the fill,
+    so centered CSS `-webkit-text-stroke` maps as `width ≈ css_width / 2`. `outline_width`
+    is logical px, scaled to physical on upload (`scale_styled_glyph`). Pixel proofs in
+    `tests/visual/text_outline.rs`: `subpixel_same_color_stroke_is_crisp_fattening` (alpha
+    profile tracks the dilated baseline within ±30 counts and the 0.5-crossing shifts
+    outward ≈ the width — fails on the pre-fix shader with a 60-count mid-ramp deficit),
+    `wide_stroke_still_renders_correctly`,
+    `contrasting_stroke_ring_is_stroke_color_fill_untouched`,
+    `zero_width_outline_is_byte_identical`, and
+    `sdf_subpixel_same_color_stroke_is_crisp_fattening` (the old SDF formula's milder
+    artifact was *over*-coverage `F·(1−D)`; the partition is exact). Outlined-text goldens
+    regenerated (`styled_text/{thin,thick,shadow_and}_outline`,
+    `frame_api/positioned_text_styled`); the gel goldens now carry the CSS `.025em #000`
+    stroke as `View::text_outline(BLACK, 0.6)` — the capstone's last omitted feature.
 14. **Per-corner shadow radii — ✅ DONE (2026-07-05, `shadow-radii` branch).**
     As built: `rounded_box_shadow` (WGSL + `math::sdf` mirror) generalized to per-corner
     radii `[tl, tr, br, bl]` — still the exact Wallace closed form, not the

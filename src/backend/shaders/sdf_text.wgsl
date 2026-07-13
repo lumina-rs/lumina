@@ -192,19 +192,28 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Apply outline if width > 0
     if in.outline_width > 0.0 {
-        // Use true SDF for outline (smoother, better for effects)
-        // Outline is at distance = outline_width from edge
+        // Use true SDF for outline (smoother, better for effects):
+        // the dilated glyph is the fill grown by outline_width.
         let outline_dist = true_sd + in.outline_width / px_range;
         let outline_alpha = clamp(outline_dist * px_range + 0.5, 0.0, 1.0);
 
-        // Blend: outline behind fill
-        let outline_visible = outline_alpha * (1.0 - fill_alpha);
-        final_color = mix(
-            in.outline_color.rgb * in.outline_color.a * outline_visible,
-            final_color * final_alpha,
-            final_alpha / max(final_alpha + outline_visible * in.outline_color.a, 0.001)
-        );
-        final_alpha = final_alpha + outline_visible * in.outline_color.a;
+        // The dilated glyph and the fill are nested coverages of one shape —
+        // ring ∪ fill IS the dilated glyph — not independent alpha layers.
+        // Blending them as separate layers under-covers wherever both are
+        // fractional, which at sub-pixel widths turns the whole stroke into a
+        // translucent halo. Partition the pixel instead: fraction `fill_alpha`
+        // is fill paint over stroke paint, `dilated - fill_alpha` is stroke
+        // paint alone. Accumulate premultiplied, divide back to straight.
+        // The MSDF fill and true-SDF dilation can disagree by a fraction of a
+        // texel near corners; max() enforces the fill ⊆ dilated nesting.
+        let dilated = max(outline_alpha, fill_alpha);
+        let ring_cov = dilated - fill_alpha;
+        let fill_a = in.color.a;
+        let stroke_a = in.outline_color.a;
+        let glyph_premult = in.outline_color.rgb * stroke_a * ring_cov
+            + (in.color.rgb * fill_a + in.outline_color.rgb * stroke_a * (1.0 - fill_a)) * fill_alpha;
+        final_alpha = stroke_a * ring_cov + (fill_a + stroke_a * (1.0 - fill_a)) * fill_alpha;
+        final_color = glyph_premult / max(final_alpha, 0.001);
     }
 
     // Apply shadow if alpha > 0

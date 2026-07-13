@@ -236,7 +236,11 @@ impl TextShadow {
 
 /// Text outline/stroke configuration.
 ///
-/// Defines an outline effect around text characters.
+/// Defines an outline effect around text characters. The outline grows
+/// **outward only** and renders **under the fill** — the fill's edge never
+/// moves. CSS `-webkit-text-stroke` centers its stroke on the glyph edge
+/// instead, so to match a CSS stroke use half its width:
+/// `width ≈ css_width / 2`.
 ///
 /// # Example
 ///

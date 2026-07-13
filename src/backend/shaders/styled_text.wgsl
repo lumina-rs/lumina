@@ -337,23 +337,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         result = vec4<f32>(in.shadow_color.rgb, shadow_final_alpha);
     }
 
-    // Layer 2: Outline (middle layer)
-    // The outline should only appear OUTSIDE the fill glyph (as a ring around it)
+    // Layer 2: Outline + fill as ONE partitioned coverage.
+    // The ring and the fill are nested coverages of the same shape — their
+    // union IS the dilated glyph — not independent alpha layers. Compositing
+    // them with alpha_over under-covers wherever both are fractional (dilated
+    // coverage 1.0, fill 0.5, same-color opaque stroke: true alpha is 1.0,
+    // alpha_over yields 0.75). At stroke widths >= a few px only a thin sliver
+    // of the ring is fractional, but at sub-pixel widths the ENTIRE stroke is,
+    // which renders as a translucent halo instead of a crisp fattening.
+    // Partition the pixel instead: fraction `fill_alpha` is fill paint over
+    // stroke paint, fraction `dilated - fill_alpha` is stroke paint alone, and
+    // the rest is uncovered. Accumulate premultiplied, then divide back to
+    // straight alpha for alpha_over.
     // Note: outline_alpha() calls textureSample, which requires uniform control flow.
     // Compute unconditionally and mask with outline_width to satisfy WebGPU validation.
     let outline_a = outline_alpha(in.uv, max(in.outline_width, 0.001), in.uv_scale, in.uv_bounds);
     if in.outline_width > 0.0 {
-        // Mask: outline is visible where the dilated glyph extends beyond the fill
-        let outline_ring_alpha = clamp(outline_a - fill_alpha, 0.0, 1.0);
-        let outline_final_alpha = in.outline_color.a * outline_ring_alpha;
+        // The outline taps don't include the center sample, so enforce the
+        // fill ⊆ dilated nesting against tap-estimate noise.
+        let dilated = max(outline_a, fill_alpha);
+        let ring_cov = dilated - fill_alpha;
+        let fill_a = in.color.a;
+        let stroke_a = in.outline_color.a;
+        let glyph_premult = in.outline_color.rgb * stroke_a * ring_cov
+            + (in.color.rgb * fill_a + in.outline_color.rgb * stroke_a * (1.0 - fill_a)) * fill_alpha;
+        let glyph_a = stroke_a * ring_cov + (fill_a + stroke_a * (1.0 - fill_a)) * fill_alpha;
+        let glyph_rgb = glyph_premult / max(glyph_a, 0.001);
 
-        // Composite outline over shadow
-        result = alpha_over(in.outline_color.rgb, outline_final_alpha, result.rgb, result.a);
+        // The shadow stays an independent layer: it is offset/blurred content,
+        // not a coverage of the glyph shape.
+        result = alpha_over(glyph_rgb, glyph_a, result.rgb, result.a);
+    } else {
+        // Layer 3: Fill only (front layer)
+        result = alpha_over(in.color.rgb, fill_final_alpha, result.rgb, result.a);
     }
-
-    // Layer 3: Fill (front layer)
-    // Composite fill over everything
-    result = alpha_over(in.color.rgb, fill_final_alpha, result.rgb, result.a);
 
     return result;
 }

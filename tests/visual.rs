@@ -78,6 +78,9 @@ mod edge_cases;
 #[path = "visual/text.rs"]
 mod text;
 
+#[path = "visual/text_outline.rs"]
+mod text_outline;
+
 #[path = "visual/scalable_text.rs"]
 mod scalable_text;
 
