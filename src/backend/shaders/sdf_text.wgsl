@@ -15,8 +15,16 @@
 struct Uniforms {
     // [viewport_width, viewport_height, atlas_width, atlas_height]
     viewport_atlas: vec4<f32>,
-    // [sdf_range, padding, padding, padding]
+    // [sdf_range, blend_space (1.0 = raw target, gamma-encode output), pad, pad]
     params: vec4<f32>,
+}
+
+// sRGB encode (IEC 61966-2-1) for raw UNORM targets.
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cutoff = vec3<f32>(0.0031308);
+    let srgb_low = c * 12.92;
+    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(srgb_high, srgb_low, c <= cutoff);
 }
 
 @group(0) @binding(0)
@@ -231,6 +239,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         final_alpha = final_alpha + shadow_visible;
     }
 
-    // Premultiplied alpha output
+    // Premultiplied alpha output; gamma-encoded on raw UNORM targets so the
+    // hardware coverage blend runs on encoded bytes (browser/legacy look).
+    if uniforms.params.y == 1.0 {
+        final_color = linear_to_srgb(max(final_color, vec3<f32>(0.0)));
+    }
     return vec4<f32>(final_color, final_alpha);
 }

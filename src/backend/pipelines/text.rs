@@ -29,6 +29,11 @@ pub struct TextUniforms {
     /// the window's (0,0) — the scroll content-layer RTTs. `[0, 0]` for the
     /// main pass and all window-space targets.
     pub viewport_offset: [f32; 2],
+    /// 1 = raw (non-sRGB) target: the shader gamma-encodes output rgb;
+    /// 0 = sRGB view (default). Derived from `BlendSpace::of_format`.
+    pub blend_space: u32,
+    /// Padding to a 16-byte multiple for WebGPU uniform alignment.
+    pub _pad: [u32; 3],
 }
 
 impl Default for TextUniforms {
@@ -36,6 +41,8 @@ impl Default for TextUniforms {
         Self {
             viewport_size: [800.0, 600.0],
             viewport_offset: [0.0, 0.0],
+            blend_space: 0,
+            _pad: [0; 3],
         }
     }
 }
@@ -751,7 +758,7 @@ mod tests {
 
     #[test]
     fn text_uniforms_size() {
-        // Verify uniform struct is 16 bytes (4 x f32)
-        assert_eq!(std::mem::size_of::<TextUniforms>(), 16);
+        // Verify uniform struct is 32 bytes (2 vec2 + flag + pad, 16-byte aligned)
+        assert_eq!(std::mem::size_of::<TextUniforms>(), 32);
     }
 }

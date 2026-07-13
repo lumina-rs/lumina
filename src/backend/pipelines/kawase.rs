@@ -80,6 +80,8 @@ pub struct KawasePipeline {
     pipeline_gamma: wgpu::RenderPipeline,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl KawasePipeline {
@@ -221,6 +223,7 @@ impl KawasePipeline {
         });
 
         Self {
+            target_format,
             pipeline,
             pipeline_gamma,
             texture_bind_group_layout,
@@ -331,7 +334,11 @@ impl KawasePipeline {
                 multiview_mask: None,
             });
 
-            let pipeline = if filter_space.is_linear() {
+            let effective = crate::backend::BlendSpace::effective_filter_space(
+                filter_space,
+                crate::backend::BlendSpace::of_format(self.target_format),
+            );
+            let pipeline = if effective.is_linear() {
                 &self.pipeline
             } else {
                 &self.pipeline_gamma
@@ -562,6 +569,7 @@ impl KawasePipeline {
         });
 
         KawaseStencilPipeline {
+            target_format,
             pipeline,
             pipeline_gamma,
             texture_bind_group_layout,
@@ -620,6 +628,8 @@ pub struct KawaseStencilPipeline {
     pipeline_gamma: wgpu::RenderPipeline,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     compare: StencilCompare,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl KawaseStencilPipeline {
@@ -773,7 +783,11 @@ impl KawaseStencilPipeline {
                 multiview_mask: None,
             });
 
-            let pipeline = if filter_space.is_linear() {
+            let effective = crate::backend::BlendSpace::effective_filter_space(
+                filter_space,
+                crate::backend::BlendSpace::of_format(self.target_format),
+            );
+            let pipeline = if effective.is_linear() {
                 &self.pipeline
             } else {
                 &self.pipeline_gamma

@@ -536,7 +536,11 @@ impl DualFilterPipeline {
             ],
         });
 
-        let pipeline = match (downsample, filter_space.is_linear()) {
+        let effective = crate::backend::BlendSpace::effective_filter_space(
+            filter_space,
+            crate::backend::BlendSpace::of_format(self.target_format),
+        );
+        let pipeline = match (downsample, effective.is_linear()) {
             (true, true) => &self.downsample_pipeline,
             (true, false) => &self.downsample_pipeline_gamma,
             (false, true) => &self.upsample_pipeline,
@@ -754,6 +758,7 @@ impl DualFilterPipeline {
         });
 
         DualFilterStencilPipeline {
+            target_format,
             upsample_pipeline,
             upsample_pipeline_gamma,
             uniform_bind_group_layout,
@@ -782,6 +787,8 @@ pub struct DualFilterStencilPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     compare: StencilCompare,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl DualFilterStencilPipeline {
@@ -894,7 +901,11 @@ impl DualFilterStencilPipeline {
             multiview_mask: None,
         });
 
-        let pipeline = if filter_space.is_linear() {
+        let effective = crate::backend::BlendSpace::effective_filter_space(
+            filter_space,
+            crate::backend::BlendSpace::of_format(self.target_format),
+        );
+        let pipeline = if effective.is_linear() {
             &self.upsample_pipeline
         } else {
             &self.upsample_pipeline_gamma

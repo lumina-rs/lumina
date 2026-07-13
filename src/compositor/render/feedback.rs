@@ -166,6 +166,11 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     let text_uniforms = TextUniforms {
         viewport_size: [viewport.width as f32, viewport.height as f32],
         viewport_offset: [0.0, 0.0],
+        blend_space: u32::from(
+            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                .is_linear(),
+        ),
+        _pad: [0; 3],
     };
     let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -286,6 +291,11 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     let text_uniforms = TextUniforms {
         viewport_size: [viewport.width as f32, viewport.height as f32],
         viewport_offset: [0.0, 0.0],
+        blend_space: u32::from(
+            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                .is_linear(),
+        ),
+        _pad: [0; 3],
     };
     let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 

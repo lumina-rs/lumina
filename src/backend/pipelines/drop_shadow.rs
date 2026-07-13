@@ -93,6 +93,8 @@ pub struct DropShadowPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl DropShadowPipeline {
@@ -204,6 +206,7 @@ impl DropShadowPipeline {
         });
 
         Self {
+            target_format,
             pipeline,
             uniform_bind_group_layout,
             texture_bind_group_layout,
@@ -227,7 +230,10 @@ impl DropShadowPipeline {
             params.width,
             params.height,
             params.color,
-            params.filter_space,
+            crate::backend::BlendSpace::effective_filter_space(
+                params.filter_space,
+                crate::backend::BlendSpace::of_format(self.target_format),
+            ),
         );
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Drop Shadow Uniform Buffer"),

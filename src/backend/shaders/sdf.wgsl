@@ -203,7 +203,7 @@ struct FrameUniforms {
     cursor_pressure: f32,        // Cursor pressure (0.0-1.0) for stylus/touch
     viewport_offset: vec2<f32>,  // Viewport offset for RTT rendering (world-space origin)
     debug_mode: u32,             // 0=none, 1=z_heatmap, 2=layer, 3=material, 4=wireframe
-    _pad_debug_a: u32,
+    blend_space: u32,            // 1 = raw (non-sRGB) target: encode output; 0 = sRGB view
     _pad_debug_b: u32,
     _pad_debug_c: u32,
 }
@@ -1802,8 +1802,10 @@ fn calculate_surface_effect(
 // 5. Specular highlight (if specular_intensity > 0) - glossy surface
 // 6. Displacement overlay (if displacement_strength > 0) - animated distortion
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+// The full quad shading path. Wrapped by fs_main, which gamma-encodes the
+// result when the render target is a raw (non-sRGB) view — everything in
+// here works in linear light either way.
+fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // Fragment-shader clipping — replaces hardware scissor rects.
     // clip_position.xy is in framebuffer coordinates (physical pixels of the
     // *render target*); adding viewport_offset maps it back to content space,
@@ -2321,4 +2323,16 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = 1.0 - smoothstep(lo, hi, dist);
 
     return vec4<f32>(alpha, 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    var color = shade_quad(in);
+    // Gamma-encoded output for raw UNORM targets (BlendSpace::Srgb): the
+    // hardware then blends the stored bytes, the way browsers composite
+    // SDR. Alpha is coverage and never gamma-encoded.
+    if frame.blend_space == 1u {
+        color = vec4<f32>(linear_to_srgb(max(color.rgb, vec3<f32>(0.0))), color.a);
+    }
+    return color;
 }

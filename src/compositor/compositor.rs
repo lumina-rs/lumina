@@ -2284,6 +2284,17 @@ impl Compositor {
         &self.state.backdrop_config
     }
 
+    /// The blend space the render format implies — derived, never stored,
+    /// so configuration can never disagree with what the hardware does
+    /// (see [`BlendSpace::of_format`](crate::backend::BlendSpace::of_format)).
+    /// `Linear` until the compositor is initialized with a format.
+    pub fn blend_space(&self) -> crate::backend::BlendSpace {
+        self.state
+            .surface_format
+            .map(crate::backend::BlendSpace::of_format)
+            .unwrap_or_default()
+    }
+
     /// Sets the maximum number of simultaneous backdrop regions.
     ///
     /// Call this before rendering with backdrop effects to pre-allocate
@@ -2788,6 +2799,7 @@ impl Compositor {
 
         // Prepare frame uniforms
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
+            .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let queue = self
@@ -3811,6 +3823,8 @@ impl Compositor {
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -3949,6 +3963,8 @@ impl Compositor {
         let text_uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -5073,6 +5089,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
+            .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = resources
             .sdf_pipeline
@@ -5912,6 +5929,7 @@ impl Compositor {
                     [target.width as f32, target.height as f32],
                     time,
                 )
+                .with_blend_space(self.blend_space())
                 .with_debug_mode(self.state.debug_mode);
                 rtt_uniforms.viewport_offset = *origin;
                 resources
@@ -6898,6 +6916,7 @@ impl Compositor {
                     // the no-op sentinel, so the subtree renders unclipped and full-bleed.
                     let mut rtt_uniforms =
                         SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
+                            .with_blend_space(self.blend_space())
                             .with_debug_mode(self.state.debug_mode);
                     rtt_uniforms.viewport_offset = [origin_x, origin_y];
                     let rtt_uniforms_offset = {
@@ -7647,6 +7666,7 @@ impl Compositor {
                         [coalesced.mask_w as f32, coalesced.mask_h as f32],
                         time,
                     )
+                    .with_blend_space(self.blend_space())
                     .with_debug_mode(self.state.debug_mode);
                     rtt_uniforms.viewport_offset =
                         [coalesced.mask_x as f32, coalesced.mask_y as f32];
@@ -7937,6 +7957,7 @@ impl Compositor {
                         [coalesced.mask_w as f32, coalesced.mask_h as f32],
                         time,
                     )
+                    .with_blend_space(self.blend_space())
                     .with_debug_mode(self.state.debug_mode);
                     let mask_uniforms_offset = {
                         let resources = self
@@ -8347,6 +8368,11 @@ impl Compositor {
             let text_uniforms = crate::TextUniforms {
                 viewport_size: [width as f32, height as f32],
                 viewport_offset: [0.0, 0.0],
+                blend_space: u32::from(
+                    !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                        .is_linear(),
+                ),
+                _pad: [0; 3],
             };
             let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -8437,6 +8463,11 @@ impl Compositor {
             let text_uniforms = crate::TextUniforms {
                 viewport_size: [width as f32, height as f32],
                 viewport_offset: [0.0, 0.0],
+                blend_space: u32::from(
+                    !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                        .is_linear(),
+                ),
+                _pad: [0; 3],
             };
             let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
@@ -8894,6 +8925,8 @@ impl Compositor {
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
@@ -8998,6 +9031,8 @@ impl Compositor {
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
@@ -9624,6 +9659,7 @@ impl Compositor {
 
         // Frame uniforms for the offscreen target size
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], 0.0)
+            .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode);
         let frame_uniforms_offset = {
             let resources = self
@@ -9858,6 +9894,8 @@ impl Compositor {
         let uniforms = TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset: [0.0, 0.0],
+            blend_space: u32::from(!self.blend_space().is_linear()),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &uniforms);
 
@@ -10375,6 +10413,7 @@ impl Compositor {
                 // Pass 1: content into the pool RTT, in mask-local space.
                 let mut mask_local_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                        .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode);
                 mask_local_uniforms.viewport_offset = [mask_x as f32, mask_y as f32];
                 let mask_local_offset = {
@@ -10446,6 +10485,7 @@ impl Compositor {
                 // Pass 2: the mask shape into the pool's mask texture.
                 let mask_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                        .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode);
                 let mask_uniforms_offset = {
                     let resources = self
@@ -10721,6 +10761,11 @@ fn render_text_groups_to_target(
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset,
+            blend_space: u32::from(
+                !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                    .is_linear(),
+            ),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -10786,6 +10831,11 @@ fn render_text_groups_to_target(
         let text_uniforms = crate::TextUniforms {
             viewport_size: [width as f32, height as f32],
             viewport_offset,
+            blend_space: u32::from(
+                !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                    .is_linear(),
+            ),
+            _pad: [0; 3],
         };
         let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
@@ -10870,6 +10920,11 @@ fn render_text_ranges_to_rtt(
     let uniforms = crate::TextUniforms {
         viewport_size: [width as f32, height as f32],
         viewport_offset: [0.0, 0.0],
+        blend_space: u32::from(
+            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
+                .is_linear(),
+        ),
+        _pad: [0; 3],
     };
 
     // Plain text.

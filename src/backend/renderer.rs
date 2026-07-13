@@ -219,6 +219,15 @@ pub struct RendererConfig {
     pub glyph_atlas_max_size: Option<u32>,
     /// Maximum SDF atlas size for auto-growth. Default: 4096.
     pub sdf_atlas_max_size: Option<u32>,
+    /// The color space alpha blending and compositing run in.
+    /// Default: [`BlendSpace`](crate::backend::BlendSpace)`::Linear`
+    /// (physically correct light mixing).
+    ///
+    /// `BlendSpace::Srgb` blends gamma-encoded values the way browsers
+    /// composite SDR content — use it for pixel parity with verbatim CSS
+    /// ports. SDR only: the HDR feature path is linear by definition and
+    /// ignores this with a warning.
+    pub blend_space: crate::backend::BlendSpace,
 }
 
 impl RendererConfig {
@@ -254,6 +263,13 @@ impl RendererConfig {
     #[must_use]
     pub fn with_presentation_mode(mut self, mode: PresentationMode) -> Self {
         self.presentation_mode = mode;
+        self
+    }
+
+    /// Sets the blend space (see [`RendererConfig::blend_space`]).
+    #[must_use]
+    pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.blend_space = space;
         self
     }
 }
@@ -514,6 +530,12 @@ impl<'window> Renderer<'window> {
         // Falls back to sRGB if no HDR format is available.
         #[cfg(feature = "hdr")]
         let (surface_format, render_format, hdr_surface) = {
+            if !config.blend_space.is_linear() {
+                tracing::warn!(
+                    "BlendSpace::Srgb is SDR-only; the HDR surface path blends \
+                     linearly by definition — falling back to BlendSpace::Linear"
+                );
+            }
             let result =
                 crate::backend::render_targets::negotiate_hdr_surface_format(&surface_caps);
             tracing::info!(
@@ -533,13 +555,20 @@ impl<'window> Renderer<'window> {
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
-        // Ensure we always render to an sRGB view for correct gamma.
-        // On native, the surface format is typically already sRGB (e.g. Bgra8UnormSrgb).
-        // On web, WebGPU only offers non-sRGB formats (e.g. Bgra8Unorm),
-        // so we add the sRGB variant as a view format and render to that.
+        // The render format decides the blend space (BlendSpace::of_format is
+        // the single source of truth downstream):
+        // - Linear: render through an sRGB view — on native the surface is
+        //   typically already sRGB (e.g. Bgra8UnormSrgb); on web WebGPU only
+        //   offers non-sRGB formats, so the sRGB variant is added as a view
+        //   format. Hardware decodes/encodes around every blend.
+        // - Srgb: render through the raw UNORM view, so blending runs on the
+        //   stored gamma-encoded bytes, the way browsers composite SDR.
         // When HDR: render_format is already set by negotiate_hdr_surface_format.
         #[cfg(not(feature = "hdr"))]
-        let render_format = surface_format.add_srgb_suffix();
+        let render_format = match config.blend_space {
+            crate::backend::BlendSpace::Linear => surface_format.add_srgb_suffix(),
+            crate::backend::BlendSpace::Srgb => surface_format.remove_srgb_suffix(),
+        };
 
         // Select the best available present mode
         let actual_present_mode = presentation_mode.select_best(&surface_caps);

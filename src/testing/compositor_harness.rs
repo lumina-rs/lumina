@@ -119,6 +119,17 @@ impl CompositorTestHarness {
         Self::with_config_impl(HeadlessConfig::new(width, height), "tests/golden", true).await
     }
 
+    /// Like [`new_with_text`](Self::new_with_text) but with a custom
+    /// [`HeadlessConfig`] — e.g. a raw (non-sRGB) format to exercise
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb) compositing.
+    #[cfg(feature = "text")]
+    pub async fn with_config_and_text(
+        config: HeadlessConfig,
+        golden_dir: impl AsRef<Path>,
+    ) -> Result<Self, CompositorHarnessError> {
+        Self::with_config_impl(config, golden_dir, true).await
+    }
+
     async fn with_config_impl(
         config: HeadlessConfig,
         golden_dir: impl AsRef<Path>,

@@ -72,6 +72,8 @@ pub struct BlurPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl BlurPipeline {
@@ -181,6 +183,7 @@ impl BlurPipeline {
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
+            target_format,
         }
     }
 
@@ -265,7 +268,13 @@ impl BlurPipeline {
             direction,
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            gamma_space: u32::from(!params.filter_space.is_linear()),
+            gamma_space: u32::from(
+                !crate::backend::BlendSpace::effective_filter_space(
+                    params.filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                )
+                .is_linear(),
+            ),
         };
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -461,6 +470,7 @@ impl BlurPipeline {
         });
 
         BlurStencilPipeline {
+            target_format,
             pipeline,
             uniform_bind_group_layout,
             texture_bind_group_layout,
@@ -481,6 +491,8 @@ pub struct BlurStencilPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     compare: StencilCompare,
+    /// Target format — decides the blend space filter requests clamp against.
+    target_format: wgpu::TextureFormat,
 }
 
 impl BlurStencilPipeline {
@@ -510,7 +522,13 @@ impl BlurStencilPipeline {
             direction: [1.0, 0.0],
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            gamma_space: u32::from(!params.filter_space.is_linear()),
+            gamma_space: u32::from(
+                !crate::backend::BlendSpace::effective_filter_space(
+                    params.filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                )
+                .is_linear(),
+            ),
         };
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -588,7 +606,13 @@ impl BlurStencilPipeline {
             direction: [0.0, 1.0],
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            gamma_space: u32::from(!params.filter_space.is_linear()),
+            gamma_space: u32::from(
+                !crate::backend::BlendSpace::effective_filter_space(
+                    params.filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                )
+                .is_linear(),
+            ),
         };
 
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

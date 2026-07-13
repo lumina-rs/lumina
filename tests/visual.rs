@@ -63,6 +63,9 @@ mod z_order;
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
+#[path = "visual/blend_space.rs"]
+mod blend_space;
+
 #[path = "visual/rtt_transform.rs"]
 mod rtt_transform;
 
