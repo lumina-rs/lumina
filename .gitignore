@@ -1,5 +1,6 @@
-# Build artifacts
+# Build artifacts (target-* covers alternate --target-dir names like target-check)
 **/target/
+**/target-*/
 **/dist/
 
 # Library crate — consumers use their own lock file
