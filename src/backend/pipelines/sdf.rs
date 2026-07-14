@@ -52,8 +52,12 @@ pub struct SdfFrameUniforms {
     /// gamma-encode their output; 0 = sRGB view, hardware encodes (default).
     /// Derived from the render format via `BlendSpace::of_format`.
     pub blend_space: u32,
+    /// Display scale factor (logical → physical px), so shaders can convert
+    /// logical-px lengths like a gradient's pattern period. Defaults to 1.0;
+    /// set from the compositor's scale factor via [`Self::with_scale`].
+    pub scale: f32,
     /// Padding to maintain 48-byte size (multiple of 16 for WebGPU alignment).
-    pub _pad_debug: [u32; 2],
+    pub _pad_debug: u32,
 }
 
 impl Default for SdfFrameUniforms {
@@ -67,7 +71,8 @@ impl Default for SdfFrameUniforms {
             viewport_offset: [0.0, 0.0],
             debug_mode: 0,
             blend_space: 0,
-            _pad_debug: [0; 2],
+            scale: 1.0,
+            _pad_debug: 0,
         }
     }
 }
@@ -90,7 +95,8 @@ impl SdfFrameUniforms {
             viewport_offset: [0.0, 0.0],
             debug_mode: 0,
             blend_space: 0,
-            _pad_debug: [0; 2],
+            scale: 1.0,
+            _pad_debug: 0,
         }
     }
 
@@ -99,6 +105,15 @@ impl SdfFrameUniforms {
     #[must_use]
     pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
         self.blend_space = u32::from(!space.is_linear());
+        self
+    }
+
+    /// Sets the display scale factor (logical → physical px) so shaders can
+    /// convert logical-px lengths — e.g. a gradient's `period_px` — into the
+    /// physical pixels the pass renders in.
+    #[must_use]
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
         self
     }
 
@@ -113,7 +128,8 @@ impl SdfFrameUniforms {
             viewport_offset: [0.0, 0.0],
             debug_mode: 0,
             blend_space: 0,
-            _pad_debug: [0; 2],
+            scale: 1.0,
+            _pad_debug: 0,
         }
     }
 

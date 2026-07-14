@@ -1,6 +1,15 @@
 # Pixel-Period Gradient Tiling
 
-**Status:** Proposed
+**Status:** Complete (implemented 2026-07-14, branch `px-period-gradient`)
+
+**As-built notes:** Implementation matches the plan. `SdfFrameUniforms._pad_debug`
+donated one slot to `scale: f32` (set via `with_scale` at all ten construction
+sites — nine in `compositor.rs`, one in the `frame_uniforms` choke point).
+`gradient_utils.wgsl` threads `scale` as a `gradient_evaluate` parameter to stay
+uniform-free; `sdf.wgsl` reads `frame.scale` directly. Fixtures are numeric row
+scans plus one golden (`gradients/px_period_pinstripes`); the period=0 sweep
+left every existing gradient golden bit-identical. §5 consumers and §7
+follow-ups remain open.
 **Motivating feature:** Aqua pinstripe surfaces in lumina-ui — striped menu
 backgrounds whose 4px bands must not stretch with the menu's content-driven
 height. Chosen over px-tiled texture materials (the 2D-bitmap alternative)

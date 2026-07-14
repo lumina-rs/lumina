@@ -634,3 +634,207 @@ fn golden_gradient_interpolation_spaces() {
         result.diff_percentage()
     );
 }
+
+// =============================================================================
+// Pixel-Period Tiling Tests
+// =============================================================================
+// A gradient with `period_px` spans its stops over a fixed number of logical
+// pixels along the axis instead of the box's projection. These tests assert
+// band placement numerically (a scan of pixel rows, not a golden eyeball —
+// thin stripes moiré in image viewers).
+
+use crate::common::{pixel_at, pixel_luminance};
+
+/// Black/white pinstripes: 4px black then 4px white, tiling every 8 logical
+/// pixels top-to-bottom regardless of box height.
+fn pinstripe_8px(phase_px: f32) -> lumina::GradientDefinition {
+    let black = Color::srgb(0.0, 0.0, 0.0);
+    let white = Color::srgb(1.0, 1.0, 1.0);
+    Gradient::linear(90.0)
+        .stop(black, 0.0)
+        .stop(black, 0.5)
+        .stop(white, 0.5)
+        .stop(white, 1.0)
+        .repeating()
+        .period_px(8.0)
+        .phase_px(phase_px)
+        .build()
+}
+
+/// Scans one pixel column of a pinstriped quad and asserts every row lands in
+/// the band the period predicts: band `k = y_local / band_px`, alternating
+/// colors. Skips 2 rows at each end of the quad (SDF edge antialiasing).
+///
+/// Coordinates are physical pixels. The clear color behind the quad must be
+/// neither near-black nor near-white so a scan that misses the quad fails.
+fn assert_pinstripe_bands(
+    pixels: &[u8],
+    image_width: u32,
+    column_x: u32,
+    quad_y: u32,
+    quad_h: u32,
+    band_px: u32,
+    first_band_is_black: bool,
+) {
+    for y_local in 2..quad_h - 2 {
+        let band = y_local / band_px;
+        let expect_black = (band % 2 == 0) == first_band_is_black;
+        let px = pixel_at(pixels, column_x, quad_y + y_local, image_width)
+            .expect("scan column inside the image");
+        let lum = pixel_luminance(px);
+        if expect_black {
+            assert!(
+                lum < 0.15,
+                "row {y_local} (band {band}) should be black, got {px:?} (luminance {lum:.3})"
+            );
+        } else {
+            assert!(
+                lum > 0.85,
+                "row {y_local} (band {band}) should be white, got {px:?} (luminance {lum:.3})"
+            );
+        }
+    }
+}
+
+/// Mid-red clear: luminance ~0.21 fails both the black (<0.15) and white
+/// (>0.85) band assertions, so a scan that misses the quad cannot pass.
+const STRIPE_TEST_CLEAR: wgpu::Color = wgpu::Color {
+    r: 1.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
+/// The entire point of `period_px`: the same 8px-period gradient renders
+/// identical 4px bands on a 64px-tall and a 256px-tall box.
+#[test]
+#[ignore = "requires GPU backend"]
+fn stripes_are_px_stable_across_box_heights() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(240, 300)).expect("Failed to create harness");
+
+    let grad_id = harness.add_gradient(pinstripe_8px(0.0));
+    let mat_id = harness.add_material(grad_id);
+
+    let quads = [
+        QuadInstance::new()
+            .at(20.0, 20.0)
+            .size(60.0, 64.0)
+            .material(mat_id),
+        QuadInstance::new()
+            .at(140.0, 20.0)
+            .size(60.0, 256.0)
+            .material(mat_id),
+    ];
+
+    let result = harness
+        .render_and_compare("gradients/px_period_pinstripes", &quads, STRIPE_TEST_CLEAR)
+        .expect("Render failed");
+    let pixels = harness.context.read_pixels().expect("read pixels");
+
+    assert_pinstripe_bands(&pixels, 240, 50, 20, 64, 4, true);
+    assert_pinstripe_bands(&pixels, 240, 170, 20, 256, 4, true);
+    assert!(
+        result.matches,
+        "Visual regression: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// `period_px` is logical: at scale factor 2 an 8px period covers 16 physical
+/// pixels, so each band is 8 physical pixels.
+#[test]
+#[ignore = "requires GPU backend"]
+fn stripes_scale_with_dpr() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(160, 160)).expect("Failed to create harness");
+    harness.context.compositor_mut().set_scale_factor(2.0);
+
+    let grad_id = harness.add_gradient(pinstripe_8px(0.0));
+    let mat_id = harness.add_material(grad_id);
+
+    // Logical (8, 8) 48x64 → physical (16, 16) 96x128.
+    let quads = [QuadInstance::new()
+        .at(8.0, 8.0)
+        .size(48.0, 64.0)
+        .material(mat_id)];
+
+    harness.context.render(&quads, STRIPE_TEST_CLEAR);
+    let pixels = harness.context.read_pixels().expect("read pixels");
+
+    assert_pinstripe_bands(&pixels, 160, 60, 16, 128, 8, true);
+}
+
+/// A half-period phase slides the pattern by one band, inverting which color
+/// lands where — without touching the stop list.
+#[test]
+#[ignore = "requires GPU backend"]
+fn phase_shifts_the_pattern() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(120, 120)).expect("Failed to create harness");
+
+    let grad_id = harness.add_gradient(pinstripe_8px(4.0));
+    let mat_id = harness.add_material(grad_id);
+
+    let quads = [QuadInstance::new()
+        .at(20.0, 20.0)
+        .size(60.0, 64.0)
+        .material(mat_id)];
+
+    harness.context.render(&quads, STRIPE_TEST_CLEAR);
+    let pixels = harness.context.read_pixels().expect("read pixels");
+
+    // Same geometry as the unphased tests, but band 0 is now white.
+    assert_pinstripe_bands(&pixels, 120, 50, 20, 64, 4, false);
+}
+
+/// Clamp + period: the pattern renders once across its first `period_px`
+/// pixels, then holds the edge color for the rest of the box.
+#[test]
+#[ignore = "requires GPU backend"]
+fn clamped_period_holds_edge_color() {
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(120, 120)).expect("Failed to create harness");
+
+    let gradient = Gradient::linear(90.0)
+        .stop(Color::srgb(0.0, 0.0, 0.0), 0.0)
+        .stop(Color::srgb(1.0, 1.0, 1.0), 1.0)
+        .period_px(8.0)
+        .build();
+    let grad_id = harness.add_gradient(gradient);
+    let mat_id = harness.add_material(grad_id);
+
+    let quads = [QuadInstance::new()
+        .at(20.0, 20.0)
+        .size(60.0, 64.0)
+        .material(mat_id)];
+
+    harness.context.render(&quads, STRIPE_TEST_CLEAR);
+    let pixels = harness.context.read_pixels().expect("read pixels");
+
+    let luminance_at_row = |y_local: u32| {
+        let px = pixel_at(&pixels, 50, 20 + y_local, 120).expect("scan column inside the image");
+        pixel_luminance(px)
+    };
+
+    // Rows 0..8 ramp black→white; sample two interior rows of the ramp.
+    let early = luminance_at_row(2);
+    let late = luminance_at_row(5);
+    assert!(
+        early > 0.15 && early < 0.9,
+        "row 2 should be mid-ramp, got luminance {early:.3}"
+    );
+    assert!(
+        early < late,
+        "ramp must brighten downward: row 2 = {early:.3}, row 5 = {late:.3}"
+    );
+
+    // Past one period the gradient clamps to the last stop: solid white.
+    for y_local in 8..62 {
+        let lum = luminance_at_row(y_local);
+        assert!(
+            lum > 0.95,
+            "row {y_local} should hold the white edge color, got luminance {lum:.3}"
+        );
+    }
+}

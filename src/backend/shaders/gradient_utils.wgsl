@@ -283,9 +283,13 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
 
 // Evaluate gradient at a point
 // - grad: The gradient definition
-// - local_pos: Fragment position relative to quad center (in pixels)
-// - size: Quad size (in pixels)
-fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+// - local_pos: Fragment position relative to quad center (in physical pixels)
+// - size: Quad size (in physical pixels)
+// - scale: Display scale factor (logical px -> physical px); pass the frame's
+//   scale so logical-px lengths (a linear gradient's period/phase) hold their
+//   size on HiDPI displays. This file stays uniform-free, so the caller
+//   threads it in rather than reading a frame uniform here.
+fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<f32>, scale: f32) -> vec4<f32> {
     let gradient_type = u32(grad.config.x);
     let stop_count = u32(grad.config.w);
 
@@ -302,7 +306,20 @@ fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<
 
     if gradient_type == GRADIENT_LINEAR {
         let angle = grad.params0.x;
-        t = gradient_compute_linear_t(local_uv, angle);
+        let period_px = grad.params0.y;
+        if period_px > 0.0 {
+            // Pixel-period tiling: the stops span `period_px` logical px
+            // along the axis instead of the box's projection, so the
+            // pattern keeps its size on any box. local_pos/size are in
+            // physical px, so logical lengths scale by `scale`.
+            let dir = vec2<f32>(cos(angle), sin(angle));
+            let corner_pos = local_pos + size * 0.5;
+            let t_px = dot(corner_pos, dir);
+            let phase_px = grad.params0.z;
+            t = (t_px - phase_px * scale) / (period_px * scale);
+        } else {
+            t = gradient_compute_linear_t(local_uv, angle);
+        }
     } else if gradient_type == GRADIENT_RADIAL {
         let center = grad.params0.xy;
         let radius = grad.params0.zw;
