@@ -15,13 +15,18 @@ mod plan;
 pub(crate) mod text;
 
 mod executor;
+// Feedback trails render quads and text into the ping-pong targets; every
+// caller sits on the text path, so the whole module compiles out without it.
+#[cfg(feature = "text")]
 mod feedback;
 mod params;
 mod plans;
 mod simple;
 
 pub(crate) use executor::ExecutionContext;
-pub(crate) use params::{CompositeGeometry, FeedbackTarget, InstanceRange, Viewport};
+pub(crate) use params::{CompositeGeometry, Viewport};
+#[cfg(feature = "text")]
+pub(crate) use params::{FeedbackTarget, InstanceRange};
 
 #[cfg(feature = "text")]
 pub(crate) use plan::{BatchRef, TextBatchRange};

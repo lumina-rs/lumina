@@ -23,24 +23,31 @@ use crate::backend::buffers::TextInstance;
 use crate::backend::materials::MaterialCache;
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
+#[cfg(feature = "text")]
+use crate::backend::pipelines::TextUniforms;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline, DualFilterPipeline,
     FeedbackPipeline, KawasePipeline, MaterialPipeline, Pipeline, PipelineSet, SdfFrameUniforms,
-    SdfPipeline, StyledTextPipeline, TextPipeline, TextUniforms, VibrantTextPipeline,
+    SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::config::BackdropConfig;
-use crate::compositor::diagnostics::{trace_quad_upload, trace_text_upload};
+use crate::compositor::diagnostics::trace_quad_upload;
+#[cfg(feature = "text")]
+use crate::compositor::diagnostics::trace_text_upload;
 use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::request::{FadeComposite, RttComposite};
+use crate::compositor::request::FadeComposite;
+#[cfg(feature = "text")]
+use crate::compositor::request::RttComposite;
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
 use crate::compositor::text_builder::TextBuilder;
+#[cfg(feature = "text")]
 use crate::engine::DamageRegion;
 #[cfg(feature = "text")]
 use crate::layout::PositionedText;
@@ -149,6 +156,7 @@ pub struct RenderStats {
 
 /// First overlay z-band: quads and text with z at or above this render in the
 /// dedicated per-overlay phases instead of the main phase.
+#[cfg(feature = "text")]
 const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
 /// Metadata for a clipped quad group during rendering.
@@ -208,9 +216,11 @@ struct ClippedGroupRange {
     /// `render_clipped_quads`); the `clip_bounds` entry is unused by the layer
     /// path (the subtree renders full-bleed) and kept only for shape parity with
     /// the scroll text groups.
-    filter_text_plain: Vec<(Option<[f32; 4]>, u32, u32)>,
+    #[cfg(feature = "text")]
+    filter_text_plain: ClipGroups,
     /// Styled (shadow/outline) counterpart to [`filter_text_plain`](Self::filter_text_plain).
-    filter_text_styled: Vec<(Option<[f32; 4]>, u32, u32)>,
+    #[cfg(feature = "text")]
+    filter_text_styled: ClipGroups,
 }
 
 /// One stratum within a `ClippedGroupRange`. See `ClippedGroupRange::strata`
@@ -383,6 +393,7 @@ fn is_filter_carved_text(t: &crate::compositor::state::QueuedText) -> bool {
 
 /// True when `z` falls inside the live screen-transition band (any layer).
 /// Always false when no transition is running.
+#[cfg(feature = "text")]
 fn in_screen_transition_band(z: f32, num_screen_layers: usize) -> bool {
     if num_screen_layers == 0 {
         return false;
@@ -4495,6 +4506,15 @@ impl Compositor {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
 
+        // Fade composites are produced by `prepare_fade_composites`, which is
+        // part of the text feature (a FadeLayer capture carries its text), so
+        // none can exist without it and the fade blit passes below are gated.
+        #[cfg(not(feature = "text"))]
+        debug_assert!(
+            fade_composites.is_empty(),
+            "fade composites require the text feature"
+        );
+
         // Start frame capture tracker
         let total_quads: u32 = groups.iter().map(|g| g.quads.len() as u32).sum();
         let mut tracker =
@@ -5071,7 +5091,9 @@ impl Compositor {
                 z_band,
                 // Filled by the filtered-text phase below (matched to this group
                 // by filter identity); empty for non-filtered groups.
+                #[cfg(feature = "text")]
                 filter_text_plain: Vec::new(),
+                #[cfg(feature = "text")]
                 filter_text_styled: Vec::new(),
             });
         }
@@ -9254,6 +9276,7 @@ impl Compositor {
     /// Call this after glyph atlas growth to invalidate stale bind groups
     /// that reference the old (pre-growth) texture. Only clears caches for
     /// pipelines that bind the glyph or SDF atlas texture.
+    #[cfg(feature = "text")]
     pub(crate) fn clear_text_bind_group_caches(resources: &CompositorResources) {
         if let Some(ref text) = resources.text_pipeline {
             text.clear_bind_group_cache();

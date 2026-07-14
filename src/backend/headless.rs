@@ -31,7 +31,9 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
-use crate::compositor::{Compositor, CompositorBuilder, RttComposite};
+#[cfg(feature = "text")]
+use crate::compositor::RttComposite;
+use crate::compositor::{Compositor, CompositorBuilder};
 use crate::layout::InteractionContext;
 #[cfg(feature = "text")]
 use crate::layout::{Rect, ViewTree};
