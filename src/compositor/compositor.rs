@@ -5586,7 +5586,8 @@ impl Compositor {
             // like the main phase: quad band k → text band k → quad band
             // k + 1. One band (the classic quads-then-text pair) when nothing
             // in the container is lifted above its text.
-            let container_text_bands = text_plan.scroll
+            let container_text_bands = text_plan
+                .scroll
                 .iter()
                 .find(|(k, _)| k == key)
                 .map(|(_, bands)| bands.as_slice())
