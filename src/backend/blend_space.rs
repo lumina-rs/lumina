@@ -88,6 +88,36 @@ impl BlendSpace {
             _ => Self::Srgb,
         }
     }
+
+    /// The raw `wgpu` clear value that displays as the given **linear-light**
+    /// color under this blend space.
+    ///
+    /// Render-pass clears write component values into the target verbatim: an
+    /// sRGB-view target encodes on store, so linear values pass through
+    /// unchanged, while a gamma (`Srgb` blend space) target stores raw bytes —
+    /// the components must be gamma-encoded here or dark clears crush toward
+    /// black (linear 0.005 stores as byte ~1 instead of the intended ~20).
+    /// Alpha is coverage, not light, and passes through in both spaces.
+    pub fn clear_color(&self, linear: wgpu::Color) -> wgpu::Color {
+        match self {
+            Self::Linear => linear,
+            Self::Srgb => {
+                let encode = |l: f64| {
+                    if l <= 0.003_130_8 {
+                        12.92 * l
+                    } else {
+                        1.055 * l.powf(1.0 / 2.4) - 0.055
+                    }
+                };
+                wgpu::Color {
+                    r: encode(linear.r),
+                    g: encode(linear.g),
+                    b: encode(linear.b),
+                    a: linear.a,
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -113,6 +143,30 @@ mod tests {
         // Raw UNORM targets blend the stored (encoded) bytes.
         assert_eq!(BlendSpace::of_format(F::Rgba8Unorm), BlendSpace::Srgb);
         assert_eq!(BlendSpace::of_format(F::Bgra8Unorm), BlendSpace::Srgb);
+    }
+
+    #[test]
+    fn clear_color_encodes_only_under_gamma() {
+        let dark = wgpu::Color {
+            r: 0.005,
+            g: 0.008,
+            b: 0.02,
+            a: 1.0,
+        };
+        // Linear pipeline: hardware encodes on store, pass through.
+        assert_eq!(BlendSpace::Linear.clear_color(dark).r, 0.005);
+
+        // Gamma pipeline: dark values must land at their encoded bytes, not
+        // crush to ~1/255 (the Solstice-background-goes-black failure mode).
+        let encoded = BlendSpace::Srgb.clear_color(dark);
+        assert!((encoded.r - 0.0611).abs() < 0.002, "got {}", encoded.r);
+        assert!(encoded.b > 0.14 && encoded.b < 0.17, "got {}", encoded.b);
+        assert_eq!(encoded.a, 1.0);
+
+        // Endpoints stay at the endpoints (within byte quantization).
+        let white = BlendSpace::Srgb.clear_color(wgpu::Color::WHITE).r;
+        assert!((white - 1.0).abs() < 1e-9, "got {white}");
+        assert_eq!(BlendSpace::Srgb.clear_color(wgpu::Color::BLACK).r, 0.0);
     }
 
     #[test]

@@ -2786,13 +2786,17 @@ impl Compositor {
             }
         }
 
-        // Convert clear_color to wgpu::Color
+        // Convert clear_color to wgpu::Color. Clear values are linear-light
+        // at the API; the blend space decides what the pass must write (a
+        // gamma target stores raw bytes, so dark clears need encoding here).
         let wgpu_clear_color = clear_color
-            .map(|c| wgpu::Color {
-                r: c.r as f64,
-                g: c.g as f64,
-                b: c.b as f64,
-                a: c.a as f64,
+            .map(|c| {
+                self.blend_space().clear_color(wgpu::Color {
+                    r: c.r as f64,
+                    g: c.g as f64,
+                    b: c.b as f64,
+                    a: c.a as f64,
+                })
             })
             .unwrap_or(wgpu::Color::TRANSPARENT);
 
@@ -5290,14 +5294,17 @@ impl Compositor {
             }
         }
 
-        // Create render pass with optional clear
+        // Create render pass with optional clear. Clear values are
+        // linear-light at the API; the blend space decides what the pass must
+        // write (a gamma target stores raw bytes, so dark clears need
+        // encoding here).
         let load_op = match clear_color {
-            Some(color) => wgpu::LoadOp::Clear(wgpu::Color {
+            Some(color) => wgpu::LoadOp::Clear(self.blend_space().clear_color(wgpu::Color {
                 r: color.r as f64,
                 g: color.g as f64,
                 b: color.b as f64,
                 a: color.a as f64,
-            }),
+            })),
             None => wgpu::LoadOp::Load,
         };
 
