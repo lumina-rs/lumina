@@ -1,6 +1,7 @@
 # No-text capability parity (`embedded-minimal`, part 2)
 
-**Status:** PROPOSED — awaiting direction on the Phase 4 optional items
+**Status:** APPROVED (ViewTree-without-text direction confirmed 2026-07-14);
+Phase 4 optional items still need per-item calls
 **Follows:** `docs/completed/NO_TEXT_BUILD_SUPPORT_PLAN.md` (the no-text build
 compiles and is CI-gated as of branch `no-text-build`)
 **Blocks:** Nothing. Every phase here is independent of ongoing feature work.
@@ -46,26 +47,18 @@ The gate is in the wrong place: it keys on *the feature that rasterizes
 glyphs* when it should key on *the presence of text items in the scene*. A
 scene with zero text needs nothing from cosmic-text.
 
-## The decision this plan needs
+## The approach (decided 2026-07-14)
 
-Two honest end states. Everything else in this plan is the same under both;
-only Phase 1–2 scope changes.
-
-**Direction A — embedded-minimal is immediate-mode only.** Document that the
-ViewTree pipeline requires `text`, gate the remaining tier-B machinery
-accordingly, fix the tests and warnings, done. Cheap (~Phase 3 + 5 only,
-plus documentation), but it makes the "pre-rendered text assets" story a
-fiction: that user cannot lay out, clip, or scroll anything without driving
-the Compositor by hand.
-
-**Direction B — the ViewTree pipeline works without text (recommended).**
-Scenes generate as today; text items are dropped at the rasterization
-boundary (they cannot be drawn without a glyph pipeline); everything
-quad-side — clipping, scroll caching, overlays, fades, screen transitions —
-renders identically. This matches the advertised purpose and the "capability
-parity" bar: a compositor primitive that exists only when an unrelated
-feature is on is a special-cased hack. The rest of this plan is written for
-Direction B.
+**The ViewTree pipeline works without text.** Scenes generate as today; text
+items are dropped at the rasterization boundary (they cannot be drawn
+without a glyph pipeline); everything quad-side — clipping, scroll caching,
+overlays, fades, screen transitions — renders identically. This matches the
+advertised purpose and the "capability parity" bar: a compositor primitive
+that exists only when an unrelated feature is on is a special-cased hack.
+The alternative — declaring embedded-minimal immediate-mode-only — was
+considered and rejected: it would make the "pre-rendered text assets" story
+a fiction, since that user could not lay out, clip, or scroll anything
+without driving the Compositor by hand.
 
 ## Phase 1 — ViewTree rendering without text
 
