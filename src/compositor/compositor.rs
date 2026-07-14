@@ -2914,7 +2914,8 @@ impl Compositor {
         // Prepare frame uniforms
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
             .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode);
+            .with_debug_mode(self.state.debug_mode)
+            .with_scale(self.state.scale_factor);
         let frame_uniforms_offset = {
             let queue = self
                 .state
@@ -5215,7 +5216,8 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
             .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode);
+            .with_debug_mode(self.state.debug_mode)
+            .with_scale(self.state.scale_factor);
         let frame_uniforms_offset = resources
             .sdf_pipeline
             .write_frame_uniforms(queue, &frame_uniforms);
@@ -5575,7 +5577,8 @@ impl Compositor {
                     time,
                 )
                 .with_blend_space(self.blend_space())
-                .with_debug_mode(self.state.debug_mode);
+                .with_debug_mode(self.state.debug_mode)
+                .with_scale(self.state.scale_factor);
                 rtt_uniforms.viewport_offset = *origin;
                 resources
                     .sdf_pipeline
@@ -7085,7 +7088,8 @@ impl Compositor {
                     let mut rtt_uniforms =
                         SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
                             .with_blend_space(self.blend_space())
-                            .with_debug_mode(self.state.debug_mode);
+                            .with_debug_mode(self.state.debug_mode)
+                            .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset = [origin_x, origin_y];
                     let rtt_uniforms_offset = {
                         let resources = self
@@ -7835,7 +7839,8 @@ impl Compositor {
                         time,
                     )
                     .with_blend_space(self.blend_space())
-                    .with_debug_mode(self.state.debug_mode);
+                    .with_debug_mode(self.state.debug_mode)
+                    .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset =
                         [coalesced.mask_x as f32, coalesced.mask_y as f32];
                     let rtt_uniforms_offset = {
@@ -8126,7 +8131,8 @@ impl Compositor {
                         time,
                     )
                     .with_blend_space(self.blend_space())
-                    .with_debug_mode(self.state.debug_mode);
+                    .with_debug_mode(self.state.debug_mode)
+                    .with_scale(self.state.scale_factor);
                     let mask_uniforms_offset = {
                         let resources = self
                             .resources
@@ -9850,7 +9856,8 @@ impl Compositor {
         // Frame uniforms for the offscreen target size
         let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], 0.0)
             .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode);
+            .with_debug_mode(self.state.debug_mode)
+            .with_scale(self.state.scale_factor);
         let frame_uniforms_offset = {
             let resources = self
                 .resources
@@ -10604,7 +10611,8 @@ impl Compositor {
                 let mut mask_local_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
                         .with_blend_space(self.blend_space())
-                        .with_debug_mode(self.state.debug_mode);
+                        .with_debug_mode(self.state.debug_mode)
+                        .with_scale(self.state.scale_factor);
                 mask_local_uniforms.viewport_offset = [mask_x as f32, mask_y as f32];
                 let mask_local_offset = {
                     let resources = self
@@ -10676,7 +10684,8 @@ impl Compositor {
                 let mask_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
                         .with_blend_space(self.blend_space())
-                        .with_debug_mode(self.state.debug_mode);
+                        .with_debug_mode(self.state.debug_mode)
+                        .with_scale(self.state.scale_factor);
                 let mask_uniforms_offset = {
                     let resources = self
                         .resources

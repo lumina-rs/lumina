@@ -173,7 +173,7 @@ pub struct GradientDefinition {
 
     /// Type-specific parameters (first set):
     ///
-    /// - **Linear:** [angle, 0, 0, 0]
+    /// - **Linear:** [angle, period_px, phase_px, 0]
     /// - **Radial:** [center_x, center_y, radius_x, radius_y]
     /// - **Conic:** [center_x, center_y, start_angle, 0]
     pub params0: [f32; 4],
@@ -280,6 +280,8 @@ pub struct Gradient {
     radius: [f32; 2],
     focal: [f32; 2],
     start_angle: f32,
+    period_px: f32,
+    phase_px: f32,
 }
 
 impl Default for Gradient {
@@ -294,6 +296,8 @@ impl Default for Gradient {
             radius: [0.5, 0.5],
             focal: [0.5, 0.5],
             start_angle: 0.0,
+            period_px: 0.0,
+            phase_px: 0.0,
         }
     }
 }
@@ -458,6 +462,61 @@ impl Gradient {
     /// - -90 degrees: start from top (12 o'clock)
     pub fn start_angle(mut self, degrees: f32) -> Self {
         self.start_angle = degrees.to_radians();
+        self
+    }
+
+    /// Sets the pattern period in logical pixels along the gradient axis.
+    ///
+    /// The stops' `0.0..=1.0` positions span one period instead of the box's
+    /// projection, so the pattern keeps its pixel size on any box — the tile
+    /// mode decides what happens beyond the first period. `0.0` (the
+    /// default) spans the box, today's behavior.
+    ///
+    /// Logical pixels: on a 2x display one period covers `2 * period` device
+    /// pixels, consistent with every other style unit.
+    ///
+    /// Periods that give a visible band less than ~2 logical pixels render
+    /// but shimmer under motion (stop edges are not yet antialiased); treat
+    /// that as the supported floor.
+    ///
+    /// Linear gradients only in v1; ignored (debug assertion) for
+    /// radial/conic.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // 4px gray / 4px white pinstripes, on any box, forever
+    /// Gradient::linear(90.0)
+    ///     .stop(gray, 0.0)
+    ///     .stop(gray, 0.5)
+    ///     .stop(white, 0.5)
+    ///     .stop(white, 1.0)
+    ///     .repeating()
+    ///     .period_px(8.0)
+    ///     .build();
+    /// ```
+    pub fn period_px(mut self, period: f32) -> Self {
+        debug_assert!(
+            self.gradient_type == GradientType::Linear,
+            "period_px only applies to linear gradients in v1"
+        );
+        self.period_px = period.max(0.0);
+        self
+    }
+
+    /// Shifts the pattern along its axis, in logical pixels.
+    ///
+    /// Only meaningful with a nonzero [`period_px`](Self::period_px); animate
+    /// this for marquee / barber-pole motion without rebuilding stop lists.
+    ///
+    /// Linear gradients only in v1; ignored (debug assertion) for
+    /// radial/conic.
+    pub fn phase_px(mut self, phase: f32) -> Self {
+        debug_assert!(
+            self.gradient_type == GradientType::Linear,
+            "phase_px only applies to linear gradients in v1"
+        );
+        self.phase_px = phase;
         self
     }
 
@@ -628,7 +687,7 @@ impl Gradient {
         // Type-specific parameters
         match self.gradient_type {
             GradientType::Linear => {
-                def.params0 = [self.angle, 0.0, 0.0, 0.0];
+                def.params0 = [self.angle, self.period_px, self.phase_px, 0.0];
             }
             GradientType::Radial => {
                 def.params0 = [
@@ -1006,6 +1065,74 @@ mod tests {
         // Angle should be in radians
         let expected_angle = 45.0_f32.to_radians();
         assert!((grad.params0[0] - expected_angle).abs() < 0.001);
+    }
+
+    #[test]
+    fn linear_gradient_defaults_to_box_normalized() {
+        // period_px = 0 is the shader's "box-normalized" flag; the default
+        // build must be bit-identical to pre-period gradients.
+        let grad = Gradient::linear(45.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .build();
+
+        assert_eq!(grad.params0[1], 0.0); // period_px
+        assert_eq!(grad.params0[2], 0.0); // phase_px
+        assert_eq!(grad.params0[3], 0.0);
+    }
+
+    #[test]
+    fn period_and_phase_pack_into_linear_params() {
+        let grad = Gradient::linear(90.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .repeating()
+            .period_px(8.0)
+            .phase_px(4.0)
+            .build();
+
+        assert_eq!(grad.params0[1], 8.0);
+        assert_eq!(grad.params0[2], 4.0);
+        // Angle is untouched by the new slots.
+        assert!((grad.params0[0] - 90.0_f32.to_radians()).abs() < 0.001);
+    }
+
+    #[test]
+    fn negative_period_clamps_to_zero() {
+        let grad = Gradient::linear(0.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .period_px(-3.0)
+            .build();
+
+        assert_eq!(grad.params0[1], 0.0);
+    }
+
+    #[test]
+    fn negative_phase_is_preserved() {
+        // Phase is a signed shift along the axis; negative slides backward.
+        let grad = Gradient::linear(0.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .period_px(8.0)
+            .phase_px(-4.0)
+            .build();
+
+        assert_eq!(grad.params0[2], -4.0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "period_px only applies to linear gradients")]
+    fn period_px_on_radial_asserts() {
+        let _ = Gradient::radial().period_px(8.0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "phase_px only applies to linear gradients")]
+    fn phase_px_on_conic_asserts() {
+        let _ = Gradient::conic().phase_px(4.0);
     }
 
     #[test]

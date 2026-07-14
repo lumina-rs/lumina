@@ -71,6 +71,7 @@ impl Compositor {
         uniforms
             .with_debug_mode(self.state.debug_mode)
             .with_blend_space(self.blend_space())
+            .with_scale(self.state.scale_factor)
     }
 
     /// Converts a slice of Quads to QuadInstances, auto-registering materials.

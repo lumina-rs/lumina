@@ -211,7 +211,7 @@ struct FrameUniforms {
     viewport_offset: vec2<f32>,  // Viewport offset for RTT rendering (world-space origin)
     debug_mode: u32,             // 0=none, 1=z_heatmap, 2=layer, 3=material, 4=wireframe
     blend_space: u32,            // 1 = raw (non-sRGB) target: encode output; 0 = sRGB view
-    _pad_debug_b: u32,
+    scale: f32,                  // Display scale factor (logical px -> physical px)
     _pad_debug_c: u32,
 }
 
@@ -1509,7 +1509,20 @@ fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<
 
     if gradient_type == GRADIENT_LINEAR {
         let angle = grad.params0.x;
-        t = gradient_compute_linear_t(local_uv, angle);
+        let period_px = grad.params0.y;
+        if period_px > 0.0 {
+            // Pixel-period tiling: the stops span `period_px` logical px
+            // along the axis instead of the box's projection, so the
+            // pattern keeps its size on any box. local_pos/size are in
+            // physical px, so logical lengths scale by frame.scale.
+            let dir = vec2<f32>(cos(angle), sin(angle));
+            let corner_pos = local_pos + size * 0.5;
+            let t_px = dot(corner_pos, dir);
+            let phase_px = grad.params0.z;
+            t = (t_px - phase_px * frame.scale) / (period_px * frame.scale);
+        } else {
+            t = gradient_compute_linear_t(local_uv, angle);
+        }
     } else if gradient_type == GRADIENT_RADIAL {
         let center = grad.params0.xy;
         let radius = grad.params0.zw;
