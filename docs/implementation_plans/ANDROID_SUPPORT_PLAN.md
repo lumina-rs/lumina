@@ -29,9 +29,12 @@
    exists in `src/api/events.rs`. Widgets keep consuming pointer events; only the
    translation layer is new.
 4. **GameActivity, not NativeActivity.** GameActivity's GameTextInput integration is the
-   only viable soft-keyboard path in the Rust ecosystem today (see Phase 4). Since text
-   input is a hard requirement (lumina-ui: "IME support is required"), we commit to
-   GameActivity from the start rather than migrating later.
+   only *existing* soft-keyboard path in the Rust ecosystem today (see Phase 4). Since
+   text input is a hard requirement (lumina-ui: "IME support is required"), we commit to
+   GameActivity from the start rather than migrating later. A scoped alternative — the
+   `android-text-input` crate (see the Phase 4 alternative) — would lift this
+   constraint; it is activity-flavor-agnostic, so starting on GameActivity does not
+   foreclose it.
 5. **Fail loudly on unsupported.** Until a phase lands, the corresponding capability
    should be visibly absent (e.g. a log warning that text input is not yet wired), never
    silently broken.
@@ -184,6 +187,39 @@ autocorrect replacing committed text) can't be expressed as Preedit/Commit, the 
 fix is extending `ImeEvent` — e.g. a `ReplaceRange` variant — in lumina, not massaging
 diffs in the driver. Flag it the moment the assumption breaks.
 
+**Alternative path — `android-text-input` (scoped 2026-07-14):** a standalone,
+toolkit-agnostic crate implementing the editor side of Android's input-method framework
+directly: a hidden focusable `View` + custom `InputConnection`, shipped as embedded DEX
+(`build.rs` `javac`+`d8` → `InMemoryDexClassLoader`, Slint's proven technique), exposed
+to Rust as an *event-shaped* API (`Compose`/`Commit`/`ReplaceRange`/`Batch`). Plan of
+record: `<workspace>/android-text-input/docs/IMPLEMENTATION_PLAN.md`.
+
+Trade against GameTextInput:
+
+- The IME's `InputConnection` calls *are* events — the diff-to-`ImeEvent` mapping above,
+  and its open design question, disappear. `ImeEvent::ReplaceRange` (if added) receives
+  exact ranges from `deleteSurroundingText`/`replaceText` instead of ranges inferred
+  from buffer diffs.
+- Drops the GameActivity/Gradle/AAR requirement (the crate reaches the activity via
+  `ndk-context`, either flavor); the gradle-less packaging path reopens.
+- Cost: ~6–10 weeks to keyboard-matrix quality vs ~1–2 weeks for the GameTextInput
+  driver, plus permanent ownership of keyboard behavioral variance (Gboard, Samsung,
+  SwiftKey, CJK IMEs). It must also exceed the known ceilings of prior art:
+  `CursorAnchorInfo` (CJK candidate-window positioning) and extracted-text support are
+  both absent from Slint's implementation.
+
+Decide when Phase 4 starts. Phases 1–3 are unaffected either way — the crate works
+under GameActivity, so Phase 1's template needs no hedging — and both paths terminate
+in the same `AndroidIme` driver surface.
+
+**Known gap — touch text selection (both paths):** neither GameTextInput nor
+`android-text-input` provides selection handles, the magnifier, or the cut/copy/paste
+context menu. On Android those are `EditText` chrome; a self-rendered toolkit draws its
+own (Slint reimplements them in its Java layer). For lumina this is toolkit-side work:
+lumina-ui must render selection handles and a clipboard menu for touch text editing.
+Scope it as a lumina-ui follow-up alongside Phase 4 — without it, text is typeable but
+not selectable by touch.
+
 Deliverable: on-device text entry in `widgets_demo`, verified with English autocorrect,
 swipe typing, and a CJK keyboard (Japanese flick/romaji at minimum).
 
@@ -220,7 +256,9 @@ swipe typing, and a CJK keyboard (Japanese flick/romaji at minimum).
 Phases 1–3 are bounded, well-understood work (1 is scaffolding; 2 and 3 are the two real
 engine primitives). Phase 4 carries the risk: GameTextInput's sync model is the part of
 the design most likely to fight lumina's event-shaped IME model, and the `ImeEvent`
-extension question can only be settled by building it. Phase 5 is independent polish.
+extension question can only be settled by building it. The `android-text-input`
+alternative trades that design risk for schedule (weeks of InputConnection work) — the
+GameTextInput-vs-crate decision is Phase 4's first task. Phase 5 is independent polish.
 
 Recommended first slice: Phases 1–3 (renders + touch works, text input explicitly
 deferred with a visible warning), then Phase 4 as its own effort.
