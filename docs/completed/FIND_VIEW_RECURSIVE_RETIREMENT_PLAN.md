@@ -258,7 +258,7 @@ A PR implementing this plan is **not done** until:
 5. `cargo test --features "testing" --lib` runs clean.
 6. `cargo test --features "testing dev-tools a11y" --lib` runs clean (modulo the pre-existing stack-overflow in `tools::physics_recorder` / `tools::timeline_overlay` that are tracked separately on `main`).
 7. `cargo clippy --all-targets --features "testing" -- -D warnings` runs clean.
-8. WASM build: `cargo build --release --target wasm32-unknown-unknown --no-default-features --features "testing"` succeeds. (Event dispatch lives in `view_tree_events.rs` which is compiled on WASM; verify no `#[cfg(not(target_arch = "wasm32"))]` gate gets broken.)
+8. WASM build: `cargo build --release --target wasm32-unknown-unknown --no-default-features --features "testing"` succeeds. (Event dispatch lives in `view_tree_events.rs` which is compiled on WASM; verify no `#[cfg(not(target_arch = "wasm32"))]` gate gets broken.) **Correction (see `NO_TEXT_BUILD_SUPPORT_PLAN.md`):** this command was wrong — `--no-default-features` strips `text` and tests the no-text configuration, not WASM viability. The correct gate is `cargo check --target wasm32-unknown-unknown --features "testing"`.
 
 ## Estimated scope
 

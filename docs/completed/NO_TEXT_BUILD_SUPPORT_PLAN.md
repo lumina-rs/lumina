@@ -1,6 +1,6 @@
 # Support text-less builds end-to-end (`embedded-minimal`)
 
-**Status:** In progress (Direction B — Phases 1–3 complete, Phase 4 deferred)
+**Status:** COMPLETE (Direction B — Phases 1–4 done, 2026-07-14)
 **Blocks:** Nothing load-bearing. The WASM build with default features works today.
 **Corrects:** `FIND_VIEW_RECURSIVE_RETIREMENT_PLAN.md` — that plan's WASM validation command was wrong.
 
@@ -225,6 +225,52 @@ through the final `draw_clipped_text_phase` call.
 The CI job to exercise `cargo check --no-default-features --features "testing"`
 should be added once Phase 4 lands so the fix doesn't rot again.
 
+#### Session 3 (2026-07-14) — Phase 4 complete, plan closed
+
+The clipped-backdrop-blur work had merged to main (its branch and
+worktree are gone; slices like `fd866e7` are on main), so Phase 4 was
+unblocked. Error count at start: 49, all inside `render_clipped_quads`.
+
+**Commit 1 — `ClippedTextPlan` extraction.** Rather than indenting ~500
+lines into a cfg block, the text partition/accumulate/upload section of
+`render_clipped_quads` moved wholesale into a new
+`#[cfg(feature = "text")]` method, `accumulate_clipped_text`, returning
+a `ClippedTextPlan` — per-phase, per-z-band instance ranges into the
+shared text buffers (`plain`/`styled`/`vibrant`, indexed
+`[phase][band]`) plus per-scroll-container bands. The move was
+mechanical (scripted, verbatim body; only `queue_arc` → the `queue`
+param and three now-redundant nested cfg attributes changed), so the
+text-enabled behavior is the identical code path. Without the feature,
+`ClippedTextPlan::empty()` yields one empty band per phase — no text
+means no z-band cuts, so the single-band phase structure is preserved —
+and a no-op `draw_clipped_text_phase` stub keeps the interleaved
+quad/text draw loops free of cfg islands.
+
+**Commit 2 — items surfaced by the now-compiling build.** Gated the
+items whose last ungated user moved into the extracted method
+(`OVERLAY_Z_OFFSET`, `in_screen_transition_band`, the `filter_text_*`
+fields on `ClippedGroupRange`, `clear_text_bind_group_caches`, several
+imports), gated the whole `render/feedback` module (every caller is on
+the text path), and pinned the fade-composite invariant with a
+`debug_assert` (`prepare_fade_composites` is text-only because a
+`FadeLayer` capture carries its text, so no composite can exist in a
+no-text build).
+
+**Validation results:** every gate in the list below passes except the
+clippy one, which turned out to be broken on main independently — see
+the note in the Validation section. Full test suite: 3,674 passed /
+0 failed; golden suite: identical pass/fail sets on main and the
+branch (28 pre-existing failures, zero introduced).
+
+**Known remaining state:** the no-text build compiles with ~41
+warnings, all pre-existing "text-idle machinery" — items Session 2
+deliberately ungated for structural sharing (`RenderBatch::min_z`,
+`SortedRenderData.batches`, the feedback params structs, `z_band::compute_cuts`,
+unused variables in shared fns whose text arm is gated, …). Each needs
+an individual gate-vs-restructure judgment; none block the CI gate,
+which checks for errors. A follow-up cleanup can chase zero warnings if
+the no-text config ever wants a `-D warnings` gate.
+
 ## The fix
 
 Three viable directions, in order of increasing investment:
@@ -290,10 +336,26 @@ cargo check --no-default-features --features "testing"
 # Direction C: this passes trivially because text is no longer a feature.
 ```
 
+**Session 3 result:** all of the above pass except the clippy line,
+whose "currently works" claim had rotted: main @ `45e7800` fails it
+with 5 pre-existing `expect()`/`unwrap()`-on-`Option` errors
+(`material.rs:1839,1841`, `compositor.rs:4979,5634,10348` in main's
+numbering), and the CI `clippy --all-features` job fails with 22.
+Clippy output on the branch is **identical** to main's (verified by
+line-number-insensitive diff), so this plan neither fixes nor worsens
+it. Those panic-lint violations are a separate cleanup.
+
 A CI job exercising whichever no-text configuration is chosen is the
 only way to prevent this kind of rot from recurring. Without that,
 every path through the codebase that adds a text-dependent field will
 silently break the no-text build again.
+
+**Session 3:** CI's `feature-matrix` job (which already ran
+`cargo hack check --each-feature` plus a no-text canary, non-blocking)
+had its `continue-on-error` dropped and now also checks
+`--no-default-features --features testing` — the configuration this
+plan fixed, as a hard gate. `cargo hack check --each-feature
+--no-dev-deps` passes locally across the whole matrix.
 
 ## Scope boundaries
 

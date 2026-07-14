@@ -30,7 +30,9 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+#[cfg(feature = "text")]
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::backend::pipelines::{
     BlitCopyParams, BlurPassParams, DualFilterPipeline, FeedbackPassParams, KawasePipeline,
@@ -46,6 +48,7 @@ use crate::layout::Rect;
 
 #[cfg(feature = "text")]
 use crate::compositor::render::TextBatchRange;
+#[cfg(feature = "text")]
 use crate::compositor::state::RenderBatch;
 
 use super::{Effect, LoadOp, RenderPlan, RenderStep, RenderTarget, simple};
