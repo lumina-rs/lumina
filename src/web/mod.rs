@@ -37,24 +37,18 @@
 //! ])?;
 //! ```
 //!
-//! # IME Support
+//! # Text Input
 //!
-//! For international text input (Japanese, Chinese, Korean, etc.):
-//!
-//! ```javascript
-//! const ime = new WebIme("my-canvas");
-//! ime.set_callback((event) => {
-//!     if (event.type === "commit") {
-//!         insertText(event.text);
-//!     }
-//! });
-//! ime.enable();
-//! ```
+//! Text input (plain typing on mobile, IME composition everywhere) flows
+//! through [`WebIme`], a driver owned by the
+//! [`Renderer`](crate::backend::Renderer) — see the [`ime`] module docs.
+//! Applications don't interact with it directly; widgets receive
+//! [`ImeEvent`](crate::api::ime::ImeEvent)s through the normal dispatch path.
 
 mod bridge;
 mod clipboard;
 pub mod cursor;
-mod ime;
+pub mod ime;
 mod preferences;
 
 pub use bridge::{
@@ -62,7 +56,7 @@ pub use bridge::{
     request_animation_frame,
 };
 pub use clipboard::{WebClipboard, WebClipboardError, WebClipboardResult, is_clipboard_available};
-pub use ime::{WebIme, WebImeError, WebImeResult};
+pub use ime::{WebIme, WebImeError, WebImeResult, WebInputEvent, WebInputMode};
 pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
 };

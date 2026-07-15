@@ -366,6 +366,15 @@ pub struct Renderer<'window> {
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
 
+    // Web text-input driver (hidden input beside the canvas). Created in
+    // `set_window`; drained and edge-driven from `dispatch_event`.
+    #[cfg(target_arch = "wasm32")]
+    web_ime: Option<crate::web::WebIme>,
+
+    // Last IME-allowed state applied to the web driver, for edge detection.
+    #[cfg(target_arch = "wasm32")]
+    web_ime_allowed: bool,
+
     // Accessibility bridge for delivering the view tree to the OS (desktop only).
     // Created automatically when using `from_arc_window` with an invisible window.
     // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
@@ -688,6 +697,10 @@ impl<'window> Renderer<'window> {
             interaction_state: InteractionContext::new(),
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
+            #[cfg(target_arch = "wasm32")]
+            web_ime: None,
+            #[cfg(target_arch = "wasm32")]
+            web_ime_allowed: false,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
             #[cfg(feature = "hdr")]
@@ -709,6 +722,41 @@ impl<'window> Renderer<'window> {
     /// [`Renderer::new`] directly (e.g., on WASM where you create the window separately).
     pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
         self.window = Some(window);
+        #[cfg(target_arch = "wasm32")]
+        self.init_web_ime();
+    }
+
+    /// Creates the web text-input driver for the window's canvas.
+    ///
+    /// Idempotent; skips silently when the window has no canvas (offscreen
+    /// targets). Failures are logged rather than propagated — an app without
+    /// text input should still render.
+    #[cfg(target_arch = "wasm32")]
+    fn init_web_ime(&mut self) {
+        use winit::platform::web::WindowExtWebSys;
+
+        if self.web_ime.is_some() {
+            return;
+        }
+        let Some(window) = &self.window else {
+            return;
+        };
+        let Some(canvas) = window.canvas() else {
+            tracing::warn!("window has no canvas; web text input unavailable");
+            return;
+        };
+        match crate::web::WebIme::new(&canvas) {
+            Ok(ime) => {
+                // Composition events arrive outside winit's event stream;
+                // waking the loop gets them drained by `dispatch_event`.
+                let wake = Arc::clone(window);
+                ime.set_redraw_hook(move || wake.request_redraw());
+                self.web_ime = Some(ime);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "web text-input driver failed to initialize");
+            }
+        }
     }
 
     /// Returns the window's content origin in screen coordinates plus size and scale.
@@ -1198,17 +1246,76 @@ impl<'window> Renderer<'window> {
             bridge.process_event(window, event);
         }
 
+        // Deliver text input queued by the web driver before this event, so
+        // ordering between committed text and subsequent keystrokes holds.
+        #[cfg(target_arch = "wasm32")]
+        self.pump_web_input(tree);
+
         self.handle_window_event(event);
-        if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event)
-            && let Some(window) = &self.window
-        {
-            crate::platform::winit::apply(window, &output);
+        if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event) {
+            if let Some(window) = &self.window {
+                crate::platform::winit::apply(window, &output);
+            }
+            // On web, IME state applies to the hidden input, not the window.
+            // This runs synchronously inside the DOM event dispatch (winit
+            // calls us from its listeners), which is what lets `focus()`
+            // summon the keyboard on iOS: it stays in the user-gesture stack.
+            #[cfg(target_arch = "wasm32")]
+            self.apply_web_ime(&output);
         }
 
         // Mark accessibility tree dirty on events that can change the tree
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.a11y_bridge {
             bridge.mark_dirty();
+        }
+    }
+
+    /// Drains the web text-input driver's queue into the tree.
+    ///
+    /// Runs at the top of [`dispatch_event`](Self::dispatch_event): the
+    /// driver wakes the loop after queueing, so a `RedrawRequested` dispatch
+    /// is guaranteed to follow promptly even without further input.
+    #[cfg(target_arch = "wasm32")]
+    fn pump_web_input(&mut self, tree: &mut crate::layout::ViewTree) {
+        let events = match &self.web_ime {
+            Some(ime) => ime.drain_events(),
+            None => return,
+        };
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                crate::web::WebInputEvent::Ime(e) => {
+                    tree.handle_ime_event(&self.interaction_state, e);
+                }
+                crate::web::WebInputEvent::Key(e) => {
+                    tree.handle_key_event(&mut self.interaction_state, e);
+                }
+            }
+        }
+        // Text edits move the caret and can change focus-derived state.
+        let output = tree.platform_output(&self.interaction_state);
+        self.apply_web_ime(&output);
+    }
+
+    /// Applies IME-related platform output to the web text-input driver.
+    ///
+    /// Enable/disable are edge-triggered on `ime_allowed`, mirroring the
+    /// `set_ime_allowed` edge detection `WinitState::apply` does on native.
+    #[cfg(target_arch = "wasm32")]
+    fn apply_web_ime(&mut self, output: &crate::api::PlatformOutput) {
+        let Some(ime) = &self.web_ime else {
+            return;
+        };
+        if output.ime_allowed != self.web_ime_allowed {
+            self.web_ime_allowed = output.ime_allowed;
+            if output.ime_allowed {
+                ime.enable();
+            } else {
+                ime.disable();
+            }
         }
     }
 

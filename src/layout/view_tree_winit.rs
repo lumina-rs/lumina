@@ -445,7 +445,10 @@ impl ViewTree {
                 Some(PlatformOutput::default())
             }
 
-            // IME is handled differently on WASM (via WebIme bridge)
+            // On wasm, winit never emits `Ime` events (its web backend has no
+            // IME support); text input arrives through the hidden-input driver
+            // (`web::WebIme`), which the Renderer drains into
+            // `handle_ime_event` from `dispatch_event`.
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::Ime(ime) => {
                 use crate::api::ime::ImeEvent;

@@ -113,9 +113,12 @@ web-sys = { version = "0.3.83", features = [
     "CssStyleDeclaration",
     # For animation loop
     "HtmlElement",
-    # For IME support
+    # For text input (IME bridge, key re-dispatch, caret placement)
     "HtmlInputElement",
     "CompositionEvent",
+    "KeyboardEventInit",
+    "EventTarget",
+    "DomRect",
     # For system preferences detection
     "MediaQueryList",
     # For keyboard event handling
