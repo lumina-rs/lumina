@@ -1355,6 +1355,14 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub text_hit_caches: std::collections::HashMap<String, TextHitCache>,
 
+    /// Caret rectangle of the editable text rendered this frame, in logical
+    /// window coordinates — the anchor platform IMEs place their candidate
+    /// window at. Recorded during edit decoration quad generation (even on
+    /// blink-off frames), cleared with the hit caches. At most one editable
+    /// shows a caret at a time; if several do, the last rendered wins.
+    #[cfg(feature = "text")]
+    pub ime_caret_rect: Option<crate::layout::Rect>,
+
     /// Cache for text instance generation results (Phase 5 optimization).
     /// Stores `Vec<TextInstance>` / `Vec<StyledTextInstance>` keyed by content hash,
     /// skipping `prepare_buffer()` on cache hits.
@@ -1507,6 +1515,8 @@ impl CompositorState {
             queued_text: Vec::new(),
             #[cfg(feature = "text")]
             text_hit_caches: std::collections::HashMap::new(),
+            #[cfg(feature = "text")]
+            ime_caret_rect: None,
             #[cfg(feature = "text")]
             text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
             #[cfg(feature = "text")]

@@ -195,6 +195,92 @@ fn no_edit_info_no_decoration_pixels() {
 }
 
 // =============================================================================
+// IME caret rect recording
+// =============================================================================
+
+/// Rendering a caret records its rectangle for IME candidate-window placement.
+#[test]
+#[ignore = "requires GPU backend"]
+fn ime_caret_rect_recorded() {
+    let mut ctx = create_ctx();
+
+    let text = vec![make_text(
+        "Hello World",
+        Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
+    )];
+    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.render(&[], BG_COLOR);
+
+    let rect = ctx
+        .compositor()
+        .ime_caret_rect()
+        .expect("caret rect should be recorded");
+    // Byte 5 sits after "Hello": right of the text origin, on the first line.
+    assert!(
+        rect.x > 20.0 && rect.x < 20.0 + 260.0,
+        "caret x should be inside the text box, got {}",
+        rect.x
+    );
+    assert!(
+        rect.y >= 30.0,
+        "caret y should be at or below the text origin, got {}",
+        rect.y
+    );
+    assert!(rect.height > 0.0, "caret height should be positive");
+}
+
+/// A blink-off (zero alpha) caret still records its rect: the IME anchor
+/// must not vanish on blink-off frames.
+#[test]
+#[ignore = "requires GPU backend"]
+fn ime_caret_rect_survives_blink_off() {
+    let mut ctx = create_ctx();
+
+    let text = vec![make_text(
+        "Hello World",
+        Some(caret_info(5, Color::srgba(0.0, 0.0, 1.0, 0.0))),
+    )];
+    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.render(&[], BG_COLOR);
+
+    assert!(
+        ctx.compositor().ime_caret_rect().is_some(),
+        "zero-alpha caret should still record an IME anchor rect"
+    );
+}
+
+/// The recorded rect clears on the next frame without a caret — a stale
+/// anchor would park the candidate window at a defocused field.
+#[test]
+#[ignore = "requires GPU backend"]
+fn ime_caret_rect_clears_when_caret_gone() {
+    let mut ctx = create_ctx();
+
+    let with_caret = vec![make_text(
+        "Hello World",
+        Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
+    )];
+    ctx.compositor_mut().queue_positioned_text(&with_caret);
+    ctx.render(&[], BG_COLOR);
+    assert!(ctx.compositor().ime_caret_rect().is_some());
+
+    // Text still renders with edit decorations enabled, but no caret.
+    let without_caret = vec![make_text(
+        "Hello World",
+        Some(TextEditInfo {
+            caret: None,
+            selection: None,
+        }),
+    )];
+    ctx.compositor_mut().queue_positioned_text(&without_caret);
+    ctx.render(&[], BG_COLOR);
+    assert!(
+        ctx.compositor().ime_caret_rect().is_none(),
+        "caret rect should clear on a frame without a caret"
+    );
+}
+
+// =============================================================================
 // Clipped render path (separate quad and text phases)
 // =============================================================================
 

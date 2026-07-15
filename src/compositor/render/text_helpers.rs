@@ -465,8 +465,9 @@ pub(crate) fn generate_edit_decoration_quads(
         None => return Vec::new(),
     };
 
-    // Clear hit caches from previous frame
+    // Clear hit caches and the IME caret anchor from previous frame
     state.text_hit_caches.clear();
+    state.ime_caret_rect = None;
 
     let mut quads = Vec::new();
 
@@ -538,20 +539,32 @@ pub(crate) fn generate_edit_decoration_quads(
 
         // Caret quad (in front of text)
         if let Some(ref caret) = edit_info.caret
-            && caret.color.a > 0.0
             && let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset)
         {
-            quads.push(
-                QuadInstance::at_size(
-                    text.position[0] + cx - caret.width / 2.0,
-                    text.position[1] + cy - caret.height_padding,
-                    caret.width,
-                    ch + 2.0 * caret.height_padding,
-                )
-                .z(text.z_index + 0.001)
-                .color(caret.color)
-                .corner_radius(caret.corner_radius),
-            );
+            // Record the caret rect for IME candidate-window placement even
+            // when the blink animation has the caret at alpha 0 — the IME
+            // anchor must not vanish on blink-off frames. Last caret wins;
+            // widgets only attach a caret to the focused field.
+            state.ime_caret_rect = Some(crate::layout::Rect::new(
+                text.position[0] + cx,
+                text.position[1] + cy,
+                caret.width,
+                ch,
+            ));
+
+            if caret.color.a > 0.0 {
+                quads.push(
+                    QuadInstance::at_size(
+                        text.position[0] + cx - caret.width / 2.0,
+                        text.position[1] + cy - caret.height_padding,
+                        caret.width,
+                        ch + 2.0 * caret.height_padding,
+                    )
+                    .z(text.z_index + 0.001)
+                    .color(caret.color)
+                    .corner_radius(caret.corner_radius),
+                );
+            }
         }
     }
 

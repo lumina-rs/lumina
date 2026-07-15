@@ -60,9 +60,9 @@ pub fn apply_cursor(window: &Window, cursor: Option<CursorStyle>) {
 
 /// Applies all platform output effects to a winit window.
 ///
-/// This applies cursor changes and IME (Input Method Editor) state.
-/// IME is automatically enabled when the focused view has an IME handler,
-/// and disabled otherwise.
+/// This applies cursor changes and IME (Input Method Editor) state:
+/// IME is enabled when the focused view has an IME handler, and the IME
+/// candidate window is anchored at the focused text's caret rectangle.
 ///
 /// # Example
 ///
@@ -77,6 +77,20 @@ pub fn apply_cursor(window: &Window, cursor: Option<CursorStyle>) {
 pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
     apply_cursor(window, output.cursor);
     window.set_ime_allowed(output.ime_allowed);
+    if let Some(rect) = output.ime_cursor_rect {
+        apply_ime_cursor_rect(window, &rect);
+    }
+}
+
+/// Anchors the IME candidate window at the given caret rectangle.
+///
+/// The rect is logical; winit converts to physical at the platform boundary.
+#[inline]
+fn apply_ime_cursor_rect(window: &Window, rect: &crate::layout::Rect) {
+    window.set_ime_cursor_area(
+        winit::dpi::LogicalPosition::new(rect.x, rect.y),
+        winit::dpi::LogicalSize::new(rect.width, rect.height),
+    );
 }
 
 /// Integration helper that tracks cursor state to avoid redundant window updates.
@@ -97,6 +111,7 @@ pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
 pub struct WinitState {
     last_cursor: Option<CursorStyle>,
     last_ime_allowed: bool,
+    last_ime_cursor_rect: Option<crate::layout::Rect>,
 }
 
 impl WinitState {
@@ -115,6 +130,15 @@ impl WinitState {
         if output.ime_allowed != self.last_ime_allowed {
             window.set_ime_allowed(output.ime_allowed);
             self.last_ime_allowed = output.ime_allowed;
+        }
+        if output.ime_cursor_rect != self.last_ime_cursor_rect {
+            if let Some(rect) = output.ime_cursor_rect {
+                apply_ime_cursor_rect(window, &rect);
+            }
+            // A caret that disappeared needs no window call: the candidate
+            // window only shows while IME is allowed, which the edge above
+            // already retracts.
+            self.last_ime_cursor_rect = output.ime_cursor_rect;
         }
     }
 

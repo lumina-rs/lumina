@@ -42,7 +42,7 @@ use super::CursorStyle;
 /// // Or use the integration helper:
 /// lumina::platform::winit::apply_cursor(&window, output.cursor);
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlatformOutput {
     /// Cursor to display, if changed from the current frame's hover state.
     ///
@@ -61,6 +61,19 @@ pub struct PlatformOutput {
     /// Applications should call `window.set_ime_allowed(output.ime_allowed)`
     /// after each event, or use [`platform::winit::apply()`](crate::platform::winit::apply).
     pub ime_allowed: bool,
+
+    /// Caret rectangle of the focused editable text, in logical coordinates.
+    ///
+    /// This anchors the IME candidate window at the text caret — desktop via
+    /// `Window::set_ime_cursor_area`, web via the hidden-input driver. Scale
+    /// is applied once at the platform boundary; everything here is logical.
+    ///
+    /// [`ViewTree::platform_output`](crate::layout::ViewTree::platform_output)
+    /// leaves this `None` (the tree doesn't shape text); the
+    /// [`Renderer`](crate::backend::Renderer) fills it from the compositor's
+    /// rendered caret ([`Compositor::ime_caret_rect`](crate::compositor::Compositor::ime_caret_rect)).
+    /// Embedders composing these layers manually do the same join.
+    pub ime_cursor_rect: Option<crate::layout::Rect>,
 }
 
 impl PlatformOutput {
@@ -89,6 +102,7 @@ mod tests {
         let output = PlatformOutput::default();
         assert_eq!(output.cursor, None);
         assert!(!output.ime_allowed);
+        assert_eq!(output.ime_cursor_rect, None);
     }
 
     #[test]

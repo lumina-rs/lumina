@@ -180,6 +180,9 @@ impl ViewTree {
         PlatformOutput {
             cursor: Some(cursor),
             ime_allowed,
+            // Caret geometry comes from text shaping in the compositor's
+            // render path; the Renderer joins it in (`attach_ime_caret`).
+            ime_cursor_rect: None,
         }
     }
 

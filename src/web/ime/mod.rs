@@ -105,6 +105,8 @@ struct SharedState {
     composing: bool,
     /// When the last composition ended (Safari post-composition key quirk).
     composition_ended_at: Option<Instant>,
+    /// Last caret rect applied, to skip redundant DOM style writes.
+    caret_rect: Option<Rect>,
     /// Text-delivery mode, fixed at construction.
     mode: WebInputMode,
 }
@@ -179,6 +181,7 @@ impl WebIme {
             enabled: false,
             composing: false,
             composition_ended_at: None,
+            caret_rect: None,
             mode,
         }));
 
@@ -281,6 +284,13 @@ impl WebIme {
     /// `rect` is the caret rectangle in logical pixels relative to the canvas
     /// — CSS pixels are logical pixels, so no scale factor is applied here.
     pub fn set_caret_rect(&self, rect: &Rect) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.caret_rect.as_ref() == Some(rect) {
+                return;
+            }
+            state.caret_rect = Some(*rect);
+        }
         let canvas_rect = self.canvas.get_bounding_client_rect();
         let x = canvas_rect.left() + f64::from(rect.x);
         let y = canvas_rect.top() + f64::from(rect.y);

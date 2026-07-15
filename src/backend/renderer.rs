@@ -366,6 +366,10 @@ pub struct Renderer<'window> {
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
 
+    // Edge detection for platform output application (cursor, IME state,
+    // IME cursor area) so unchanged state doesn't spam window-system calls.
+    platform_state: crate::platform::winit::WinitState,
+
     // Web text-input driver (hidden input beside the canvas). Created in
     // `set_window`; drained and edge-driven from `dispatch_event`.
     #[cfg(target_arch = "wasm32")]
@@ -697,6 +701,7 @@ impl<'window> Renderer<'window> {
             interaction_state: InteractionContext::new(),
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
+            platform_state: crate::platform::winit::WinitState::new(),
             #[cfg(target_arch = "wasm32")]
             web_ime: None,
             #[cfg(target_arch = "wasm32")]
@@ -1252,9 +1257,10 @@ impl<'window> Renderer<'window> {
         self.pump_web_input(tree);
 
         self.handle_window_event(event);
-        if let Some(output) = tree.handle_window_event(&mut self.interaction_state, event) {
+        if let Some(mut output) = tree.handle_window_event(&mut self.interaction_state, event) {
+            self.attach_ime_caret(&mut output);
             if let Some(window) = &self.window {
-                crate::platform::winit::apply(window, &output);
+                self.platform_state.apply(window, &output);
             }
             // On web, IME state applies to the hidden input, not the window.
             // This runs synchronously inside the DOM event dispatch (winit
@@ -1268,6 +1274,17 @@ impl<'window> Renderer<'window> {
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.a11y_bridge {
             bridge.mark_dirty();
+        }
+    }
+
+    /// Fills [`PlatformOutput::ime_cursor_rect`] from the compositor's
+    /// rendered caret when the focused view accepts IME input.
+    ///
+    /// The tree can't produce this itself — caret geometry comes from text
+    /// shaping, which happens in the compositor's render path.
+    fn attach_ime_caret(&self, output: &mut crate::api::PlatformOutput) {
+        if output.ime_allowed {
+            output.ime_cursor_rect = self.compositor.ime_caret_rect();
         }
     }
 
@@ -1296,7 +1313,8 @@ impl<'window> Renderer<'window> {
             }
         }
         // Text edits move the caret and can change focus-derived state.
-        let output = tree.platform_output(&self.interaction_state);
+        let mut output = tree.platform_output(&self.interaction_state);
+        self.attach_ime_caret(&mut output);
         self.apply_web_ime(&output);
     }
 
@@ -1316,6 +1334,11 @@ impl<'window> Renderer<'window> {
             } else {
                 ime.disable();
             }
+        }
+        if let Some(rect) = &output.ime_cursor_rect
+            && output.ime_allowed
+        {
+            ime.set_caret_rect(rect);
         }
     }
 
@@ -3633,9 +3656,18 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(not(feature = "text"))]
         let ime_allowed = false;
 
+        // The caret rect recorded by this frame's edit-decoration pass is the
+        // freshest anchor available — publish it while IME input is active.
+        let ime_cursor_rect = if ime_allowed {
+            self.renderer.compositor.ime_caret_rect()
+        } else {
+            None
+        };
+
         Ok(crate::api::PlatformOutput {
             cursor,
             ime_allowed,
+            ime_cursor_rect,
         })
     }
 }

@@ -1988,6 +1988,26 @@ impl Compositor {
         &self.state.text_hit_caches
     }
 
+    /// Returns the caret rectangle of the editable text rendered this frame,
+    /// in logical window coordinates.
+    ///
+    /// This is the anchor platform IMEs place their candidate window at. The
+    /// [`Renderer`](crate::backend::Renderer) publishes it as
+    /// [`PlatformOutput::ime_cursor_rect`](crate::api::PlatformOutput::ime_cursor_rect);
+    /// embedders driving the compositor directly can forward it to
+    /// `Window::set_ime_cursor_area` themselves. `None` when nothing editable
+    /// showed a caret (or the `text` feature is off).
+    pub fn ime_caret_rect(&self) -> Option<crate::layout::Rect> {
+        #[cfg(feature = "text")]
+        {
+            self.state.ime_caret_rect
+        }
+        #[cfg(not(feature = "text"))]
+        {
+            None
+        }
+    }
+
     /// Converts physical coordinates to logical coordinates.
     ///
     /// Use this for mouse/touch events, which are typically reported in
