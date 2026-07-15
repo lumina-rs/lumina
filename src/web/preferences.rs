@@ -37,24 +37,22 @@ pub enum ColorScheme {
     Dark = 1,
 }
 
-#[wasm_bindgen]
+// wasm-bindgen exports the enum's variants but cannot export methods on a
+// C-style enum, so this impl is Rust-only (JS uses WebPreferences).
 impl ColorScheme {
     /// Detect the current browser color scheme preference.
     ///
     /// Uses the `prefers-color-scheme` media query.
-    #[wasm_bindgen]
     pub fn detect() -> Self {
         detect_color_scheme()
     }
 
     /// Returns `true` if this is the dark color scheme.
-    #[wasm_bindgen(js_name = isDark)]
     pub fn is_dark(self) -> bool {
         matches!(self, Self::Dark)
     }
 
     /// Returns `true` if this is the light color scheme.
-    #[wasm_bindgen(js_name = isLight)]
     pub fn is_light(self) -> bool {
         matches!(self, Self::Light)
     }
@@ -73,18 +71,16 @@ pub enum MotionPreference {
     Reduce = 1,
 }
 
-#[wasm_bindgen]
+// Rust-only for the same reason as ColorScheme's impl above.
 impl MotionPreference {
     /// Detect the current browser motion preference.
     ///
     /// Uses the `prefers-reduced-motion` media query.
-    #[wasm_bindgen]
     pub fn detect() -> Self {
         detect_motion_preference()
     }
 
     /// Returns `true` if the user prefers reduced motion.
-    #[wasm_bindgen(js_name = prefersReduced)]
     pub fn prefers_reduced(self) -> bool {
         matches!(self, Self::Reduce)
     }
