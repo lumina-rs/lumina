@@ -90,6 +90,20 @@ impl MotionPreference {
     }
 }
 
+impl crate::api::MotionPreference {
+    /// Detect the current browser motion preference.
+    ///
+    /// Uses the `prefers-reduced-motion` media query. This is the wasm
+    /// counterpart of the desktop-feature `detect()`, so
+    /// `lumina::MotionPreference::detect()` works on every platform.
+    pub fn detect() -> Self {
+        match detect_motion_preference() {
+            MotionPreference::Reduce => Self::Reduce,
+            MotionPreference::NoPreference => Self::NoPreference,
+        }
+    }
+}
+
 /// Aggregated system preferences for web applications.
 ///
 /// Combines color scheme and motion preference queries.

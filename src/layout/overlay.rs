@@ -672,7 +672,10 @@ pub trait OverlayResolver {
     ///
     /// The app runner can use this to schedule a `WaitUntil` wake-up so tooltip
     /// delays complete even when the cursor is stationary.
-    fn next_wake(&self) -> Option<std::time::Instant> {
+    ///
+    /// `web_time::Instant` is `std::time::Instant` on native targets; on wasm
+    /// it's the implementation that actually works in a browser.
+    fn next_wake(&self) -> Option<web_time::Instant> {
         None
     }
 }
