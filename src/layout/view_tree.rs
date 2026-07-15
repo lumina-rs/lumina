@@ -2342,6 +2342,56 @@ impl ViewTree {
         self.key_to_id.get(key).copied()
     }
 
+    /// Returns the scroll containers enclosing the view with the given key,
+    /// nearest first, as `(container_key, on-screen bounds)`.
+    ///
+    /// A scroll container is an explicitly keyed ancestor with
+    /// [`Overflow::Scroll`](crate::api::Overflow::Scroll). Ancestors carrying
+    /// only auto-assigned path keys (`"__…"`) are skipped — callers route
+    /// scroll adjustments by key, and a position-derived key can't be
+    /// addressed stably. Bounds are absolute logical coordinates with
+    /// ancestor scroll offsets applied (each container's current viewport
+    /// rectangle on screen).
+    ///
+    /// This is the ancestor walk of platform reveal behavior: runners use it
+    /// with [`reveal_delta`](crate::layout::reveal_delta) to scroll a focused
+    /// view clear of the on-screen keyboard, bubbling outward while the view
+    /// is still obscured.
+    pub fn scroll_ancestors_of_key(&self, key: &str) -> Vec<(String, Rect)> {
+        let Some(&target_id) = self.key_to_id.get(key) else {
+            return Vec::new();
+        };
+        let Some(path) = self.view_paths.get(&target_id) else {
+            return Vec::new();
+        };
+
+        // Walk root → target along the child-index path, collecting keyed
+        // scroll containers. The final path step is the target itself —
+        // proper ancestors only.
+        let mut ancestors = Vec::new();
+        let mut view = &self.root;
+        let mut collect = |view: &View, ancestors: &mut Vec<(String, Rect)>| {
+            if view.style.overflow == crate::api::Overflow::Scroll
+                && let Some(view_key) = view.key.as_ref()
+                && !view_key.starts_with("__")
+                && let Some(bounds) = self.get_bounds(view.id())
+            {
+                ancestors.push((view_key.to_string(), bounds));
+            }
+        };
+        collect(view, &mut ancestors);
+        for &index in path.iter().take(path.len().saturating_sub(1)) {
+            let Some(child) = view.children.get(index) else {
+                return Vec::new();
+            };
+            view = child;
+            collect(view, &mut ancestors);
+        }
+
+        ancestors.reverse();
+        ancestors
+    }
+
     /// Alias for [`id_for_key`](Self::id_for_key).
     ///
     /// Provided for API consistency with [`InteractionContext`](super::InteractionContext).

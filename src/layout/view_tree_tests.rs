@@ -12160,3 +12160,91 @@ mod wrapped_text_measurement_refresh {
         );
     }
 }
+
+// === Scroll ancestor queries (keyboard avoidance / reveal) ===
+
+mod scroll_ancestors {
+    use super::*;
+
+    fn scroll_style(w: f32, h: f32) -> Style {
+        Style::new().overflow(Overflow::Scroll).width(w).height(h)
+    }
+
+    #[test]
+    fn nested_containers_come_nearest_first() {
+        let field = View::new()
+            .key("field")
+            .style(Style::new().width(100.0).height(30.0));
+        let inner = View::new()
+            .key("inner-viewport")
+            .style(scroll_style(200.0, 100.0))
+            .child(field);
+        // A plain (non-scroll) keyed ancestor between the two must be skipped.
+        let middle = View::new().key("plain-wrapper").child(inner);
+        let outer = View::new()
+            .key("outer-viewport")
+            .style(scroll_style(300.0, 200.0))
+            .child(middle);
+        let mut tree = ViewTree::new(View::new().child(outer)).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let ancestors = tree.scroll_ancestors_of_key("field");
+        let keys: Vec<&str> = ancestors.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["inner-viewport", "outer-viewport"]);
+        for (_, bounds) in &ancestors {
+            assert!(bounds.width > 0.0 && bounds.height > 0.0);
+        }
+    }
+
+    #[test]
+    fn scrollable_view_is_not_its_own_ancestor() {
+        let inner = View::new()
+            .key("inner-viewport")
+            .style(scroll_style(200.0, 100.0));
+        let outer = View::new()
+            .key("outer-viewport")
+            .style(scroll_style(300.0, 200.0))
+            .child(inner);
+        let mut tree = ViewTree::new(View::new().child(outer)).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let ancestors = tree.scroll_ancestors_of_key("inner-viewport");
+        let keys: Vec<&str> = ancestors.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["outer-viewport"]);
+    }
+
+    #[test]
+    fn unkeyed_scroll_containers_are_skipped() {
+        let field = View::new()
+            .key("field")
+            .style(Style::new().width(100.0).height(30.0));
+        // Scrollable but anonymous — adjustments can't be routed to it.
+        let anonymous = View::new().style(scroll_style(200.0, 100.0)).child(field);
+        let keyed = View::new()
+            .key("keyed-viewport")
+            .style(scroll_style(300.0, 200.0))
+            .child(anonymous);
+        let mut tree = ViewTree::new(View::new().child(keyed)).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let ancestors = tree.scroll_ancestors_of_key("field");
+        let keys: Vec<&str> = ancestors.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["keyed-viewport"]);
+    }
+
+    #[test]
+    fn unknown_key_returns_empty() {
+        let tree = ViewTree::new(View::new()).expect("tree");
+        assert!(tree.scroll_ancestors_of_key("nope").is_empty());
+    }
+
+    #[test]
+    fn view_without_scroll_ancestors_returns_empty() {
+        let field = View::new()
+            .key("field")
+            .style(Style::new().width(100.0).height(30.0));
+        let mut tree = ViewTree::new(View::new().child(field)).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        assert!(tree.scroll_ancestors_of_key("field").is_empty());
+    }
+}

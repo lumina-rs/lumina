@@ -22,6 +22,7 @@
 use web_time::Instant;
 
 use crate::api::events::{ScrollEvent, ScrollPhase};
+use crate::layout::Rect;
 use crate::math::spring_step;
 
 // =============================================================================
@@ -1079,6 +1080,138 @@ impl Scroller {
     #[doc(hidden)]
     pub fn advance_time(&mut self, dt: f32) {
         self.clock.advance(dt);
+    }
+}
+
+// =============================================================================
+// Reveal geometry
+// =============================================================================
+
+/// Computes the scroll-offset delta that brings `target` inside `region`.
+///
+/// Returns `(dx, dy)` where positive values scroll forward (down/right —
+/// content moves up/left) and zero means that axis is already visible.
+/// Callers apply the delta to the scroll offset of the container whose
+/// viewport is `region`, then shift `target` by `(-dx, -dy)` before
+/// consulting the next enclosing container.
+///
+/// `margin` is breathing room kept between the target and the region edge
+/// (a field flush against the keyboard reads as clipped). Per axis:
+///
+/// - Fully visible (with margin): no movement.
+/// - Larger than the region: align the leading edge — the start of a field
+///   matters more than its end.
+/// - Otherwise: the minimal delta that brings it fully inside.
+///
+/// This is the per-container step of platform reveal behavior
+/// (`scrollIntoView`, `scrollRectToVisible`); the ancestor walk lives with
+/// the caller.
+pub fn reveal_delta(target: Rect, region: Rect, margin: f32) -> (f32, f32) {
+    (
+        reveal_axis_delta(
+            target.x,
+            target.x + target.width,
+            region.x,
+            region.x + region.width,
+            margin,
+        ),
+        reveal_axis_delta(
+            target.y,
+            target.y + target.height,
+            region.y,
+            region.y + region.height,
+            margin,
+        ),
+    )
+}
+
+/// One axis of [`reveal_delta`]: positive scrolls forward, negative backward.
+fn reveal_axis_delta(start: f32, end: f32, region_start: f32, region_end: f32, margin: f32) -> f32 {
+    // Cap the margin so a small region doesn't invert its own bounds.
+    let margin = margin.min((region_end - region_start).max(0.0) / 2.0);
+    let visible_start = region_start + margin;
+    let visible_end = region_end - margin;
+
+    if start >= visible_start && end <= visible_end {
+        0.0
+    } else if end - start > visible_end - visible_start {
+        // Too large to fit: align the leading edge.
+        start - visible_start
+    } else if end > visible_end {
+        end - visible_end
+    } else {
+        start - visible_start
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+
+    const REGION: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 600.0,
+    };
+
+    #[test]
+    fn visible_target_needs_no_scroll() {
+        let target = Rect::new(50.0, 100.0, 200.0, 40.0);
+        assert_eq!(reveal_delta(target, REGION, 8.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn target_below_region_scrolls_down() {
+        // Field at y=700 in a 600-tall region: bottom edge is 140 past the
+        // visible bottom (592 with margin).
+        let target = Rect::new(50.0, 700.0, 200.0, 40.0);
+        let (dx, dy) = reveal_delta(target, REGION, 8.0);
+        assert_eq!(dx, 0.0);
+        assert_eq!(dy, 740.0 - 592.0);
+    }
+
+    #[test]
+    fn target_above_region_scrolls_up() {
+        let target = Rect::new(50.0, -100.0, 200.0, 40.0);
+        let (_, dy) = reveal_delta(target, REGION, 8.0);
+        assert_eq!(dy, -108.0); // -100 - (0 + 8)
+    }
+
+    #[test]
+    fn oversized_target_aligns_leading_edge() {
+        // Taller than the region: reveal its top, not its bottom.
+        let target = Rect::new(50.0, 300.0, 200.0, 900.0);
+        let (_, dy) = reveal_delta(target, REGION, 8.0);
+        assert_eq!(dy, 300.0 - 8.0);
+    }
+
+    #[test]
+    fn margin_keeps_breathing_room() {
+        // Just barely inside the raw region, but within the margin band.
+        let target = Rect::new(50.0, 596.0, 200.0, 4.0);
+        let (_, dy) = reveal_delta(target, REGION, 8.0);
+        assert!(
+            dy > 0.0,
+            "target inside the margin band should still scroll"
+        );
+    }
+
+    #[test]
+    fn degenerate_region_caps_margin() {
+        let tiny = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let target = Rect::new(0.0, 2.0, 6.0, 6.0);
+        // Margin larger than the region must not invert the bounds.
+        let (dx, dy) = reveal_delta(target, tiny, 100.0);
+        assert!(dx.is_finite() && dy.is_finite());
+    }
+
+    #[test]
+    fn horizontal_axis_mirrors_vertical() {
+        let target = Rect::new(500.0, 100.0, 100.0, 40.0);
+        let (dx, dy) = reveal_delta(target, REGION, 8.0);
+        assert_eq!(dy, 0.0);
+        assert_eq!(dx, 600.0 - 392.0);
     }
 }
 

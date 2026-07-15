@@ -73,6 +73,7 @@ pub use screen_transition::{
 pub use scroll::{
     DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD, MAX_MOMENTUM_VELOCITY,
     OverscrollMode, RUBBER_BAND_COEFFICIENT, Scroller, VELOCITY_THRESHOLD, VELOCITY_WINDOW,
+    reveal_delta,
 };
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
