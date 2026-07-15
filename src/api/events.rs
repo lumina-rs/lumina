@@ -583,7 +583,7 @@ impl Modifiers {
     ///
     /// Returns `ctrl` on Windows/Linux, `meta` (Cmd) on macOS.
     pub fn primary(&self) -> bool {
-        if cfg!(target_os = "macos") {
+        if crate::platform::mac_keyboard_conventions() {
             self.meta
         } else {
             self.ctrl
@@ -596,7 +596,7 @@ impl Modifiers {
     /// This is used for word-by-word navigation (e.g., Option+Arrow on macOS,
     /// Ctrl+Arrow on Linux/Windows).
     pub fn word_modifier(&self) -> bool {
-        if cfg!(target_os = "macos") {
+        if crate::platform::mac_keyboard_conventions() {
             self.alt // Option key for word movement on macOS
         } else {
             self.ctrl // Ctrl for word movement on Linux/Windows

@@ -475,7 +475,7 @@ impl Shortcut {
         for modifier in &self.modifiers {
             let satisfied = match modifier {
                 Modifier::Primary => {
-                    if cfg!(target_os = "macos") {
+                    if crate::platform::mac_keyboard_conventions() {
                         cmd
                     } else {
                         ctrl
@@ -493,11 +493,11 @@ impl Shortcut {
 
         // Calculate expected modifier states
         let expected_ctrl = self.modifiers.contains(&Modifier::Ctrl)
-            || (!cfg!(target_os = "macos") && self.modifiers.contains(&Modifier::Primary));
+            || (!crate::platform::mac_keyboard_conventions() && self.modifiers.contains(&Modifier::Primary));
         let expected_shift = self.modifiers.contains(&Modifier::Shift);
         let expected_alt = self.modifiers.contains(&Modifier::Alt);
         let expected_cmd = self.modifiers.contains(&Modifier::Cmd)
-            || (cfg!(target_os = "macos") && self.modifiers.contains(&Modifier::Primary));
+            || (crate::platform::mac_keyboard_conventions() && self.modifiers.contains(&Modifier::Primary));
 
         // Ensure no extra modifiers are pressed
         ctrl == expected_ctrl
@@ -517,28 +517,28 @@ impl Shortcut {
         for modifier in &self.modifiers {
             let s = match modifier {
                 Modifier::Primary => {
-                    if cfg!(target_os = "macos") {
+                    if crate::platform::mac_keyboard_conventions() {
                         "⌘"
                     } else {
                         "Ctrl"
                     }
                 }
                 Modifier::Shift => {
-                    if cfg!(target_os = "macos") {
+                    if crate::platform::mac_keyboard_conventions() {
                         "⇧"
                     } else {
                         "Shift"
                     }
                 }
                 Modifier::Alt => {
-                    if cfg!(target_os = "macos") {
+                    if crate::platform::mac_keyboard_conventions() {
                         "⌥"
                     } else {
                         "Alt"
                     }
                 }
                 Modifier::Ctrl => {
-                    if cfg!(target_os = "macos") {
+                    if crate::platform::mac_keyboard_conventions() {
                         "⌃"
                     } else {
                         "Ctrl"
@@ -552,7 +552,7 @@ impl Shortcut {
         let key_str = self.key_display();
         parts.push(key_str);
 
-        if cfg!(target_os = "macos") {
+        if crate::platform::mac_keyboard_conventions() {
             parts.join("")
         } else {
             parts.join("+")

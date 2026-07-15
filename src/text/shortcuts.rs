@@ -143,7 +143,7 @@ pub fn match_text_edit_action(
     meta: bool,
 ) -> Option<TextEditAction> {
     // Platform-specific modifiers
-    let is_macos = cfg!(target_os = "macos");
+    let is_macos = crate::platform::mac_keyboard_conventions();
     let primary = if is_macos { meta } else { ctrl };
     let word_mod = if is_macos { alt } else { ctrl };
 

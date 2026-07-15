@@ -117,6 +117,49 @@ pub use desktop::{
     SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
 
+/// Whether the host follows Apple keyboard conventions: ⌘ as the primary
+/// shortcut modifier, ⌥ for word-wise movement, ⌘+arrows for line/document
+/// jumps, and symbol-style shortcut display.
+///
+/// Native builds resolve this at compile time. Web builds resolve it at
+/// runtime from the browser's platform string — one wasm binary serves every
+/// visitor, so the host platform cannot be a compile-time fact there. All
+/// keyboard-convention branching must go through this function, never
+/// `cfg!(target_os = "macos")`, or Mac users in browsers get Windows-style
+/// bindings.
+pub fn mac_keyboard_conventions() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static DETECTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        }
+        DETECTED.with(|cache| {
+            if let Some(known) = cache.get() {
+                return known;
+            }
+            let mac_like = web_sys::window()
+                .map(|window| {
+                    let navigator = window.navigator();
+                    // `platform` is the reliable signal ("MacIntel", "iPhone",
+                    // …); the user agent covers engines that stub it out.
+                    let platform = navigator.platform().unwrap_or_default();
+                    let user_agent = navigator.user_agent().unwrap_or_default();
+                    ["Mac", "iPhone", "iPad", "iPod"]
+                        .iter()
+                        .any(|p| platform.contains(p))
+                        || user_agent.contains("Mac OS X")
+                })
+                .unwrap_or(false);
+            cache.set(Some(mac_like));
+            mac_like
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(any(target_os = "macos", target_os = "ios"))
+    }
+}
+
 // ColorScheme — always available on all platforms.
 // On desktop with the `desktop` feature, re-exports from desktop::preferences.
 // On WASM or without the `desktop` feature, provides a standalone definition.
