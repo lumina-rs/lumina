@@ -64,7 +64,10 @@ pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
 pub use filter::{ColorMatrix, Filter, FilterChain, FilterSegment};
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
-pub use ime::{ImeEvent, ImeState, PreeditStyle};
+pub use ime::{
+    ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeState, ImeSurroundingText,
+    PreeditStyle,
+};
 pub use ime_driver::{TextEditOp, TextInputEvent};
 pub use motion::MotionPreference;
 pub use perspective::PerspectiveCamera;

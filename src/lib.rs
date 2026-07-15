@@ -132,9 +132,13 @@ pub use api::{
     ImageFit,
     ImageFitTransform,
     // IME (Input Method Editor) types
+    ImeAction,
+    ImeContentKind,
+    ImeContentType,
     ImeEvent,
     ImeHandler,
     ImeState,
+    ImeSurroundingText,
     InteractionState,
     InteractiveStyles,
     JoinStyle,
