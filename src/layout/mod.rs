@@ -76,7 +76,6 @@ pub use scroll::{
 };
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
-pub use view_tree_winit::FocusedIme;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
 pub use types::{
@@ -86,6 +85,7 @@ pub use types::{
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
+pub use view_tree_winit::FocusedIme;
 
 #[cfg(test)]
 mod tests {

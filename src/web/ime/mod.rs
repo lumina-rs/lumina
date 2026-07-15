@@ -463,7 +463,9 @@ fn apply_mode_attributes(
         ],
     };
     for (name, value) in attrs {
-        input.set_attribute(name, value).map_err(WebImeError::from)?;
+        input
+            .set_attribute(name, value)
+            .map_err(WebImeError::from)?;
     }
     Ok(())
 }
@@ -579,7 +581,10 @@ fn attach_composition_listeners(
             // None means "at the end".
             state
                 .borrow_mut()
-                .push(TextInputEvent::Ime(ImeEvent::Preedit { text, cursor: None }));
+                .push(TextInputEvent::Ime(ImeEvent::Preedit {
+                    text,
+                    cursor: None,
+                }));
         })?;
     }
 

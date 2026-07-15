@@ -2430,8 +2430,7 @@ impl Style {
                     adjust_brightness(&mut result.gradient_end, adj);
                 }
                 if let Some(gradient) = result.inline_gradient.as_mut() {
-                    let stop_count = (gradient.config[3] as usize)
-                        .min(gradient.stop_colors.len());
+                    let stop_count = (gradient.config[3] as usize).min(gradient.stop_colors.len());
                     for stop in &mut gradient.stop_colors[..stop_count] {
                         // Stops are premultiplied: white is (a, a, a, a).
                         let a = stop[3];

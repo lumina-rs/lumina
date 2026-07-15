@@ -61,9 +61,14 @@ impl TextEditOp {
                 .filter(|d| !d.is_empty())
                 .map(|d| Self::Insert(d.to_string())),
             "insertLineBreak" | "insertParagraph" => Some(Self::NewLine),
-            "deleteContentBackward" | "deleteWordBackward" | "deleteSoftLineBackward"
-            | "deleteHardLineBackward" | "deleteEntireSoftLine" => Some(Self::DeleteBackward),
-            "deleteContentForward" | "deleteWordForward" | "deleteSoftLineForward"
+            "deleteContentBackward"
+            | "deleteWordBackward"
+            | "deleteSoftLineBackward"
+            | "deleteHardLineBackward"
+            | "deleteEntireSoftLine" => Some(Self::DeleteBackward),
+            "deleteContentForward"
+            | "deleteWordForward"
+            | "deleteSoftLineForward"
             | "deleteHardLineForward" => Some(Self::DeleteForward),
             _ => None,
         }
@@ -290,11 +295,17 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert!(matches!(
             &events[0],
-            TextInputEvent::Key(KeyEvent::Down { key: Key::Backspace, .. })
+            TextInputEvent::Key(KeyEvent::Down {
+                key: Key::Backspace,
+                ..
+            })
         ));
         assert!(matches!(
             &events[1],
-            TextInputEvent::Key(KeyEvent::Up { key: Key::Backspace, .. })
+            TextInputEvent::Key(KeyEvent::Up {
+                key: Key::Backspace,
+                ..
+            })
         ));
     }
 
@@ -303,7 +314,10 @@ mod tests {
         let events = TextEditOp::NewLine.into_events();
         assert!(matches!(
             &events[0],
-            TextInputEvent::Key(KeyEvent::Down { key: Key::Enter, .. })
+            TextInputEvent::Key(KeyEvent::Down {
+                key: Key::Enter,
+                ..
+            })
         ));
     }
 

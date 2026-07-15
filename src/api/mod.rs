@@ -69,9 +69,9 @@ pub use ime_driver::{TextEditOp, TextInputEvent};
 pub use motion::MotionPreference;
 pub use perspective::PerspectiveCamera;
 pub use platform_output::PlatformOutput;
-pub use safe_area::SafeAreaInsets;
 pub use quad::Quad;
 pub use rotation3d::Rotation3D;
+pub use safe_area::SafeAreaInsets;
 pub use shape::{
     CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, CalloutConfig, CapStyle, DeferredShape, Edge,

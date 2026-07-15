@@ -934,8 +934,10 @@ fn style_apply_override_brightness_darken() {
 
 #[test]
 fn style_apply_override_brightness_darkens_simple_gradient() {
-    let base = Style::new()
-        .gradient(Color::linear_rgb(0.5, 0.5, 0.5), Color::linear_rgb(0.8, 0.8, 0.8));
+    let base = Style::new().gradient(
+        Color::linear_rgb(0.5, 0.5, 0.5),
+        Color::linear_rgb(0.8, 0.8, 0.8),
+    );
     let so = StyleOverride::new().brightness(-0.5);
 
     let result = base.apply_override(&so, 1.0);
@@ -977,7 +979,10 @@ fn style_apply_override_brightness_lightens_premultiplied_stops_toward_alpha() {
     let result = base.apply_override(&so, 1.0);
     let gradient = result.inline_gradient.expect("inline gradient preserved");
     let stop = gradient.stop_colors[0];
-    assert!((stop[0] - stop[3]).abs() < 1e-6, "rgb capped at alpha, got {stop:?}");
+    assert!(
+        (stop[0] - stop[3]).abs() < 1e-6,
+        "rgb capped at alpha, got {stop:?}"
+    );
 }
 
 #[test]

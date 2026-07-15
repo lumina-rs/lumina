@@ -62,7 +62,9 @@ pub struct FocusedIme {
 /// to the text they render). The window anchors at the caret; the text is
 /// the *display* text, so drivers must not sync it mid-composition (it
 /// would contain the preedit).
-fn surrounding_text_of_view(view: &crate::api::View) -> Option<crate::api::ime::ImeSurroundingText> {
+fn surrounding_text_of_view(
+    view: &crate::api::View,
+) -> Option<crate::api::ime::ImeSurroundingText> {
     let (text, edit) = find_edit_text(view)?;
 
     let selection = edit
@@ -289,10 +291,7 @@ impl ViewTree {
         use crate::api::ime::ImeContentKind;
 
         let view = self.view_at(view_id)?;
-        let has_handler = view
-            .handlers
-            .as_ref()
-            .is_some_and(|h| h.on_ime.is_some());
+        let has_handler = view.handlers.as_ref().is_some_and(|h| h.on_ime.is_some());
         if !has_handler {
             return None;
         }
@@ -667,9 +666,8 @@ mod ime_tests {
 
     #[test]
     fn focused_ime_publishes_content_type_and_surrounding_text() {
-        let view = editable_view("field", "hello world", edit_info(5, None)).ime_content(
-            ImeContentType::new(ImeContentKind::Email).with_action(ImeAction::Next),
-        );
+        let view = editable_view("field", "hello world", edit_info(5, None))
+            .ime_content(ImeContentType::new(ImeContentKind::Email).with_action(ImeAction::Next));
         let tree = ViewTree::new(View::new().child(view)).expect("tree");
         let ctx = focused("field");
 
@@ -701,7 +699,9 @@ mod ime_tests {
     fn focused_ime_finds_text_in_subtree() {
         // Widgets often attach on_ime to a container and render text in a
         // child view.
-        let text_child = View::new().text("inner").text_edit_info(Some(edit_info(3, None)));
+        let text_child = View::new()
+            .text("inner")
+            .text_edit_info(Some(edit_info(3, None)));
         let container = View::new()
             .key("field")
             .on_ime(|_| EventResult::Consume)

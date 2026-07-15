@@ -771,8 +771,7 @@ impl<'window> Renderer<'window> {
         }
 
         let wake = Arc::clone(window);
-        self.web_viewport =
-            crate::web::VisualViewportWatcher::new(move || wake.request_redraw());
+        self.web_viewport = crate::web::VisualViewportWatcher::new(move || wake.request_redraw());
     }
 
     /// Window regions obscured by platform UI, in logical pixels.
