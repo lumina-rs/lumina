@@ -105,6 +105,9 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         Role::Toolbar => "toolbar",
         Role::Tree => "tree",
         Role::TreeItem => "treeitem",
+        // ARIA has no color-well role; the closest interactive semantic
+        // (a control activated to open a picker) is a button.
+        Role::ColorWell => "button",
     }
 }
 
@@ -498,6 +501,7 @@ impl WebAccessibilityBridge {
                 | Role::Tab
                 | Role::MenuItem
                 | Role::TreeItem
+                | Role::ColorWell
         )
     }
 }
@@ -578,6 +582,7 @@ mod tests {
             Role::Toolbar,
             Role::Tree,
             Role::TreeItem,
+            Role::ColorWell,
         ];
 
         for role in roles {

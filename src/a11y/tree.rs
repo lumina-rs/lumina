@@ -49,6 +49,7 @@ pub fn convert_role(role: Role) -> AkRole {
         Role::Toolbar => AkRole::Toolbar,
         Role::Tree => AkRole::Tree,
         Role::TreeItem => AkRole::TreeItem,
+        Role::ColorWell => AkRole::ColorWell,
     }
 }
 

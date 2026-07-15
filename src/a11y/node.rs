@@ -66,6 +66,8 @@ pub enum Role {
     Tree,
     /// Tree item
     TreeItem,
+    /// Color well (swatch that opens a color picker)
+    ColorWell,
 }
 
 /// Live region behavior for dynamic content announcements.
