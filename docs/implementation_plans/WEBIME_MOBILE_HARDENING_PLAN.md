@@ -1,6 +1,20 @@
 # WebIme Wiring and Mobile Hardening Plan
 
-> **Status:** PROPOSED
+> **Status:** ENGINE SIDE IMPLEMENTED (2026-07-15) — all five phases landed in
+> lumina. The design shifted in one significant way during implementation: the
+> driver is owned by the **Renderer**, not the lumina-ui runner. Renderer
+> already applies `PlatformOutput` per dispatched event on every platform, so
+> wiring there gives web text input to every winit-based embedder with zero
+> runner changes — and the per-event application is what makes IME enable
+> gesture-synchronous on iOS by construction (no fast path needed). A second
+> discovery: focusing the hidden input steals winit's canvas keyboard events,
+> so the driver re-dispatches cloned keyboard events onto the canvas in
+> desktop mode (winit's web backend reads only event fields; shortcuts and
+> plain typing flow unchanged).
+>
+> Remaining: lumina-ui consumers (widgets declaring `View::ime_content`,
+> keyboard-avoidance scrolling from `Renderer::safe_area_insets()`), desktop
+> browser CJK verification, and the device matrix below.
 >
 > **Problem:** Running lumina apps in mobile browsers is the cheapest route to phones —
 > the browser's own `InputConnection` (Chrome) / `UITextInput` (Safari) implementation
