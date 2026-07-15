@@ -1,6 +1,7 @@
 //! Configuration types for compositor effects.
 
 use crate::api::Color;
+use crate::backend::materials::backdrop_flags;
 use crate::backend::pipelines::Pipeline;
 
 // ============================================================================
@@ -96,6 +97,21 @@ pub enum VibrancyBlendMode {
     /// Similar to overlay but with less contrast. Produces a more
     /// natural, photographic look.
     SoftLight,
+}
+
+impl VibrancyBlendMode {
+    /// Converts from the `u32` representation stored on `QuadMaterial`
+    /// (see [`BackdropConfig::from_material`]). Unknown values fall back
+    /// to `Auto`.
+    pub fn from_u32(value: u32) -> Self {
+        match value {
+            1 => VibrancyBlendMode::Lighten,
+            2 => VibrancyBlendMode::Darken,
+            3 => VibrancyBlendMode::Overlay,
+            4 => VibrancyBlendMode::SoftLight,
+            _ => VibrancyBlendMode::Auto,
+        }
+    }
 }
 
 // ============================================================================
@@ -1074,6 +1090,27 @@ impl BackdropConfig {
                 material.backdrop_glass_tint_color[2],
                 material.backdrop_glass_tint_color[3],
             ),
+            noise_stable: material.backdrop_flags & backdrop_flags::NOISE_UNSTABLE == 0,
+            blue_noise: material.backdrop_flags & backdrop_flags::BLUE_NOISE != 0,
+            reduced_transparency: material.backdrop_flags
+                & backdrop_flags::REDUCED_TRANSPARENCY
+                != 0,
+            layer: material.backdrop_layer,
+            solid_fallback_color: Color::linear(
+                material.backdrop_solid_fallback[0],
+                material.backdrop_solid_fallback[1],
+                material.backdrop_solid_fallback[2],
+                material.backdrop_solid_fallback[3],
+            ),
+            adaptive: (material.backdrop_flags & backdrop_flags::ADAPTIVE != 0).then(|| {
+                AdaptiveVibrancyConfig {
+                    sample_radius: material.adaptive_sample_radius,
+                    vibrancy_boost: material.adaptive_vibrancy_boost,
+                    border_blend: material.adaptive_border_blend,
+                    temporal_blend: material.adaptive_temporal_blend,
+                    blend_mode: VibrancyBlendMode::from_u32(material.adaptive_blend_mode),
+                }
+            }),
             ..Default::default()
         }
     }
@@ -1171,6 +1208,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn from_material_roundtrips_noise_layer_fallback_and_adaptive() {
+        use crate::backend::materials::Material;
+
+        let input = BackdropConfig {
+            blur_radius: 24.0,
+            noise_intensity: 0.08,
+            // false is the non-default value — exercises the inverted
+            // NOISE_UNSTABLE bit encoding.
+            noise_stable: false,
+            blue_noise: true,
+            layer: 3,
+            reduced_transparency: true,
+            solid_fallback_color: Color::linear(0.2, 0.3, 0.4, 1.0),
+            adaptive: Some(AdaptiveVibrancyConfig {
+                sample_radius: 2.0,
+                vibrancy_boost: 0.4,
+                border_blend: 0.7,
+                temporal_blend: 0.25,
+                blend_mode: VibrancyBlendMode::SoftLight,
+            }),
+            ..Default::default()
+        };
+        let quad = Material::new().backdrop_blur(input.clone()).build();
+        let output = BackdropConfig::from_material(&quad);
+
+        assert!(!output.noise_stable, "noise_stable=false did not round-trip");
+        assert!(output.blue_noise, "blue_noise did not round-trip");
+        assert!(output.reduced_transparency, "reduced_transparency did not round-trip");
+        assert_eq!(output.layer, 3, "layer did not round-trip");
+        assert_eq!(
+            output.solid_fallback_color,
+            Color::linear(0.2, 0.3, 0.4, 1.0),
+            "solid_fallback_color did not round-trip"
+        );
+        let adaptive = output.adaptive.expect("adaptive did not round-trip");
+        assert!((adaptive.sample_radius - 2.0).abs() < 1e-6);
+        assert!((adaptive.vibrancy_boost - 0.4).abs() < 1e-6);
+        assert!((adaptive.border_blend - 0.7).abs() < 1e-6);
+        assert!((adaptive.temporal_blend - 0.25).abs() < 1e-6);
+        assert_eq!(adaptive.blend_mode, VibrancyBlendMode::SoftLight);
+
+        // A default config round-trips its own flag values: adaptive stays
+        // None, noise_stable keeps its `true` library default, the rest
+        // stay false.
+        let plain = Material::new().backdrop_blur(BackdropConfig::default()).build();
+        let output = BackdropConfig::from_material(&plain);
+        assert!(output.adaptive.is_none());
+        assert!(output.noise_stable, "library default noise_stable=true survives");
+        assert!(!output.blue_noise && !output.reduced_transparency);
+        assert_eq!(output.layer, 0);
+    }
+
+    #[test]
+    fn vibrancy_blend_mode_repr_roundtrip() {
+        for mode in [
+            VibrancyBlendMode::Auto,
+            VibrancyBlendMode::Lighten,
+            VibrancyBlendMode::Darken,
+            VibrancyBlendMode::Overlay,
+            VibrancyBlendMode::SoftLight,
+        ] {
+            assert_eq!(VibrancyBlendMode::from_u32(mode as u32), mode);
+        }
+        assert_eq!(VibrancyBlendMode::from_u32(99), VibrancyBlendMode::Auto);
     }
 
     #[test]

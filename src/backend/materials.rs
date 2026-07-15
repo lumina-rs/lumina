@@ -469,8 +469,45 @@ pub struct QuadMaterial {
     /// "use the library default" (0.5); non-zero stores the explicit
     /// `BackdropConfig::downsample_factor`.
     pub backdrop_downsample_factor: f32,
+    /// Backdrop boolean flags, bit-packed: bit 0 = `noise_stable`,
+    /// bit 1 = `blue_noise`, bit 2 = `reduced_transparency`,
+    /// bit 3 = adaptive vibrancy enabled (`adaptive.is_some()`).
+    pub backdrop_flags: u32,
+    /// Backdrop stacking layer (`BackdropConfig::layer`).
+    pub backdrop_layer: u32,
+    /// Solid color used when `reduced_transparency` is set [r, g, b, a].
+    pub backdrop_solid_fallback: [f32; 4],
+    /// Adaptive vibrancy sample radius (valid when flags bit 3 is set).
+    pub adaptive_sample_radius: f32,
+    /// Adaptive vibrancy boost (additive to base vibrancy).
+    pub adaptive_vibrancy_boost: f32,
+    /// Adaptive vibrancy border blend (0 = feathered, 1 = hard).
+    pub adaptive_border_blend: f32,
+    /// Adaptive vibrancy temporal blend factor.
+    pub adaptive_temporal_blend: f32,
+    /// Adaptive vibrancy blend mode (`VibrancyBlendMode as u32`).
+    pub adaptive_blend_mode: u32,
     /// Padding for GPU alignment — keeps total size a multiple of 16.
-    pub _pad_blur_dispatch: [f32; 2],
+    pub _pad_backdrop_ext: [f32; 3],
+}
+
+/// Backdrop flag bits carried on [`QuadMaterial::backdrop_flags`].
+///
+/// Bit values are chosen so that an all-zero flags word decodes to the
+/// library-default `BackdropConfig` — the same sentinel principle as
+/// `backdrop_downsample_factor`'s `0.0` (see
+/// `from_default_material_reads_library_defaults`). That is why the
+/// noise-stability bit is stored *inverted*: `noise_stable` defaults to
+/// `true`, so the bit records the non-default state.
+pub mod backdrop_flags {
+    /// Inverse of `BackdropConfig::noise_stable` (which defaults to true).
+    pub const NOISE_UNSTABLE: u32 = 1 << 0;
+    /// `BackdropConfig::blue_noise`.
+    pub const BLUE_NOISE: u32 = 1 << 1;
+    /// `BackdropConfig::reduced_transparency`.
+    pub const REDUCED_TRANSPARENCY: u32 = 1 << 2;
+    /// `BackdropConfig::adaptive.is_some()`.
+    pub const ADAPTIVE: u32 = 1 << 3;
 }
 
 impl Default for QuadMaterial {
@@ -501,8 +538,10 @@ impl Default for QuadMaterial {
 /// 336 (base, after collapsing the old 48-byte shadow block to a 16-byte
 /// (offset, count) range) + 16 (shadow mode: caustic params + pad)
 /// + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
-/// + 16 (blur dispatch: algorithm/downsample + pad) = 480
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 480;
+/// + 16 (blur dispatch: algorithm/downsample/flags/layer)
+/// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
+/// + 16 (adaptive blend mode + pad) = 528
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 528;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -722,7 +761,15 @@ impl QuadMaterial {
         // (Kawase algorithm, 0.5 downsample factor).
         backdrop_algorithm: 0,
         backdrop_downsample_factor: 0.0,
-        _pad_blur_dispatch: [0.0; 2],
+        backdrop_flags: 0,
+        backdrop_layer: 0,
+        backdrop_solid_fallback: [0.0; 4],
+        adaptive_sample_radius: 0.0,
+        adaptive_vibrancy_boost: 0.0,
+        adaptive_border_blend: 0.0,
+        adaptive_temporal_blend: 0.0,
+        adaptive_blend_mode: 0,
+        _pad_backdrop_ext: [0.0; 3],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -850,6 +897,19 @@ impl QuadMaterial {
         // content hash or MaterialCache will dedupe distinct configurations).
         self.backdrop_algorithm.hash(&mut hasher);
         self.backdrop_downsample_factor.to_bits().hash(&mut hasher);
+        // Backdrop dispatch extension — same rationale: noise character,
+        // layering, reduced-transparency fallback, and adaptive vibrancy
+        // all change the composited output.
+        self.backdrop_flags.hash(&mut hasher);
+        self.backdrop_layer.hash(&mut hasher);
+        for c in &self.backdrop_solid_fallback {
+            c.to_bits().hash(&mut hasher);
+        }
+        self.adaptive_sample_radius.to_bits().hash(&mut hasher);
+        self.adaptive_vibrancy_boost.to_bits().hash(&mut hasher);
+        self.adaptive_border_blend.to_bits().hash(&mut hasher);
+        self.adaptive_temporal_blend.to_bits().hash(&mut hasher);
+        self.adaptive_blend_mode.hash(&mut hasher);
 
         hasher.finish()
     }
@@ -1127,6 +1187,33 @@ impl Material {
         // never reads these.
         self.inner.backdrop_algorithm = config.algorithm as u32;
         self.inner.backdrop_downsample_factor = config.downsample_factor;
+        let mut flags = 0;
+        if !config.noise_stable {
+            flags |= backdrop_flags::NOISE_UNSTABLE;
+        }
+        if config.blue_noise {
+            flags |= backdrop_flags::BLUE_NOISE;
+        }
+        if config.reduced_transparency {
+            flags |= backdrop_flags::REDUCED_TRANSPARENCY;
+        }
+        self.inner.backdrop_layer = config.layer;
+        self.inner.backdrop_solid_fallback = config.solid_fallback_color.into();
+        if let Some(ref adaptive) = config.adaptive {
+            flags |= backdrop_flags::ADAPTIVE;
+            self.inner.adaptive_sample_radius = adaptive.sample_radius;
+            self.inner.adaptive_vibrancy_boost = adaptive.vibrancy_boost;
+            self.inner.adaptive_border_blend = adaptive.border_blend;
+            self.inner.adaptive_temporal_blend = adaptive.temporal_blend;
+            self.inner.adaptive_blend_mode = adaptive.blend_mode as u32;
+        } else {
+            self.inner.adaptive_sample_radius = 0.0;
+            self.inner.adaptive_vibrancy_boost = 0.0;
+            self.inner.adaptive_border_blend = 0.0;
+            self.inner.adaptive_temporal_blend = 0.0;
+            self.inner.adaptive_blend_mode = 0;
+        }
+        self.inner.backdrop_flags = flags;
         // Copy displacement settings from config
         self.inner.displacement_shape = config.displacement_shape;
         self.inner.displacement_strength = config.displacement_strength;
@@ -2544,8 +2631,10 @@ mod tests {
         // 336 (base; shadow block collapsed to a 16-byte range)
         // + 16 (caustic shadow mode) + 16 (ripple_count)
         // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
-        // + 16 (blur dispatch: algorithm/downsample + pad) = 480
-        assert_eq!(size, 480, "QuadMaterial size changed unexpectedly");
+        // + 16 (blur dispatch: algorithm/downsample/flags/layer)
+        // + 16 (solid fallback) + 16 (adaptive scalars)
+        // + 16 (adaptive blend mode + pad) = 528
+        assert_eq!(size, 528, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2685,13 +2774,27 @@ mod tests {
         // Row 28: reveal_color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, reveal_color), 448);
 
-        // Row 29: backdrop_algorithm + backdrop_downsample_factor + _pad_blur_dispatch (16 bytes)
+        // Row 29: backdrop_algorithm + backdrop_downsample_factor + flags + layer (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 464);
         assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 468);
-        assert_eq!(offset_of!(QuadMaterial, _pad_blur_dispatch), 472);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_flags), 472);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_layer), 476);
 
-        // Final size check (30 rows × 16 bytes = 480 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 480);
+        // Row 30: backdrop_solid_fallback (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_solid_fallback), 480);
+
+        // Row 31: adaptive vibrancy scalars (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, adaptive_sample_radius), 496);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_vibrancy_boost), 500);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_border_blend), 504);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_temporal_blend), 508);
+
+        // Row 32: adaptive_blend_mode + _pad_backdrop_ext (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, adaptive_blend_mode), 512);
+        assert_eq!(offset_of!(QuadMaterial, _pad_backdrop_ext), 516);
+
+        // Final size check (33 rows × 16 bytes = 528 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 528);
     }
 
     #[test]

@@ -128,7 +128,15 @@ struct QuadMaterial {
     // reads these fields).
     backdrop_algorithm: u32,               // 0 = Kawase, 1 = Gaussian, 2 = DualFilter
     backdrop_downsample_factor: f32,       // 0.0 sentinel = use library default
-    _pad_blur_dispatch_a: f32, _pad_blur_dispatch_b: f32,
+    backdrop_flags: u32,                   // bit0 noise_stable, bit1 blue_noise, bit2 reduced_transparency, bit3 adaptive
+    backdrop_layer: u32,                   // backdrop stacking layer
+    backdrop_solid_fallback: vec4<f32>,    // reduced-transparency fallback color
+    adaptive_sample_radius: f32,           // adaptive vibrancy params (valid when bit3 set)
+    adaptive_vibrancy_boost: f32,
+    adaptive_border_blend: f32,
+    adaptive_temporal_blend: f32,
+    adaptive_blend_mode: u32,              // VibrancyBlendMode as u32
+    _pad_backdrop_ext_a: f32, _pad_backdrop_ext_b: f32, _pad_backdrop_ext_c: f32,
 }
 
 // Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).
