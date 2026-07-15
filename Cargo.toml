@@ -119,6 +119,8 @@ web-sys = { version = "0.3.83", features = [
     "KeyboardEventInit",
     "EventTarget",
     "DomRect",
+    "InputEvent",
+    "DataTransfer",
     # For system preferences detection
     "MediaQueryList",
     # For keyboard event handling

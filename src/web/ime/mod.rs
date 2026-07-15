@@ -36,8 +36,10 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::Closure;
 use web_time::Instant;
 
-use crate::api::events::KeyEvent;
+use crate::api::events::{KeyEvent, Modifiers};
 use crate::api::ime::ImeEvent;
+use crate::api::ime_driver::{TextEditOp, TextInputEvent, forwarded_key_from_web_name};
+use crate::api::shortcuts::Key;
 use crate::layout::Rect;
 
 /// Error type for web IME driver operations.
@@ -62,19 +64,6 @@ impl From<JsValue> for WebImeError {
 /// Result type for web IME driver operations.
 pub type WebImeResult<T> = Result<T, WebImeError>;
 
-/// One event produced by the web text-input driver.
-///
-/// Ordering matters: a `Commit` queued before a forwarded key must reach the
-/// widget first, so both kinds share one queue.
-#[derive(Debug, Clone)]
-pub enum WebInputEvent {
-    /// An IME lifecycle or composition event.
-    Ime(ImeEvent),
-    /// A key event that must bypass winit (mobile soft-keyboard keys that
-    /// never reach the canvas).
-    Key(KeyEvent),
-}
-
 /// How the browser delivers text, decided once at driver construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebInputMode {
@@ -96,7 +85,7 @@ const COMPOSITION_END_KEY_SWALLOW: std::time::Duration = std::time::Duration::fr
 /// State shared between the driver and its DOM event closures.
 struct SharedState {
     /// Events awaiting a `drain_events` call from the dispatch path.
-    queue: VecDeque<WebInputEvent>,
+    queue: VecDeque<TextInputEvent>,
     /// Wakes the event loop so queued events get drained promptly.
     redraw: Option<Box<dyn Fn()>>,
     /// Whether the driver currently holds focus for text input.
@@ -112,7 +101,7 @@ struct SharedState {
 }
 
 impl SharedState {
-    fn push(&mut self, event: WebInputEvent) {
+    fn push(&mut self, event: TextInputEvent) {
         self.queue.push_back(event);
         if let Some(redraw) = &self.redraw {
             redraw();
@@ -188,6 +177,9 @@ impl WebIme {
         let mut listeners = Vec::new();
         attach_composition_listeners(&input, &state, &mut listeners)?;
         attach_keyboard_listeners(&input, canvas, &state, &mut listeners)?;
+        if mode == WebInputMode::Mobile {
+            attach_before_input_listener(&input, &state, &mut listeners)?;
+        }
 
         Ok(WebIme {
             input,
@@ -230,7 +222,7 @@ impl WebIme {
     }
 
     /// Takes all queued events, oldest first.
-    pub fn drain_events(&self) -> Vec<WebInputEvent> {
+    pub fn drain_events(&self) -> Vec<TextInputEvent> {
         self.state.borrow_mut().queue.drain(..).collect()
     }
 
@@ -248,7 +240,7 @@ impl WebIme {
                 return;
             }
             state.enabled = true;
-            state.push(WebInputEvent::Ime(ImeEvent::Enabled));
+            state.push(TextInputEvent::Ime(ImeEvent::Enabled));
         }
         let _ = self.input.focus();
     }
@@ -264,7 +256,7 @@ impl WebIme {
             }
             state.enabled = false;
             state.composing = false;
-            state.push(WebInputEvent::Ime(ImeEvent::Disabled));
+            state.push(TextInputEvent::Ime(ImeEvent::Disabled));
         }
         self.input.set_value("");
         let _ = self.input.blur();
@@ -428,7 +420,7 @@ fn attach_composition_listeners(
             // None means "at the end".
             state
                 .borrow_mut()
-                .push(WebInputEvent::Ime(ImeEvent::Preedit { text, cursor: None }));
+                .push(TextInputEvent::Ime(ImeEvent::Preedit { text, cursor: None }));
         })?;
     }
 
@@ -445,10 +437,10 @@ fn attach_composition_listeners(
                 state.composing = false;
                 state.composition_ended_at = Some(Instant::now());
                 if !text.is_empty() {
-                    state.push(WebInputEvent::Ime(ImeEvent::Commit(text)));
+                    state.push(TextInputEvent::Ime(ImeEvent::Commit(text)));
                 }
                 // Clear any leftover preedit display.
-                state.push(WebInputEvent::Ime(ImeEvent::Preedit {
+                state.push(TextInputEvent::Ime(ImeEvent::Preedit {
                     text: String::new(),
                     cursor: None,
                 }));
@@ -467,11 +459,19 @@ fn attach_composition_listeners(
 
 /// Wires keyboard handling on the hidden input.
 ///
-/// While the input holds focus, winit's canvas listeners hear nothing — so in
-/// desktop mode every non-composition key event is cloned and re-dispatched
-/// onto the canvas, where winit picks it up exactly like a native key press
-/// (shortcuts, focus navigation, and character input all keep working). Keys
-/// that are part of IME composition stay with the browser.
+/// While the input holds focus, winit's canvas listeners hear nothing. The
+/// two modes recover differently:
+///
+/// - **Desktop:** every non-composition key event is cloned and re-dispatched
+///   onto the canvas, where winit picks it up exactly like a native key press
+///   (shortcuts, focus navigation, and character input all keep working).
+///   Keys that are part of IME composition stay with the browser.
+/// - **Mobile:** soft keyboards deliver text through `beforeinput`, but
+///   navigation and editing keys either never produce a `beforeinput`
+///   (arrows, Enter — an `<input>` has no line breaks) or only sometimes do
+///   (Backspace on an empty field). Those are forwarded as [`KeyEvent`]s
+///   directly; printable keys are left to `beforeinput` to avoid double
+///   delivery.
 fn attach_keyboard_listeners(
     input: &web_sys::HtmlInputElement,
     canvas: &web_sys::HtmlCanvasElement,
@@ -481,32 +481,120 @@ fn attach_keyboard_listeners(
     for event_type in ["keydown", "keyup"] {
         let state = Rc::clone(state);
         let canvas = canvas.clone();
-        add_listener(input, event_type, listeners, move |event| {
+        let input = input.clone();
+        add_listener(&input.clone(), event_type, listeners, move |event| {
             let Some(key_event) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
                 return;
             };
-            let (mode, ended_at) = {
-                let state = state.borrow();
-                (state.mode, state.composition_ended_at)
-            };
-            if mode != WebInputMode::Desktop {
-                return;
-            }
+            let mode = state.borrow().mode;
             if keys::is_composition_key(key_event) {
                 return;
             }
-            if keys::swallow_post_composition_key(key_event, ended_at, COMPOSITION_END_KEY_SWALLOW)
-            {
-                state.borrow_mut().composition_ended_at = None;
-                key_event.prevent_default();
-                return;
+            match mode {
+                WebInputMode::Desktop => {
+                    handle_desktop_key(key_event, &state, &canvas);
+                }
+                WebInputMode::Mobile => {
+                    handle_mobile_key(key_event, &state, &input);
+                }
             }
-            // Prevent the browser's default (text insertion into the hidden
-            // input, Tab moving focus away) — winit's canvas handler would
-            // have done the same for a directly-focused canvas.
-            key_event.prevent_default();
-            keys::redispatch_to_canvas(key_event, &canvas);
         })?;
     }
+    Ok(())
+}
+
+/// Desktop key handling: re-dispatch through winit (see [`keys`]).
+fn handle_desktop_key(
+    key_event: &web_sys::KeyboardEvent,
+    state: &Rc<RefCell<SharedState>>,
+    canvas: &web_sys::HtmlCanvasElement,
+) {
+    let ended_at = state.borrow().composition_ended_at;
+    if keys::swallow_post_composition_key(key_event, ended_at, COMPOSITION_END_KEY_SWALLOW) {
+        state.borrow_mut().composition_ended_at = None;
+        key_event.prevent_default();
+        return;
+    }
+    // Prevent the browser's default (text insertion into the hidden
+    // input, Tab moving focus away) — winit's canvas handler would
+    // have done the same for a directly-focused canvas.
+    key_event.prevent_default();
+    keys::redispatch_to_canvas(key_event, canvas);
+}
+
+/// Mobile key handling: forward the navigation/editing keys that
+/// `beforeinput` doesn't carry.
+///
+/// Only keydown is forwarded — soft keyboards don't deliver reliable key-up
+/// events, so the driver synthesizes a down/up pair per press. Backspace and
+/// Delete are forwarded only when the hidden input is empty; with content
+/// present the same press also fires `beforeinput deleteContent*`, which is
+/// the single source of truth to avoid double deletion.
+fn handle_mobile_key(
+    key_event: &web_sys::KeyboardEvent,
+    state: &Rc<RefCell<SharedState>>,
+    input: &web_sys::HtmlInputElement,
+) {
+    if key_event.type_() != "keydown" {
+        return;
+    }
+    let Some(key) = forwarded_key_from_web_name(&key_event.key()) else {
+        return;
+    };
+    if matches!(key, Key::Backspace | Key::Delete) && !input.value().is_empty() {
+        return;
+    }
+    // Keep the browser's defaults out of the hidden input: Enter must not
+    // submit, Tab must not move DOM focus, arrows must not fight the
+    // driver-managed selection.
+    key_event.prevent_default();
+
+    let modifiers = Modifiers {
+        shift: key_event.shift_key(),
+        ctrl: key_event.ctrl_key(),
+        alt: key_event.alt_key(),
+        meta: key_event.meta_key(),
+    };
+    let mut state = state.borrow_mut();
+    state.push(TextInputEvent::Key(KeyEvent::down(key, modifiers)));
+    state.push(TextInputEvent::Key(KeyEvent::up(key, modifiers)));
+}
+
+/// Wires `beforeinput` (mobile mode): the soft keyboard's edit stream.
+///
+/// Mapped operations are prevented (the widget is the source of truth, not
+/// the hidden input's value) and translated through
+/// [`TextEditOp`]. Composition input types are left to the composition
+/// listeners; unmapped types are ignored.
+fn attach_before_input_listener(
+    input: &web_sys::HtmlInputElement,
+    state: &Rc<RefCell<SharedState>>,
+    listeners: &mut Vec<Closure<dyn FnMut(web_sys::Event)>>,
+) -> WebImeResult<()> {
+    let state = Rc::clone(state);
+    add_listener(input, "beforeinput", listeners, move |event| {
+        let Some(input_event) = event.dyn_ref::<web_sys::InputEvent>() else {
+            return;
+        };
+        if input_event.is_composing() {
+            return;
+        }
+        let input_type = input_event.input_type();
+        let data = input_event.data();
+        // Paste on iOS delivers its payload via dataTransfer, not data.
+        let data = data.or_else(|| {
+            input_event
+                .data_transfer()
+                .and_then(|dt| dt.get_data("text/plain").ok())
+        });
+        let Some(op) = TextEditOp::from_input_type(&input_type, data.as_deref()) else {
+            return;
+        };
+        input_event.prevent_default();
+        let mut state = state.borrow_mut();
+        for event in op.into_events() {
+            state.push(event);
+        }
+    })?;
     Ok(())
 }

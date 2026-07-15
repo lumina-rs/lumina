@@ -1304,10 +1304,10 @@ impl<'window> Renderer<'window> {
         }
         for event in events {
             match event {
-                crate::web::WebInputEvent::Ime(e) => {
+                crate::api::TextInputEvent::Ime(e) => {
                     tree.handle_ime_event(&self.interaction_state, e);
                 }
-                crate::web::WebInputEvent::Key(e) => {
+                crate::api::TextInputEvent::Key(e) => {
                     tree.handle_key_event(&mut self.interaction_state, e);
                 }
             }

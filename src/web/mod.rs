@@ -56,7 +56,7 @@ pub use bridge::{
     request_animation_frame,
 };
 pub use clipboard::{WebClipboard, WebClipboardError, WebClipboardResult, is_clipboard_available};
-pub use ime::{WebIme, WebImeError, WebImeResult, WebInputEvent, WebInputMode};
+pub use ime::{WebIme, WebImeError, WebImeResult, WebInputMode};
 pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
 };
