@@ -439,6 +439,12 @@ pub struct View {
     /// - Some(false): Never focusable (decorative elements)
     pub(crate) focusable: Option<bool>,
 
+    /// Content type declared for platform text input (None for views that
+    /// aren't editable text). Read from the focused view into
+    /// [`PlatformOutput`](crate::api::PlatformOutput) so platform drivers can
+    /// configure keyboards, assistive typing, and password isolation.
+    pub(crate) ime_content: Option<crate::api::ime::ImeContentType>,
+
     /// User-defined extension data. Lumina does not interpret this.
     /// Libraries like lumina-ui use this to attach component-specific metadata.
     pub(crate) user_data: Option<Box<dyn Any>>,
@@ -490,6 +496,7 @@ impl View {
             tab_index: None,
             focus_group: None,
             focusable: None,
+            ime_content: None,
             user_data: None,
             drag: None,
             animation: None,
@@ -2226,6 +2233,30 @@ impl View {
     #[inline]
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = Some(focusable);
+        self
+    }
+
+    /// Declares the content type of this editable view for platform text
+    /// input.
+    ///
+    /// Platform drivers use the declaration to configure the on-screen
+    /// keyboard (numeric, email, …), assistive typing (autocorrect,
+    /// autocapitalize), the enter key's label, and password isolation.
+    /// Only meaningful on views that also have an [`on_ime`](Self::on_ime)
+    /// handler.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lumina::api::View;
+    /// use lumina::api::ime::{ImeAction, ImeContentKind, ImeContentType};
+    ///
+    /// let view = View::new()
+    ///     .ime_content(ImeContentType::new(ImeContentKind::Email).with_action(ImeAction::Next));
+    /// ```
+    #[inline]
+    pub fn ime_content(mut self, content: crate::api::ime::ImeContentType) -> Self {
+        self.ime_content = Some(content);
         self
     }
 

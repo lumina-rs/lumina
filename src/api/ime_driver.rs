@@ -121,6 +121,93 @@ pub fn forwarded_key_from_web_name(name: &str) -> Option<Key> {
     }
 }
 
+/// Converts a UTF-16 code-unit index (browser/JVM string coordinates) to a
+/// UTF-8 byte index into `s`, clamped to `s.len()`. An index landing inside
+/// a surrogate pair (never produced by a correct platform) snaps forward to
+/// the next code-point boundary.
+pub fn utf16_to_byte_index(s: &str, utf16_index: usize) -> usize {
+    let mut units = 0;
+    for (byte_index, ch) in s.char_indices() {
+        if units >= utf16_index {
+            return byte_index;
+        }
+        units += ch.len_utf16();
+    }
+    s.len()
+}
+
+/// Converts a UTF-8 byte index into `s` to a UTF-16 code-unit index,
+/// counting every code point that starts before `byte_index`.
+pub fn byte_to_utf16_index(s: &str, byte_index: usize) -> usize {
+    s.char_indices()
+        .take_while(|(i, _)| *i < byte_index)
+        .map(|(_, ch)| ch.len_utf16())
+        .sum()
+}
+
+/// Computes the single replacement that turns `old` into `new`.
+///
+/// Returns `(range, replacement)` where replacing `old[range]` with
+/// `replacement` yields `new` — the minimal edit under common-prefix/suffix
+/// trimming, with both cuts on UTF-8 character boundaries. Returns `None`
+/// when the strings are equal (no edit happened).
+///
+/// This reconstructs an edit a platform applied to a mirror buffer when it
+/// reports no target range (browsers report none for `<input>` elements), so
+/// it can be forwarded as [`ImeEvent::ReplaceRange`].
+pub fn diff_replacement(old: &str, new: &str) -> Option<((usize, usize), String)> {
+    if old == new {
+        return None;
+    }
+
+    let prefix = old
+        .char_indices()
+        .zip(new.char_indices())
+        .find(|((_, a), (_, b))| a != b)
+        .map(|((i, _), _)| i)
+        .unwrap_or_else(|| old.len().min(new.len()));
+
+    // Longest common suffix of the remainders, in bytes, without overlapping
+    // the prefix on either side.
+    let old_rest = &old[prefix..];
+    let new_rest = &new[prefix..];
+    let suffix = old_rest
+        .chars()
+        .rev()
+        .zip(new_rest.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+
+    let range = (prefix, old.len() - suffix);
+    let replacement = new[prefix..new.len() - suffix].to_string();
+    Some((range, replacement))
+}
+
+/// Selects a window of `text` around the caret for platform mirroring.
+///
+/// Returns `(offset, window)` where `offset` is the byte position of the
+/// window's start in `text`. The window spans up to `radius` bytes on each
+/// side of `caret` (snapped outward-safe to character boundaries) so huge
+/// documents don't get cloned into platform buffers on every event. The
+/// whole string is returned when it fits within `2 * radius`.
+pub fn window_around(text: &str, caret: usize, radius: usize) -> (usize, &str) {
+    if text.len() <= radius * 2 {
+        return (0, text);
+    }
+    let caret = caret.min(text.len());
+
+    let mut start = caret.saturating_sub(radius);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (caret + radius).min(text.len());
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    (start, &text[start..end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +305,83 @@ mod tests {
             &events[0],
             TextInputEvent::Key(KeyEvent::Down { key: Key::Enter, .. })
         ));
+    }
+
+    #[test]
+    fn utf16_byte_roundtrip_ascii() {
+        let s = "hello";
+        assert_eq!(utf16_to_byte_index(s, 3), 3);
+        assert_eq!(byte_to_utf16_index(s, 3), 3);
+        assert_eq!(utf16_to_byte_index(s, 99), 5);
+    }
+
+    #[test]
+    fn utf16_byte_conversion_multibyte() {
+        // "東" and "京" are 1 UTF-16 unit / 3 UTF-8 bytes each;
+        // "🦀" is a surrogate pair: 2 units / 4 bytes.
+        let s = "東京🦀x";
+        assert_eq!(utf16_to_byte_index(s, 0), 0);
+        assert_eq!(utf16_to_byte_index(s, 1), 3);
+        assert_eq!(utf16_to_byte_index(s, 2), 6);
+        assert_eq!(utf16_to_byte_index(s, 4), 10); // after the surrogate pair
+        assert_eq!(byte_to_utf16_index(s, 6), 2);
+        assert_eq!(byte_to_utf16_index(s, 10), 4);
+        // An index inside the surrogate pair snaps forward.
+        assert_eq!(utf16_to_byte_index(s, 3), 10);
+    }
+
+    #[test]
+    fn diff_replacement_detects_autocorrect() {
+        // "teh " → "the " — autocorrect rewrote the finished word. The
+        // minimal edit under prefix/suffix trimming is "eh" → "he" (the
+        // leading 't' is common prefix).
+        let (range, text) = diff_replacement("I saw teh ", "I saw the ").expect("edit");
+        assert_eq!((range, text.as_str()), ((7, 9), "he"));
+        let mut s = String::from("I saw teh ");
+        s.replace_range(range.0..range.1, &text);
+        assert_eq!(s, "I saw the ");
+    }
+
+    #[test]
+    fn diff_replacement_insert_and_delete() {
+        assert_eq!(
+            diff_replacement("ab", "aXb"),
+            Some(((1, 1), "X".to_string()))
+        );
+        assert_eq!(diff_replacement("aXb", "ab"), Some(((1, 2), String::new())));
+        assert_eq!(diff_replacement("same", "same"), None);
+    }
+
+    #[test]
+    fn diff_replacement_repeated_chars() {
+        // Ambiguous repeats must still produce a valid single edit.
+        let (range, text) = diff_replacement("aa", "aaa").expect("edit");
+        let mut s = String::from("aa");
+        s.replace_range(range.0..range.1, &text);
+        assert_eq!(s, "aaa");
+    }
+
+    #[test]
+    fn diff_replacement_multibyte_boundaries() {
+        let (range, text) = diff_replacement("東京", "東都").expect("edit");
+        let mut s = String::from("東京");
+        assert!(s.is_char_boundary(range.0) && s.is_char_boundary(range.1));
+        s.replace_range(range.0..range.1, &text);
+        assert_eq!(s, "東都");
+    }
+
+    #[test]
+    fn window_around_small_text_is_whole() {
+        assert_eq!(window_around("hello", 2, 512), (0, "hello"));
+    }
+
+    #[test]
+    fn window_around_clips_on_char_boundaries() {
+        let text = "é".repeat(100); // 200 bytes
+        let (offset, window) = window_around(&text, 100, 20);
+        assert!(text.is_char_boundary(offset));
+        assert!(window.len() >= 40 && window.len() <= 44);
+        assert!(offset <= 100 && offset + window.len() >= 100);
     }
 
     #[test]

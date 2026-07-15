@@ -218,6 +218,24 @@ pub enum ImeEvent {
     /// should be cleared.
     Commit(String),
 
+    /// A byte range of the committed text has been replaced.
+    ///
+    /// Produced by platform text services that edit already-committed text:
+    /// browser autocorrect rewriting a finished word, Android IMEs replacing
+    /// via `deleteSurroundingText`/`commitText`. The range is in byte offsets
+    /// into the field's text as it was when the event was emitted.
+    ///
+    /// Widgets should replace the range, place the cursor after the
+    /// replacement, and treat it as an atomic undo step. Events with ranges
+    /// that are out of bounds or off UTF-8 character boundaries must be
+    /// ignored, not clamped — a misaligned replacement corrupts text.
+    ReplaceRange {
+        /// Byte range `(start, end)` of the text being replaced.
+        range: (usize, usize),
+        /// The replacement text.
+        text: String,
+    },
+
     /// IME has been disabled.
     ///
     /// Any preedit text should be cleared and the application
@@ -306,6 +324,110 @@ impl ImeEvent {
             winit::event::Ime::Disabled => Self::Disabled,
         }
     }
+}
+
+/// Content type of an editable field, declared by widgets via
+/// [`View::ime_content`](crate::api::View::ime_content).
+///
+/// Platform drivers use this to configure the text-input machinery: on-screen
+/// keyboard layout, autocorrect/autocapitalize behavior, the enter key's
+/// label, and password isolation. The vocabulary is deliberately aligned with
+/// Android's `EditorInfo.inputType` mapping so native drivers consume the
+/// same declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImeContentType {
+    /// What kind of content the field holds.
+    pub kind: ImeContentKind,
+    /// The action the enter key performs.
+    pub action: ImeAction,
+    /// Whether the field accepts line breaks. Drivers label the enter key
+    /// "return" for multiline fields when no explicit action is set.
+    pub multiline: bool,
+}
+
+impl ImeContentType {
+    /// Creates a content type of the given kind with default action.
+    pub fn new(kind: ImeContentKind) -> Self {
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
+    /// Sets the enter-key action.
+    pub fn with_action(mut self, action: ImeAction) -> Self {
+        self.action = action;
+        self
+    }
+
+    /// Marks the field as accepting line breaks.
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
+        self
+    }
+}
+
+/// What kind of content an editable field holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImeContentKind {
+    /// Free-form text (sentence capitalization on where the platform does it).
+    #[default]
+    Text,
+    /// Password: no autocorrect, no suggestions, no IME learning, and the
+    /// field's text is never mirrored to platform text services.
+    Password,
+    /// Numeric input.
+    Number,
+    /// Phone-number input.
+    Phone,
+    /// Email address (no auto-capitalization or correction).
+    Email,
+    /// URI (no auto-capitalization or correction).
+    Uri,
+}
+
+/// The action the enter key advertises on platform keyboards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImeAction {
+    /// No specific action; platforms show their default enter key.
+    #[default]
+    None,
+    /// "Done" — typically closes the keyboard.
+    Done,
+    /// "Go".
+    Go,
+    /// Focus the next field.
+    Next,
+    /// Focus the previous field.
+    Previous,
+    /// "Search".
+    Search,
+    /// "Send".
+    Send,
+}
+
+/// A window of the focused field's text around the caret, published through
+/// [`PlatformOutput`](crate::api::PlatformOutput) for platform text services.
+///
+/// An empty platform mirror gives autocorrect nothing to correct and
+/// autocapitalize no sentence position; drivers feed this window to the
+/// platform (the hidden input's value on web, `getTextBeforeCursor` on
+/// Android) and translate the platform's edits back through
+/// [`ImeEvent::ReplaceRange`].
+///
+/// The window is the field's *display* text; drivers must not sync it while a
+/// composition is in progress (it would contain the preedit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImeSurroundingText {
+    /// Byte offset of `text`'s first byte within the full field text.
+    /// Non-zero when the field is large and the window is clipped.
+    pub offset: usize,
+    /// The text window itself.
+    pub text: String,
+    /// Selection `(start, end)` byte offsets into the *full* field text
+    /// (collapsed to the caret when nothing is selected). Always within the
+    /// window.
+    pub selection: (usize, usize),
 }
 
 /// Style configuration for preedit text rendering.

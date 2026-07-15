@@ -772,11 +772,51 @@ impl TextField {
                 self.ime.commit(text);
                 self.invalidate_cache();
             }
+            ImeEvent::ReplaceRange { range, text } => {
+                self.replace_range(*range, text);
+            }
             ImeEvent::Disabled => {
                 self.ime.disable();
                 self.invalidate_cache();
             }
         }
+    }
+
+    /// Replaces a byte range of the committed text (see
+    /// [`ImeEvent::ReplaceRange`]).
+    ///
+    /// The cursor moves to the end of the replacement and the edit is an
+    /// atomic undo step. Ranges that are inverted, out of bounds, or off
+    /// UTF-8 character boundaries are ignored — a platform edit computed
+    /// against stale text must not corrupt the buffer.
+    fn replace_range(&mut self, (start, end): (usize, usize), text: &str) {
+        let current = self.buffer.text();
+        let valid = start <= end
+            && end <= current.len()
+            && current.is_char_boundary(start)
+            && current.is_char_boundary(end);
+        if !valid {
+            return;
+        }
+
+        if let Some(ref mut undo) = self.undo {
+            let old_text = current[start..end].to_string();
+            let cmd = ReplaceSelection::new(start, end, old_text, text);
+            let mut buf = self.buffer.text().to_string();
+            let mut cursor = self.buffer.cursor();
+            undo.execute(cmd, &mut buf, &mut cursor);
+            self.buffer.set_text(buf);
+            self.buffer.set_cursor(cursor);
+            // Platform replacements (autocorrect) always break the group, so
+            // undo restores the user's own typing as they wrote it.
+            undo.break_group();
+        } else {
+            let mut buf = current.to_string();
+            buf.replace_range(start..end, text);
+            self.buffer.set_text(buf);
+            self.buffer.set_cursor(start + text.len());
+        }
+        self.invalidate_cache();
     }
 
     /// Cancels any active IME composition.
@@ -1103,6 +1143,61 @@ mod tests {
         assert!(!field.is_composing());
         assert_eq!(field.text(), "Hello 東京");
         assert_eq!(field.display_text(), "Hello 東京");
+    }
+
+    #[test]
+    fn test_ime_replace_range() {
+        let mut field = TextField::new("I saw teh cat");
+        field.set_cursor(13);
+
+        // Autocorrect rewrites the finished word.
+        field.handle_ime(&ImeEvent::ReplaceRange {
+            range: (6, 9),
+            text: "the".to_string(),
+        });
+        assert_eq!(field.text(), "I saw the cat");
+        assert_eq!(field.cursor(), 9);
+    }
+
+    #[test]
+    fn test_ime_replace_range_invalid_ignored() {
+        let mut field = TextField::new("東京");
+
+        // Out of bounds.
+        field.handle_ime(&ImeEvent::ReplaceRange {
+            range: (0, 99),
+            text: "x".to_string(),
+        });
+        assert_eq!(field.text(), "東京");
+
+        // Off a character boundary ("東" spans bytes 0..3).
+        field.handle_ime(&ImeEvent::ReplaceRange {
+            range: (0, 1),
+            text: "x".to_string(),
+        });
+        assert_eq!(field.text(), "東京");
+
+        // Inverted.
+        field.handle_ime(&ImeEvent::ReplaceRange {
+            range: (3, 0),
+            text: "x".to_string(),
+        });
+        assert_eq!(field.text(), "東京");
+    }
+
+    #[test]
+    fn test_ime_replace_range_undo_is_atomic() {
+        let mut field = TextField::new("teh").with_undo(100);
+        field.set_cursor(3);
+
+        field.handle_ime(&ImeEvent::ReplaceRange {
+            range: (0, 3),
+            text: "the".to_string(),
+        });
+        assert_eq!(field.text(), "the");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "teh");
     }
 
     #[test]

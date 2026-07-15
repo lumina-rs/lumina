@@ -1268,6 +1268,18 @@ impl<'window> Renderer<'window> {
             // summon the keyboard on iOS: it stays in the user-gesture stack.
             #[cfg(target_arch = "wasm32")]
             self.apply_web_ime(&output);
+        } else if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            // Focus can change without an input event (programmatic
+            // request_focus). Refreshing per frame closes that gap; every
+            // application here is edge-detected, so a quiet frame costs
+            // nothing beyond computing the output.
+            let mut output = tree.platform_output(&self.interaction_state);
+            self.attach_ime_caret(&mut output);
+            if let Some(window) = &self.window {
+                self.platform_state.apply(window, &output);
+            }
+            #[cfg(target_arch = "wasm32")]
+            self.apply_web_ime(&output);
         }
 
         // Mark accessibility tree dirty on events that can change the tree
@@ -1322,11 +1334,16 @@ impl<'window> Renderer<'window> {
     ///
     /// Enable/disable are edge-triggered on `ime_allowed`, mirroring the
     /// `set_ime_allowed` edge detection `WinitState::apply` does on native.
+    /// Content type is applied before the enable edge — mobile browsers may
+    /// only honor keyboard-selecting attributes at focus time.
     #[cfg(target_arch = "wasm32")]
     fn apply_web_ime(&mut self, output: &crate::api::PlatformOutput) {
         let Some(ime) = &self.web_ime else {
             return;
         };
+        if output.ime_allowed {
+            ime.set_content_type(output.ime_content_type.unwrap_or_default());
+        }
         if output.ime_allowed != self.web_ime_allowed {
             self.web_ime_allowed = output.ime_allowed;
             if output.ime_allowed {
@@ -1335,10 +1352,13 @@ impl<'window> Renderer<'window> {
                 ime.disable();
             }
         }
-        if let Some(rect) = &output.ime_cursor_rect
-            && output.ime_allowed
-        {
-            ime.set_caret_rect(rect);
+        if output.ime_allowed {
+            if let Some(rect) = &output.ime_cursor_rect {
+                ime.set_caret_rect(rect);
+            }
+            if let Some(surrounding) = &output.ime_surrounding_text {
+                ime.sync_surrounding_text(surrounding);
+            }
         }
     }
 
@@ -1796,7 +1816,7 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "text")]
             platform_cursor: None,
             #[cfg(feature = "text")]
-            platform_ime_allowed: false,
+            platform_ime: None,
             filtered_quads: None,
         })
     }
@@ -2234,9 +2254,10 @@ pub struct Frame<'r, 'window> {
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
-    /// Whether the focused view wants IME input (for PlatformOutput).
+    /// Text-input state of the focused view (for PlatformOutput);
+    /// `Some` means the focused view wants IME input.
     #[cfg(feature = "text")]
-    platform_ime_allowed: bool,
+    platform_ime: Option<crate::layout::FocusedIme>,
     /// Filtered quads after occlusion culling (allocated only when quads are culled).
     filtered_quads: Option<Vec<Quad>>,
 }
@@ -2418,7 +2439,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[cfg(feature = "text")]
     fn capture_platform_state(&mut self, tree: &crate::layout::ViewTree) {
         self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
-        self.platform_ime_allowed = tree.focused_view_wants_ime(&self.renderer.interaction_state);
+        self.platform_ime = tree.focused_ime(&self.renderer.interaction_state);
     }
 
     /// Updates foreign texture destination rects from ViewTree layout positions.
@@ -3015,7 +3036,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
 
         // IME: any tree with a focused IME view enables it
-        self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
+        if let Some(ime) = tree.focused_ime(&self.renderer.interaction_state) {
+            self.platform_ime = Some(ime);
+        }
         // Auto-sync foreign texture viewports from layout
         self.sync_foreign_viewports(tree);
 
@@ -3087,7 +3110,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
 
         // IME: any tree with a focused IME view enables it
-        self.platform_ime_allowed |= tree.focused_view_wants_ime(&self.renderer.interaction_state);
+        if let Some(ime) = tree.focused_ime(&self.renderer.interaction_state) {
+            self.platform_ime = Some(ime);
+        }
         // Auto-sync foreign texture viewports from layout
         self.sync_foreign_viewports(tree);
 
@@ -3652,9 +3677,11 @@ impl<'r, 'window> Frame<'r, 'window> {
         let cursor = None;
 
         #[cfg(feature = "text")]
-        let ime_allowed = self.platform_ime_allowed;
+        let ime = self.platform_ime.take();
         #[cfg(not(feature = "text"))]
-        let ime_allowed = false;
+        let ime: Option<crate::layout::FocusedIme> = None;
+
+        let ime_allowed = ime.is_some();
 
         // The caret rect recorded by this frame's edit-decoration pass is the
         // freshest anchor available — publish it while IME input is active.
@@ -3668,6 +3695,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             cursor,
             ime_allowed,
             ime_cursor_rect,
+            ime_content_type: ime.as_ref().and_then(|i| i.content_type),
+            ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
         })
     }
 }

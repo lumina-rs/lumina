@@ -35,6 +35,71 @@ const MOMENTUM_BEGIN_GAP: f32 = 0.1; // 100ms
 /// dropped at an overscrolled edge — a tangible scroll halt.
 const MOMENTUM_BEGIN_MIN_DELTA: f32 = 8.0;
 
+/// Byte radius of the surrounding-text window published to platform text
+/// services, each side of the caret. Generous enough for sentence-level
+/// autocorrect context, small enough that huge documents aren't cloned into
+/// [`PlatformOutput`] on every input event.
+const IME_SURROUNDING_RADIUS: usize = 512;
+
+/// Platform text-input state of the focused view.
+///
+/// Produced by [`ViewTree::focused_ime`]; `Some` means the focused view
+/// accepts IME input (it has an `on_ime` handler).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FocusedIme {
+    /// Content type the view declared via
+    /// [`View::ime_content`](crate::api::View::ime_content), if any.
+    pub content_type: Option<crate::api::ime::ImeContentType>,
+    /// Window of the field's text around the caret. `None` for password
+    /// fields and views that render no caret/selection.
+    pub surrounding_text: Option<crate::api::ime::ImeSurroundingText>,
+}
+
+/// Builds the surrounding-text window from a view's rendered text content.
+///
+/// Searches the view's subtree for the text node carrying edit state
+/// (widgets attach [`TextEditInfo`](crate::api::text_content::TextEditInfo)
+/// to the text they render). The window anchors at the caret; the text is
+/// the *display* text, so drivers must not sync it mid-composition (it
+/// would contain the preedit).
+fn surrounding_text_of_view(view: &crate::api::View) -> Option<crate::api::ime::ImeSurroundingText> {
+    let (text, edit) = find_edit_text(view)?;
+
+    let selection = edit
+        .selection
+        .as_ref()
+        .map(|s| (s.anchor.min(s.active), s.anchor.max(s.active)))
+        .or_else(|| edit.caret.as_ref().map(|c| (c.byte_offset, c.byte_offset)))?;
+
+    let (offset, window) =
+        crate::api::ime_driver::window_around(text, selection.1, IME_SURROUNDING_RADIUS);
+    // A selection larger than the window can't be represented in a platform
+    // mirror; clamp it to what the window covers.
+    let window_end = offset + window.len();
+    let selection = (
+        selection.0.clamp(offset, window_end),
+        selection.1.clamp(offset, window_end),
+    );
+
+    Some(crate::api::ime::ImeSurroundingText {
+        offset,
+        text: window.to_string(),
+        selection,
+    })
+}
+
+/// Depth-first search for the first text content carrying edit state.
+fn find_edit_text(
+    view: &crate::api::View,
+) -> Option<(&str, &crate::api::text_content::TextEditInfo)> {
+    if let Some(tc) = view.text_content.as_ref()
+        && let Some(edit) = tc.edit_info.as_ref()
+    {
+        return Some((&tc.text, edit));
+    }
+    view.children.iter().find_map(find_edit_text)
+}
+
 impl ViewTree {
     // ==========================================================================
     // Winit Integration
@@ -175,14 +240,16 @@ impl ViewTree {
                 .unwrap_or_default()
         };
 
-        let ime_allowed = self.focused_view_wants_ime(state);
+        let ime = self.focused_ime(state);
 
         PlatformOutput {
             cursor: Some(cursor),
-            ime_allowed,
+            ime_allowed: ime.is_some(),
             // Caret geometry comes from text shaping in the compositor's
             // render path; the Renderer joins it in (`attach_ime_caret`).
             ime_cursor_rect: None,
+            ime_content_type: ime.as_ref().and_then(|i| i.content_type),
+            ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
         }
     }
 
@@ -191,27 +258,59 @@ impl ViewTree {
     /// This checks both overlay trees and the main tree. When `true`,
     /// the window should enable IME input via `window.set_ime_allowed(true)`.
     pub fn focused_view_wants_ime(&self, state: &super::InteractionContext) -> bool {
-        let Some(focused_key) = state.focused() else {
-            return false;
-        };
+        self.focused_ime(state).is_some()
+    }
+
+    /// Returns the platform text-input state of the focused view, or `None`
+    /// when the focused view has no IME handler (or nothing is focused).
+    ///
+    /// This checks both overlay trees and the main tree. Platform drivers
+    /// receive the same data through
+    /// [`PlatformOutput`](crate::api::PlatformOutput); this accessor exists
+    /// for embedders composing the layers manually.
+    pub fn focused_ime(&self, state: &super::InteractionContext) -> Option<FocusedIme> {
+        let focused_key = state.focused()?;
 
         // Check overlay trees first (front-to-back)
         for overlay in self.overlays.iter().rev() {
             if let Some(id) = overlay.tree.find_view_by_key(focused_key) {
-                return overlay.tree.view_has_ime_handler(id);
+                return overlay.tree.ime_state_of_view(id);
             }
         }
 
         // Fall back to main tree
-        self.find_view_by_key(focused_key)
-            .is_some_and(|id| self.view_has_ime_handler(id))
+        let id = self.find_view_by_key(focused_key)?;
+        self.ime_state_of_view(id)
     }
 
-    /// Returns whether a specific view has an IME handler attached.
-    fn view_has_ime_handler(&self, view_id: crate::api::ViewId) -> bool {
-        self.view_at(view_id)
-            .and_then(|view| view.handlers.as_ref())
-            .is_some_and(|h| h.on_ime.is_some())
+    /// Builds the [`FocusedIme`] state for a view, or `None` if it has no
+    /// IME handler.
+    fn ime_state_of_view(&self, view_id: crate::api::ViewId) -> Option<FocusedIme> {
+        use crate::api::ime::ImeContentKind;
+
+        let view = self.view_at(view_id)?;
+        let has_handler = view
+            .handlers
+            .as_ref()
+            .is_some_and(|h| h.on_ime.is_some());
+        if !has_handler {
+            return None;
+        }
+
+        let content_type = view.ime_content;
+        // Password text never leaves the widget: no surrounding-text window,
+        // so platform text services can't mirror or learn from it.
+        let is_password = content_type.is_some_and(|c| c.kind == ImeContentKind::Password);
+        let surrounding_text = if is_password {
+            None
+        } else {
+            surrounding_text_of_view(view)
+        };
+
+        Some(FocusedIme {
+            content_type,
+            surrounding_text,
+        })
     }
 
     /// Handles winit window events, converting and dispatching to the appropriate handlers.
@@ -524,6 +623,140 @@ impl ViewTree {
         {
             let _ = on_ime(&event);
         }
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::super::InteractionContext;
+    use super::*;
+    use crate::api::ime::{ImeAction, ImeContentKind, ImeContentType};
+    use crate::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
+    use crate::api::{Color, EventResult, View};
+
+    fn edit_info(caret: usize, selection: Option<(usize, usize)>) -> TextEditInfo {
+        TextEditInfo {
+            caret: Some(CaretInfo {
+                byte_offset: caret,
+                color: Color::BLACK,
+                width: 2.0,
+                corner_radius: 0.0,
+                height_padding: 0.0,
+            }),
+            selection: selection.map(|(anchor, active)| SelectionInfo {
+                anchor,
+                active,
+                color: Color::BLACK,
+            }),
+        }
+    }
+
+    fn editable_view(key: &'static str, text: &str, info: TextEditInfo) -> View {
+        View::new()
+            .key(key)
+            .text(text)
+            .text_edit_info(Some(info))
+            .on_ime(|_| EventResult::Consume)
+    }
+
+    fn focused(key: &'static str) -> InteractionContext {
+        let mut ctx = InteractionContext::new();
+        ctx.set_focused(Some(key));
+        ctx
+    }
+
+    #[test]
+    fn focused_ime_publishes_content_type_and_surrounding_text() {
+        let view = editable_view("field", "hello world", edit_info(5, None)).ime_content(
+            ImeContentType::new(ImeContentKind::Email).with_action(ImeAction::Next),
+        );
+        let tree = ViewTree::new(View::new().child(view)).expect("tree");
+        let ctx = focused("field");
+
+        let output = tree.platform_output(&ctx);
+        assert!(output.ime_allowed);
+
+        let content = output.ime_content_type.expect("content type");
+        assert_eq!(content.kind, ImeContentKind::Email);
+        assert_eq!(content.action, ImeAction::Next);
+
+        let surrounding = output.ime_surrounding_text.expect("surrounding text");
+        assert_eq!(surrounding.offset, 0);
+        assert_eq!(surrounding.text, "hello world");
+        assert_eq!(surrounding.selection, (5, 5));
+    }
+
+    #[test]
+    fn focused_ime_selection_is_normalized() {
+        // Backwards selection (anchor after active) comes out ordered.
+        let view = editable_view("field", "hello world", edit_info(2, Some((8, 2))));
+        let tree = ViewTree::new(View::new().child(view)).expect("tree");
+
+        let output = tree.platform_output(&focused("field"));
+        let surrounding = output.ime_surrounding_text.expect("surrounding text");
+        assert_eq!(surrounding.selection, (2, 8));
+    }
+
+    #[test]
+    fn focused_ime_finds_text_in_subtree() {
+        // Widgets often attach on_ime to a container and render text in a
+        // child view.
+        let text_child = View::new().text("inner").text_edit_info(Some(edit_info(3, None)));
+        let container = View::new()
+            .key("field")
+            .on_ime(|_| EventResult::Consume)
+            .child(text_child);
+        let tree = ViewTree::new(View::new().child(container)).expect("tree");
+
+        let output = tree.platform_output(&focused("field"));
+        let surrounding = output.ime_surrounding_text.expect("surrounding text");
+        assert_eq!(surrounding.text, "inner");
+        assert_eq!(surrounding.selection, (3, 3));
+    }
+
+    #[test]
+    fn password_fields_never_publish_surrounding_text() {
+        let view = editable_view("pw", "hunter2", edit_info(7, None))
+            .ime_content(ImeContentType::new(ImeContentKind::Password));
+        let tree = ViewTree::new(View::new().child(view)).expect("tree");
+
+        let output = tree.platform_output(&focused("pw"));
+        assert!(output.ime_allowed);
+        assert_eq!(
+            output.ime_content_type.map(|c| c.kind),
+            Some(ImeContentKind::Password)
+        );
+        assert!(
+            output.ime_surrounding_text.is_none(),
+            "password text must not leave the widget"
+        );
+    }
+
+    #[test]
+    fn focus_without_ime_handler_publishes_nothing() {
+        let view = View::new().key("btn").on_click(|| {});
+        let tree = ViewTree::new(View::new().child(view)).expect("tree");
+
+        let output = tree.platform_output(&focused("btn"));
+        assert!(!output.ime_allowed);
+        assert!(output.ime_content_type.is_none());
+        assert!(output.ime_surrounding_text.is_none());
+        assert!(!tree.focused_view_wants_ime(&focused("btn")));
+    }
+
+    #[test]
+    fn large_field_windows_around_caret() {
+        let long_text = "x".repeat(4096);
+        let view = editable_view("field", &long_text, edit_info(2048, None));
+        let tree = ViewTree::new(View::new().child(view)).expect("tree");
+
+        let output = tree.platform_output(&focused("field"));
+        let surrounding = output.ime_surrounding_text.expect("surrounding text");
+        assert!(surrounding.text.len() <= 2 * IME_SURROUNDING_RADIUS);
+        assert!(surrounding.offset > 0);
+        // The caret stays inside the window.
+        assert!(surrounding.selection.1 >= surrounding.offset);
+        assert!(surrounding.selection.1 <= surrounding.offset + surrounding.text.len());
     }
 }
 

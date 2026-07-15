@@ -76,6 +76,7 @@ pub use scroll::{
 };
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
+pub use view_tree_winit::FocusedIme;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
 pub use types::{

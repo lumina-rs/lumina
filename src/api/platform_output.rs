@@ -74,6 +74,23 @@ pub struct PlatformOutput {
     /// rendered caret ([`Compositor::ime_caret_rect`](crate::compositor::Compositor::ime_caret_rect)).
     /// Embedders composing these layers manually do the same join.
     pub ime_cursor_rect: Option<crate::layout::Rect>,
+
+    /// Content type declared by the focused editable view
+    /// ([`View::ime_content`](crate::api::View::ime_content)).
+    ///
+    /// Platform drivers map this to keyboard layout, assistive-typing
+    /// attributes, the enter key's label, and password isolation. `None`
+    /// when the focused view declares nothing (drivers treat it as
+    /// free-form text).
+    pub ime_content_type: Option<super::ime::ImeContentType>,
+
+    /// Window of the focused field's text around the caret, for platform
+    /// text services (autocorrect context, surrounding-text queries).
+    ///
+    /// `None` when no editable view is focused, while the field declares
+    /// itself a password (its text never leaves the widget), or when the
+    /// field renders no caret/selection to anchor the window.
+    pub ime_surrounding_text: Option<super::ime::ImeSurroundingText>,
 }
 
 impl PlatformOutput {

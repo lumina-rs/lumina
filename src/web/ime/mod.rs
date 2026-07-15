@@ -37,8 +37,10 @@ use wasm_bindgen::prelude::Closure;
 use web_time::Instant;
 
 use crate::api::events::{KeyEvent, Modifiers};
-use crate::api::ime::ImeEvent;
-use crate::api::ime_driver::{TextEditOp, TextInputEvent, forwarded_key_from_web_name};
+use crate::api::ime::{ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeSurroundingText};
+use crate::api::ime_driver::{
+    TextEditOp, TextInputEvent, byte_to_utf16_index, diff_replacement, forwarded_key_from_web_name,
+};
 use crate::api::shortcuts::Key;
 use crate::layout::Rect;
 
@@ -96,8 +98,25 @@ struct SharedState {
     composition_ended_at: Option<Instant>,
     /// Last caret rect applied, to skip redundant DOM style writes.
     caret_rect: Option<Rect>,
+    /// Last content type applied, to skip redundant attribute writes.
+    content_type: Option<ImeContentType>,
+    /// The surrounding-text window currently mirrored into the input's
+    /// value; the baseline that unprevented browser edits are diffed against.
+    mirror: Option<MirrorState>,
     /// Text-delivery mode, fixed at construction.
     mode: WebInputMode,
+}
+
+/// The surrounding-text window last written to (or reconciled from) the
+/// hidden input's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MirrorState {
+    /// Byte offset of the window within the full field text.
+    offset: usize,
+    /// The window text (must equal the input's value outside composition).
+    text: String,
+    /// Selection in full-field byte offsets, as last synced.
+    selection: (usize, usize),
 }
 
 impl SharedState {
@@ -171,6 +190,8 @@ impl WebIme {
             composing: false,
             composition_ended_at: None,
             caret_rect: None,
+            content_type: None,
+            mirror: None,
             mode,
         }));
 
@@ -179,6 +200,7 @@ impl WebIme {
         attach_keyboard_listeners(&input, canvas, &state, &mut listeners)?;
         if mode == WebInputMode::Mobile {
             attach_before_input_listener(&input, &state, &mut listeners)?;
+            attach_mirror_diff_listener(&input, &state, &mut listeners)?;
         }
 
         Ok(WebIme {
@@ -258,6 +280,7 @@ impl WebIme {
             state.composing = false;
             state.push(TextInputEvent::Ime(ImeEvent::Disabled));
         }
+        self.state.borrow_mut().mirror = None;
         self.input.set_value("");
         let _ = self.input.blur();
         // Winit's keyboard listeners live on the canvas; without DOM focus
@@ -268,6 +291,64 @@ impl WebIme {
     /// Returns whether the driver currently holds focus for text input.
     pub fn is_enabled(&self) -> bool {
         self.state.borrow().enabled
+    }
+
+    /// Applies the focused field's content type to the hidden input.
+    ///
+    /// Maps [`ImeContentType`] to `type=`/`inputmode=`/`enterkeyhint=` and
+    /// the assistive-typing attributes for the driver's mode. Redundant
+    /// applications are skipped; browsers (iOS especially) may only honor
+    /// attribute changes on the next focus, which is why the renderer
+    /// applies content type before the enable edge.
+    pub fn set_content_type(&self, content: ImeContentType) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.content_type == Some(content) {
+                return;
+            }
+            state.content_type = Some(content);
+            // A different field is being configured; its text arrives with
+            // the next surrounding-text sync.
+            state.mirror = None;
+        }
+        apply_content_attributes(&self.input, self.mode(), content);
+    }
+
+    /// Mirrors the focused field's text and selection into the hidden input.
+    ///
+    /// This gives the browser's assistive typing real context: autocorrect
+    /// can see (and rewrite) committed words, autocapitalize can see
+    /// sentence position. Browser edits to the mirror come back through
+    /// [`ImeEvent::ReplaceRange`] via value diffing.
+    ///
+    /// Skipped mid-composition — the window would contain the preedit, and
+    /// rewriting the input's value would abort the composition.
+    pub fn sync_surrounding_text(&self, surrounding: &ImeSurroundingText) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.composing {
+                return;
+            }
+            let mirror = MirrorState {
+                offset: surrounding.offset,
+                text: surrounding.text.clone(),
+                selection: surrounding.selection,
+            };
+            if state.mirror.as_ref() == Some(&mirror) {
+                return;
+            }
+            state.mirror = Some(mirror);
+        }
+
+        if self.input.value() != surrounding.text {
+            self.input.set_value(&surrounding.text);
+        }
+        // setSelectionRange speaks UTF-16 code units, window-relative.
+        let rel_start = surrounding.selection.0.saturating_sub(surrounding.offset);
+        let rel_end = surrounding.selection.1.saturating_sub(surrounding.offset);
+        let start = byte_to_utf16_index(&surrounding.text, rel_start) as u32;
+        let end = byte_to_utf16_index(&surrounding.text, rel_end) as u32;
+        let _ = self.input.set_selection_range(start, end);
     }
 
     /// Moves the hidden input to the caret so the browser places the IME
@@ -375,6 +456,72 @@ fn apply_mode_attributes(
     Ok(())
 }
 
+/// Applies content-type-specific attributes to the hidden input.
+///
+/// `type=` stays `"text"` for everything except passwords — keyboard
+/// selection comes from `inputmode=`, because non-text `type`s (email,
+/// number) disable the selection APIs the mirror needs. Assistive typing is
+/// only ever enabled in mobile mode, and only for free-form text; machine
+/// formats (email, URIs, numbers) and passwords must not be "corrected".
+fn apply_content_attributes(
+    input: &web_sys::HtmlInputElement,
+    mode: WebInputMode,
+    content: ImeContentType,
+) {
+    let is_password = content.kind == ImeContentKind::Password;
+    let (input_type, inputmode) = match content.kind {
+        ImeContentKind::Text => ("text", "text"),
+        ImeContentKind::Password => ("password", "text"),
+        ImeContentKind::Number => ("text", "decimal"),
+        ImeContentKind::Phone => ("text", "tel"),
+        ImeContentKind::Email => ("text", "email"),
+        ImeContentKind::Uri => ("text", "url"),
+    };
+
+    let assistive = mode == WebInputMode::Mobile && content.kind == ImeContentKind::Text;
+    let (autocorrect, autocapitalize, spellcheck) = if assistive {
+        ("on", "sentences", "true")
+    } else {
+        ("off", "off", "false")
+    };
+
+    // "new-password" suppresses password-manager autofill popups, which
+    // have no sensible anchor on an invisible input.
+    let autocomplete = if is_password { "new-password" } else { "off" };
+
+    let enterkeyhint = match content.action {
+        ImeAction::None => {
+            if content.multiline {
+                "enter"
+            } else {
+                ""
+            }
+        }
+        ImeAction::Done => "done",
+        ImeAction::Go => "go",
+        ImeAction::Next => "next",
+        ImeAction::Previous => "previous",
+        ImeAction::Search => "search",
+        ImeAction::Send => "send",
+    };
+
+    input.set_type(input_type);
+    for (name, value) in [
+        ("inputmode", inputmode),
+        ("autocorrect", autocorrect),
+        ("autocapitalize", autocapitalize),
+        ("spellcheck", spellcheck),
+        ("autocomplete", autocomplete),
+    ] {
+        let _ = input.set_attribute(name, value);
+    }
+    if enterkeyhint.is_empty() {
+        let _ = input.remove_attribute("enterkeyhint");
+    } else {
+        let _ = input.set_attribute("enterkeyhint", enterkeyhint);
+    }
+}
+
 /// Attaches a listener to `target`, retaining its closure in `listeners`.
 fn add_listener(
     target: &web_sys::EventTarget,
@@ -445,11 +592,25 @@ fn attach_composition_listeners(
                     cursor: None,
                 }));
             }
-            if state.borrow().mode == WebInputMode::Desktop {
-                // Desktop keeps the input empty: committed text lives in the
-                // widget, and plain keys never reach the input's value at all
-                // (their keydowns are prevented and re-dispatched to winit).
-                input.set_value("");
+            let mode = state.borrow().mode;
+            match mode {
+                WebInputMode::Desktop => {
+                    // Desktop keeps the input empty: committed text lives in
+                    // the widget, and plain keys never reach the input's
+                    // value at all (their keydowns are prevented and
+                    // re-dispatched to winit).
+                    input.set_value("");
+                }
+                WebInputMode::Mobile => {
+                    // The browser just wrote the composed text into the
+                    // value. Rebase the diff baseline on it so a follow-up
+                    // edit isn't misread; the widget-truth resync arrives
+                    // with the next platform output.
+                    let mut state = state.borrow_mut();
+                    if let Some(mirror) = &mut state.mirror {
+                        mirror.text = input.value();
+                    }
+                }
             }
         })?;
     }
@@ -500,6 +661,48 @@ fn attach_keyboard_listeners(
             }
         })?;
     }
+    Ok(())
+}
+
+/// Wires the `input` event (mobile mode): reconciles unprevented browser
+/// edits against the mirror.
+///
+/// Most operations are prevented in `beforeinput` and never reach here. What
+/// does arrive is the browser rewriting text on its own authority —
+/// autocorrect and spelling replacements (`insertReplacementText`), which
+/// aren't reliably cancelable and carry no target ranges on `<input>`
+/// elements. The edit is recovered by diffing the value against the mirror
+/// and forwarded as [`ImeEvent::ReplaceRange`] in full-field byte offsets.
+fn attach_mirror_diff_listener(
+    input: &web_sys::HtmlInputElement,
+    state: &Rc<RefCell<SharedState>>,
+    listeners: &mut Vec<Closure<dyn FnMut(web_sys::Event)>>,
+) -> WebImeResult<()> {
+    let state = Rc::clone(state);
+    let input = input.clone();
+    add_listener(&input.clone(), "input", listeners, move |event| {
+        let Some(input_event) = event.dyn_ref::<web_sys::InputEvent>() else {
+            return;
+        };
+        // Composition edits are owned by the composition listeners; the
+        // mirror rebases on compositionend.
+        if input_event.is_composing() || input_event.input_type().contains("omposition") {
+            return;
+        }
+        let new_value = input.value();
+        let mut state = state.borrow_mut();
+        let Some(mirror) = &mut state.mirror else {
+            // No baseline synced yet — nothing to diff against. The next
+            // surrounding-text sync re-establishes the value.
+            return;
+        };
+        let Some((range, text)) = diff_replacement(&mirror.text, &new_value) else {
+            return;
+        };
+        let range = (mirror.offset + range.0, mirror.offset + range.1);
+        mirror.text = new_value;
+        state.push(TextInputEvent::Ime(ImeEvent::ReplaceRange { range, text }));
+    })?;
     Ok(())
 }
 
