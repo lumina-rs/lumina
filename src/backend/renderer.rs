@@ -379,6 +379,11 @@ pub struct Renderer<'window> {
     #[cfg(target_arch = "wasm32")]
     web_ime_allowed: bool,
 
+    // Keyboard-occlusion tracking via visualViewport (None where the API is
+    // unsupported; insets read as zero).
+    #[cfg(target_arch = "wasm32")]
+    web_viewport: Option<crate::web::VisualViewportWatcher>,
+
     // Accessibility bridge for delivering the view tree to the OS (desktop only).
     // Created automatically when using `from_arc_window` with an invisible window.
     // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
@@ -706,6 +711,8 @@ impl<'window> Renderer<'window> {
             web_ime: None,
             #[cfg(target_arch = "wasm32")]
             web_ime_allowed: false,
+            #[cfg(target_arch = "wasm32")]
+            web_viewport: None,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
             #[cfg(feature = "hdr")]
@@ -761,6 +768,30 @@ impl<'window> Renderer<'window> {
             Err(error) => {
                 tracing::warn!(%error, "web text-input driver failed to initialize");
             }
+        }
+
+        let wake = Arc::clone(window);
+        self.web_viewport =
+            crate::web::VisualViewportWatcher::new(move || wake.request_redraw());
+    }
+
+    /// Window regions obscured by platform UI, in logical pixels.
+    ///
+    /// On web this tracks the on-screen keyboard through `visualViewport`
+    /// (see [`web::viewport`](crate::web::viewport)); runners use it to
+    /// scroll focused content out of the obscured region. Zero on desktop
+    /// targets — nothing overlays the window there.
+    pub fn safe_area_insets(&self) -> crate::api::SafeAreaInsets {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web_viewport
+                .as_ref()
+                .map(|w| w.insets())
+                .unwrap_or(crate::api::SafeAreaInsets::ZERO)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::api::SafeAreaInsets::ZERO
         }
     }
 

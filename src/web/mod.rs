@@ -50,6 +50,7 @@ mod clipboard;
 pub mod cursor;
 pub mod ime;
 mod preferences;
+pub mod viewport;
 
 pub use bridge::{
     BoolSignal, LuminaApp, NumberSignal, StringSignal, cancel_animation_frame, now,
@@ -60,6 +61,7 @@ pub use ime::{WebIme, WebImeError, WebImeResult, WebInputMode};
 pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
 };
+pub use viewport::VisualViewportWatcher;
 
 // Re-export accessibility bridge for convenience (when a11y feature is enabled)
 #[cfg(feature = "a11y")]

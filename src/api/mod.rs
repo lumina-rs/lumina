@@ -31,6 +31,7 @@ pub mod platform_keys;
 mod platform_output;
 mod quad;
 mod rotation3d;
+mod safe_area;
 mod shape;
 pub mod shortcuts;
 mod state;
@@ -68,6 +69,7 @@ pub use ime_driver::{TextEditOp, TextInputEvent};
 pub use motion::MotionPreference;
 pub use perspective::PerspectiveCamera;
 pub use platform_output::PlatformOutput;
+pub use safe_area::SafeAreaInsets;
 pub use quad::Quad;
 pub use rotation3d::Rotation3D;
 pub use shape::{

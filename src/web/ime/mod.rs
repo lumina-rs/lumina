@@ -365,12 +365,24 @@ impl WebIme {
             state.caret_rect = Some(*rect);
         }
         let canvas_rect = self.canvas.get_bounding_client_rect();
-        let x = canvas_rect.left() + f64::from(rect.x);
-        let y = canvas_rect.top() + f64::from(rect.y);
+        let mut x = canvas_rect.left() + f64::from(rect.x);
+        let mut y = canvas_rect.top() + f64::from(rect.y);
+        let height = f64::from(rect.height.max(1.0));
+
+        // Keep the input inside the visual viewport: browsers scroll the
+        // focused element into view when the keyboard opens, and an input
+        // parked under the keyboard would make them scroll the page away
+        // from the caret instead of toward it.
+        if let Some(viewport) = web_sys::window().and_then(|w| w.visual_viewport()) {
+            let (vx, vy) = (viewport.offset_left(), viewport.offset_top());
+            x = x.clamp(vx, (vx + viewport.width() - 1.0).max(vx));
+            y = y.clamp(vy, (vy + viewport.height() - height).max(vy));
+        }
+
         let style = self.input.style();
         let _ = style.set_property("left", &format!("{x}px"));
         let _ = style.set_property("top", &format!("{y}px"));
-        let _ = style.set_property("height", &format!("{}px", rect.height.max(1.0)));
+        let _ = style.set_property("height", &format!("{height}px"));
     }
 }
 
