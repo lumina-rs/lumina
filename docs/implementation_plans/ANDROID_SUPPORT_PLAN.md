@@ -129,6 +129,18 @@ Deliverable: backgrounding, task-switching, and rotating never crash or blank th
 
 Goal: full interaction parity with mouse for tap, drag, and scroll.
 
+> **Status (2026-07-16): dispatch landed on main (`e55dc38`), driven by mobile web
+> hitting this first.** The translation lives in lumina's winit layer
+> (`ViewTree::handle_touch` — public, so native Android and tests drive it
+> directly), not the lumina-ui runner. The cancel primitive was indeed missing and
+> was added as `PointerEventKind::Cancel` + `handle_pointer_cancel` (delivers
+> `on_pointer_up` with kind Cancel for cleanup, never synthesizes a click); the
+> scroll-slop arbitration likewise (8px `TOUCH_SLOP`, capture-owning widgets are
+> never stolen from, stolen sequences drive gesture-phased `ScrollEvent`s so the
+> `Scroller` supplies momentum). Remaining from this phase: the hover audit
+> (hover currently sticks on the last-touched widget — visual only) and on-device
+> verification.
+
 - Translate `WindowEvent::Touch` in the runner where `CursorMoved`/`MouseInput` are
   handled today, tagging events `PointerType::Touch`:
   - `TouchPhase::Started` → pointer move (to position) + pointer down
