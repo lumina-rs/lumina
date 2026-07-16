@@ -12,9 +12,35 @@
 > desktop mode (winit's web backend reads only event fields; shortcuts and
 > plain typing flow unchanged).
 >
-> Remaining: lumina-ui consumers (widgets declaring `View::ime_content`,
-> keyboard-avoidance scrolling from `Renderer::safe_area_insets()`), desktop
-> browser CJK verification, and the device matrix below.
+> **Desktop-browser verification (2026-07-15/16, macOS, via
+> lumina-ui's `examples/form_demo_web` trunk harness):** pinyin composition
+> commits and renders (needs a CJK font registered — wasm has no system
+> fonts; the harness bundles Noto Sans CJK SC), plain typing, selection,
+> platform keyboard conventions, and system-clipboard copy/cut/paste all
+> confirmed working. Getting there surfaced and fixed four latent bugs the
+> plan's audit missed, each worth knowing on any future platform driver:
+>
+> 1. `handle_window_event` returned `PlatformOutput::default()` from five
+>    arms — a `default` claims `ime_allowed: false`, so every
+>    `ModifiersChanged` disabled/re-enabled IME, blurring the hidden input
+>    per keystroke and erasing modifier state (no Shift/⌘/⌥ chords ever
+>    reached widgets). Handled events must report *current* state.
+> 2. Keyboard conventions were `cfg!(target_os = "macos")` — never true on
+>    wasm, one binary serves all platforms. Now runtime:
+>    `platform::mac_keyboard_conventions()`.
+> 3. Clipboard: TextField's arboard path is native-only; on web the browser
+>    performs copy/cut/paste against the hidden input's mirrored selection
+>    (chords keep their default; cut/paste edits return via `beforeinput`).
+>    `ImeEvent::Commit` now replaces an active selection — paste arrives as
+>    a commit.
+> 4. `#[wasm_bindgen]` impls on C-style enums never bindgen'd; nothing in CI
+>    runs wasm-bindgen or a trunk build, which is why 1, 2, and 4 sat
+>    latent. A wasm-example CI job would have caught them.
+>
+> Remaining: lumina-ui consumers beyond the widgets already declaring
+> `View::ime_content`, and the device matrix below (phone-browser behaviors
+> — summon, autocorrect/ReplaceRange, occlusion — are implemented but not
+> yet device-verified).
 >
 > **Problem:** Running lumina apps in mobile browsers is the cheapest route to phones —
 > the browser's own `InputConnection` (Chrome) / `UITextInput` (Safari) implementation
