@@ -376,12 +376,14 @@ fn compositor_has_text_support_false_when_uninitialized() {
     assert!(!compositor.has_text_support());
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_queued_text_count_initially_zero() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
     assert_eq!(compositor.queued_text_count(), 0);
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_text_queues_correctly() {
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
@@ -393,6 +395,7 @@ fn compositor_text_queues_correctly() {
     assert_eq!(compositor.queued_text_count(), 2);
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_clear_text_queue() {
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
@@ -405,18 +408,21 @@ fn compositor_clear_text_queue() {
     assert_eq!(compositor.queued_text_count(), 0);
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_text_renderer_mut_none_when_not_enabled() {
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
     assert!(compositor.text_renderer_mut().is_none());
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_glyph_atlas_mut_none_when_not_enabled() {
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
     assert!(compositor.glyph_atlas_mut().is_none());
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_text_with_all_builder_options() {
     use crate::api::Color;
@@ -442,6 +448,7 @@ fn compositor_text_with_all_builder_options() {
     assert_eq!(queued.max_width, Some(400.0));
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_queue_positioned_text() {
     use crate::api::Color;
@@ -539,6 +546,7 @@ fn compositor_queue_positioned_text() {
     assert!(!queued[1].scalable);
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_queue_positioned_text_empty() {
     use crate::layout::PositionedText;
@@ -551,6 +559,7 @@ fn compositor_queue_positioned_text_empty() {
     assert_eq!(compositor.queued_text_count(), 0);
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_queue_positioned_text_appends_to_existing() {
     use crate::api::View;
@@ -606,6 +615,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
 
 // --- TextEditInfo propagation tests ---
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_queue_positioned_text_with_edit_info() {
     use crate::api::Color;
@@ -678,6 +688,7 @@ fn compositor_queue_positioned_text_with_edit_info() {
     assert_eq!(sel.active, 5);
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_queue_positioned_text_without_edit_info_is_none() {
     use crate::api::View;
@@ -722,6 +733,7 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
     assert!(compositor.state.queued_text[0].edit_info.is_none());
 }
 
+#[cfg(feature = "text")]
 #[test]
 fn compositor_edit_info_caret_zero_alpha_is_preserved() {
     use crate::api::Color;

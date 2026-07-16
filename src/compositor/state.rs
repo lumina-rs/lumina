@@ -2225,6 +2225,7 @@ mod tests {
         assert!(err.to_string().contains("text accumulation incomplete"));
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn sorted_render_data_select_batches_layer_based() {
         use crate::RenderLayer;
@@ -2608,6 +2609,7 @@ mod tests {
         assert_eq!(item.render_layer(), RenderLayer::Foreground);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn text_buffer_capacity_defaults_to_buffer_capacity() {
         let state = CompositorState::with_capacity(800, 600, 1.0, 2048);
@@ -2619,6 +2621,7 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_within_capacity() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2627,6 +2630,7 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_at_exact_capacity() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2635,6 +2639,7 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_overflow_flags_growth() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2643,6 +2648,7 @@ mod tests {
         assert!(state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_at_max_does_not_flag_growth() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);

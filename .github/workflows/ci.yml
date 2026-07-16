@@ -38,6 +38,10 @@ jobs:
       # profiles, including the headless-testing one developers actually run.
       - run: cargo check --no-default-features --features desktop,a11y,default-fonts
       - run: cargo check --no-default-features --features testing
+      # The no-text unit tests actually run (quad parity, fade composites,
+      # scroll detection through the ungated ViewTree pipeline). The check
+      # above only prevents compile rot; this prevents behavioral rot.
+      - run: cargo test --no-default-features --features testing --lib
 
   security:
     runs-on: ubuntu-latest
