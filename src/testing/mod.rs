@@ -41,6 +41,8 @@ mod blur_quality;
 mod compositor_harness;
 mod golden;
 mod harness;
+#[cfg(test)]
+mod no_text_parity_tests;
 mod scene_builder;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
