@@ -39,6 +39,38 @@ jobs:
       - run: cargo check --no-default-features --features desktop,a11y,default-fonts
       - run: cargo check --no-default-features --features testing
 
+  # The web layer is invisible to every job above: host-target checks never
+  # compile `#[cfg(target_arch = "wasm32")]` code, and nothing runs
+  # wasm-bindgen — which validates its own invariants (impl blocks on
+  # exported types, method signatures) only when it processes a real binary.
+  # Three shipped regressions lived in exactly that blind spot: broken
+  # `#[wasm_bindgen]` enum impls, a `std::time::Instant` trait signature no
+  # wasm implementor could satisfy, and compile-time platform detection that
+  # is never macOS in a browser. This job compiles the wasm target for both
+  # GPU backends and trunk-builds the browser demo end to end, which runs
+  # wasm-bindgen over the full exported surface.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            examples/web_demo
+      - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
+      - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgl
+      - name: Install trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz -C "$HOME/.cargo/bin" trunk
+      - name: Trunk-build the browser demo (runs wasm-bindgen)
+        run: trunk build
+        working-directory: examples/web_demo
+
   security:
     runs-on: ubuntu-latest
     steps:
