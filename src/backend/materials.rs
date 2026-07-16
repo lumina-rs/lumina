@@ -214,7 +214,7 @@ pub enum MaterialError {
 /// This struct is `#[repr(C)]` and implements `Pod`/`Zeroable` for direct GPU upload.
 /// All fields are padded for proper GPU alignment.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct QuadMaterial {
     // === Border (zero width = disabled) ===
     // NOTE: Uses vec4 padding throughout to ensure identical layout between

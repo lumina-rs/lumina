@@ -280,7 +280,7 @@ impl AdaptiveVibrancyConfig {
 /// This controls the multi-pass blur applied to content behind UI elements,
 /// similar to CSS `backdrop-filter: blur()` but with additional material
 /// properties for high-quality Apple-style visual effects.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackdropConfig {
     // === Blur Settings ===
     /// Blur strength. Interpretation depends on algorithm:
