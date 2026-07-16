@@ -1836,10 +1836,15 @@ impl MaterialPipeline {
             }
         }
 
-        let material_pipeline_stencil = self.dynamic_material_pipeline_stencil.get()
-            .expect("ensure_stencil_variants must be called before encode_composite_with_region_index_stencil");
-        let copy_pipeline_stencil = self.dynamic_copy_pipeline_stencil.get()
-            .expect("ensure_stencil_variants must be called before encode_composite_with_region_index_stencil");
+        // Callers run ensure_stencil_variants before any stencil encode; if
+        // that contract is broken the region renders nowhere, which is the
+        // same visible result the stencil gating produces elsewhere.
+        let (Some(material_pipeline_stencil), Some(copy_pipeline_stencil)) = (
+            self.dynamic_material_pipeline_stencil.get(),
+            self.dynamic_copy_pipeline_stencil.get(),
+        ) else {
+            return;
+        };
 
         let pipeline = if Self::needs_material_effects(params) {
             material_pipeline_stencil

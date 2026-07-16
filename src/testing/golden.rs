@@ -89,6 +89,9 @@ pub struct GoldenTest {
     golden_dir: PathBuf,
     /// Per-channel tolerance for pixel comparison (0-255)
     tolerance: u8,
+    /// Fraction of pixels allowed to differ while still matching (see
+    /// [`with_max_diff_fraction`](Self::with_max_diff_fraction)).
+    max_diff_fraction: f64,
     /// Whether to update golden images when they don't exist
     create_if_missing: bool,
 }
@@ -102,6 +105,7 @@ impl GoldenTest {
         Self {
             golden_dir: golden_dir.as_ref().to_path_buf(),
             tolerance: 2,
+            max_diff_fraction: 0.0,
             create_if_missing: false,
         }
     }
@@ -111,6 +115,20 @@ impl GoldenTest {
     /// Default is 2 (allows for minor rounding differences).
     pub fn with_tolerance(mut self, tolerance: u8) -> Self {
         self.tolerance = tolerance;
+        self
+    }
+
+    /// Sets the fraction of pixels allowed to differ (beyond the per-channel
+    /// tolerance) while still counting as a match.
+    ///
+    /// Default is `0.0` — every pixel must match. Non-zero budgets exist for
+    /// comparing against baselines rendered by a *different* rasterizer
+    /// (CI's llvmpipe vs a developer GPU), where anti-aliased edges shift by
+    /// sub-perceptual amounts on a small fraction of pixels. Real
+    /// regressions — layout shifts, color changes, missing elements — move
+    /// orders of magnitude more pixels than rasterizer noise.
+    pub fn with_max_diff_fraction(mut self, fraction: f64) -> Self {
+        self.max_diff_fraction = fraction.clamp(0.0, 1.0);
         self
     }
 
@@ -253,8 +271,9 @@ impl GoldenTest {
             0.0
         };
 
+        let allowed = (self.max_diff_fraction * total_pixels as f64).floor() as usize;
         ComparisonResult {
-            matches: differing_pixels == 0,
+            matches: differing_pixels <= allowed,
             mean_error,
             max_error,
             differing_pixels,
@@ -456,6 +475,36 @@ mod tests {
         assert_eq!(result.mean_error, 0.0);
         assert_eq!(result.max_error, 0);
         assert_eq!(result.differing_pixels, 0);
+    }
+
+    #[test]
+    fn diff_budget_absorbs_scattered_pixels() {
+        // 1 differing pixel out of 16 = 6.25%; a 10% budget matches, the
+        // default zero budget does not.
+        let expected = vec![100u8; 4 * 4 * 4];
+        let mut actual = expected.clone();
+        actual[0] = 200;
+
+        let strict = GoldenTest::new("/tmp/test_golden");
+        assert!(!strict.compare_pixels(&expected, &actual, 4, 4).matches);
+
+        let budgeted = GoldenTest::new("/tmp/test_golden").with_max_diff_fraction(0.10);
+        let result = budgeted.compare_pixels(&expected, &actual, 4, 4);
+        assert!(result.matches);
+        // The result still reports the truth about the difference.
+        assert_eq!(result.differing_pixels, 1);
+    }
+
+    #[test]
+    fn diff_budget_does_not_hide_real_regressions() {
+        // A quarter of the image changed — far beyond any rasterizer noise.
+        let expected = vec![100u8; 4 * 4 * 4];
+        let mut actual = expected.clone();
+        for p in 0..4 {
+            actual[p * 4] = 200;
+        }
+        let budgeted = GoldenTest::new("/tmp/test_golden").with_max_diff_fraction(0.10);
+        assert!(!budgeted.compare_pixels(&expected, &actual, 4, 4).matches);
     }
 
     #[test]

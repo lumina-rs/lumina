@@ -128,6 +128,9 @@ pub use desktop::{
 /// `cfg!(target_os = "macos")`, or Mac users in browsers get Windows-style
 /// bindings.
 pub fn mac_keyboard_conventions() -> bool {
+    if let Some(forced) = MAC_CONVENTIONS_OVERRIDE.with(|cell| cell.get()) {
+        return forced;
+    }
     #[cfg(target_arch = "wasm32")]
     {
         thread_local! {
@@ -158,6 +161,21 @@ pub fn mac_keyboard_conventions() -> bool {
     {
         cfg!(any(target_os = "macos", target_os = "ios"))
     }
+}
+
+thread_local! {
+    static MAC_CONVENTIONS_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Overrides [`mac_keyboard_conventions`] for the current thread.
+///
+/// `Some(value)` forces the answer; `None` restores platform detection.
+/// For tests that render convention-dependent content (shortcut labels)
+/// deterministically across platforms, and for embedders that let users
+/// choose a keymap style explicitly.
+pub fn set_mac_keyboard_conventions(forced: Option<bool>) {
+    MAC_CONVENTIONS_OVERRIDE.with(|cell| cell.set(forced));
 }
 
 // ColorScheme — always available on all platforms.

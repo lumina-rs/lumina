@@ -332,10 +332,9 @@ pub(crate) fn run_backdrop_sub_pass(
         stencil_test: Some(_),
         ..
     } = &target
+        && let Some(ref material_pipeline) = resources.material_pipeline
     {
-        if let Some(ref material_pipeline) = resources.material_pipeline {
-            material_pipeline.ensure_stencil_variants(device);
-        }
+        material_pipeline.ensure_stencil_variants(device);
     }
 
     let (source_w_phys, source_h_phys) = source_dims_physical;

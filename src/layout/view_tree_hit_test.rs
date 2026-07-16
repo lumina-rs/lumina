@@ -1079,7 +1079,10 @@ mod tests {
 
         // The child paints at 2× its layout box: position and size both fold.
         let cb = get_rendered_bounds(&tree, child_id).expect("child bounds");
-        assert_eq!((cb.x, cb.y, cb.width, cb.height), (20.0, 40.0, 100.0, 100.0));
+        assert_eq!(
+            (cb.x, cb.y, cb.width, cb.height),
+            (20.0, 40.0, 100.0, 100.0)
+        );
 
         // Layout-space bounds stay unscaled — the two queries answer
         // different questions.

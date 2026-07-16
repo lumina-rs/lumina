@@ -2370,7 +2370,7 @@ impl ViewTree {
         // proper ancestors only.
         let mut ancestors = Vec::new();
         let mut view = &self.root;
-        let mut collect = |view: &View, ancestors: &mut Vec<(String, Rect)>| {
+        let collect = |view: &View, ancestors: &mut Vec<(String, Rect)>| {
             if view.style.overflow == crate::api::Overflow::Scroll
                 && let Some(view_key) = view.key.as_ref()
                 && !view_key.starts_with("__")

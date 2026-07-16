@@ -229,14 +229,6 @@ impl Layout {
         self.taffy.parent(node)
     }
 
-    /// Returns whether `node` is currently live in the tree (not yet removed).
-    ///
-    /// Lets callers assert their node maps don't reference freed nodes without
-    /// risking a panic from taffy's slotmap-indexing accessors.
-    pub(crate) fn is_live(&self, node: NodeId) -> bool {
-        self.live.contains(&node)
-    }
-
     /// Removes a node from the Taffy tree, freeing its memory.
     ///
     /// The node must not have a parent (or it must have been detached first).

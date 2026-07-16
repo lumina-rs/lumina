@@ -393,6 +393,8 @@ impl VibrantTextPipeline {
         self.uniform_writes.set(0);
     }
 
+    /// Writes the uniforms into the next dynamic-offset slot of the uniform
+    /// buffer and returns the byte offset render passes bind it at.
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &VibrantTextUniforms) -> u32 {
         let writes = self.uniform_writes.get() + 1;
         self.uniform_writes.set(writes);

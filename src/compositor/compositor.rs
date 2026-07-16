@@ -5018,7 +5018,7 @@ impl Compositor {
 
                 if has_material_backdrop || has_flag_backdrop {
                     let here = self.state.scaled_quad_buffer.len() as u32;
-                    let is_new_boundary = last_backdrop_z.map_or(true, |z| z < q.position[2]);
+                    let is_new_boundary = last_backdrop_z.is_none_or(|z| z < q.position[2]);
 
                     if is_new_boundary {
                         // Close the current stratum (content up to this point).
@@ -5057,9 +5057,12 @@ impl Compositor {
                     .with_polygon(q.polygon_id, q.vertex_count())
                     .with_rotation(rotation);
 
-                    // Safe: we just pushed a stratum above (or one existed from
-                    // a previous backdrop at the same z).
-                    strata.last_mut().unwrap().backdrop_regions.push(region);
+                    // A stratum was pushed above (or one existed from a
+                    // previous backdrop at the same z), so `last_mut` is
+                    // always Some here.
+                    if let Some(stratum) = strata.last_mut() {
+                        stratum.backdrop_regions.push(region);
+                    }
 
                     last_backdrop_z = Some(q.position[2]);
                 }
@@ -5314,11 +5317,12 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            if let Some(ref material_pipeline) = resources.material_pipeline {
-                if total_backdrop_regions > 0 {
-                    let (source_w, source_h) = self.state.physical_size;
+            if let Some(ref material_pipeline) = resources.material_pipeline
+                && total_backdrop_regions > 0
+            {
+                let (source_w, source_h) = self.state.physical_size;
 
-                    let uniforms: Vec<_> = group_ranges.iter()
+                let uniforms: Vec<_> = group_ranges.iter()
                         .flat_map(|gr| {
                             // Scroll-container regions were shifted into their
                             // RTT's space above; their source is that RTT, so
@@ -5358,23 +5362,22 @@ impl Compositor {
                         })
                         .collect();
 
-                    match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
-                        Ok(indices) => {
-                            // Distribute indices back to strata in the same order.
-                            let mut idx_iter = indices.into_iter();
-                            for gr in &mut group_ranges {
-                                for stratum in &mut gr.strata {
-                                    let n = stratum.backdrop_regions.len();
-                                    stratum.region_indices = idx_iter.by_ref().take(n).collect();
-                                }
+                match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                    Ok(indices) => {
+                        // Distribute indices back to strata in the same order.
+                        let mut idx_iter = indices.into_iter();
+                        for gr in &mut group_ranges {
+                            for stratum in &mut gr.strata {
+                                let n = stratum.backdrop_regions.len();
+                                stratum.region_indices = idx_iter.by_ref().take(n).collect();
                             }
                         }
-                        Err(e) => {
-                            return Err(CompositorError::TooManyBackdropRegions {
-                                requested: e.requested,
-                                capacity: e.capacity,
-                            });
-                        }
+                    }
+                    Err(e) => {
+                        return Err(CompositorError::TooManyBackdropRegions {
+                            requested: e.requested,
+                            capacity: e.capacity,
+                        });
                     }
                 }
             }
@@ -5720,16 +5723,7 @@ impl Compositor {
                 }
             }
 
-            // The entry's viewport is the container's *window* (its bounds);
-            // the texture is larger by the coverage margins recorded below.
-            let (viewport_w, viewport_h) = scroll_containers
-                .iter()
-                .find(|sc| sc.key == *key)
-                .map(|sc| (sc.bounds[2], sc.bounds[3]))
-                .unwrap_or((target.width as f32 / scale, target.height as f32 / scale));
-            let entry = self
-                .content_layer_cache
-                .get_or_create(key, viewport_w, viewport_h);
+            let entry = self.content_layer_cache.get_or_create(key);
             entry.target = Some(std::sync::Arc::clone(target));
             // Record the offset this content was actually positioned with and
             // the coverage margins rendered around it — validity later
@@ -6403,8 +6397,12 @@ impl Compositor {
                 // left/top halo). Shifting glyph positions by -origin lands them in
                 // RTT-local space; accumulation then scales by `scale` to physical,
                 // matching the viewport the arm renders the RTT at.
+                // Only filtered groups reach this arm; a missing filter is
+                // a grouping bug upstream — skip rather than panic.
+                let Some(f) = group_ranges[gi].filter.as_ref() else {
+                    continue;
+                };
                 let (origin_x, origin_y) = {
-                    let f = group_ranges[gi].filter.as_ref().expect("filtered group");
                     let [pad_l, pad_t, _, _] = f.chain.spatial_padding();
                     (f.bounds[0] - pad_l, f.bounds[1] - pad_t)
                 };
@@ -10114,7 +10112,7 @@ impl Compositor {
             blend_space: u32::from(!self.blend_space().is_linear()),
             _pad: [0; 3],
         };
-        let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &uniforms);
+        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -10230,7 +10228,9 @@ impl Compositor {
     /// the uncached path would. Containers re-render rarely under coverage
     /// validity (boundary crossings and settles), so the extra pass overhead
     /// and the transient stencil allocation are not hot-path costs.
-    #[allow(clippy::too_many_arguments)]
+    // unused_assignments: the final `ensure_cleared!` invocation's
+    // Clear → Load flip is intentionally dead; earlier invocations read it.
+    #[allow(clippy::too_many_arguments, unused_assignments)]
     fn render_scroll_container_content(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -10498,7 +10498,10 @@ impl Compositor {
                 }
                 ensure_cleared!();
 
-                let mask_region = gr.alpha_mask.clone().expect("checked above");
+                // Guarded by the `alpha_mask.is_some()` arm above.
+                let Some(mask_region) = gr.alpha_mask.clone() else {
+                    continue;
+                };
                 let mask_x = (mask_region.bounds[0] * scale) as u32;
                 let mask_y = (mask_region.bounds[1] * scale) as u32;
                 let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;

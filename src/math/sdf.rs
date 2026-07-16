@@ -465,11 +465,11 @@ pub fn erf(x: f32) -> f32 {
     let x = x.abs();
 
     const P: f32 = 0.327_591_1;
-    const A1: f32 = 0.254_829_592;
-    const A2: f32 = -0.284_496_736;
-    const A3: f32 = 1.421_413_741;
-    const A4: f32 = -1.453_152_027;
-    const A5: f32 = 1.061_405_429;
+    const A1: f32 = 0.254_829_6;
+    const A2: f32 = -0.284_496_74;
+    const A3: f32 = 1.421_413_7;
+    const A4: f32 = -1.453_152;
+    const A5: f32 = 1.061_405_4;
 
     let t = 1.0 / (1.0 + P * x);
     // Horner form of (a1·t + a2·t² + a3·t³ + a4·t⁴ + a5·t⁵).

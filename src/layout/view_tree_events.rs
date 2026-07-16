@@ -3292,10 +3292,22 @@ mod tests {
         tree.handle_pointer_event(&mut state, pointer_event(140.0, 90.0), PointerEventKind::Up);
 
         let (lx, ly, vw, vh) = *seen.lock().unwrap();
-        assert!((vw - 200.0).abs() < 0.1, "view_width should be rendered 200, got {vw}");
-        assert!((vh - 100.0).abs() < 0.1, "view_height should be rendered 100, got {vh}");
-        assert!((lx - 100.0).abs() < 0.1, "local_x should be rendered-center 100, got {lx}");
-        assert!((ly - 50.0).abs() < 0.1, "local_y should be rendered-center 50, got {ly}");
+        assert!(
+            (vw - 200.0).abs() < 0.1,
+            "view_width should be rendered 200, got {vw}"
+        );
+        assert!(
+            (vh - 100.0).abs() < 0.1,
+            "view_height should be rendered 100, got {vh}"
+        );
+        assert!(
+            (lx - 100.0).abs() < 0.1,
+            "local_x should be rendered-center 100, got {lx}"
+        );
+        assert!(
+            (ly - 50.0).abs() < 0.1,
+            "local_y should be rendered-center 50, got {ly}"
+        );
     }
 
     // ======================================================================

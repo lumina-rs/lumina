@@ -438,13 +438,13 @@ impl AxisState {
         // Collect samples within the velocity window
         for i in 0..self.sample_count {
             let idx = (self.sample_index + MAX_SAMPLES - 1 - i) % MAX_SAMPLES;
-            if let Some(sample) = self.samples[idx] {
-                if sample.timestamp_secs >= cutoff {
-                    total_delta += sample.delta;
-                    first_time = first_time.min(sample.timestamp_secs);
-                    last_time = last_time.max(sample.timestamp_secs);
-                    valid_count += 1;
-                }
+            if let Some(sample) = self.samples[idx]
+                && sample.timestamp_secs >= cutoff
+            {
+                total_delta += sample.delta;
+                first_time = first_time.min(sample.timestamp_secs);
+                last_time = last_time.max(sample.timestamp_secs);
+                valid_count += 1;
             }
         }
 
