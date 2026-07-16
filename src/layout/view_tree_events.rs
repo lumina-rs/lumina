@@ -26,16 +26,17 @@ impl ViewTree {
     /// This is useful for keyboard activation (Enter/Space on focused buttons).
     /// Returns true if the click handler consumed the event.
     pub fn dispatch_click(&mut self, view_id: ViewId) -> bool {
-        // Get view position for the event coordinates
+        // Get view position for the event coordinates (rendered bounds, so
+        // the synthesized screen position matches where the view is painted)
         let (x, y) = self
-            .get_bounds(view_id)
+            .get_rendered_bounds(view_id)
             .map(|r| (r.x, r.y))
             .unwrap_or((0.0, 0.0));
 
-        let bounds = self.get_bounds(view_id);
+        let bounds = self.get_rendered_bounds(view_id);
         let parent_bounds = self
             .find_parent(view_id)
-            .and_then(|pid| self.get_bounds(pid));
+            .and_then(|pid| self.get_rendered_bounds(pid));
         let event = PointerEvent {
             x,
             y,
@@ -151,11 +152,15 @@ impl ViewTree {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
 
-        // Compute local coordinates, view dimensions, and parent dimensions
-        let event = if let Some(bounds) = self.get_bounds(view_id) {
+        // Compute local coordinates, view dimensions, and parent dimensions.
+        // Rendered bounds, not layout bounds: event.x/y are screen-space, so
+        // the box they're made local to must be the painted one — a view on
+        // a `subtree_scale`d canvas or mid NodeTransform slide reports local
+        // coordinates that line up with the cursor.
+        let event = if let Some(bounds) = self.get_rendered_bounds(view_id) {
             let (pw, ph) = self
                 .find_parent(view_id)
-                .and_then(|pid| self.get_bounds(pid))
+                .and_then(|pid| self.get_rendered_bounds(pid))
                 .map(|pb| (pb.width, pb.height))
                 .unwrap_or((0.0, 0.0));
             PointerEvent {
@@ -927,11 +932,11 @@ impl ViewTree {
             key: Key::Space | Key::Enter,
             modifiers,
         } = &event
-            && let Some(bounds) = self.get_bounds(focused_id)
+            && let Some(bounds) = self.get_rendered_bounds(focused_id)
         {
             let parent_bounds = self
                 .find_parent(focused_id)
-                .and_then(|pid| self.get_bounds(pid));
+                .and_then(|pid| self.get_rendered_bounds(pid));
             let pointer_event = PointerEvent {
                 x: bounds.x + bounds.width / 2.0,
                 y: bounds.y + bounds.height / 2.0,
@@ -3243,6 +3248,54 @@ mod tests {
         let (lx, ly) = *local.lock().unwrap();
         assert!((lx - 30.0).abs() < 0.1, "local_x should be ~30.0, got {lx}");
         assert!((ly - 15.0).abs() < 0.1, "local_y should be ~15.0, got {ly}");
+    }
+
+    #[test]
+    fn handler_local_coordinates_fold_subtree_scale() {
+        let seen = Arc::new(std::sync::Mutex::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
+        let seen_clone = seen.clone();
+
+        // 100×50 button on a 2× canvas: painted (and hit-tested) as 200×100
+        // at (40, 40). Local coordinates must be made local to that rendered
+        // box — a gesture that computes angles or fractions from
+        // local/view_width would otherwise mix screen-space pointer positions
+        // with layout-space bounds.
+        let btn = View::new()
+            .key("btn")
+            .style(
+                Style::new()
+                    .absolute()
+                    .left(20.0)
+                    .top(20.0)
+                    .width(100.0)
+                    .height(50.0),
+            )
+            .on_click_event(move |e| {
+                *seen_clone.lock().unwrap() = (e.local_x, e.local_y, e.view_width, e.view_height);
+                EventResult::Consume
+            });
+
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).subtree_scale(2.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Click at the rendered center (140, 90) = (40 + 200/2, 40 + 100/2).
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(140.0, 90.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(&mut state, pointer_event(140.0, 90.0), PointerEventKind::Up);
+
+        let (lx, ly, vw, vh) = *seen.lock().unwrap();
+        assert!((vw - 200.0).abs() < 0.1, "view_width should be rendered 200, got {vw}");
+        assert!((vh - 100.0).abs() < 0.1, "view_height should be rendered 100, got {vh}");
+        assert!((lx - 100.0).abs() < 0.1, "local_x should be rendered-center 100, got {lx}");
+        assert!((ly - 50.0).abs() < 0.1, "local_y should be rendered-center 50, got {ly}");
     }
 
     // ======================================================================

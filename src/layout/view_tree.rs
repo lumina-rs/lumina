@@ -2537,6 +2537,16 @@ impl ViewTree {
         view_tree_hit_test::get_bounds(self, view_id)
     }
 
+    /// Gets the screen-space bounds of a view: layout folded through
+    /// `subtree_scale`s, per-node transforms, and scaled scroll offsets —
+    /// where the view is actually painted and hit-tested. Pointer-event
+    /// local coordinates are derived from these bounds; see
+    /// [`Self::get_bounds`] for the layout-space variant FLIP-style
+    /// measurement diffs against.
+    pub fn get_rendered_bounds(&self, view_id: ViewId) -> Option<Rect> {
+        view_tree_hit_test::get_rendered_bounds(self, view_id)
+    }
+
     /// Gets the padding values for a view by its ID.
     pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
         self.get_style(view_id).map(|style| style.padding)

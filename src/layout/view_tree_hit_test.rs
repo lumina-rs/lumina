@@ -193,6 +193,78 @@ fn get_bounds_recursive(
     None
 }
 
+/// Gets the **screen-space** bounds of a view by its ID.
+///
+/// Folds layout boxes through ancestor `subtree_scale`s, per-node
+/// [`NodeTransform`](super::types::NodeTransform)s, and scaled scroll
+/// offsets — the same composition [`node_at`] hit-tests against — so the
+/// result is where the view is actually painted. This is the space pointer
+/// events live in: local coordinates derived from these bounds line up with
+/// the cursor on a zoomed canvas or a mid-slide toast. For layout-space
+/// bounds (what FLIP/presence detection diffs), use [`get_bounds`].
+pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
+    get_rendered_bounds_recursive(tree, tree.root(), 0.0, 0.0, 1.0, view_id)
+}
+
+fn get_rendered_bounds_recursive(
+    tree: &ViewTree,
+    view: &View,
+    parent_x: f32,
+    parent_y: f32,
+    accumulated_scale: f32,
+    target_id: ViewId,
+) -> Option<Rect> {
+    let node = tree.get_node_for_view(view.id())?;
+    let layout = tree.get_layout(node).ok()?;
+
+    let x = parent_x + layout.location.x * accumulated_scale;
+    let y = parent_y + layout.location.y * accumulated_scale;
+
+    // Per-node render transform, mirroring node_at_recursive: a transformed
+    // node reports the bounds it is painted at.
+    let (x, y, accumulated_scale) = if let Some(nt) = tree.get_node_transform(view.id()) {
+        (
+            x + nt.offset.0 * accumulated_scale,
+            y + nt.offset.1 * accumulated_scale,
+            accumulated_scale * nt.scale,
+        )
+    } else {
+        (x, y, accumulated_scale)
+    };
+
+    if view.id() == target_id {
+        return Some(Rect::new(
+            x,
+            y,
+            layout.size.width * accumulated_scale,
+            layout.size.height * accumulated_scale,
+        ));
+    }
+
+    // subtree_scale applies to children only; scroll offsets are stored in
+    // the parent's local space, so they scale with it.
+    let child_scale = accumulated_scale * view.style.subtree_scale;
+    let (child_x, child_y) =
+        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
+            (
+                x + scroll_x * accumulated_scale,
+                y + scroll_y * accumulated_scale,
+            )
+        } else {
+            (x, y)
+        };
+
+    for child in &view.children {
+        if let Some(rect) =
+            get_rendered_bounds_recursive(tree, child, child_x, child_y, child_scale, target_id)
+        {
+            return Some(rect);
+        }
+    }
+
+    None
+}
+
 // ==========================================================================
 // Ancestor Finding
 // ==========================================================================
@@ -973,6 +1045,62 @@ mod tests {
         assert!(
             node_at(&tree, 125.0, 125.0).is_none()
                 || node_at(&tree, 125.0, 125.0) != Some(child_id)
+        );
+    }
+
+    // ======================================================================
+    // rendered bounds
+    // ======================================================================
+
+    #[test]
+    fn rendered_bounds_fold_subtree_scale() {
+        let child = View::new().style(
+            Style::new()
+                .absolute()
+                .left(10.0)
+                .top(20.0)
+                .width(50.0)
+                .height(50.0),
+        );
+        let child_id = child.id();
+
+        let parent = View::new()
+            .style(Style::new().width(400.0).height(300.0).subtree_scale(2.0))
+            .child(child);
+        let parent_id = parent.id();
+
+        let mut tree = ViewTree::new(parent).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // The parent itself is unscaled (subtree_scale applies to children
+        // only, matching node_at and the render fold).
+        let pb = get_rendered_bounds(&tree, parent_id).expect("parent bounds");
+        assert_eq!((pb.width, pb.height), (400.0, 300.0));
+
+        // The child paints at 2× its layout box: position and size both fold.
+        let cb = get_rendered_bounds(&tree, child_id).expect("child bounds");
+        assert_eq!((cb.x, cb.y, cb.width, cb.height), (20.0, 40.0, 100.0, 100.0));
+
+        // Layout-space bounds stay unscaled — the two queries answer
+        // different questions.
+        let lb = get_bounds(&tree, child_id).expect("layout bounds");
+        assert_eq!((lb.x, lb.y, lb.width, lb.height), (10.0, 20.0, 50.0, 50.0));
+    }
+
+    #[test]
+    fn rendered_bounds_equal_layout_bounds_without_transforms() {
+        let child = View::new().style(Style::new().width(80.0).height(40.0));
+        let child_id = child.id();
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(child);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert_eq!(
+            get_rendered_bounds(&tree, child_id),
+            get_bounds(&tree, child_id)
         );
     }
 
