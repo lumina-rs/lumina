@@ -36,8 +36,12 @@ jobs:
       - run: cargo hack check --each-feature --no-dev-deps
       # Explicit canaries for the advertised "minimal/embedded" (no-text)
       # profiles, including the headless-testing one developers actually run.
+      # Warnings are errors here: no-text dead-code warnings are the early
+      # signal that a capability drifted behind the text gate again.
       - run: cargo check --no-default-features --features desktop,a11y,default-fonts
+        env: { RUSTFLAGS: "-D warnings" }
       - run: cargo check --no-default-features --features testing
+        env: { RUSTFLAGS: "-D warnings" }
       # The no-text unit tests actually run (quad parity, fade composites,
       # scroll detection through the ungated ViewTree pipeline). The check
       # above only prevents compile rot; this prevents behavioral rot.

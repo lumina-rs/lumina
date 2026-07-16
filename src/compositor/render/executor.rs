@@ -48,13 +48,9 @@ use crate::layout::Rect;
 
 #[cfg(feature = "text")]
 use crate::compositor::render::TextBatchRange;
-#[cfg(feature = "text")]
 use crate::compositor::state::RenderBatch;
 
-use super::{Effect, LoadOp, RenderPlan, RenderStep, RenderTarget, simple};
-
-#[cfg(feature = "text")]
-use super::feedback;
+use super::{Effect, LoadOp, RenderPlan, RenderStep, RenderTarget, feedback, simple};
 
 /// Context for plan execution.
 ///
@@ -536,6 +532,8 @@ impl Compositor {
     }
 
     /// Renders content (batches) to a target.
+    // `queue` feeds the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     #[allow(clippy::too_many_arguments)]
     fn render_content(
         &mut self,
@@ -651,18 +649,22 @@ impl Compositor {
             .sorted_data
             .select_batches(selector, &ctx.text_ranges)
             .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-
         #[cfg(not(feature = "text"))]
-        let _ = selector; // Suppress unused warning
+        let batches = ctx.sorted_data.select_batches(selector);
 
         // Only clear on the first batch if the step's load_op is Clear.
         // If the step wants LoadOp::Load, we should preserve existing content.
         let mut is_first = matches!(load_op, LoadOp::Clear(_));
         let is_feedback_target = matches!(target_type, RenderTarget::Feedback(_));
 
-        #[cfg(feature = "text")]
         for batch_ref in &batches {
-            match batch_ref.batch {
+            // In text builds each entry is a BatchRef carrying text ranges;
+            // without text it is the bare batch.
+            #[cfg(feature = "text")]
+            let batch = batch_ref.batch;
+            #[cfg(not(feature = "text"))]
+            let batch = *batch_ref;
+            match batch {
                 RenderBatch::Quads { start, count } => {
                     // Occlusion culling: skip fully occluded quad batches
                     if let Some(ref tracker_cell) = ctx.occlusion {
@@ -741,6 +743,7 @@ impl Compositor {
                     }
                     is_first = false;
                 }
+                #[cfg(feature = "text")]
                 RenderBatch::Text(_) => {
                     if let Some(range) = &batch_ref.text_range {
                         let (start, count) = *range;
@@ -840,6 +843,7 @@ impl Compositor {
                     }
                     *text_range_idx += 1;
                 }
+                #[cfg(feature = "text")]
                 RenderBatch::VibrantText(texts) => {
                     if let Some(range) = &batch_ref.vibrant_range {
                         let (start, count) = *range;
@@ -1002,42 +1006,6 @@ impl Compositor {
                     );
                     is_first = false;
                 }
-            }
-        }
-
-        // Non-text path: just render quads
-        #[cfg(not(feature = "text"))]
-        {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let count = resources.background_buffer.len();
-            if count > 0 {
-                #[cfg(feature = "gpu-profiler")]
-                let ts = self.gpu_timestamps.as_ref();
-                simple::render_quad_batch(
-                    resources,
-                    encoder,
-                    target,
-                    0,
-                    count as u32,
-                    ctx.clear_color,
-                    ctx.frame_uniforms_offset,
-                    true,
-                    use_scene_capture,
-                    ctx.texture,
-                    ctx.textures,
-                    &ctx.sorted_data.sorted_quads,
-                    damage,
-                    super::Viewport {
-                        width,
-                        height,
-                        scale,
-                    },
-                    #[cfg(feature = "gpu-profiler")]
-                    ts,
-                )?;
             }
         }
 

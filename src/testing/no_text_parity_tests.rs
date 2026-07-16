@@ -37,24 +37,30 @@ impl TextMeasurer for FixedMeasurer {
 fn fixture_tree() -> ViewTree {
     let content = View::new()
         .style(Style::new().width(200.0).height(300.0).column())
-        .child(View::new().style(
-            Style::new()
-                .width(200.0)
-                .height(100.0)
-                .background(Color::RED),
-        ))
-        .child(View::new().style(
-            Style::new()
-                .width(200.0)
-                .height(100.0)
-                .background(Color::GREEN),
-        ))
-        .child(View::new().style(
-            Style::new()
-                .width(200.0)
-                .height(100.0)
-                .background(Color::BLUE),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .background(Color::RED),
+            ),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .background(Color::GREEN),
+            ),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .background(Color::BLUE),
+            ),
+        );
 
     let viewport = View::new()
         .key("scroll")
@@ -136,7 +142,11 @@ fn text_views_lay_out_with_user_measurer() {
     let state = InteractionContext::new();
     let scene = tree.generate_clipped_scene(&state, 0.0);
 
-    let label = scene.text.iter().find(|t| t.text == "Hello").expect("label");
+    let label = scene
+        .text
+        .iter()
+        .find(|t| t.text == "Hello")
+        .expect("label");
     assert_eq!((label.width, label.x), (40.0, 0.0));
     // The label sits below the 100-tall scroll viewport (modulo the scene
     // walk's sub-pixel text nudge).
@@ -154,12 +164,14 @@ fn text_views_lay_out_with_user_measurer() {
 fn scroll_containers_are_detected_without_text_feature() {
     let content = View::new()
         .style(Style::new().width(200.0).height(300.0).column())
-        .child(View::new().style(
-            Style::new()
-                .width(200.0)
-                .height(300.0)
-                .background(Color::RED),
-        ));
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(200.0)
+                    .height(300.0)
+                    .background(Color::RED),
+            ),
+        );
     let viewport = View::new()
         .key("scroll")
         .style(
@@ -194,12 +206,14 @@ fn overlay_scene_generates_without_text_feature() {
     use crate::layout::OverlayLayer;
 
     let mut tree = fixture_tree();
-    let panel = ViewTree::new(View::new().style(
-        Style::new()
-            .width(100.0)
-            .height(60.0)
-            .background(Color::WHITE),
-    ))
+    let panel = ViewTree::new(
+        View::new().style(
+            Style::new()
+                .width(100.0)
+                .height(60.0)
+                .background(Color::WHITE),
+        ),
+    )
     .expect("overlay tree builds");
     tree.set_overlay(OverlayLayer::new("modal", panel));
 
@@ -294,7 +308,11 @@ fn clipped_scene_renders_with_fade_composites() {
 
     // Inside the scroll viewport: the red first row.
     let (r, g, b) = px(100, 50);
-    assert!(r > 200 && g < 40 && b < 40, "expected red row, got {:?}", (r, g, b));
+    assert!(
+        r > 200 && g < 40 && b < 40,
+        "expected red row, got {:?}",
+        (r, g, b)
+    );
 
     // Below the viewport the green second row is scissored away; at
     // (100, 160) nothing else draws, so the black clear shows through.

@@ -40,8 +40,9 @@ impl std::fmt::Display for TextRangeError {
 
 #[cfg(feature = "text")]
 impl std::error::Error for TextRangeError {}
+use crate::compositor::render::ContentSelector;
 #[cfg(feature = "text")]
-use crate::compositor::render::{BatchRef, ContentSelector, TextBatchRange};
+use crate::compositor::render::{BatchRef, TextBatchRange};
 
 /// Type of cached render plan for cache validation.
 ///
@@ -263,9 +264,6 @@ impl RenderBatch {
     /// For `Quads` batches, this requires access to the sorted quad buffer
     /// and is computed separately. Use `SortedRenderData::batch_min_z()` instead.
     /// This method returns `f32::MAX` for `Quads` as a sentinel.
-    // Dead in no-text builds only transitively: its caller `batch_min_z`
-    // belongs to the texture-quad injection machinery (Phase 4 call).
-    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     pub fn min_z(&self) -> f32 {
         match self {
             RenderBatch::Quads { .. } => f32::MAX, // Use batch_min_z for quads
@@ -703,6 +701,53 @@ impl SortedRenderData {
     ///
     /// Returns `TextRangeError` if a Text or VibrantText batch has no corresponding
     /// entry in `text_ranges`. This indicates incomplete text accumulation.
+    /// Whether the batch at `idx` matches `selector`.
+    ///
+    /// The one selector interpretation both feature configurations share:
+    /// `select_batches` attaches text ranges on top of it in text builds and
+    /// returns the bare batches without it.
+    fn batch_selected(
+        &self,
+        idx: usize,
+        selector: &ContentSelector,
+        dynamic_threshold: Option<f32>,
+    ) -> bool {
+        let batch_min_z = self.batch_min_z(idx);
+        match selector {
+            ContentSelector::All => true,
+            ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
+            ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
+            ContentSelector::BelowContentBoundary => batch_min_z < dynamic_threshold.unwrap_or(0.0),
+            ContentSelector::AtOrAboveContentBoundary => {
+                batch_min_z >= dynamic_threshold.unwrap_or(0.0)
+            }
+            ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
+            ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
+            ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
+            // Handled separately by the executor - not from SortedRenderData
+            ContentSelector::SolidRegions { .. } => false,
+        }
+    }
+
+    /// Selects the batches matching `selector`, without text ranges.
+    ///
+    /// The no-text counterpart of the text build's `select_batches`: the same
+    /// batch predicate, returning the bare batches (there is no text to
+    /// attach ranges for).
+    #[cfg(not(feature = "text"))]
+    pub fn select_batches(&self, selector: &ContentSelector) -> Vec<&RenderBatch> {
+        if matches!(selector, ContentSelector::SolidRegions { .. }) {
+            return Vec::new();
+        }
+        let dynamic_threshold = selector.is_dynamic().then(|| self.layer_z_threshold());
+        self.batches
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.batch_selected(*idx, selector, dynamic_threshold))
+            .map(|(_, batch)| batch)
+            .collect()
+    }
+
     #[cfg(feature = "text")]
     pub fn select_batches<'a>(
         &'a self,
@@ -724,25 +769,7 @@ impl SortedRenderData {
         };
 
         for (idx, batch) in self.batches.iter().enumerate() {
-            let batch_min_z = self.batch_min_z(idx);
-
-            let include = match selector {
-                ContentSelector::All => true,
-                ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
-                ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
-                ContentSelector::BelowContentBoundary => {
-                    batch_min_z < dynamic_threshold.unwrap_or(0.0)
-                }
-                ContentSelector::AtOrAboveContentBoundary => {
-                    batch_min_z >= dynamic_threshold.unwrap_or(0.0)
-                }
-                ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
-                ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
-                ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
-                ContentSelector::SolidRegions { .. } => false, // Handled above, never reached
-            };
-
-            if include {
+            if self.batch_selected(idx, selector, dynamic_threshold) {
                 // For text batches, require an entry in text_ranges
                 // For quad batches, use default (empty) ranges
                 let ranges = match batch {
@@ -776,18 +803,6 @@ impl SortedRenderData {
         }
 
         Ok(result)
-    }
-
-    /// Returns the minimum z-index for batches in a given range.
-    ///
-    /// Useful for computing the z-threshold when splitting into background/foreground.
-    // Part of the non-text rendering API; exercised by tests and reachable only
-    // under `#[cfg(not(feature = "text"))]`.
-    #[cfg_attr(feature = "text", allow(dead_code))]
-    pub fn min_z_in_range(&self, start: usize, end: usize) -> f32 {
-        (start..end.min(self.batches.len()))
-            .map(|i| self.batch_min_z(i))
-            .fold(f32::INFINITY, |a, b| a.min(b))
     }
 
     /// Returns the z-threshold separating Background from Foreground layers.
@@ -2368,31 +2383,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "text")]
-    #[test]
-    fn sorted_render_data_min_z_in_range() {
-        use crate::backend::buffers::QuadInstance;
-
-        let quads = vec![
-            QuadInstance {
-                position: [0.0, 0.0, 10.0],
-                ..Default::default()
-            },
-            QuadInstance {
-                position: [0.0, 0.0, 50.0],
-                ..Default::default()
-            },
-            QuadInstance {
-                position: [0.0, 0.0, 100.0],
-                ..Default::default()
-            },
-        ];
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
-
-        // All quads in one batch, min_z should be 10
-        assert!((sorted.min_z_in_range(0, 1) - 10.0).abs() < 0.001);
-    }
-
     // =========================================================================
     // Plan caching tests
     // =========================================================================
@@ -2773,6 +2763,37 @@ mod tests {
         assert!(
             fg_z > bg_z,
             "Foreground z ({fg_z}) should be above Background z ({bg_z})"
+        );
+    }
+
+    /// A TextureQuad injected into quad-only sorted data lands between the
+    /// batches its z-index separates — RTT composites interleave with quads
+    /// in every feature configuration, not just when text batching splits
+    /// the quads.
+    #[test]
+    fn from_quads_texture_quad_injection_z_interleaves() {
+        let quads = vec![
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(5.0)
+                .material(0),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(90.0)
+                .material(1),
+        ];
+        let mut result = SortedRenderData::from_quads(&quads);
+        assert_eq!(result.batches.len(), 2, "materials split into two batches");
+
+        // Inject between the background and overlay batches.
+        result.insert_texture_quad(0, [0.0, 0.0, 10.0, 10.0], 1.0, [0.0; 4], 50.0, [10.0, 10.0]);
+
+        assert_eq!(result.batches.len(), 3);
+        assert!(
+            matches!(result.batches[1], RenderBatch::TextureQuad { z_index, .. } if z_index == 50.0),
+            "TextureQuad should sort between the two quad batches"
         );
     }
 

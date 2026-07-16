@@ -40,9 +40,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::request::FadeComposite;
-#[cfg(feature = "text")]
-use crate::compositor::request::RttComposite;
+use crate::compositor::request::{FadeComposite, RttComposite};
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
@@ -3601,13 +3599,16 @@ impl Compositor {
             }
         }
 
-        // Non-text feature: render quads through the style-indexed instancing
-        // path (Phase 15), matching the text path's upload. `scale_and_upload`
-        // applies the compositor scale, converts QuadInstance -> CompactInstance
-        // (the SDF pipeline's vertex format), and populates the style buffer;
-        // syncing the caches keeps the bind group consistent.
+        // Non-text feature: the same sorted-batch compositing as the text
+        // arm, minus the glyph passes — quads render through the
+        // style-indexed instancing path and RTT/foreign composites blit at
+        // their z-positions. A `None` clear color keeps the overlay
+        // semantic: the first pass loads existing content instead of
+        // clearing over it.
         #[cfg(not(feature = "text"))]
         {
+            use crate::compositor::state::{RenderBatch, SortedRenderData};
+
             let device = self
                 .state
                 .stored_device
@@ -3619,18 +3620,33 @@ impl Compositor {
                 .clone()
                 .ok_or(CompositorError::NotInitialized)?;
 
-            let count = quads.len();
-            if count > 0 {
+            let mut render_data = SortedRenderData::from_quads(quads);
+
+            // Inject any pending RTT composites (from render_to_view_with_rtt)
+            for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
+
+            if !render_data.sorted_quads.is_empty() {
                 let resources = self
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(
+                self.state.scale_and_upload_to_buffer_with_z_range(
                     &device,
                     &queue,
                     &mut resources.background_buffer,
                     &mut resources.styles,
-                    quads,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
                 );
                 let mat_sync = resources
                     .materials
@@ -3666,50 +3682,113 @@ impl Compositor {
                 }
             }
 
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
+            // `first_clear` is true while the first written pass should clear:
+            // only when the caller asked for a clear color at all.
+            let mut first_batch = true;
+            let first_clear = clear_color.is_some();
+            for batch in &render_data.batches {
+                match batch {
+                    RenderBatch::Quads { start, count } => {
+                        self.render_quad_batch_to_view(
+                            encoder,
+                            target,
+                            *start,
+                            *count,
+                            wgpu_clear_color,
+                            frame_uniforms_offset,
+                            [width as f32, height as f32],
+                            first_batch && first_clear,
+                            textures,
+                        )?;
+                        first_batch = false;
+                    }
+                    RenderBatch::TextureQuad {
+                        target_index,
+                        dest_rect,
+                        opacity,
+                        corner_radii,
+                        content_size,
+                        ..
+                    } => {
+                        // Blit offscreen ViewTree texture to output
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        if *target_index < resources.view_tree_targets.active_count() {
+                            // Fill the background with the caller's clear color, then
+                            // composite the RTT content over it (clear: false → Load).
+                            if first_batch && first_clear {
+                                Self::clear_view_background(encoder, target, wgpu_clear_color);
+                            }
+                            let rtt_target = resources.view_tree_targets.get(*target_index);
+                            // Compute source UV rect based on content size vs actual texture size
+                            let source_rect = [
+                                0.0,
+                                0.0,
+                                content_size[0] / rtt_target.width as f32,
+                                content_size[1] / rtt_target.height as f32,
+                            ];
+                            resources.blit_pipeline.encode_positioned(
+                                encoder,
+                                &device,
+                                &crate::backend::pipelines::BlitPositionedParams {
+                                    source_premultiplied: false,
+                                    source: &rtt_target.view,
+                                    target,
+                                    source_rect,
+                                    dest_rect: *dest_rect,
+                                    viewport_size: [width as f32, height as f32],
+                                    opacity: *opacity,
+                                    corner_radii: *corner_radii,
+                                    clear: false,
+                                },
+                            );
+                            first_batch = false;
+                        } else {
+                            tracing::warn!(
+                                target_index,
+                                "TextureQuad references invalid target_index"
+                            );
+                        }
+                    }
+                    RenderBatch::ForeignTextureQuad {
+                        view,
+                        dest_rect,
+                        opacity,
+                        ..
+                    } => {
+                        // Blit foreign texture to output at its z-position
+                        if first_batch && first_clear {
+                            Self::clear_view_background(encoder, target, wgpu_clear_color);
+                        }
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources.blit_pipeline.encode_positioned(
+                            encoder,
+                            &device,
+                            &crate::backend::pipelines::BlitPositionedParams {
+                                source_premultiplied: false,
+                                source: view,
+                                target,
+                                source_rect: [0.0, 0.0, 1.0, 1.0],
+                                dest_rect: *dest_rect,
+                                viewport_size: [width as f32, height as f32],
+                                opacity: *opacity,
+                                corner_radii: [0.0; 4],
+                                clear: false,
+                            },
+                        );
+                        first_batch = false;
+                    }
+                }
+            }
 
-            let load_op = if clear_color.is_some() {
-                wgpu::LoadOp::Clear(wgpu_clear_color)
-            } else {
-                wgpu::LoadOp::Load
-            };
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Overlay Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            if count > 0 {
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                    &[],
-                );
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(
-                    2,
-                    resources.sdf_pipeline.frame_uniforms_bind_group(),
-                    &[frame_uniforms_offset],
-                );
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                render_pass.draw(0..6, 0..count as u32);
+            // If no batches were rendered, honor a requested clear.
+            if first_batch && first_clear {
+                Self::clear_view_background(encoder, target, wgpu_clear_color);
             }
         }
 
@@ -3729,7 +3808,6 @@ impl Compositor {
     /// * `rtt_composites` - Pre-rendered ViewTree textures to composite
     /// * `clear_color` - Optional clear color
     /// * `time` - Animation time
-    #[cfg(feature = "text")]
     pub fn render_to_view_with_rtt(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -3791,7 +3869,6 @@ impl Compositor {
     /// Used before compositing an RTT texture as the first batch: the blit's own
     /// clear is transparent, so without this the background outside the RTT
     /// content reads back as alpha=0 instead of the caller's clear color.
-    #[cfg(feature = "text")]
     fn clear_view_background(
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
@@ -3816,7 +3893,6 @@ impl Compositor {
     }
 
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
-    #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
     fn render_quad_batch_to_view(
         &self,
@@ -9716,9 +9792,9 @@ impl Compositor {
         #[cfg(feature = "text")]
         use crate::backend::buffers::RenderLayer;
         use crate::backend::pipelines::SdfFrameUniforms;
-        use crate::compositor::state::SortedRenderData;
         #[cfg(feature = "text")]
         use crate::compositor::state::QueuedText;
+        use crate::compositor::state::SortedRenderData;
 
         // Calculate size from bounds
         let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);

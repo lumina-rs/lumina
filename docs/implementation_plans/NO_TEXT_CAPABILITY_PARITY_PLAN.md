@@ -1,7 +1,21 @@
 # No-text capability parity (`embedded-minimal`, part 2)
 
-**Status:** APPROVED (ViewTree-without-text direction confirmed 2026-07-14);
-Phase 4 optional items still need per-item calls
+**Status:** COMPLETE on branch `no-text-parity` (2026-07-16). All five phases
+implemented; Phase 4 decided as "all three items" (2026-07-16). Both feature
+configurations build warning-free and the CI feature-matrix runs the no-text
+lib tests with `-D warnings`.
+
+**Found along the way:** the Phase 1 parity fixture exposed a real
+frame-lifecycle bug affecting text builds too — `render_clipped_quads`
+cleared the material/style registries *after* `prepare_fade_composites` had
+recorded deferred RTT passes referencing those slots (immediate buffer
+writes vs deferred passes), so fading subtrees rendered with whichever style
+landed in their slot. Fixed via `Compositor::prepare_frame_resources()`
+(idempotent per-frame begin at the first registering call); three presence
+golden baselines had baked in the clobbered colors and were regenerated.
+A suspected sibling in the `render_with_auto_backdrop` + RTT-tree ordering
+(uniform-slot counter reset after recorded RTT passes) is noted but not
+investigated.
 **Follows:** `docs/completed/NO_TEXT_BUILD_SUPPORT_PLAN.md` (the no-text build
 compiles and is CI-gated as of branch `no-text-build`)
 **Blocks:** Nothing. Every phase here is independent of ongoing feature work.
