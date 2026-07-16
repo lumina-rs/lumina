@@ -190,6 +190,10 @@ pub enum MenuEntry {
 /// }
 /// ```
 pub struct AppMenuBar {
+    /// Owns the muda menu for the bar's lifetime. Some platforms only ever
+    /// touch it during setup (Linux attaches via gtk), so it can read as
+    /// dead there — dropping it would tear the menu down.
+    #[allow(dead_code)]
     menu: Menu,
     event_receiver: Receiver<String>,
 }

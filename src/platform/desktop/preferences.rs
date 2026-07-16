@@ -367,14 +367,14 @@ fn detect_color_scheme() -> ColorScheme {
         ])
         .output();
 
-    if let Ok(output) = portal_result {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            // Portal returns variant containing uint32 value
-            // 1 = prefer dark, 2 = prefer light, 0 = no preference
-            if stdout.contains("1") && !stdout.contains("2") {
-                return ColorScheme::Dark;
-            }
+    if let Ok(output) = portal_result
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Portal returns variant containing uint32 value
+        // 1 = prefer dark, 2 = prefer light, 0 = no preference
+        if stdout.contains("1") && !stdout.contains("2") {
+            return ColorScheme::Dark;
         }
     }
 
@@ -383,12 +383,12 @@ fn detect_color_scheme() -> ColorScheme {
         .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
         .output();
 
-    if let Ok(output) = gtk_result {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
-            if stdout.contains("dark") {
-                return ColorScheme::Dark;
-            }
+    if let Ok(output) = gtk_result
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
+        if stdout.contains("dark") {
+            return ColorScheme::Dark;
         }
     }
 
@@ -415,13 +415,13 @@ fn detect_motion_preference() -> MotionPreference {
         ])
         .output();
 
-    if let Ok(output) = portal_result {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            // If animations are disabled (false), user prefers reduced motion
-            if stdout.contains("false") {
-                return MotionPreference::Reduce;
-            }
+    if let Ok(output) = portal_result
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // If animations are disabled (false), user prefers reduced motion
+        if stdout.contains("false") {
+            return MotionPreference::Reduce;
         }
     }
 
@@ -430,12 +430,12 @@ fn detect_motion_preference() -> MotionPreference {
         .args(["get", "org.gnome.desktop.interface", "enable-animations"])
         .output();
 
-    if let Ok(output) = gtk_result {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.trim() == "false" {
-                return MotionPreference::Reduce;
-            }
+    if let Ok(output) = gtk_result
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if stdout.trim() == "false" {
+            return MotionPreference::Reduce;
         }
     }
 

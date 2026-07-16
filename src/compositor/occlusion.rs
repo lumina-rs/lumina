@@ -330,7 +330,7 @@ impl OcclusionTracker {
     fn ensure_sorted(&mut self) {
         if self.dirty {
             // Sort front-to-back (higher z_index first) for early-exit optimization
-            self.regions.sort_by(|a, b| b.z_index.cmp(&a.z_index));
+            self.regions.sort_by_key(|r| std::cmp::Reverse(r.z_index));
             self.dirty = false;
         }
     }

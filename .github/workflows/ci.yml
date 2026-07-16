@@ -78,8 +78,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxdo-dev
       - run: cargo install cargo-hack --locked
       # Each feature on its own, plus --no-default-features and --all-features.
-      # platform-drm/gbm/full excluded — see the check job.
-      - run: cargo hack check --each-feature --no-dev-deps --exclude-features platform-drm,platform-gbm,platform-full
+      # platform-drm/gbm/full excluded — see the check job. --each-feature
+      # bundles an implicit --all-features run that ignores
+      # --exclude-features; skip it (the check job covers the blanket).
+      - run: cargo hack check --each-feature --no-dev-deps --exclude-features platform-drm,platform-gbm,platform-full --exclude-all-features
       # Explicit canaries for the advertised "minimal/embedded" (no-text)
       # profiles, including the headless-testing one developers actually run.
       - run: cargo check --no-default-features --features desktop,a11y,default-fonts
