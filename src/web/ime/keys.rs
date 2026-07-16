@@ -45,6 +45,20 @@ pub(super) fn swallow_post_composition_key(
     composition_ended_at.is_some_and(|ended| ended.elapsed() <= window)
 }
 
+/// Returns whether this is a clipboard chord (Cmd/Ctrl + C/X/V).
+///
+/// These must keep their browser default: the browser performs
+/// copy/cut/paste against the hidden input's mirrored text and selection —
+/// the only clipboard path on the web that needs no permission prompt.
+/// The resulting edits (cut's deletion, paste's insertion) come back
+/// through `beforeinput`.
+pub(super) fn is_clipboard_combo(event: &web_sys::KeyboardEvent) -> bool {
+    if !(event.meta_key() || event.ctrl_key()) || event.alt_key() {
+        return false;
+    }
+    matches!(event.key().as_str(), "c" | "C" | "x" | "X" | "v" | "V")
+}
+
 /// Clones a keyboard event and dispatches the clone on the canvas.
 ///
 /// The clone does not bubble (winit listens on the canvas itself) and is

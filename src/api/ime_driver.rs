@@ -65,7 +65,8 @@ impl TextEditOp {
             | "deleteWordBackward"
             | "deleteSoftLineBackward"
             | "deleteHardLineBackward"
-            | "deleteEntireSoftLine" => Some(Self::DeleteBackward),
+            | "deleteEntireSoftLine"
+            | "deleteByCut" => Some(Self::DeleteBackward),
             "deleteContentForward"
             | "deleteWordForward"
             | "deleteSoftLineForward"
@@ -259,6 +260,11 @@ mod tests {
         assert_eq!(
             TextEditOp::from_input_type("deleteContentForward", None),
             Some(TextEditOp::DeleteForward)
+        );
+        // Cut = clipboard write + deletion; the deletion half arrives here.
+        assert_eq!(
+            TextEditOp::from_input_type("deleteByCut", None),
+            Some(TextEditOp::DeleteBackward)
         );
     }
 

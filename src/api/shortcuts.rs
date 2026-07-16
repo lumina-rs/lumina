@@ -493,11 +493,13 @@ impl Shortcut {
 
         // Calculate expected modifier states
         let expected_ctrl = self.modifiers.contains(&Modifier::Ctrl)
-            || (!crate::platform::mac_keyboard_conventions() && self.modifiers.contains(&Modifier::Primary));
+            || (!crate::platform::mac_keyboard_conventions()
+                && self.modifiers.contains(&Modifier::Primary));
         let expected_shift = self.modifiers.contains(&Modifier::Shift);
         let expected_alt = self.modifiers.contains(&Modifier::Alt);
         let expected_cmd = self.modifiers.contains(&Modifier::Cmd)
-            || (crate::platform::mac_keyboard_conventions() && self.modifiers.contains(&Modifier::Primary));
+            || (crate::platform::mac_keyboard_conventions()
+                && self.modifiers.contains(&Modifier::Primary));
 
         // Ensure no extra modifiers are pressed
         ctrl == expected_ctrl

@@ -198,8 +198,8 @@ impl WebIme {
         let mut listeners = Vec::new();
         attach_composition_listeners(&input, &state, &mut listeners)?;
         attach_keyboard_listeners(&input, canvas, &state, &mut listeners)?;
+        attach_before_input_listener(&input, &state, &mut listeners)?;
         if mode == WebInputMode::Mobile {
-            attach_before_input_listener(&input, &state, &mut listeners)?;
             attach_mirror_diff_listener(&input, &state, &mut listeners)?;
         }
 
@@ -735,6 +735,15 @@ fn handle_desktop_key(
         key_event.prevent_default();
         return;
     }
+    if keys::is_clipboard_combo(key_event) {
+        // Let the browser copy/cut/paste against the mirrored selection
+        // (see `is_clipboard_combo`); cut/paste edits return via
+        // `beforeinput`. Still re-dispatched so application-level shortcut
+        // observers see the chord — widget clipboard actions are native-only
+        // and no-op on wasm, so nothing double-handles the clipboard.
+        keys::redispatch_to_canvas(key_event, canvas);
+        return;
+    }
     // Prevent the browser's default (text insertion into the hidden
     // input, Tab moving focus away) — winit's canvas handler would
     // have done the same for a directly-focused canvas.
@@ -780,12 +789,18 @@ fn handle_mobile_key(
     state.push(TextInputEvent::Key(KeyEvent::up(key, modifiers)));
 }
 
-/// Wires `beforeinput` (mobile mode): the soft keyboard's edit stream.
+/// Wires `beforeinput`: the browser's edit stream.
 ///
 /// Mapped operations are prevented (the widget is the source of truth, not
 /// the hidden input's value) and translated through
 /// [`TextEditOp`]. Composition input types are left to the composition
 /// listeners; unmapped types are ignored.
+///
+/// On mobile this carries the soft keyboard's entire text stream. On
+/// desktop, keys flow through winit instead, so only the clipboard edits
+/// whose keydowns deliberately kept their browser default are consumed
+/// here: paste's insertion and cut's deletion (the clipboard write itself
+/// happened during the browser's `cut`/`copy` action).
 fn attach_before_input_listener(
     input: &web_sys::HtmlInputElement,
     state: &Rc<RefCell<SharedState>>,
@@ -800,6 +815,11 @@ fn attach_before_input_listener(
             return;
         }
         let input_type = input_event.input_type();
+        if state.borrow().mode == WebInputMode::Desktop
+            && !matches!(input_type.as_str(), "insertFromPaste" | "deleteByCut")
+        {
+            return;
+        }
         let data = input_event.data();
         // Paste on iOS delivers its payload via dataTransfer, not data.
         let data = data.or_else(|| {

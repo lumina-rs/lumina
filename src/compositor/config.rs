@@ -1092,8 +1092,7 @@ impl BackdropConfig {
             ),
             noise_stable: material.backdrop_flags & backdrop_flags::NOISE_UNSTABLE == 0,
             blue_noise: material.backdrop_flags & backdrop_flags::BLUE_NOISE != 0,
-            reduced_transparency: material.backdrop_flags
-                & backdrop_flags::REDUCED_TRANSPARENCY
+            reduced_transparency: material.backdrop_flags & backdrop_flags::REDUCED_TRANSPARENCY
                 != 0,
             layer: material.backdrop_layer,
             solid_fallback_color: Color::linear(
@@ -1236,9 +1235,15 @@ mod tests {
         let quad = Material::new().backdrop_blur(input.clone()).build();
         let output = BackdropConfig::from_material(&quad);
 
-        assert!(!output.noise_stable, "noise_stable=false did not round-trip");
+        assert!(
+            !output.noise_stable,
+            "noise_stable=false did not round-trip"
+        );
         assert!(output.blue_noise, "blue_noise did not round-trip");
-        assert!(output.reduced_transparency, "reduced_transparency did not round-trip");
+        assert!(
+            output.reduced_transparency,
+            "reduced_transparency did not round-trip"
+        );
         assert_eq!(output.layer, 3, "layer did not round-trip");
         assert_eq!(
             output.solid_fallback_color,
@@ -1255,10 +1260,15 @@ mod tests {
         // A default config round-trips its own flag values: adaptive stays
         // None, noise_stable keeps its `true` library default, the rest
         // stay false.
-        let plain = Material::new().backdrop_blur(BackdropConfig::default()).build();
+        let plain = Material::new()
+            .backdrop_blur(BackdropConfig::default())
+            .build();
         let output = BackdropConfig::from_material(&plain);
         assert!(output.adaptive.is_none());
-        assert!(output.noise_stable, "library default noise_stable=true survives");
+        assert!(
+            output.noise_stable,
+            "library default noise_stable=true survives"
+        );
         assert!(!output.blue_noise && !output.reduced_transparency);
         assert_eq!(output.layer, 0);
     }
