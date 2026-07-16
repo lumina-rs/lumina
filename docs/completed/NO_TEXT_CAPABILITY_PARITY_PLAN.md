@@ -14,8 +14,13 @@ landed in their slot. Fixed via `Compositor::prepare_frame_resources()`
 (idempotent per-frame begin at the first registering call); three presence
 golden baselines had baked in the clobbered colors and were regenerated.
 A suspected sibling in the `render_with_auto_backdrop` + RTT-tree ordering
-(uniform-slot counter reset after recorded RTT passes) is noted but not
-investigated.
+was investigated (2026-07-16) and cleared: the SDF and text pipelines'
+uniform-slot cursors deliberately wrap without resetting (their docs name
+this exact scenario), RTT quad/text instances go to single-writer append
+buffers with no post-recording writer in the frame, and the auto-backdrop
+flow never clears the style/material registries — the fade bug's mechanism
+was specific to `render_clipped_quads`. All RTT goldens (z-interleaving,
+mixed trees, opacity) pass.
 **Follows:** `docs/completed/NO_TEXT_BUILD_SUPPORT_PLAN.md` (the no-text build
 compiles and is CI-gated as of branch `no-text-build`)
 **Blocks:** Nothing. Every phase here is independent of ongoing feature work.
