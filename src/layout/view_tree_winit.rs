@@ -360,18 +360,18 @@ impl ViewTree {
         match event {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.set_scale_factor(*scale_factor as f32);
-                Some(PlatformOutput::default())
+                Some(self.platform_output(state))
             }
 
             WindowEvent::ModifiersChanged(modifiers) => {
-                let state = modifiers.state();
+                let mods = modifiers.state();
                 self.modifiers = Modifiers {
-                    shift: state.shift_key(),
-                    ctrl: state.control_key(),
-                    alt: state.alt_key(),
-                    meta: state.super_key(),
+                    shift: mods.shift_key(),
+                    ctrl: mods.control_key(),
+                    alt: mods.alt_key(),
+                    meta: mods.super_key(),
                 };
-                Some(PlatformOutput::default())
+                Some(self.platform_output(state))
             }
 
             WindowEvent::CursorMoved { position, .. } => {
@@ -493,7 +493,7 @@ impl ViewTree {
                     modifiers: self.modifiers,
                 };
                 self.handle_scroll_event(state, scroll_event);
-                Some(PlatformOutput::default())
+                Some(self.platform_output(state))
             }
 
             WindowEvent::KeyboardInput {
@@ -543,7 +543,7 @@ impl ViewTree {
                     modifiers: self.modifiers,
                 };
                 self.handle_magnify_event(state, magnify_event);
-                Some(PlatformOutput::default())
+                Some(self.platform_output(state))
             }
 
             // On wasm, winit never emits `Ime` events (its web backend has no
@@ -555,7 +555,7 @@ impl ViewTree {
                 use crate::api::ime::ImeEvent;
                 let ime_event = ImeEvent::from_winit(ime);
                 self.handle_ime_event(state, ime_event);
-                Some(PlatformOutput::default())
+                Some(self.platform_output(state))
             }
 
             _ => None,
@@ -729,6 +729,33 @@ mod ime_tests {
         assert!(
             output.ime_surrounding_text.is_none(),
             "password text must not leave the widget"
+        );
+    }
+
+    /// Every handled window event must report the *current* IME state, never
+    /// `PlatformOutput::default()`. A `default` output claims `ime_allowed:
+    /// false` while a field is focused; edge-detecting consumers then disable
+    /// and re-enable IME around every modifier press — on web that blurs the
+    /// hidden input mid-keystroke and modifier state never reaches the
+    /// widget (no Shift+arrow selection), and on native it calls
+    /// `set_ime_allowed(false)` mid-composition.
+    #[test]
+    fn modifiers_changed_reports_current_ime_state() {
+        let view = editable_view("field", "hello", edit_info(3, None));
+        let mut tree = ViewTree::new(View::new().child(view)).expect("tree");
+        let mut ctx = focused("field");
+
+        let output = tree
+            .handle_window_event(
+                &mut ctx,
+                &winit::event::WindowEvent::ModifiersChanged(
+                    winit::keyboard::ModifiersState::SHIFT.into(),
+                ),
+            )
+            .expect("handled");
+        assert!(
+            output.ime_allowed,
+            "a modifier press must not report IME as unwanted"
         );
     }
 
