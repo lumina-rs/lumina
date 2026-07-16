@@ -8,13 +8,33 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Repo layout: lumina reaches fontdf via `path = "../fontdf"`. Cargo loads
+# path-dependency manifests during resolution even when the dependency is
+# optional and its feature is off, so *every* job needs fontdf present —
+# and actions/checkout can't write outside the workspace, so lumina checks
+# out into a subdirectory with fontdf beside it. fontdf is private;
+# FONTDF_DEPLOY_KEY holds the private half of a read-only deploy key
+# registered on lumina-rs/fontdf.
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: lumina
       - run: cargo check --all-features
       - run: cargo test --features testing --lib
       - run: cargo clippy --all-features -- -D warnings
@@ -27,10 +47,22 @@ jobs:
   # for a negative cfg; only `--no-default-features` reaches it.
   feature-matrix:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: lumina
       - run: cargo install cargo-hack --locked
       # Each feature on its own, plus --no-default-features and --all-features.
       - run: cargo hack check --each-feature --no-dev-deps
@@ -51,16 +83,26 @@ jobs:
   # wasm-bindgen over the full exported surface.
   wasm:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            .
-            examples/web_demo
+            lumina
+            lumina/examples/web_demo
       - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
       - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgl
       - name: Install trunk
@@ -69,14 +111,26 @@ jobs:
             | tar -xz -C "$HOME/.cargo/bin" trunk
       - name: Trunk-build the browser demo (runs wasm-bindgen)
         run: trunk build
-        working-directory: examples/web_demo
+        working-directory: lumina/examples/web_demo
 
   security:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: lumina
       - run: cargo install cargo-deny --locked
       - run: cargo deny check
       - run: cargo install cargo-audit --locked
