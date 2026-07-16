@@ -1288,6 +1288,14 @@ impl<'window> Renderer<'window> {
                 self.cursor.update(x, y);
                 true
             }
+            winit::event::WindowEvent::Touch(touch) => {
+                // A finger is the pointer on touch platforms: keep the
+                // late-latching cursor at the contact point so hover-driven
+                // rendering tracks the touch like it tracks the mouse.
+                let (x, y) = self.to_logical(touch.location.x as f32, touch.location.y as f32);
+                self.cursor.update(x, y);
+                true
+            }
             winit::event::WindowEvent::ThemeChanged(theme) => {
                 self.color_scheme = crate::platform::ColorScheme::from_winit(*theme);
                 true

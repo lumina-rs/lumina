@@ -67,20 +67,36 @@ impl ViewTree {
         false
     }
 
-    pub(super) fn compute_click_count(&mut self, x: f32, y: f32) -> u8 {
+    /// Advances the multi-click counter for a press at `(x, y)`.
+    ///
+    /// Called once per pointer press, from [`handle_pointer_down`](Self::handle_pointer_down):
+    /// the press's count is stamped on the down event and reused for the
+    /// matching up/click, mirroring how platforms assign clickCount at
+    /// mouse-down. Counting it again at release would double-advance —
+    /// a quick single click would report a double.
+    ///
+    /// The count caps at 3 (triple-click).
+    pub(super) fn update_click_count(&mut self, button: u8, x: f32, y: f32) -> u8 {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_click_time);
         let distance =
             ((x - self.last_click_pos.0).powi(2) + (y - self.last_click_pos.1).powi(2)).sqrt();
 
-        if elapsed < self.double_click_interval && distance < self.double_click_distance {
-            self.click_count = (self.click_count + 1).min(3);
+        // A press continues the sequence when it's the same button, quick
+        // enough, and close enough to the previous press.
+        let is_continuation = button == self.last_click_button
+            && elapsed < self.double_click_interval
+            && distance < self.double_click_distance;
+
+        self.click_count = if is_continuation {
+            (self.click_count + 1).min(3)
         } else {
-            self.click_count = 1;
-        }
+            1
+        };
 
         self.last_click_time = now;
         self.last_click_pos = (x, y);
+        self.last_click_button = button;
         self.click_count
     }
 
@@ -320,6 +336,20 @@ impl ViewTree {
         event: PointerEvent,
         kind: PointerEventKind,
     ) -> bool {
+        // Cancel targets whoever holds gesture state, not whatever is under
+        // the pointer — the finger may be nowhere near the pressed view by the
+        // time the system (or a scroll steal) aborts the sequence. Positional
+        // routing would misdeliver it, so every tree gets the cancel; trees
+        // with no press in flight treat it as a no-op.
+        if kind == PointerEventKind::Cancel {
+            let mut handled = false;
+            for i in (0..self.overlays.len()).rev() {
+                handled |= self.overlays[i].tree.handle_pointer_cancel(state, &event);
+            }
+            handled |= self.handle_pointer_cancel(state, &event);
+            return handled;
+        }
+
         // If any overlay tree has captured the pointer (e.g. during a drag resize),
         // route directly to it regardless of hit testing. Without this, moving the
         // pointer outside the overlay bounds during a drag would lose the capture.
@@ -432,8 +462,11 @@ impl ViewTree {
         &mut self,
         state: &mut super::InteractionContext,
         view_id: ViewId,
-        event: PointerEvent,
+        mut event: PointerEvent,
     ) -> bool {
+        // One press = one count: the down stamps the sequence's click count;
+        // the matching up/click reuses it.
+        event.click_count = self.update_click_count(event.button, event.x, event.y);
         self.pointer_down_view = Some(view_id);
         self.pointer_down_time = Instant::now();
 
@@ -515,24 +548,7 @@ impl ViewTree {
         let was_captured = self.captured_view.is_some();
 
         // Clear pressed state for the view that was pressed
-        if let Some(down_view) = self.pointer_down_view
-            && let Some(view) = self.view_at(down_view)
-            && let Some(key) = view.get_key()
-        {
-            state.set_pressed(key.to_owned(), false);
-
-            // Release ripples (triggers fade phase)
-            if view.style.ripple_color.is_some() {
-                state.release_ripples(key);
-            }
-
-            // Clear delegate keys too
-            if let Some(interactive) = &view.interactive {
-                for delegate_key in &interactive.pressed_delegates {
-                    state.set_pressed(delegate_key.clone(), false);
-                }
-            }
-        }
+        self.clear_press_feedback(state);
 
         // Fire on_pointer_up first — it's a hardware-level event ("button
         // released") and captured views depend on it for cleanup (gesture
@@ -570,7 +586,8 @@ impl ViewTree {
         }
 
         if self.pointer_down_view == Some(view_id) {
-            event.click_count = self.compute_click_count(event.x, event.y);
+            // Reuse the count stamped by this press's down event.
+            event.click_count = self.click_count;
 
             let is_context_menu = event.button == 1
                 || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
@@ -627,6 +644,75 @@ impl ViewTree {
         match pointer_up_result {
             Some(result) => !matches!(result, EventResult::Propagate),
             None => false,
+        }
+    }
+
+    /// Clears the pressed visual state (and ripples/delegates) of the view the
+    /// pointer went down on. Shared by release and cancel — both end the press,
+    /// only release may go on to synthesize a click.
+    fn clear_press_feedback(&self, state: &mut super::InteractionContext) {
+        if let Some(down_view) = self.pointer_down_view
+            && let Some(view) = self.view_at(down_view)
+            && let Some(key) = view.get_key()
+        {
+            state.set_pressed(key.to_owned(), false);
+
+            // Release ripples (triggers fade phase)
+            if view.style.ripple_color.is_some() {
+                state.release_ripples(key);
+            }
+
+            // Clear delegate keys too
+            if let Some(interactive) = &view.interactive {
+                for delegate_key in &interactive.pressed_delegates {
+                    state.set_pressed(delegate_key.clone(), false);
+                }
+            }
+        }
+    }
+
+    /// Aborts the in-flight pointer sequence without a release.
+    ///
+    /// This is the cancel primitive touch input needs: the system taking the
+    /// touch (incoming call, app switch) or a scroll container stealing the
+    /// gesture must end the press so that no click is synthesized on a later
+    /// release. It clears pressed visuals, capture, and any drag interaction,
+    /// and delivers the view's `on_pointer_up` handler with
+    /// [`PointerEventKind::Cancel`] so gesture-owning widgets (scrollbar
+    /// thumbs, sliders) reset their drag state. Click, double-click, and
+    /// context-menu synthesis never run.
+    ///
+    /// The cancel goes to the gesture's owner — the captured view, else the
+    /// view the pointer went down on — never to whatever is under the pointer.
+    pub(super) fn handle_pointer_cancel(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) -> bool {
+        // An in-flight drag-and-drop cancels exactly like Escape: no drop.
+        if self.drag_interaction.is_some() {
+            return self.handle_drag_escape(state);
+        }
+
+        let target = self.captured_view.or(self.pointer_down_view);
+        self.clear_press_feedback(state);
+
+        let result = target.and_then(|id| {
+            self.call_handler(
+                id,
+                |h| h.on_pointer_up.as_ref(),
+                event,
+                PointerEventKind::Cancel,
+            )
+        });
+
+        let had_gesture = target.is_some();
+        self.captured_view = None;
+        self.pointer_down_view = None;
+
+        match result {
+            Some(result) => !matches!(result, EventResult::Propagate),
+            None => had_gesture,
         }
     }
 
@@ -1466,7 +1552,8 @@ impl ViewTree {
         true
     }
 
-    /// Handle Escape key during a drag operation.
+    /// Handle Escape key — or a pointer cancel — during a drag operation.
+    /// Both abort the drag with no drop.
     fn handle_drag_escape(&mut self, state: &mut super::InteractionContext) -> bool {
         let Some(drag) = self.drag_interaction.take() else {
             return false;
@@ -1693,61 +1780,61 @@ mod tests {
     }
 
     // ======================================================================
-    // compute_click_count
+    // update_click_count
     // ======================================================================
 
     #[test]
-    fn compute_click_count_single_click() {
+    fn update_click_count_single_click() {
         let (mut tree, _) = tree_with_button("btn");
-        let count = tree.compute_click_count(50.0, 25.0);
+        let count = tree.update_click_count(0, 50.0, 25.0);
         assert_eq!(count, 1);
     }
 
     #[test]
-    fn compute_click_count_double_click() {
+    fn update_click_count_double_click() {
         let (mut tree, _) = tree_with_button("btn");
         tree.set_double_click_interval(Duration::from_secs(1));
         tree.set_double_click_distance(10.0);
 
-        let _first = tree.compute_click_count(50.0, 25.0);
-        let second = tree.compute_click_count(50.0, 25.0);
+        let _first = tree.update_click_count(0, 50.0, 25.0);
+        let second = tree.update_click_count(0, 50.0, 25.0);
         assert_eq!(second, 2);
     }
 
     #[test]
-    fn compute_click_count_triple_click() {
+    fn update_click_count_triple_click() {
         let (mut tree, _) = tree_with_button("btn");
         tree.set_double_click_interval(Duration::from_secs(1));
         tree.set_double_click_distance(10.0);
 
-        tree.compute_click_count(50.0, 25.0);
-        tree.compute_click_count(50.0, 25.0);
-        let third = tree.compute_click_count(50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
+        let third = tree.update_click_count(0, 50.0, 25.0);
         assert_eq!(third, 3);
     }
 
     #[test]
-    fn compute_click_count_caps_at_three() {
+    fn update_click_count_caps_at_three() {
         let (mut tree, _) = tree_with_button("btn");
         tree.set_double_click_interval(Duration::from_secs(1));
         tree.set_double_click_distance(10.0);
 
-        tree.compute_click_count(50.0, 25.0);
-        tree.compute_click_count(50.0, 25.0);
-        tree.compute_click_count(50.0, 25.0);
-        let fourth = tree.compute_click_count(50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
+        let fourth = tree.update_click_count(0, 50.0, 25.0);
         assert_eq!(fourth, 3); // capped at 3
     }
 
     #[test]
-    fn compute_click_count_resets_on_distance() {
+    fn update_click_count_resets_on_distance() {
         let (mut tree, _) = tree_with_button("btn");
         tree.set_double_click_interval(Duration::from_secs(1));
         tree.set_double_click_distance(4.0);
 
-        tree.compute_click_count(50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
         // Far away — should reset
-        let second = tree.compute_click_count(100.0, 100.0);
+        let second = tree.update_click_count(0, 100.0, 100.0);
         assert_eq!(second, 1);
     }
 
@@ -3081,10 +3168,10 @@ mod tests {
         let (mut tree, _) = tree_with_button("btn");
         tree.set_double_click_interval(Duration::from_millis(50));
 
-        tree.compute_click_count(50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
         std::thread::sleep(Duration::from_millis(60));
         // Should reset because interval expired
-        let count = tree.compute_click_count(50.0, 25.0);
+        let count = tree.update_click_count(0, 50.0, 25.0);
         assert_eq!(count, 1);
     }
 
@@ -3094,9 +3181,9 @@ mod tests {
         tree.set_double_click_interval(Duration::from_secs(1));
         tree.set_double_click_distance(2.0); // Very tight
 
-        tree.compute_click_count(50.0, 25.0);
+        tree.update_click_count(0, 50.0, 25.0);
         // 3px away — should reset with distance=2.0
-        let count = tree.compute_click_count(53.0, 25.0);
+        let count = tree.update_click_count(0, 53.0, 25.0);
         assert_eq!(count, 1);
     }
 
