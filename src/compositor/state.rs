@@ -1341,6 +1341,15 @@ pub struct CompositorState {
     /// Stored queue reference (for game engine integration)
     pub stored_queue: Option<Arc<wgpu::Queue>>,
 
+    /// True once the per-frame registries and append cursors (materials,
+    /// styles, instance buffers, uniform slots) have been prepared for the
+    /// frame being built. RTT prep passes (fade flattening) record deferred
+    /// render passes whose material/style slots and uniform offsets must
+    /// survive until submit, so the frame must begin before the *first*
+    /// registration — not at the terminal render call, whose immediate
+    /// buffer writes would clobber what the recorded passes read.
+    pub frame_resources_prepared: bool,
+
     /// Occlusion tracker for render culling optimization
     pub occlusion_tracker: Option<OcclusionTracker>,
 
@@ -1510,6 +1519,7 @@ impl CompositorState {
             scaled_vibrant_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,
+            frame_resources_prepared: false,
             occlusion_tracker: None,
             #[cfg(feature = "text")]
             queued_text: Vec::new(),

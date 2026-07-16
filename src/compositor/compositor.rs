@@ -4569,22 +4569,12 @@ impl Compositor {
         }
         self.frame_number += 1;
 
-        // Clear materials and styles before converting quads (recreated each frame).
-        // Without clearing styles, the dedup_map persists across frames and the
-        // styles vec grows unbounded — each new InstanceStyle (e.g. when material
-        // IDs shift between frames) appends a new entry, never reclaiming stale ones.
-        if let Some(resources) = self.resources.as_mut() {
-            resources.materials.clear();
-            resources.styles.clear();
-
-            // Prepare the owned instance buffers for this frame: reset every
-            // AppendWriter cursor (so each subsequent `render_clipped_quad_groups`
-            // invocation — main, then each overlay — appends its alpha-mask
-            // quads at non-overlapping offsets) and clear the debug overlapping-
-            // write log (so this frame's writes are checked against each other,
-            // not the previous frame's).
-            resources.begin_frame();
-        }
+        // Begin the frame's registry/cursor lifecycle if no RTT prep pass
+        // (fade flattening) already did, then mark the frame consumed so the
+        // next one prepares afresh. The two statements stay adjacent: the
+        // flag must reset even if rendering below errors out.
+        self.prepare_frame_resources();
+        self.state.frame_resources_prepared = false;
 
         // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
@@ -9526,6 +9516,33 @@ impl Compositor {
     // Render-to-Texture API
     // ==========================================================================
 
+    /// Begins the per-frame lifecycle of the shared registries and cursors
+    /// (materials, styles, instance-buffer append cursors, uniform slots) —
+    /// exactly once per frame.
+    ///
+    /// Buffer writes are immediate while render passes are deferred, so an
+    /// RTT prep pass (fade flattening) that records draws referencing
+    /// material/style slots and uniform offsets must not have those slots
+    /// re-assigned by the terminal render call's own registration. The first
+    /// registering call of the frame — `prepare_fade_composites` or
+    /// `render_clipped_quads` itself — performs the reset; the terminal call
+    /// then closes the frame by clearing the flag.
+    ///
+    /// Clearing styles each frame also keeps the dedup map from growing
+    /// unbounded: without it, each new `InstanceStyle` (e.g. when material
+    /// IDs shift between frames) would append forever.
+    fn prepare_frame_resources(&mut self) {
+        if self.state.frame_resources_prepared {
+            return;
+        }
+        self.state.frame_resources_prepared = true;
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.clear();
+            resources.styles.clear();
+            resources.begin_frame();
+        }
+    }
+
     /// Renders each [`FadeLayer`](crate::layout::FadeLayer) to a pooled
     /// texture, returning the composites for `render_clipped_quads` to blit
     /// with group opacity.
@@ -9543,6 +9560,10 @@ impl Compositor {
         layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
         groups: &mut Vec<crate::layout::ClippedQuadGroup>,
     ) -> Vec<FadeComposite> {
+        // First registering call of the frame: the RTT passes recorded below
+        // reference style/material slots and uniform offsets that must
+        // survive the terminal render call.
+        self.prepare_frame_resources();
         let mut composites = Vec::new();
         for (layer, overlay_index) in layers {
             if layer.opacity <= 0.001 {
