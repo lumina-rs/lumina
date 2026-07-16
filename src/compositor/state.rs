@@ -40,8 +40,9 @@ impl std::fmt::Display for TextRangeError {
 
 #[cfg(feature = "text")]
 impl std::error::Error for TextRangeError {}
+use crate::compositor::render::ContentSelector;
 #[cfg(feature = "text")]
-use crate::compositor::render::{BatchRef, ContentSelector, TextBatchRange};
+use crate::compositor::render::{BatchRef, TextBatchRange};
 
 /// Type of cached render plan for cache validation.
 ///
@@ -130,6 +131,7 @@ struct LayerOffsets {
     /// Offset to add to Overlay quad z-indices (on top of fg_offset).
     overlay_offset: f32,
     /// Minimum z-index of Foreground quads (used for text layer promotion in `from_items`).
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     fg_min: f32,
 }
 
@@ -699,6 +701,53 @@ impl SortedRenderData {
     ///
     /// Returns `TextRangeError` if a Text or VibrantText batch has no corresponding
     /// entry in `text_ranges`. This indicates incomplete text accumulation.
+    /// Whether the batch at `idx` matches `selector`.
+    ///
+    /// The one selector interpretation both feature configurations share:
+    /// `select_batches` attaches text ranges on top of it in text builds and
+    /// returns the bare batches without it.
+    fn batch_selected(
+        &self,
+        idx: usize,
+        selector: &ContentSelector,
+        dynamic_threshold: Option<f32>,
+    ) -> bool {
+        let batch_min_z = self.batch_min_z(idx);
+        match selector {
+            ContentSelector::All => true,
+            ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
+            ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
+            ContentSelector::BelowContentBoundary => batch_min_z < dynamic_threshold.unwrap_or(0.0),
+            ContentSelector::AtOrAboveContentBoundary => {
+                batch_min_z >= dynamic_threshold.unwrap_or(0.0)
+            }
+            ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
+            ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
+            ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
+            // Handled separately by the executor - not from SortedRenderData
+            ContentSelector::SolidRegions { .. } => false,
+        }
+    }
+
+    /// Selects the batches matching `selector`, without text ranges.
+    ///
+    /// The no-text counterpart of the text build's `select_batches`: the same
+    /// batch predicate, returning the bare batches (there is no text to
+    /// attach ranges for).
+    #[cfg(not(feature = "text"))]
+    pub fn select_batches(&self, selector: &ContentSelector) -> Vec<&RenderBatch> {
+        if matches!(selector, ContentSelector::SolidRegions { .. }) {
+            return Vec::new();
+        }
+        let dynamic_threshold = selector.is_dynamic().then(|| self.layer_z_threshold());
+        self.batches
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.batch_selected(*idx, selector, dynamic_threshold))
+            .map(|(_, batch)| batch)
+            .collect()
+    }
+
     #[cfg(feature = "text")]
     pub fn select_batches<'a>(
         &'a self,
@@ -720,25 +769,7 @@ impl SortedRenderData {
         };
 
         for (idx, batch) in self.batches.iter().enumerate() {
-            let batch_min_z = self.batch_min_z(idx);
-
-            let include = match selector {
-                ContentSelector::All => true,
-                ContentSelector::BelowLayer(layer) => batch_min_z < layer.z_threshold(),
-                ContentSelector::AtOrAboveLayer(layer) => batch_min_z >= layer.z_threshold(),
-                ContentSelector::BelowContentBoundary => {
-                    batch_min_z < dynamic_threshold.unwrap_or(0.0)
-                }
-                ContentSelector::AtOrAboveContentBoundary => {
-                    batch_min_z >= dynamic_threshold.unwrap_or(0.0)
-                }
-                ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
-                ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
-                ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,
-                ContentSelector::SolidRegions { .. } => false, // Handled above, never reached
-            };
-
-            if include {
+            if self.batch_selected(idx, selector, dynamic_threshold) {
                 // For text batches, require an entry in text_ranges
                 // For quad batches, use default (empty) ranges
                 let ranges = match batch {
@@ -772,18 +803,6 @@ impl SortedRenderData {
         }
 
         Ok(result)
-    }
-
-    /// Returns the minimum z-index for batches in a given range.
-    ///
-    /// Useful for computing the z-threshold when splitting into background/foreground.
-    // Part of the non-text rendering API; exercised by tests and reachable only
-    // under `#[cfg(not(feature = "text"))]`.
-    #[cfg_attr(feature = "text", allow(dead_code))]
-    pub fn min_z_in_range(&self, start: usize, end: usize) -> f32 {
-        (start..end.min(self.batches.len()))
-            .map(|i| self.batch_min_z(i))
-            .fold(f32::INFINITY, |a, b| a.min(b))
     }
 
     /// Returns the z-threshold separating Background from Foreground layers.
@@ -1341,6 +1360,15 @@ pub struct CompositorState {
     /// Stored queue reference (for game engine integration)
     pub stored_queue: Option<Arc<wgpu::Queue>>,
 
+    /// True once the per-frame registries and append cursors (materials,
+    /// styles, instance buffers, uniform slots) have been prepared for the
+    /// frame being built. RTT prep passes (fade flattening) record deferred
+    /// render passes whose material/style slots and uniform offsets must
+    /// survive until submit, so the frame must begin before the *first*
+    /// registration — not at the terminal render call, whose immediate
+    /// buffer writes would clobber what the recorded passes read.
+    pub frame_resources_prepared: bool,
+
     /// Occlusion tracker for render culling optimization
     pub occlusion_tracker: Option<OcclusionTracker>,
 
@@ -1384,7 +1412,8 @@ pub struct CompositorState {
     pub max_backdrop_regions: usize,
 
     /// Global min z-index for consistent normalization between quads and text.
-    /// Set before rendering interleaved quads/text, used by text rendering functions.
+    /// Set before rendering interleaved quads/text, read by text rendering functions.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     pub current_min_z: Option<f32>,
 
     /// Global max z-index for consistent normalization between quads and text.
@@ -1510,6 +1539,7 @@ impl CompositorState {
             scaled_vibrant_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,
+            frame_resources_prepared: false,
             occlusion_tracker: None,
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
@@ -1836,12 +1866,15 @@ impl CompositorState {
     }
 
     /// Returns the physical width.
+    // Read by the text render paths; quad paths destructure `physical_size`.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     #[inline]
     pub fn width(&self) -> u32 {
         self.physical_size.0
     }
 
     /// Returns the physical height.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     #[inline]
     pub fn height(&self) -> u32 {
         self.physical_size.1
@@ -2215,6 +2248,7 @@ mod tests {
         assert!(err.to_string().contains("text accumulation incomplete"));
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn sorted_render_data_select_batches_layer_based() {
         use crate::RenderLayer;
@@ -2347,31 +2381,6 @@ mod tests {
             threshold < 50.0,
             "Threshold should be below foreground layer offset"
         );
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn sorted_render_data_min_z_in_range() {
-        use crate::backend::buffers::QuadInstance;
-
-        let quads = vec![
-            QuadInstance {
-                position: [0.0, 0.0, 10.0],
-                ..Default::default()
-            },
-            QuadInstance {
-                position: [0.0, 0.0, 50.0],
-                ..Default::default()
-            },
-            QuadInstance {
-                position: [0.0, 0.0, 100.0],
-                ..Default::default()
-            },
-        ];
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
-
-        // All quads in one batch, min_z should be 10
-        assert!((sorted.min_z_in_range(0, 1) - 10.0).abs() < 0.001);
     }
 
     // =========================================================================
@@ -2598,6 +2607,7 @@ mod tests {
         assert_eq!(item.render_layer(), RenderLayer::Foreground);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn text_buffer_capacity_defaults_to_buffer_capacity() {
         let state = CompositorState::with_capacity(800, 600, 1.0, 2048);
@@ -2609,6 +2619,7 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_within_capacity() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2617,6 +2628,7 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_at_exact_capacity() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2625,6 +2637,7 @@ mod tests {
         assert!(!state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_overflow_flags_growth() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2633,6 +2646,7 @@ mod tests {
         assert!(state.text_buffer_needs_growth);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn clamp_text_instances_at_max_does_not_flag_growth() {
         let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
@@ -2749,6 +2763,37 @@ mod tests {
         assert!(
             fg_z > bg_z,
             "Foreground z ({fg_z}) should be above Background z ({bg_z})"
+        );
+    }
+
+    /// A TextureQuad injected into quad-only sorted data lands between the
+    /// batches its z-index separates — RTT composites interleave with quads
+    /// in every feature configuration, not just when text batching splits
+    /// the quads.
+    #[test]
+    fn from_quads_texture_quad_injection_z_interleaves() {
+        let quads = vec![
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(5.0)
+                .material(0),
+            QuadInstance::new()
+                .at(0.0, 0.0)
+                .size(10.0, 10.0)
+                .z(90.0)
+                .material(1),
+        ];
+        let mut result = SortedRenderData::from_quads(&quads);
+        assert_eq!(result.batches.len(), 2, "materials split into two batches");
+
+        // Inject between the background and overlay batches.
+        result.insert_texture_quad(0, [0.0, 0.0, 10.0, 10.0], 1.0, [0.0; 4], 50.0, [10.0, 10.0]);
+
+        assert_eq!(result.batches.len(), 3);
+        assert!(
+            matches!(result.batches[1], RenderBatch::TextureQuad { z_index, .. } if z_index == 50.0),
+            "TextureQuad should sort between the two quad batches"
         );
     }
 

@@ -425,7 +425,6 @@ impl std::fmt::Debug for ScreenTransitionResolution {
 ///
 /// `animated` selects animated vs static render data for the screen trees,
 /// mirroring the overlay paths' `animated` flag.
-#[cfg(feature = "text")]
 pub fn collect_screen_transition_render_data(
     transition: &ScreenTransition,
     state: &super::InteractionContext,
@@ -503,7 +502,6 @@ pub fn collect_screen_transition_render_data(
 ///
 /// Returns the groups in back-to-front order plus the composited text (z-banded
 /// so the compositor routes each screen's text into its own phase).
-#[cfg(feature = "text")]
 pub fn collect_screen_transition_clipped(
     transition: &ScreenTransition,
     state: &super::InteractionContext,

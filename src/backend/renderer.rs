@@ -359,6 +359,12 @@ pub struct Renderer<'window> {
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
 
+    // Text measurer for ViewTree layout in builds without the `text` feature,
+    // installed via `set_text_measurer`. Text builds measure with the
+    // compositor's internal text renderer instead.
+    #[cfg(not(feature = "text"))]
+    text_measurer: Option<Box<dyn crate::layout::TextMeasurer>>,
+
     // Current system color scheme (light/dark), updated on ThemeChanged events.
     color_scheme: crate::platform::ColorScheme,
 
@@ -420,6 +426,40 @@ pub struct Renderer<'window> {
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
 const INITIAL_INSTANCE_CAPACITY: usize = 1024;
+
+/// Measures all text as zero-size.
+///
+/// The layout fallback in builds without the `text` feature when no measurer
+/// has been installed via [`Renderer::set_text_measurer`]: there are no glyph
+/// metrics to measure with, so `Text` views take no space. Logs once so a
+/// collapsed layout can be traced to the missing measurer.
+#[cfg(not(feature = "text"))]
+struct ZeroTextMeasurer;
+
+#[cfg(not(feature = "text"))]
+impl crate::layout::TextMeasurer for ZeroTextMeasurer {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        _font_size: f32,
+        _line_height: f32,
+        _max_width: Option<f32>,
+        _font_weight: Option<u16>,
+        _font_family: Option<&str>,
+    ) -> (f32, f32) {
+        if !text.is_empty() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::debug!(
+                    "Text views measured as zero-size: this build has no `text` feature and \
+                     no measurer was installed. Call Renderer::set_text_measurer with your \
+                     pre-rendered text metrics to lay them out at their true size."
+                );
+            });
+        }
+        (0.0, 0.0)
+    }
+}
 
 impl<'window> Renderer<'window> {
     /// Creates a new renderer attached to a window.
@@ -704,6 +744,8 @@ impl<'window> Renderer<'window> {
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
+            #[cfg(not(feature = "text"))]
+            text_measurer: None,
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
             platform_state: crate::platform::winit::WinitState::new(),
@@ -1831,21 +1873,13 @@ impl<'window> Renderer<'window> {
             used_add_view_tree: false,
             #[cfg(feature = "text")]
             extra_text_instances: None,
-            #[cfg(feature = "text")]
             rtt_trees: Vec::new(),
-            #[cfg(feature = "text")]
             clipped_groups: None,
-            #[cfg(feature = "text")]
             scroll_containers: Vec::new(),
-            #[cfg(feature = "text")]
             rebuild_counter: 0,
-            #[cfg(feature = "text")]
             content_quiescent: false,
-            #[cfg(feature = "text")]
             fade_layers: Vec::new(),
-            #[cfg(feature = "text")]
             platform_cursor: None,
-            #[cfg(feature = "text")]
             platform_ime: None,
             filtered_quads: None,
         })
@@ -1890,10 +1924,28 @@ impl<'window> Renderer<'window> {
         self.compositor.clear_text_queue()
     }
 
+    /// Installs the text measurer used for ViewTree layout.
+    ///
+    /// Builds without the `text` feature have no glyph pipeline to measure
+    /// with, so `Text` views default to zero intrinsic size. If you render
+    /// pre-rasterized text (the embedded-minimal pattern), install a measurer
+    /// that returns your assets' real metrics and `Text` views will lay out
+    /// at their true size.
+    ///
+    /// Only exists without the `text` feature — text builds measure with the
+    /// internal text renderer.
+    #[cfg(not(feature = "text"))]
+    pub fn set_text_measurer(&mut self, measurer: impl crate::layout::TextMeasurer + 'static) {
+        self.text_measurer = Some(Box::new(measurer));
+    }
+
     /// Computes layout for a ViewTree using the internal text measurer.
     ///
     /// This is a convenience method that calls `tree.compute_layout_with_text()`
-    /// using the Renderer's internal TextRenderer for measurement.
+    /// using the Renderer's internal TextRenderer for measurement. Without the
+    /// `text` feature, measurement uses the measurer installed via
+    /// [`set_text_measurer`](Self::set_text_measurer), or measures text as
+    /// zero-size if none is installed.
     ///
     /// # Example
     ///
@@ -1901,9 +1953,6 @@ impl<'window> Renderer<'window> {
     /// renderer.layout_view_tree(&mut tree, window_width, window_height)?;
     /// renderer.frame(clear, time)?.view_tree(&tree).present()?;
     /// ```
-    ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
     pub fn layout_view_tree(
         &mut self,
         tree: &mut crate::layout::ViewTree,
@@ -1913,11 +1962,19 @@ impl<'window> Renderer<'window> {
         // Automatically sync scale factor so users don't have to
         tree.set_scale_factor(self.scale_factor);
 
-        let text_renderer = self
-            .compositor
-            .text_renderer_mut()
-            .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
-        tree.compute_layout_with_text(width, height, text_renderer)?;
+        #[cfg(feature = "text")]
+        {
+            let text_renderer = self
+                .compositor
+                .text_renderer_mut()
+                .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
+            tree.compute_layout_with_text(width, height, text_renderer)?;
+        }
+        #[cfg(not(feature = "text"))]
+        match self.text_measurer.as_mut() {
+            Some(measurer) => tree.compute_layout_with_text(width, height, measurer)?,
+            None => tree.compute_layout_with_text(width, height, &mut ZeroTextMeasurer)?,
+        }
 
         // Auto-initialize animation state for any new interactive views
         self.interaction_state
@@ -2189,6 +2246,11 @@ impl Renderer<'static> {
     ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
+    // `event_loop` feeds the AccessKit adapter, gated inside.
+    #[cfg_attr(
+        any(not(feature = "a11y"), target_arch = "wasm32"),
+        allow(unused_variables)
+    )]
     pub async fn from_arc_window(
         window: Arc<winit::window::Window>,
         width: u32,
@@ -2258,35 +2320,27 @@ pub struct Frame<'r, 'window> {
     #[cfg(feature = "text")]
     extra_text_instances: Option<&'r [crate::TextInstance]>,
     /// ViewTrees that need render-to-texture due to active RenderTransform.
-    #[cfg(feature = "text")]
     rtt_trees: Vec<RttTree>,
     /// Clipped quad groups for scissor-based overflow rendering.
-    #[cfg(feature = "text")]
     clipped_groups: Option<Vec<crate::layout::ClippedQuadGroup>>,
     /// Scroll containers detected during scene generation (includes cached
     /// containers whose subtrees were skipped).
-    #[cfg(feature = "text")]
     scroll_containers: Vec<crate::layout::ScrollContainerInfo>,
     /// ViewTree rebuild counter for content layer cache validity.
-    #[cfg(feature = "text")]
     rebuild_counter: u64,
     /// True if no content-cache bypass condition was active when the scene
     /// was generated (`!ViewTree::should_bypass_content_caches`). Content
     /// layer RTTs rendered this frame hold settled values and may be reused;
     /// defaults to `false` so paths that never compute it can't validate
     /// in-motion snapshots.
-    #[cfg(feature = "text")]
     content_quiescent: bool,
     /// Fading subtrees lifted out of the clipped scene for group-opacity
     /// compositing, with the overlay phase (`None` = main tree) each belongs to.
-    #[cfg(feature = "text")]
     fade_layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
     /// Cursor from the last ViewTree processed (for PlatformOutput).
-    #[cfg(feature = "text")]
     platform_cursor: Option<crate::api::CursorStyle>,
     /// Text-input state of the focused view (for PlatformOutput);
     /// `Some` means the focused view wants IME input.
-    #[cfg(feature = "text")]
     platform_ime: Option<crate::layout::FocusedIme>,
     /// Filtered quads after occlusion culling (allocated only when quads are culled).
     filtered_quads: Option<Vec<Quad>>,
@@ -2297,7 +2351,6 @@ pub struct Frame<'r, 'window> {
 /// When a ViewTree has an active `RenderTransform` (scale != 1.0 or opacity < 1.0),
 /// it's rendered to an offscreen texture first, then composited with the transform
 /// applied. This prevents font atlas exhaustion during scale animations.
-#[cfg(feature = "text")]
 struct RttTree {
     /// Untransformed quads to render to the offscreen texture
     quads: Vec<Quad>,
@@ -2323,7 +2376,6 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// When used with [`add_view_tree`](Self::add_view_tree), quads are accumulated
     /// and z-sorted together. Otherwise, replaces any previously set quads.
     #[inline]
-    #[cfg(feature = "text")]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
         // When using the accumulation API, add to the accumulated quads
         if self.used_add_view_tree || self.accumulated_quads.is_some() {
@@ -2331,20 +2383,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         } else {
             self.quads = Some(quads);
         }
-        self
-    }
-
-    /// Adds quads to render.
-    ///
-    /// Quads are rendered first (background layer). When using backdrop effects,
-    /// these become the background that gets blurred.
-    ///
-    /// Coordinates are in logical pixels; HiDPI scaling is automatic.
-    /// Materials (shadows, borders, gradients) are auto-registered with the compositor.
-    #[inline]
-    #[cfg(not(feature = "text"))]
-    pub fn quads(mut self, quads: &'r [Quad]) -> Self {
-        self.quads = Some(quads);
         self
     }
 
@@ -2378,7 +2416,6 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     .present()?;
     /// ```
     #[inline]
-    #[cfg(feature = "text")]
     pub fn clipped_groups(mut self, groups: Vec<crate::layout::ClippedQuadGroup>) -> Self {
         self.clipped_groups = Some(groups);
         self
@@ -2455,7 +2492,6 @@ impl<'r, 'window> Frame<'r, 'window> {
     }
 
     /// Gets the cursor style for the currently hovered view using external interaction state.
-    #[cfg(feature = "text")]
     fn cursor_for_hovered_view(&self, tree: &crate::layout::ViewTree) -> crate::api::CursorStyle {
         self.renderer
             .interaction_state
@@ -2466,10 +2502,19 @@ impl<'r, 'window> Frame<'r, 'window> {
     }
 
     /// Captures both cursor and IME state from the ViewTree for PlatformOutput.
-    #[cfg(feature = "text")]
     fn capture_platform_state(&mut self, tree: &crate::layout::ViewTree) {
         self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
         self.platform_ime = tree.focused_ime(&self.renderer.interaction_state);
+    }
+
+    /// Queues a scene's positioned text for rasterization — or, without the
+    /// `text` feature, skips it with a one-time debug line (scenes generate
+    /// text regardless of features; only the glyph pipeline is missing).
+    fn queue_scene_text(&mut self, text: &[crate::layout::PositionedText]) {
+        #[cfg(feature = "text")]
+        self.renderer.compositor.queue_positioned_text(text);
+        #[cfg(not(feature = "text"))]
+        crate::compositor::note_dropped_text(text.len());
     }
 
     /// Updates foreign texture destination rects from ViewTree layout positions.
@@ -2497,10 +2542,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     .view_tree(&mut tree)
     ///     .present()?;
     /// ```
-    ///
-    /// Requires the `text` feature.
     #[must_use]
-    #[cfg(feature = "text")]
     pub fn view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
         let (w, h) = self.renderer.size();
         if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
@@ -2521,7 +2563,7 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Generate main tree data
         let (mut quads, text) = tree.generate_render_data();
-        self.renderer.compositor.queue_positioned_text(&text);
+        self.queue_scene_text(&text);
 
         // Render overlays on top (use logical size to match main tree coordinates)
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
@@ -2553,10 +2595,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     .animated_view_tree(&mut view_tree)
     ///     .present()?;
     /// ```
-    ///
-    /// Requires the `text` feature.
     #[must_use]
-    #[cfg(feature = "text")]
     pub fn animated_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
         // Auto-layout: use renderer's current size
         let (w, h) = self.renderer.size();
@@ -2582,7 +2621,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Generate main tree data with animations using external interaction state
         let (mut quads, text) =
             tree.generate_animated_render_data(&self.renderer.interaction_state);
-        self.renderer.compositor.queue_positioned_text(&text);
+        self.queue_scene_text(&text);
 
         // Render overlays on top (use logical size to match main tree coordinates)
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
@@ -2652,10 +2691,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     .animated_clipped_view_tree(&mut view_tree, alpha)
     ///     .present()?;
     /// ```
-    ///
-    /// Requires the `text` feature.
     #[must_use]
-    #[cfg(feature = "text")]
     pub fn animated_clipped_view_tree(
         mut self,
         tree: &mut crate::layout::ViewTree,
@@ -2704,7 +2740,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         // The scene now reflects any interaction flip; acknowledge the edge so
         // steady-state frames can serve the cache again.
         self.renderer.interaction_state.clear_state_changed();
-        self.renderer.compositor.queue_positioned_text(&scene.text);
+        self.queue_scene_text(&scene.text);
 
         self.clipped_groups = Some(scene.quad_groups);
         self.scroll_containers = scene.scroll_containers;
@@ -2733,7 +2769,6 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// Transitions: Applies opacity, scale, and offset transforms based on the
     /// overlay's animation progress.
-    #[cfg(feature = "text")]
     fn render_overlays(
         &mut self,
         tree: &crate::layout::ViewTree,
@@ -2760,7 +2795,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 animated,
             );
             quads.extend(st_quads);
-            self.renderer.compositor.queue_positioned_text(&st_text);
+            self.queue_scene_text(&st_text);
         }
 
         for (i, overlay) in tree.overlays().enumerate() {
@@ -2847,7 +2882,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     t
                 })
                 .collect();
-            self.renderer.compositor.queue_positioned_text(&offset_text);
+            self.queue_scene_text(&offset_text);
 
             // Capture cursor from overlay tree (overlays are on top, so they take priority)
             let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
@@ -2864,7 +2899,6 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// preserving `Overflow::Hidden` clipping within overlay trees. Each group gets
     /// `overlay_index` set so [`render_clipped_quads`] can interleave overlay quads
     /// and text in per-overlay phases, ensuring overlay backgrounds occlude main-tree text.
-    #[cfg(feature = "text")]
     fn render_overlay_groups(
         &mut self,
         tree: &mut crate::layout::ViewTree,
@@ -2889,7 +2923,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             if let Some(ref mut groups) = self.clipped_groups {
                 groups.extend(st_groups);
             }
-            self.renderer.compositor.queue_positioned_text(&st_text);
+            self.queue_scene_text(&st_text);
         }
 
         for (i, overlay) in tree.overlays_mut().enumerate() {
@@ -2987,7 +3021,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     t
                 })
                 .collect();
-            self.renderer.compositor.queue_positioned_text(&offset_text);
+            self.queue_scene_text(&offset_text);
 
             // 5. Fade layers from the overlay's scene (a toast host's fading
             // children live here). The overlay's own transform applies to the
@@ -3042,10 +3076,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// # Panics (debug builds)
     ///
     /// Panics if mixed with `view_tree()` or `animated_view_tree()` on the same frame.
-    ///
-    /// Requires the `text` feature.
     #[must_use]
-    #[cfg(feature = "text")]
     pub fn add_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
         let (w, h) = self.renderer.size();
         if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
@@ -3093,7 +3124,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         } else {
             // Direct rendering path (no transform)
             let (quads, text) = tree.generate_render_data();
-            self.renderer.compositor.queue_positioned_text(&text);
+            self.queue_scene_text(&text);
             self.extend_quads(quads);
         }
         self
@@ -3116,10 +3147,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// # Panics (debug builds)
     ///
     /// Panics if mixed with `view_tree()` or `animated_view_tree()` on the same frame.
-    ///
-    /// Requires the `text` feature.
     #[must_use]
-    #[cfg(feature = "text")]
     pub fn add_animated_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
         let (w, h) = self.renderer.size();
         if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
@@ -3173,14 +3201,13 @@ impl<'r, 'window> Frame<'r, 'window> {
             // Direct rendering path (no transform)
             let (quads, text) =
                 tree.generate_animated_render_data(&self.renderer.interaction_state);
-            self.renderer.compositor.queue_positioned_text(&text);
+            self.queue_scene_text(&text);
             self.extend_quads(quads);
         }
         self
     }
 
     /// Extends accumulated quads with a new batch.
-    #[cfg(feature = "text")]
     fn extend_quads(&mut self, quads: Vec<Quad>) {
         if let Some(ref mut existing) = self.accumulated_quads {
             existing.extend(quads);
@@ -3285,13 +3312,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     .present()?;
     /// ```
     #[must_use]
-    #[cfg(feature = "text")]
     pub fn add_render_data(
         mut self,
         quads: &[Quad],
         text: &[crate::layout::PositionedText],
     ) -> Self {
-        self.renderer.compositor.queue_positioned_text(text);
+        self.queue_scene_text(text);
         self.extend_quads(quads.to_vec());
         self
     }
@@ -3357,7 +3383,6 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Get effective quads (priority: accumulated > view_tree > explicit quads)
         // Accumulated quads from multiple sources must be sorted by z-index
-        #[cfg(feature = "text")]
         let quads = if let Some(ref mut accumulated) = self.accumulated_quads {
             // Sort by z-index (stable sort preserves tree order for equal z values)
             accumulated.sort_by(|a, b| {
@@ -3371,8 +3396,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         } else {
             self.quads.unwrap_or(&[])
         };
-        #[cfg(not(feature = "text"))]
-        let quads = self.quads.unwrap_or(&[]);
 
         // =================================================================
         // Automatic occlusion culling
@@ -3463,7 +3486,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         // =================================================================
         // Render RTT trees to offscreen textures (Phase 5B)
         // =================================================================
-        #[cfg(feature = "text")]
         let rtt_composites: Vec<crate::compositor::RttComposite> = {
             use crate::compositor::RttComposite;
 
@@ -3498,9 +3520,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             composites
         };
 
-        #[cfg(not(feature = "text"))]
-        let rtt_composites: Vec<crate::compositor::RttComposite> = Vec::new();
-
         // Use internal cursor if none explicitly set (late-latching)
         let cursor = self.cursor.unwrap_or(&self.renderer.cursor);
 
@@ -3522,7 +3541,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         let render_start = web_time::Instant::now();
 
         // Check if we're using clipped rendering (for Overflow::Hidden support)
-        #[cfg(feature = "text")]
         if let Some(ref mut groups) = self.clipped_groups {
             // Flatten fading subtrees to pooled textures first (their blits
             // are drawn inside render_clipped_quads); layers that don't get a
@@ -3560,37 +3578,6 @@ impl<'r, 'window> Frame<'r, 'window> {
 
             // Use auto-backdrop rendering which automatically detects materials
             // with backdrop blur and handles them correctly
-            self.renderer.compositor.render_with_auto_backdrop(
-                &self.renderer.device,
-                &self.renderer.queue,
-                AutoBackdropRequest {
-                    encoder: &mut encoder,
-                    output: output_view,
-                    quads,
-                    clear_color: self.clear_color,
-                    time: self.time,
-                    texture,
-                    textures: Some(&self.renderer.textures),
-                    cursor: Some(cursor),
-                    rtt_composites: if rtt_composites.is_empty() {
-                        None
-                    } else {
-                        Some(&rtt_composites)
-                    },
-                    foreign_composites: if foreign_composites.is_empty() {
-                        None
-                    } else {
-                        Some(&foreign_composites)
-                    },
-                },
-            )?;
-        }
-
-        #[cfg(not(feature = "text"))]
-        {
-            let foreign_composites = self.renderer.collect_foreign_composites();
-
-            // Non-text path always uses auto-backdrop
             self.renderer.compositor.render_with_auto_backdrop(
                 &self.renderer.device,
                 &self.renderer.queue,
@@ -3701,15 +3688,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.compositor.reset_view_tree_targets();
 
         // Build platform output
-        #[cfg(feature = "text")]
         let cursor = self.platform_cursor;
-        #[cfg(not(feature = "text"))]
-        let cursor = None;
-
-        #[cfg(feature = "text")]
         let ime = self.platform_ime.take();
-        #[cfg(not(feature = "text"))]
-        let ime: Option<crate::layout::FocusedIme> = None;
 
         let ime_allowed = ime.is_some();
 

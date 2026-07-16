@@ -5,6 +5,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+#[cfg(feature = "text")]
 use std::sync::Arc;
 
 #[cfg(feature = "text")]
@@ -14,7 +15,9 @@ use crate::compositor::resources::CompositorResources;
 #[cfg(feature = "text")]
 use crate::compositor::state::VibrantTextConfig;
 
-use super::{FeedbackTarget, InstanceRange, Viewport};
+use super::FeedbackTarget;
+#[cfg(feature = "text")]
+use super::{InstanceRange, Viewport};
 
 /// Renders a batch of quads to feedback target buffer.
 pub(super) fn render_quad_batch_to_feedback_target(

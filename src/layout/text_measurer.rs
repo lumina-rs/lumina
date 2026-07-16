@@ -61,11 +61,12 @@ pub trait TextMeasurer {
     ) -> (f32, f32);
 }
 
-/// Blanket impl allowing `&mut dyn TextMeasurer` to be used where `M: TextMeasurer` is required.
+/// Delegating impl allowing measurer references (including `&mut dyn
+/// TextMeasurer`) to be used where `M: TextMeasurer` is required.
 ///
 /// This enables `OverlayResolver::resolve()` (which receives `&mut dyn TextMeasurer`)
 /// to call `ViewTree::compute_layout_with_text()` (which requires `M: TextMeasurer`).
-impl TextMeasurer for &mut dyn TextMeasurer {
+impl<M: TextMeasurer + ?Sized> TextMeasurer for &mut M {
     fn measure_text(
         &mut self,
         text: &str,
@@ -75,7 +76,31 @@ impl TextMeasurer for &mut dyn TextMeasurer {
         font_weight: Option<u16>,
         font_family: Option<&str>,
     ) -> (f32, f32) {
-        (*self).measure_text(
+        (**self).measure_text(
+            text,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+        )
+    }
+}
+
+/// Delegating impl for boxed measurers, so an owned `Box<dyn TextMeasurer>`
+/// (e.g. one installed on the `Renderer` in builds without the `text`
+/// feature) can drive layout directly.
+impl<M: TextMeasurer + ?Sized> TextMeasurer for Box<M> {
+    fn measure_text(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+    ) -> (f32, f32) {
+        (**self).measure_text(
             text,
             font_size,
             line_height,

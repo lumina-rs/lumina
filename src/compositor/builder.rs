@@ -421,6 +421,8 @@ impl CompositorBuilder {
     ) -> Result<Compositor, CompositorError> {
         let glyph_atlas_size = self.effective_glyph_atlas_size();
 
+        // `mut` feeds the text-capacity override, gated below.
+        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
         let mut compositor = Compositor::new_with_options(
             device,
             queue,

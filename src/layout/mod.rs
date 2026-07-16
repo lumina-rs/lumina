@@ -65,9 +65,6 @@ pub use overlay::{Backdrop, OverlayLayer, OverlayResolver};
 pub use screen_transition::{
     NavDirection, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
     ScreenTransitionResolution, ScreenTransitionStyle, TransitionState,
-};
-#[cfg(feature = "text")]
-pub use screen_transition::{
     collect_screen_transition_clipped, collect_screen_transition_render_data,
 };
 pub use scroll::{

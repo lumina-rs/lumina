@@ -15,18 +15,17 @@ mod plan;
 pub(crate) mod text;
 
 mod executor;
-// Feedback trails render quads and text into the ping-pong targets; every
-// caller sits on the text path, so the whole module compiles out without it.
-#[cfg(feature = "text")]
+// Feedback trails render quads (and, with the text feature, text) into the
+// ping-pong targets; the text passes are gated inside.
 mod feedback;
 mod params;
 mod plans;
 mod simple;
 
 pub(crate) use executor::ExecutionContext;
-pub(crate) use params::{CompositeGeometry, Viewport};
 #[cfg(feature = "text")]
-pub(crate) use params::{FeedbackTarget, InstanceRange};
+pub(crate) use params::InstanceRange;
+pub(crate) use params::{CompositeGeometry, FeedbackTarget, Viewport};
 
 #[cfg(feature = "text")]
 pub(crate) use plan::{BatchRef, TextBatchRange};
@@ -710,6 +709,8 @@ impl Compositor {
     ///
     /// This is the internal implementation that works with pre-converted QuadInstances.
     /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
+    // `scale` feeds the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn render_simple(
         &mut self,
         device: &wgpu::Device,
@@ -1070,110 +1071,116 @@ impl Compositor {
             self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
-        // Non-text feature: just render quads
+        // Non-text: the same sorted-batch executor path, minus the glyph
+        // passes — RTT and foreign composites z-interleave with quads
+        // identically in both configurations.
         #[cfg(not(feature = "text"))]
         {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            // `background_buffer` is bound via `.slice()` fresh each frame — no
-            // stashed reference — so the reallocation signal is dropped here.
-            self.state.scale_and_upload_to_buffer(
-                device,
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                instances,
-            );
+            let mut render_data = SortedRenderData::from_quads(instances);
 
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let count = resources.background_buffer.len();
+            // Inject pending RTT composites as TextureQuad batches (from Frame API)
+            let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
+            for composite in pending_composites {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
 
-            #[cfg(feature = "gpu-profiler")]
-            let query = self
-                .gpu_timestamps
-                .as_ref()
-                .map(|ts| ts.begin_pass_query("simple_render", request.encoder));
-            #[cfg(feature = "gpu-profiler")]
-            let timestamp_writes = query
-                .as_ref()
-                .and_then(|q| q.render_pass_timestamp_writes());
+            // Inject foreign texture composites at their z-positions
+            let pending_foreign = std::mem::take(&mut self.state.pending_foreign_composites);
+            for composite in pending_foreign {
+                render_data.insert_foreign_texture_quad(
+                    composite.view,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.z_index,
+                );
+            }
 
-            let mut render_pass = request
-                .encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Simple Render Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: request.output,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(request.clear_color),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: {
-                        #[cfg(feature = "gpu-profiler")]
-                        {
-                            timestamp_writes
-                        }
-                        #[cfg(not(feature = "gpu-profiler"))]
-                        {
-                            None
-                        }
-                    },
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+            // Upload ALL sorted quads to GPU buffer ONCE
+            if !render_data.sorted_quads.is_empty() {
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                // `background_buffer` is bound via `.slice()` fresh each frame — no
+                // stashed reference — so the reallocation signal is dropped here.
+                self.state.scale_and_upload_to_buffer_with_z_range(
+                    device,
+                    queue,
+                    &mut resources.background_buffer,
+                    &mut resources.styles,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
+                );
+            }
 
-            if let Some(damage) = request.damage {
-                let physical_damage = damage.to_physical(scale);
-                if !physical_damage.is_full_viewport(width, height) {
-                    let (x, y, w, h) = physical_damage.as_scissor_rect();
-                    if let Some((cx, cy, cw, ch)) =
-                        super::clamp_scissor_rect(x, y, w, h, width, height)
-                    {
-                        render_pass.set_scissor_rect(cx, cy, cw, ch);
-                    }
+            // Sync styles to GPU after quad upload populated them
+            {
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let style_sync = resources
+                    .styles
+                    .sync(device, queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                if style_sync.needs_bind_group_rebuild() {
+                    resources.materials_gradients_bind_group = resources
+                        .sdf_pipeline
+                        .create_materials_gradients_bind_group(
+                            device,
+                            resources.materials.gpu_buffer(),
+                            resources.gradients.gpu_buffer(),
+                            resources.polygons.gpu_buffer(),
+                            resources.styles.gpu_buffer(),
+                            resources.materials.shadow_gpu_buffer(),
+                        );
                 }
             }
 
-            if count > 0 {
-                use crate::compositor::texture_batching;
+            // Build occlusion tracker from sorted quads
+            let occlusion = if self.occlusion_culling_enabled() {
+                let (w, h) = self.logical_size();
+                let mut tracker = crate::compositor::occlusion::OcclusionTracker::new(w, h);
+                tracker.populate_from_instances(&render_data.sorted_quads);
+                Some(std::cell::RefCell::new(tracker))
+            } else {
+                None
+            };
 
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(
-                    2,
-                    resources.sdf_pipeline.frame_uniforms_bind_group(),
-                    &[frame_uniforms_offset],
-                );
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+            // Build execution context
+            let ctx = ExecutionContext {
+                sorted_data: &render_data,
+                frame_uniforms_offset,
+                clear_color: request.clear_color,
+                texture: request.texture,
+                textures: request.textures,
+                damage: request.damage.copied(),
+                blit_source_rects: Vec::new(), // No backdrop regions in simple path
+                composite_physical_rects: Vec::new(),
+                composite_scissor_rects: Vec::new(),
+                composite_source_rects: Vec::new(),
+                composite_corner_radii: Vec::new(),
+                occlusion,
+            };
 
-                texture_batching::draw_textured_instances(
-                    &mut render_pass,
-                    instances,
-                    0,
-                    count as u32,
-                    &resources.materials,
-                    request.textures,
-                    request.texture,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                );
-            }
-
-            drop(render_pass);
-
-            #[cfg(feature = "gpu-profiler")]
-            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                ts.end_query(request.encoder, query);
-            }
+            // Build and execute the render plan (with caching)
+            let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Simple) {
+                cached.clone()
+            } else {
+                let new_plan = self.plan_simple(request.clear_color, &render_data);
+                self.state
+                    .cache_plan(new_plan.clone(), CachedPlanType::Simple);
+                new_plan
+            };
+            self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
         Ok(())
@@ -1188,6 +1195,8 @@ impl Compositor {
     /// 4. Swap feedback buffers for next frame
     ///
     /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
+    // `scale` feeds the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn render_with_feedback(
         &mut self,
         device: &wgpu::Device,
@@ -1505,7 +1514,29 @@ impl Compositor {
         // Non-text feature path
         #[cfg(not(feature = "text"))]
         let render_data = {
-            let render_data = SortedRenderData::from_quads(instances);
+            let mut render_data = SortedRenderData::from_quads(instances);
+
+            // Inject pending RTT and foreign composites at their z-positions,
+            // matching the text arm above.
+            for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
+            for composite in std::mem::take(&mut self.state.pending_foreign_composites) {
+                render_data.insert_foreign_texture_quad(
+                    composite.view,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.z_index,
+                );
+            }
+
             let resources = self
                 .resources
                 .as_mut()
@@ -2160,6 +2191,8 @@ impl Compositor {
     /// the region's `solid_fallback_color`.
     ///
     /// Uses unified executor with plan_solid_backdrop for consistent rendering.
+    // `scale` feeds the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn render_with_solid_backdrop(
         &mut self,
         device: &wgpu::Device,

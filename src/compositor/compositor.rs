@@ -40,9 +40,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::request::FadeComposite;
-#[cfg(feature = "text")]
-use crate::compositor::request::RttComposite;
+use crate::compositor::request::{FadeComposite, RttComposite};
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
@@ -2797,6 +2795,8 @@ impl Compositor {
     ///     time,
     /// )?;
     /// ```
+    // `textures` and `scale` feed the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     pub fn render_to_view(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -3599,13 +3599,16 @@ impl Compositor {
             }
         }
 
-        // Non-text feature: render quads through the style-indexed instancing
-        // path (Phase 15), matching the text path's upload. `scale_and_upload`
-        // applies the compositor scale, converts QuadInstance -> CompactInstance
-        // (the SDF pipeline's vertex format), and populates the style buffer;
-        // syncing the caches keeps the bind group consistent.
+        // Non-text feature: the same sorted-batch compositing as the text
+        // arm, minus the glyph passes — quads render through the
+        // style-indexed instancing path and RTT/foreign composites blit at
+        // their z-positions. A `None` clear color keeps the overlay
+        // semantic: the first pass loads existing content instead of
+        // clearing over it.
         #[cfg(not(feature = "text"))]
         {
+            use crate::compositor::state::{RenderBatch, SortedRenderData};
+
             let device = self
                 .state
                 .stored_device
@@ -3617,18 +3620,33 @@ impl Compositor {
                 .clone()
                 .ok_or(CompositorError::NotInitialized)?;
 
-            let count = quads.len();
-            if count > 0 {
+            let mut render_data = SortedRenderData::from_quads(quads);
+
+            // Inject any pending RTT composites (from render_to_view_with_rtt)
+            for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
+                render_data.insert_texture_quad(
+                    composite.target_index,
+                    composite.dest_rect,
+                    composite.opacity,
+                    composite.corner_radii,
+                    composite.z_index,
+                    composite.content_size,
+                );
+            }
+
+            if !render_data.sorted_quads.is_empty() {
                 let resources = self
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(
+                self.state.scale_and_upload_to_buffer_with_z_range(
                     &device,
                     &queue,
                     &mut resources.background_buffer,
                     &mut resources.styles,
-                    quads,
+                    &render_data.sorted_quads,
+                    Some(render_data.min_z),
+                    Some(render_data.max_z),
                 );
                 let mat_sync = resources
                     .materials
@@ -3664,50 +3682,113 @@ impl Compositor {
                 }
             }
 
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
+            // `first_clear` is true while the first written pass should clear:
+            // only when the caller asked for a clear color at all.
+            let mut first_batch = true;
+            let first_clear = clear_color.is_some();
+            for batch in &render_data.batches {
+                match batch {
+                    RenderBatch::Quads { start, count } => {
+                        self.render_quad_batch_to_view(
+                            encoder,
+                            target,
+                            *start,
+                            *count,
+                            wgpu_clear_color,
+                            frame_uniforms_offset,
+                            [width as f32, height as f32],
+                            first_batch && first_clear,
+                            textures,
+                        )?;
+                        first_batch = false;
+                    }
+                    RenderBatch::TextureQuad {
+                        target_index,
+                        dest_rect,
+                        opacity,
+                        corner_radii,
+                        content_size,
+                        ..
+                    } => {
+                        // Blit offscreen ViewTree texture to output
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        if *target_index < resources.view_tree_targets.active_count() {
+                            // Fill the background with the caller's clear color, then
+                            // composite the RTT content over it (clear: false → Load).
+                            if first_batch && first_clear {
+                                Self::clear_view_background(encoder, target, wgpu_clear_color);
+                            }
+                            let rtt_target = resources.view_tree_targets.get(*target_index);
+                            // Compute source UV rect based on content size vs actual texture size
+                            let source_rect = [
+                                0.0,
+                                0.0,
+                                content_size[0] / rtt_target.width as f32,
+                                content_size[1] / rtt_target.height as f32,
+                            ];
+                            resources.blit_pipeline.encode_positioned(
+                                encoder,
+                                &device,
+                                &crate::backend::pipelines::BlitPositionedParams {
+                                    source_premultiplied: false,
+                                    source: &rtt_target.view,
+                                    target,
+                                    source_rect,
+                                    dest_rect: *dest_rect,
+                                    viewport_size: [width as f32, height as f32],
+                                    opacity: *opacity,
+                                    corner_radii: *corner_radii,
+                                    clear: false,
+                                },
+                            );
+                            first_batch = false;
+                        } else {
+                            tracing::warn!(
+                                target_index,
+                                "TextureQuad references invalid target_index"
+                            );
+                        }
+                    }
+                    RenderBatch::ForeignTextureQuad {
+                        view,
+                        dest_rect,
+                        opacity,
+                        ..
+                    } => {
+                        // Blit foreign texture to output at its z-position
+                        if first_batch && first_clear {
+                            Self::clear_view_background(encoder, target, wgpu_clear_color);
+                        }
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources.blit_pipeline.encode_positioned(
+                            encoder,
+                            &device,
+                            &crate::backend::pipelines::BlitPositionedParams {
+                                source_premultiplied: false,
+                                source: view,
+                                target,
+                                source_rect: [0.0, 0.0, 1.0, 1.0],
+                                dest_rect: *dest_rect,
+                                viewport_size: [width as f32, height as f32],
+                                opacity: *opacity,
+                                corner_radii: [0.0; 4],
+                                clear: false,
+                            },
+                        );
+                        first_batch = false;
+                    }
+                }
+            }
 
-            let load_op = if clear_color.is_some() {
-                wgpu::LoadOp::Clear(wgpu_clear_color)
-            } else {
-                wgpu::LoadOp::Load
-            };
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Overlay Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            if count > 0 {
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                    &[],
-                );
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(
-                    2,
-                    resources.sdf_pipeline.frame_uniforms_bind_group(),
-                    &[frame_uniforms_offset],
-                );
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                render_pass.draw(0..6, 0..count as u32);
+            // If no batches were rendered, honor a requested clear.
+            if first_batch && first_clear {
+                Self::clear_view_background(encoder, target, wgpu_clear_color);
             }
         }
 
@@ -3727,7 +3808,6 @@ impl Compositor {
     /// * `rtt_composites` - Pre-rendered ViewTree textures to composite
     /// * `clear_color` - Optional clear color
     /// * `time` - Animation time
-    #[cfg(feature = "text")]
     pub fn render_to_view_with_rtt(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -3789,7 +3869,6 @@ impl Compositor {
     /// Used before compositing an RTT texture as the first batch: the blit's own
     /// clear is transparent, so without this the background outside the RTT
     /// content reads back as alpha=0 instead of the caller's clear color.
-    #[cfg(feature = "text")]
     fn clear_view_background(
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
@@ -3814,7 +3893,6 @@ impl Compositor {
     }
 
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
-    #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
     fn render_quad_batch_to_view(
         &self,
@@ -4527,15 +4605,6 @@ impl Compositor {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
 
-        // Fade composites are produced by `prepare_fade_composites`, which is
-        // part of the text feature (a FadeLayer capture carries its text), so
-        // none can exist without it and the fade blit passes below are gated.
-        #[cfg(not(feature = "text"))]
-        debug_assert!(
-            fade_composites.is_empty(),
-            "fade composites require the text feature"
-        );
-
         // Start frame capture tracker
         let total_quads: u32 = groups.iter().map(|g| g.quads.len() as u32).sum();
         let mut tracker =
@@ -4578,22 +4647,12 @@ impl Compositor {
         }
         self.frame_number += 1;
 
-        // Clear materials and styles before converting quads (recreated each frame).
-        // Without clearing styles, the dedup_map persists across frames and the
-        // styles vec grows unbounded — each new InstanceStyle (e.g. when material
-        // IDs shift between frames) appends a new entry, never reclaiming stale ones.
-        if let Some(resources) = self.resources.as_mut() {
-            resources.materials.clear();
-            resources.styles.clear();
-
-            // Prepare the owned instance buffers for this frame: reset every
-            // AppendWriter cursor (so each subsequent `render_clipped_quad_groups`
-            // invocation — main, then each overlay — appends its alpha-mask
-            // quads at non-overlapping offsets) and clear the debug overlapping-
-            // write log (so this frame's writes are checked against each other,
-            // not the previous frame's).
-            resources.begin_frame();
-        }
+        // Begin the frame's registry/cursor lifecycle if no RTT prep pass
+        // (fade flattening) already did, then mark the frame consumed so the
+        // next one prepares afresh. The two statements stay adjacent: the
+        // flag must reset even if rendering below errors out.
+        self.prepare_frame_resources();
+        self.state.frame_resources_prepared = false;
 
         // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
@@ -5915,7 +5974,6 @@ impl Compositor {
         // the main content and text (a fading toast covers what's beneath it,
         // text included) and before screen transitions and overlays (which
         // still draw on top).
-        #[cfg(feature = "text")]
         self.draw_fade_composites(
             &device,
             encoder,
@@ -5999,7 +6057,6 @@ impl Compositor {
 
             // This overlay's fade layers blit above its content and text but
             // beneath any later (higher) overlay.
-            #[cfg(feature = "text")]
             self.draw_fade_composites(
                 &device,
                 encoder,
@@ -9535,6 +9592,33 @@ impl Compositor {
     // Render-to-Texture API
     // ==========================================================================
 
+    /// Begins the per-frame lifecycle of the shared registries and cursors
+    /// (materials, styles, instance-buffer append cursors, uniform slots) —
+    /// exactly once per frame.
+    ///
+    /// Buffer writes are immediate while render passes are deferred, so an
+    /// RTT prep pass (fade flattening) that records draws referencing
+    /// material/style slots and uniform offsets must not have those slots
+    /// re-assigned by the terminal render call's own registration. The first
+    /// registering call of the frame — `prepare_fade_composites` or
+    /// `render_clipped_quads` itself — performs the reset; the terminal call
+    /// then closes the frame by clearing the flag.
+    ///
+    /// Clearing styles each frame also keeps the dedup map from growing
+    /// unbounded: without it, each new `InstanceStyle` (e.g. when material
+    /// IDs shift between frames) would append forever.
+    fn prepare_frame_resources(&mut self) {
+        if self.state.frame_resources_prepared {
+            return;
+        }
+        self.state.frame_resources_prepared = true;
+        if let Some(resources) = self.resources.as_mut() {
+            resources.materials.clear();
+            resources.styles.clear();
+            resources.begin_frame();
+        }
+    }
+
     /// Renders each [`FadeLayer`](crate::layout::FadeLayer) to a pooled
     /// texture, returning the composites for `render_clipped_quads` to blit
     /// with group opacity.
@@ -9544,7 +9628,6 @@ impl Compositor {
     /// and the queued text — the same output the opacity cascade would have
     /// produced — so mass simultaneous fades degrade to the cheap
     /// approximation instead of dropping frames.
-    #[cfg(feature = "text")]
     pub fn prepare_fade_composites(
         &mut self,
         device: &wgpu::Device,
@@ -9553,6 +9636,10 @@ impl Compositor {
         layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
         groups: &mut Vec<crate::layout::ClippedQuadGroup>,
     ) -> Vec<FadeComposite> {
+        // First registering call of the frame: the RTT passes recorded below
+        // reference style/material slots and uniform offsets that must
+        // survive the terminal render call.
+        self.prepare_frame_resources();
         let mut composites = Vec::new();
         for (layer, overlay_index) in layers {
             if layer.opacity <= 0.001 {
@@ -9606,11 +9693,16 @@ impl Compositor {
                         screen_layer: None,
                         scroll_container_key: None,
                     });
-                    let mut text = layer.text;
-                    for item in &mut text {
-                        premultiply.apply_text(item);
+                    #[cfg(feature = "text")]
+                    {
+                        let mut text = layer.text;
+                        for item in &mut text {
+                            premultiply.apply_text(item);
+                        }
+                        self.queue_positioned_text(&text);
                     }
-                    self.queue_positioned_text(&text);
+                    #[cfg(not(feature = "text"))]
+                    crate::compositor::note_dropped_text(layer.text.len());
                 }
             }
         }
@@ -9619,7 +9711,6 @@ impl Compositor {
 
     /// Blits the fade composites belonging to `slot` into the scene, ordered
     /// by their content z so overlapping fading siblings stack correctly.
-    #[cfg(feature = "text")]
     fn draw_fade_composites(
         &self,
         device: &wgpu::Device,
@@ -9696,7 +9787,6 @@ impl Compositor {
     ///
     /// # Returns
     /// Target index for use in TextureQuad compositing, or error if pool exhausted.
-    #[cfg(feature = "text")]
     pub fn render_quads_and_text_to_texture(
         &mut self,
         device: &wgpu::Device,
@@ -9706,9 +9796,12 @@ impl Compositor {
         text: &[crate::layout::PositionedText],
         bounds: crate::layout::Rect,
     ) -> Result<usize, CompositorError> {
+        #[cfg(feature = "text")]
         use crate::backend::buffers::RenderLayer;
         use crate::backend::pipelines::SdfFrameUniforms;
-        use crate::compositor::state::{QueuedText, SortedRenderData};
+        #[cfg(feature = "text")]
+        use crate::compositor::state::QueuedText;
+        use crate::compositor::state::SortedRenderData;
 
         // Calculate size from bounds
         let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);
@@ -9742,7 +9835,9 @@ impl Compositor {
 
         // Convert PositionedText -> QueuedText with full TextStyle support
         // Also translate text positions to RTT texture coordinates
+        #[cfg(feature = "text")]
         use crate::text::{TextStyle, TextTransform};
+        #[cfg(feature = "text")]
         let queued_text: Vec<QueuedText> = text
             .iter()
             .map(|p| {
@@ -9804,7 +9899,13 @@ impl Compositor {
             .collect();
 
         // Build sorted render data
+        #[cfg(feature = "text")]
         let render_data = SortedRenderData::from_items(&quad_instances, queued_text);
+        #[cfg(not(feature = "text"))]
+        let render_data = {
+            crate::compositor::note_dropped_text(text.len());
+            SortedRenderData::from_quads(&quad_instances)
+        };
 
         // Store queue reference for text rendering
         self.state.stored_queue = Some(Arc::new(queue.clone()));
@@ -9952,6 +10053,7 @@ impl Compositor {
                     );
                     is_first = false;
                 }
+                #[cfg(feature = "text")]
                 RenderBatch::Text(texts) => {
                     // texts is already Vec<QueuedText>, pass directly
                     self.render_rtt_text_batch(
@@ -9965,10 +10067,12 @@ impl Compositor {
                     )?;
                     is_first = false;
                 }
-                RenderBatch::VibrantText(_)
-                | RenderBatch::TextureQuad { .. }
-                | RenderBatch::ForeignTextureQuad { .. } => {
-                    // Skip vibrant text and nested texture quads in RTT
+                #[cfg(feature = "text")]
+                RenderBatch::VibrantText(_) => {
+                    // Skip vibrant text in RTT
+                }
+                RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
+                    // Skip nested texture quads in RTT
                 }
             }
         }

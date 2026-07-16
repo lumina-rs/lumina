@@ -42,6 +42,8 @@ pub(crate) struct CompositeGeometry {
 ///
 /// Identifies a contiguous slice of instances to draw. Replaces the
 /// `start: u32, count: u32` pair that appeared in batch and feedback functions.
+// Only the glyph passes draw pre-uploaded instance ranges.
+#[cfg(feature = "text")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InstanceRange {
     /// First instance index in the buffer.
