@@ -133,6 +133,29 @@ pub fn clamp_scissor_rect(
     Some((x, y, clamped_w, clamped_h))
 }
 
+/// Records text reaching the rasterization boundary in a build without the
+/// `text` feature.
+///
+/// Scenes generate and route positioned text regardless of features — the
+/// glyph pipeline is the only thing missing — so the text is skipped exactly
+/// where it would have been rasterized. Silent vanishing text is a support
+/// ticket; one debug line is an answer.
+#[cfg(not(feature = "text"))]
+pub(crate) fn note_dropped_text(count: usize) {
+    if count == 0 {
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::debug!(
+            count,
+            "text items reached rendering but this build has no `text` feature; \
+             they are skipped. Enable the `text` feature to rasterize glyphs, or \
+             render pre-rasterized text as textured quads."
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::clamp_scissor_rect;

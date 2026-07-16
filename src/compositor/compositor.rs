@@ -4527,15 +4527,6 @@ impl Compositor {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
 
-        // Fade composites are produced by `prepare_fade_composites`, which is
-        // part of the text feature (a FadeLayer capture carries its text), so
-        // none can exist without it and the fade blit passes below are gated.
-        #[cfg(not(feature = "text"))]
-        debug_assert!(
-            fade_composites.is_empty(),
-            "fade composites require the text feature"
-        );
-
         // Start frame capture tracker
         let total_quads: u32 = groups.iter().map(|g| g.quads.len() as u32).sum();
         let mut tracker =
@@ -5921,7 +5912,6 @@ impl Compositor {
         // the main content and text (a fading toast covers what's beneath it,
         // text included) and before screen transitions and overlays (which
         // still draw on top).
-        #[cfg(feature = "text")]
         self.draw_fade_composites(
             &device,
             encoder,
@@ -6005,7 +5995,6 @@ impl Compositor {
 
             // This overlay's fade layers blit above its content and text but
             // beneath any later (higher) overlay.
-            #[cfg(feature = "text")]
             self.draw_fade_composites(
                 &device,
                 encoder,
@@ -9546,7 +9535,6 @@ impl Compositor {
     /// and the queued text — the same output the opacity cascade would have
     /// produced — so mass simultaneous fades degrade to the cheap
     /// approximation instead of dropping frames.
-    #[cfg(feature = "text")]
     pub fn prepare_fade_composites(
         &mut self,
         device: &wgpu::Device,
@@ -9608,11 +9596,16 @@ impl Compositor {
                         screen_layer: None,
                         scroll_container_key: None,
                     });
-                    let mut text = layer.text;
-                    for item in &mut text {
-                        premultiply.apply_text(item);
+                    #[cfg(feature = "text")]
+                    {
+                        let mut text = layer.text;
+                        for item in &mut text {
+                            premultiply.apply_text(item);
+                        }
+                        self.queue_positioned_text(&text);
                     }
-                    self.queue_positioned_text(&text);
+                    #[cfg(not(feature = "text"))]
+                    crate::compositor::note_dropped_text(layer.text.len());
                 }
             }
         }
@@ -9621,7 +9614,6 @@ impl Compositor {
 
     /// Blits the fade composites belonging to `slot` into the scene, ordered
     /// by their content z so overlapping fading siblings stack correctly.
-    #[cfg(feature = "text")]
     fn draw_fade_composites(
         &self,
         device: &wgpu::Device,
@@ -9698,7 +9690,6 @@ impl Compositor {
     ///
     /// # Returns
     /// Target index for use in TextureQuad compositing, or error if pool exhausted.
-    #[cfg(feature = "text")]
     pub fn render_quads_and_text_to_texture(
         &mut self,
         device: &wgpu::Device,
@@ -9708,9 +9699,12 @@ impl Compositor {
         text: &[crate::layout::PositionedText],
         bounds: crate::layout::Rect,
     ) -> Result<usize, CompositorError> {
+        #[cfg(feature = "text")]
         use crate::backend::buffers::RenderLayer;
         use crate::backend::pipelines::SdfFrameUniforms;
-        use crate::compositor::state::{QueuedText, SortedRenderData};
+        use crate::compositor::state::SortedRenderData;
+        #[cfg(feature = "text")]
+        use crate::compositor::state::QueuedText;
 
         // Calculate size from bounds
         let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);
@@ -9744,7 +9738,9 @@ impl Compositor {
 
         // Convert PositionedText -> QueuedText with full TextStyle support
         // Also translate text positions to RTT texture coordinates
+        #[cfg(feature = "text")]
         use crate::text::{TextStyle, TextTransform};
+        #[cfg(feature = "text")]
         let queued_text: Vec<QueuedText> = text
             .iter()
             .map(|p| {
@@ -9806,7 +9802,13 @@ impl Compositor {
             .collect();
 
         // Build sorted render data
+        #[cfg(feature = "text")]
         let render_data = SortedRenderData::from_items(&quad_instances, queued_text);
+        #[cfg(not(feature = "text"))]
+        let render_data = {
+            crate::compositor::note_dropped_text(text.len());
+            SortedRenderData::from_quads(&quad_instances)
+        };
 
         // Store queue reference for text rendering
         self.state.stored_queue = Some(Arc::new(queue.clone()));
@@ -9954,6 +9956,7 @@ impl Compositor {
                     );
                     is_first = false;
                 }
+                #[cfg(feature = "text")]
                 RenderBatch::Text(texts) => {
                     // texts is already Vec<QueuedText>, pass directly
                     self.render_rtt_text_batch(
@@ -9967,10 +9970,12 @@ impl Compositor {
                     )?;
                     is_first = false;
                 }
-                RenderBatch::VibrantText(_)
-                | RenderBatch::TextureQuad { .. }
-                | RenderBatch::ForeignTextureQuad { .. } => {
-                    // Skip vibrant text and nested texture quads in RTT
+                #[cfg(feature = "text")]
+                RenderBatch::VibrantText(_) => {
+                    // Skip vibrant text in RTT
+                }
+                RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
+                    // Skip nested texture quads in RTT
                 }
             }
         }
