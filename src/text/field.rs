@@ -755,18 +755,30 @@ impl TextField {
                 self.display_text_owned();
             }
             ImeEvent::Commit(text) => {
-                // Insert committed text at cursor position with undo support
-                let pos = self.buffer.cursor();
+                // Committed text replaces an active selection (paste arrives
+                // as a commit on web; a composition would have consumed the
+                // selection already) and otherwise inserts at the cursor.
+                let selection = self.buffer.selection();
                 if let Some(ref mut undo) = self.undo {
-                    let cmd = InsertText::new(pos, text.as_str());
                     let mut buf = self.buffer.text().to_string();
-                    let mut cursor = pos;
-                    undo.execute(cmd, &mut buf, &mut cursor);
+                    let mut cursor = self.buffer.cursor();
+                    if selection.is_selection() {
+                        let old = buf[selection.start()..selection.end()].to_string();
+                        let cmd =
+                            ReplaceSelection::new(selection.start(), selection.end(), old, text);
+                        undo.execute(cmd, &mut buf, &mut cursor);
+                    } else {
+                        let cmd = InsertText::new(cursor, text.as_str());
+                        undo.execute(cmd, &mut buf, &mut cursor);
+                    }
                     self.buffer.set_text(buf);
                     self.buffer.set_cursor(cursor);
                     // IME commits always break the undo group
                     undo.break_group();
                 } else {
+                    if selection.is_selection() {
+                        self.buffer.delete_selection();
+                    }
                     self.buffer.insert_text(text);
                 }
                 self.ime.commit(text);
@@ -1198,6 +1210,30 @@ mod tests {
 
         assert!(field.undo());
         assert_eq!(field.text(), "teh");
+    }
+
+    #[test]
+    fn test_ime_commit_replaces_selection() {
+        // Paste arrives as a Commit on web; it must consume the selection.
+        let mut field = TextField::new("hello world");
+        field.set_selection(6, 11); // "world"
+
+        field.handle_ime(&ImeEvent::Commit("there".to_string()));
+        assert_eq!(field.text(), "hello there");
+        assert_eq!(field.cursor(), 11);
+        assert!(!field.has_selection());
+    }
+
+    #[test]
+    fn test_ime_commit_replaces_selection_undo() {
+        let mut field = TextField::new("hello world").with_undo(100);
+        field.set_selection(6, 11);
+
+        field.handle_ime(&ImeEvent::Commit("there".to_string()));
+        assert_eq!(field.text(), "hello there");
+
+        assert!(field.undo());
+        assert_eq!(field.text(), "hello world");
     }
 
     #[test]
