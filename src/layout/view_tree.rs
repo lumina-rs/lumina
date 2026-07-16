@@ -217,6 +217,13 @@ pub struct ViewTree {
     pub(super) drag_interaction: Option<super::drag::DragInteraction>,
     /// Bitmask of currently held mouse buttons (bit 0 = left, 1 = right, 2 = middle)
     pub(super) buttons_down: u8,
+    /// The in-flight touch sequence (single-pointer touch model).
+    ///
+    /// Touch input is translated to pointer events by
+    /// [`handle_touch`](Self::handle_touch); this tracks which finger owns the
+    /// pointer stream and whether the sequence is still a potential tap, owned
+    /// by a capturing widget, or stolen for scrolling.
+    pub(super) active_touch: Option<super::view_tree_winit::TouchSequence>,
 
     // === Render Transform ===
     /// Transform applied during render data generation (for overlays, modals, etc.)
@@ -397,6 +404,7 @@ impl ViewTree {
             captured_view: None,
             drag_interaction: None,
             buttons_down: 0,
+            active_touch: None,
             // Render transform
             render_transform: None,
             cached_root_bounds: None,

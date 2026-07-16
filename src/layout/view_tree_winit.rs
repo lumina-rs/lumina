@@ -41,6 +41,43 @@ const MOMENTUM_BEGIN_MIN_DELTA: f32 = 8.0;
 /// [`PlatformOutput`] on every input event.
 const IME_SURROUNDING_RADIUS: usize = 512;
 
+/// Movement (logical px) a touch may drift from its touch-down point before it
+/// stops being a tap and the drag arbitration in
+/// [`ViewTree::handle_touch`] runs. Matches Android's `ViewConfiguration`
+/// touch slop (8dp); iOS uses a similar ~10pt allowance.
+const TOUCH_SLOP: f32 = 8.0;
+
+/// The in-flight touch sequence for the single-pointer touch model.
+///
+/// The first finger down owns the pointer stream; additional fingers are
+/// ignored until it lifts. Multi-touch gestures (pinch zoom) are a future
+/// primitive.
+#[derive(Debug, Clone)]
+pub(super) struct TouchSequence {
+    /// Platform finger id that owns the pointer stream.
+    id: u64,
+    /// Touch-down position (logical px); [`TOUCH_SLOP`] is measured from here.
+    start: (f32, f32),
+    /// Previous event position; scroll deltas are the movement between events.
+    last: (f32, f32),
+    /// What the sequence has resolved into.
+    mode: TouchMode,
+}
+
+/// How a touch sequence is currently interpreted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TouchMode {
+    /// Within slop of the touch-down: releasing here is a tap (click).
+    Tap,
+    /// A widget owns the gesture (pointer capture or drag-and-drop): pointer
+    /// events keep flowing to it and the sequence is never stolen for
+    /// scrolling.
+    Owned,
+    /// A scroll container stole the gesture: finger movement drives
+    /// [`ScrollEvent`]s and the pressed child's click was cancelled.
+    Scrolling,
+}
+
 /// Platform text-input state of the focused view.
 ///
 /// Produced by [`ViewTree::focused_ime`]; `Some` means the focused view
@@ -426,20 +463,13 @@ impl ViewTree {
                     ElementState::Released => PointerEventKind::Up,
                 };
 
-                // Calculate click count for multi-click detection
-                let click_count = if *element_state == ElementState::Pressed {
-                    self.update_click_count(button_num)
-                } else {
-                    self.click_count
-                };
-
                 let event = PointerEvent {
                     x: self.cursor_position.0,
                     y: self.cursor_position.1,
                     local_x: 0.0, // Computed by call_handler when dispatched
                     local_y: 0.0,
                     button: button_num,
-                    click_count,
+                    click_count: 0, // Stamped by pointer dispatch (one press = one count)
                     pointer_type: PointerType::Mouse,
                     modifiers: self.modifiers,
                     buttons_down: self.buttons_down,
@@ -493,6 +523,13 @@ impl ViewTree {
                     modifiers: self.modifiers,
                 };
                 self.handle_scroll_event(state, scroll_event);
+                Some(self.platform_output(state))
+            }
+
+            WindowEvent::Touch(touch) => {
+                let x = touch.location.x as f32 / self.scale_factor;
+                let y = touch.location.y as f32 / self.scale_factor;
+                self.handle_touch(state, touch.id, touch.phase, x, y);
                 Some(self.platform_output(state))
             }
 
@@ -562,38 +599,227 @@ impl ViewTree {
         }
     }
 
-    /// Updates click count based on timing, position, and button.
+    /// Translates one touch contact event into pointer and scroll dispatch.
     ///
-    /// Returns the new click count (1 for single click, 2 for double, 3 for triple).
-    fn update_click_count(&mut self, button: u8) -> u8 {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last_click_time);
+    /// This is the single-pointer touch model: the first finger down owns the
+    /// pointer stream; additional fingers are ignored until it lifts.
+    /// Coordinates are logical pixels.
+    ///
+    /// - `Started` seats hover/hit state with a synthetic move, then presses
+    ///   ([`PointerType::Touch`], button 0) — a tap focuses and clicks exactly
+    ///   like a mouse press, and double-taps count like double-clicks.
+    /// - `Moved` within [`TOUCH_SLOP`] keeps delivering pointer moves
+    ///   (captured widgets like scrollbar thumbs track the finger). Past slop
+    ///   the sequence resolves once: a gesture-owning widget keeps it, else a
+    ///   scroll container that consumes the movement steals it — the pressed
+    ///   child's click is cancelled and finger movement drives
+    ///   [`ScrollEvent`]s with gesture phases, so the scroll physics supply
+    ///   velocity estimation and flick momentum.
+    /// - `Ended` releases (click synthesis runs through the normal
+    ///   press-drag-cancel path) or, when scrolling, ends the scroll gesture
+    ///   so momentum begins.
+    /// - `Cancelled` aborts the sequence: pressed state clears, no click
+    ///   fires.
+    ///
+    /// [`handle_window_event`](Self::handle_window_event) calls this for
+    /// `WindowEvent::Touch`; embedders with their own touch source (e.g.
+    /// native Android) can call it directly.
+    pub fn handle_touch(
+        &mut self,
+        state: &mut super::InteractionContext,
+        id: u64,
+        phase: winit::event::TouchPhase,
+        x: f32,
+        y: f32,
+    ) {
+        use winit::event::TouchPhase;
 
-        let dx = self.cursor_position.0 - self.last_click_pos.0;
-        let dy = self.cursor_position.1 - self.last_click_pos.1;
-        let distance = (dx * dx + dy * dy).sqrt();
+        // Started claims the stream if it's free; every other phase must come
+        // from the finger that owns it.
+        match phase {
+            TouchPhase::Started => {
+                if self.active_touch.is_some() {
+                    return;
+                }
+                self.active_touch = Some(TouchSequence {
+                    id,
+                    start: (x, y),
+                    last: (x, y),
+                    mode: TouchMode::Tap,
+                });
+                self.cursor_position = (x, y);
+                self.buttons_down |= 1;
+                // Touch has no hover: the synthetic move seats hover/hit state
+                // at the contact point so the press lands exactly like a mouse
+                // press would.
+                let move_event = self.touch_pointer_event(x, y);
+                self.handle_pointer_event(state, move_event, PointerEventKind::Move);
+                let down_event = self.touch_pointer_event(x, y);
+                self.handle_pointer_event(state, down_event, PointerEventKind::Down);
+            }
 
-        // Check if this is a continuation of a click sequence
-        let is_continuation = button == self.last_click_button
-            && elapsed < self.double_click_interval
-            && distance < self.double_click_distance;
+            TouchPhase::Moved => {
+                let Some(seq) = self.active_touch.as_ref().filter(|s| s.id == id) else {
+                    return;
+                };
+                let (start, last, mode) = (seq.start, seq.last, seq.mode);
+                self.cursor_position = (x, y);
+                let (dx, dy) = (x - last.0, y - last.1);
 
-        self.last_click_time = now;
-        self.last_click_pos = self.cursor_position;
-        self.last_click_button = button;
+                let past_slop = {
+                    let (sx, sy) = (x - start.0, y - start.1);
+                    sx * sx + sy * sy > TOUCH_SLOP * TOUCH_SLOP
+                };
 
-        if is_continuation {
-            // Cycle through 1, 2, 3, then back to 1
-            self.click_count = if self.click_count >= 3 {
-                1
-            } else {
-                self.click_count + 1
-            };
-        } else {
-            self.click_count = 1;
+                let mode = match mode {
+                    TouchMode::Tap if past_slop => self.resolve_touch_drag(state, x, y, dx, dy),
+                    TouchMode::Tap | TouchMode::Owned => {
+                        let event = self.touch_pointer_event(x, y);
+                        self.handle_pointer_event(state, event, PointerEventKind::Move);
+                        mode
+                    }
+                    TouchMode::Scrolling => {
+                        self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Moved);
+                        TouchMode::Scrolling
+                    }
+                };
+
+                if let Some(seq) = &mut self.active_touch {
+                    seq.last = (x, y);
+                    seq.mode = mode;
+                }
+            }
+
+            TouchPhase::Ended => {
+                let Some(seq) = self.active_touch.take_if(|s| s.id == id) else {
+                    return;
+                };
+                let mode = seq.mode;
+                self.cursor_position = (x, y);
+                self.buttons_down &= !1;
+                match mode {
+                    TouchMode::Scrolling => {
+                        // Finger lifted: a zero-delta Ended arms the scroll
+                        // physics' momentum from its velocity estimate.
+                        self.dispatch_touch_scroll(state, x, y, 0.0, 0.0, ScrollPhase::Ended);
+                    }
+                    TouchMode::Tap | TouchMode::Owned => {
+                        let event = self.touch_pointer_event(x, y);
+                        self.handle_pointer_event(state, event, PointerEventKind::Up);
+                    }
+                }
+            }
+
+            TouchPhase::Cancelled => {
+                let Some(seq) = self.active_touch.take_if(|s| s.id == id) else {
+                    return;
+                };
+                let mode = seq.mode;
+                self.buttons_down &= !1;
+                match mode {
+                    TouchMode::Scrolling => {
+                        self.dispatch_touch_scroll(state, x, y, 0.0, 0.0, ScrollPhase::Cancelled);
+                    }
+                    TouchMode::Tap | TouchMode::Owned => {
+                        let event = self.touch_pointer_event(x, y);
+                        self.handle_pointer_event(state, event, PointerEventKind::Cancel);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Decides what a touch that moved past [`TOUCH_SLOP`] becomes.
+    ///
+    /// A widget that captured the pointer (scrollbar thumb, slider) or an
+    /// active drag-and-drop owns the gesture: pointer moves keep flowing to it
+    /// and the sequence is never stolen. Otherwise the movement is offered to
+    /// the scroll pipeline as the start of a drag-scroll — if a scroll
+    /// container consumes it, the pressed child's press was a misread of a
+    /// scroll, so its click is cancelled and the sequence scrolls from here
+    /// on. If nothing under the finger scrolls, the sequence stays with the
+    /// pressed view, matching mouse press-drag semantics.
+    fn resolve_touch_drag(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> TouchMode {
+        let owned = self.captured_view.is_some()
+            || self.drag_interaction.is_some()
+            || self
+                .overlays
+                .iter()
+                .any(|o| o.tree.captured().is_some() || o.tree.drag_interaction.is_some());
+        if owned {
+            let event = self.touch_pointer_event(x, y);
+            self.handle_pointer_event(state, event, PointerEventKind::Move);
+            return TouchMode::Owned;
         }
 
-        self.click_count
+        // The slop distance itself is consumed by the arbitration (content
+        // must not jump); the scroll starts from this event's movement.
+        if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started) {
+            let cancel = self.touch_pointer_event(x, y);
+            self.handle_pointer_event(state, cancel, PointerEventKind::Cancel);
+            TouchMode::Scrolling
+        } else {
+            let event = self.touch_pointer_event(x, y);
+            self.handle_pointer_event(state, event, PointerEventKind::Move);
+            TouchMode::Owned
+        }
+    }
+
+    /// Dispatches finger movement as a precise scroll event with gesture
+    /// phases. Returns whether a scroll container consumed it.
+    ///
+    /// The delta convention follows
+    /// [`scroll_up_amount`](crate::api::events::ScrollEvent::scroll_up_amount):
+    /// content follows the finger, so the event delta *is* the finger
+    /// movement (a finger moving down scrolls up, toward the content's top).
+    fn dispatch_touch_scroll(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        phase: ScrollPhase,
+    ) -> bool {
+        let event = ScrollEvent {
+            x,
+            y,
+            delta_x: dx,
+            delta_y: dy,
+            precise: true,
+            phase,
+            momentum: false,
+            modifiers: self.modifiers,
+        };
+        self.handle_scroll_event(state, event)
+    }
+
+    /// Builds a [`PointerEvent`] for the active touch at `(x, y)`. Local
+    /// coordinates and view dimensions are computed by `call_handler` at
+    /// dispatch, like the mouse translation above.
+    fn touch_pointer_event(&self, x: f32, y: f32) -> PointerEvent {
+        PointerEvent {
+            x,
+            y,
+            local_x: 0.0,
+            local_y: 0.0,
+            button: 0,
+            click_count: 0, // Stamped by pointer dispatch (one press = one count)
+            pointer_type: PointerType::Touch,
+            modifiers: self.modifiers,
+            buttons_down: self.buttons_down,
+            view_width: 0.0,
+            view_height: 0.0,
+            parent_width: 0.0,
+            parent_height: 0.0,
+        }
     }
 
     /// Handles IME (Input Method Editor) events for the focused view.
@@ -905,5 +1131,347 @@ mod momentum_tests {
         assert!(t.scroll_momentum);
         assert!(!t.track_scroll_momentum(ScrollPhase::Cancelled, FRAME_GAP, 0.0));
         assert!(!t.scroll_momentum);
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::super::InteractionContext;
+    use super::*;
+    use crate::api::{EventResult, Style, View};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use winit::event::TouchPhase;
+
+    /// A 400×300 tree with a 100×50 clickable button at the origin.
+    /// Returns the tree and the number of clicks received.
+    fn tree_with_button() -> (ViewTree, Arc<AtomicU32>) {
+        let clicks = Arc::new(AtomicU32::new(0));
+        let clicks_in = clicks.clone();
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move || {
+                clicks_in.fetch_add(1, Ordering::SeqCst);
+            });
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        (tree, clicks)
+    }
+
+    /// Like `tree_with_button`, but the button sits inside a full-size
+    /// container with an `on_scroll` handler that consumes and records
+    /// every event it sees: `(phase, delta_x, delta_y, precise)`.
+    type ScrollLog = Arc<Mutex<Vec<(ScrollPhase, f32, f32, bool)>>>;
+    fn tree_with_scrollable_button() -> (ViewTree, Arc<AtomicU32>, ScrollLog) {
+        let clicks = Arc::new(AtomicU32::new(0));
+        let clicks_in = clicks.clone();
+        let log: ScrollLog = Arc::new(Mutex::new(Vec::new()));
+        let log_in = log.clone();
+
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(move || {
+                clicks_in.fetch_add(1, Ordering::SeqCst);
+            });
+        let scrollable = View::new()
+            .key("scroller")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(move |e| {
+                log_in
+                    .lock()
+                    .unwrap()
+                    .push((e.phase, e.delta_x, e.delta_y, e.precise));
+                EventResult::Consume
+            })
+            .child(btn);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scrollable);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        (tree, clicks, log)
+    }
+
+    #[test]
+    fn tap_presses_focuses_and_clicks() {
+        let (mut tree, clicks) = tree_with_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        assert!(ctx.is_pressed("btn"), "touch-down must press");
+        assert!(ctx.is_focused("btn"), "touch-down must focus");
+
+        // A finger always wobbles a little; within slop it is still a tap.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 52.0, 27.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 52.0, 27.0);
+        assert!(!ctx.is_pressed("btn"), "release must clear the press");
+        assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn tap_reports_touch_pointer_type() {
+        let saw_touch = Arc::new(AtomicBool::new(false));
+        let saw = saw_touch.clone();
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click_event(move |e| {
+                saw.store(e.pointer_type == PointerType::Touch, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 25.0);
+        assert!(saw_touch.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn double_tap_counts_like_double_click() {
+        let count = Arc::new(AtomicU32::new(0));
+        let count_in = count.clone();
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click_event(move |e| {
+                count_in.store(e.click_count as u32, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        tree.set_double_click_interval(Duration::from_secs(10));
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Ended, 50.0, 25.0);
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn cancelled_touch_clears_press_without_click() {
+        let (mut tree, clicks) = tree_with_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        assert!(ctx.is_pressed("btn"));
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Cancelled, 50.0, 25.0);
+        assert!(!ctx.is_pressed("btn"), "cancel must clear the press");
+        assert_eq!(clicks.load(Ordering::SeqCst), 0, "cancel must not click");
+
+        // The sequence is over: a stray Ended for the same finger is ignored.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 25.0);
+        assert_eq!(clicks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn cancel_delivers_pointer_up_for_cleanup() {
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let cleaned_in = cleaned.clone();
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(move |_| {
+                cleaned_in.store(true, Ordering::SeqCst);
+                EventResult::Release
+            });
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Cancelled, 50.0, 25.0);
+        assert!(
+            cleaned.load(Ordering::SeqCst),
+            "a capturing widget must get its on_pointer_up on cancel to reset gesture state"
+        );
+        assert!(tree.captured().is_none(), "cancel must release capture");
+    }
+
+    #[test]
+    fn second_finger_is_ignored() {
+        let (mut tree, clicks) = tree_with_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        // A second finger lands, drags far, and lifts: all ignored.
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Started, 200.0, 200.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Moved, 200.0, 100.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Ended, 200.0, 100.0);
+        assert_eq!(clicks.load(Ordering::SeqCst), 0);
+        assert!(ctx.is_pressed("btn"), "owning finger's press survives");
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 25.0);
+        assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn drag_past_slop_steals_for_scrolling() {
+        let (mut tree, clicks, log) = tree_with_scrollable_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        assert!(ctx.is_pressed("btn"));
+
+        // 20px vertical drag: past slop, so the scroll container steals.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 45.0);
+        assert!(
+            !ctx.is_pressed("btn"),
+            "steal must cancel the child's press"
+        );
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 50.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 50.0);
+        assert_eq!(clicks.load(Ordering::SeqCst), 0, "a scroll is not a tap");
+
+        let log = log.lock().unwrap();
+        // Content follows the finger: a downward drag is a scroll toward the
+        // content's top, i.e. positive delta_y (the scroll-up convention).
+        assert_eq!(log[0].0, ScrollPhase::Started);
+        assert_eq!(log[0].2, 20.0);
+        assert!(log[0].3, "touch deltas are precise pixels");
+        assert_eq!(log[1], (ScrollPhase::Moved, 0.0, 5.0, true));
+        // The lift ends the gesture so momentum can begin.
+        assert_eq!(log[2], (ScrollPhase::Ended, 0.0, 0.0, true));
+    }
+
+    #[test]
+    fn drag_within_slop_stays_a_tap() {
+        let (mut tree, clicks, log) = tree_with_scrollable_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 52.0, 28.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 52.0, 28.0);
+
+        assert_eq!(clicks.load(Ordering::SeqCst), 1);
+        assert!(log.lock().unwrap().is_empty(), "no scroll within slop");
+    }
+
+    #[test]
+    fn drag_without_scrollable_keeps_mouse_semantics() {
+        // Nothing under the finger scrolls: the sequence stays with the
+        // pressed view, and releasing over it clicks — like a mouse drag.
+        let (mut tree, clicks) = tree_with_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 80.0, 40.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 25.0);
+        assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn captured_view_owns_the_gesture() {
+        // A widget that captures on press (scrollbar thumb, slider) keeps
+        // receiving pointer moves; the scroll container must never steal.
+        let moves = Arc::new(AtomicU32::new(0));
+        let moves_in = moves.clone();
+        let log: ScrollLog = Arc::new(Mutex::new(Vec::new()));
+        let log_in = log.clone();
+
+        let thumb = View::new()
+            .key("thumb")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_move(move |_| {
+                moves_in.fetch_add(1, Ordering::SeqCst);
+                EventResult::Consume
+            })
+            .on_pointer_up(|_| EventResult::Release);
+        let scrollable = View::new()
+            .key("scroller")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(move |e| {
+                log_in
+                    .lock()
+                    .unwrap()
+                    .push((e.phase, e.delta_x, e.delta_y, e.precise));
+                EventResult::Consume
+            })
+            .child(thumb);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(scrollable);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 60.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 90.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 90.0);
+
+        assert!(log.lock().unwrap().is_empty(), "captured gesture is never stolen");
+        assert!(moves.load(Ordering::SeqCst) >= 2, "moves keep flowing to the captor");
+        assert!(tree.captured().is_none(), "release ends the capture");
+    }
+
+    #[test]
+    fn cancelled_scroll_ends_with_cancelled_phase() {
+        let (mut tree, clicks, log) = tree_with_scrollable_button();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 45.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Cancelled, 50.0, 45.0);
+
+        assert_eq!(clicks.load(Ordering::SeqCst), 0);
+        let log = log.lock().unwrap();
+        assert_eq!(log.last().unwrap().0, ScrollPhase::Cancelled);
+    }
+
+    #[test]
+    fn scroll_steal_feeds_scroller_momentum() {
+        // End-to-end through the physics: the phase stream a stolen touch
+        // produces must leave a Scroller with armed momentum after the lift.
+        let mut scroller = crate::layout::Scroller::new().with_manual_clock();
+        scroller.set_vertical_bounds(2000.0, 300.0);
+
+        let events = [
+            (ScrollPhase::Started, -30.0, 0.0),
+            (ScrollPhase::Moved, -30.0, 0.016),
+            (ScrollPhase::Moved, -30.0, 0.016),
+            (ScrollPhase::Ended, 0.0, 0.016),
+        ];
+        for (phase, dy, dt) in events {
+            scroller.advance_time(dt);
+            let event = ScrollEvent {
+                x: 50.0,
+                y: 45.0,
+                delta_x: 0.0,
+                delta_y: dy,
+                precise: true,
+                phase,
+                momentum: false,
+                modifiers: Modifiers::default(),
+            };
+            scroller.apply_event_vertical(&event);
+        }
+        assert!(
+            scroller.velocity() > 100.0,
+            "an upward flick must arm downward-content momentum, got {}",
+            scroller.velocity()
+        );
+        assert!(scroller.offset() > 0.0, "the drag itself scrolled");
     }
 }

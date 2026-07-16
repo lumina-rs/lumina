@@ -641,6 +641,11 @@ pub enum PointerEventKind {
     Up,
     /// Pointer moved.
     Move,
+    /// Pointer sequence aborted without a release (system took the touch,
+    /// or a scroll container stole the gesture). Delivered through the
+    /// `on_pointer_up` handler for cleanup; click synthesis never runs.
+    /// Event filters see this kind and can tell a cancel from a real release.
+    Cancel,
     /// Click (pointer down + up on same view).
     Click,
     /// Double-click.
