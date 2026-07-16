@@ -66,9 +66,6 @@ pub struct ContentLayerEntry {
     /// freeze content short of its rest position, so they never validate
     /// the cache for reuse.
     pub quiescent: bool,
-    /// Viewport dimensions (width, height) in logical pixels — the
-    /// container's visible window, not the texture size.
-    pub viewport: (f32, f32),
     /// Coverage margins in logical pixels [left, top, right, bottom]: how far
     /// beyond the viewport the texture's content extends on each side, as
     /// rendered at [`rendered_offset`](Self::rendered_offset). Zero on axes
@@ -83,13 +80,12 @@ pub const DEFAULT_OVERSCAN_FACTOR: f32 = 1.0;
 
 impl ContentLayerEntry {
     /// Creates a new content layer entry with no cached texture.
-    pub fn new(viewport_width: f32, viewport_height: f32) -> Self {
+    pub fn new() -> Self {
         Self {
             target: None,
             rendered_offset: (0.0, 0.0),
             rendered_at_rebuild: 0,
             quiescent: false,
-            viewport: (viewport_width, viewport_height),
             coverage: [0.0; 4],
         }
     }
@@ -199,15 +195,10 @@ impl ContentLayerCache {
     }
 
     /// Gets or creates a content layer entry for the given scroll container key.
-    pub fn get_or_create(
-        &mut self,
-        key: &str,
-        viewport_width: f32,
-        viewport_height: f32,
-    ) -> &mut ContentLayerEntry {
+    pub fn get_or_create(&mut self, key: &str) -> &mut ContentLayerEntry {
         self.entries
             .entry(key.to_string())
-            .or_insert_with(|| ContentLayerEntry::new(viewport_width, viewport_height))
+            .or_insert_with(ContentLayerEntry::new)
     }
 
     /// Gets an existing content layer entry.
@@ -366,7 +357,7 @@ mod tests {
     #[test]
     fn non_quiescent_render_never_validates() {
         let mut cache = ContentLayerCache::new();
-        let entry = cache.get_or_create("scroller", 400.0, 300.0);
+        let entry = cache.get_or_create("scroller");
         with_target(entry);
 
         // In-motion render: serves this frame's blit, but is a snapshot.
@@ -386,14 +377,14 @@ mod tests {
 
     #[test]
     fn new_entry_has_no_target() {
-        let entry = ContentLayerEntry::new(400.0, 300.0);
+        let entry = ContentLayerEntry::new();
         assert!(entry.target.is_none());
         assert!(!entry.is_valid((0.0, 0.0), 0));
     }
 
     #[test]
     fn valid_after_render() {
-        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
         entry.mark_rendered((0.0, 100.0), [0.0, 300.0, 0.0, 300.0], 5, true);
 
@@ -410,7 +401,7 @@ mod tests {
 
     #[test]
     fn invalid_after_rebuild() {
-        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
         entry.mark_rendered((0.0, 100.0), [0.0, 300.0, 0.0, 300.0], 5, true);
 
@@ -420,7 +411,7 @@ mod tests {
 
     #[test]
     fn invalid_when_scroll_past_overscan() {
-        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
         entry.mark_rendered((0.0, 0.0), [0.0, 0.0, 0.0, 300.0], 5, true);
 
@@ -437,7 +428,7 @@ mod tests {
         let mut cache = ContentLayerCache::new();
         assert!(cache.is_empty());
 
-        let entry = cache.get_or_create("scroller-1", 400.0, 300.0);
+        let entry = cache.get_or_create("scroller-1");
         with_target(entry);
         entry.mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
 
@@ -450,10 +441,10 @@ mod tests {
     fn cache_evict_stale() {
         let mut cache = ContentLayerCache::new();
 
-        let e1 = cache.get_or_create("fresh", 400.0, 300.0);
+        let e1 = cache.get_or_create("fresh");
         e1.mark_rendered((0.0, 0.0), [0.0; 4], 10, true);
 
-        let e2 = cache.get_or_create("stale", 400.0, 300.0);
+        let e2 = cache.get_or_create("stale");
         e2.mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
 
         assert_eq!(cache.len(), 2);
@@ -473,7 +464,7 @@ mod tests {
 
     #[test]
     fn blit_source_window_tracks_position_within_coverage() {
-        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
         // Container at window (10, 20), rendered at offset -300 with 300px
         // coverage both ways: texture rows [0, 900) cover content rows
@@ -496,7 +487,7 @@ mod tests {
 
     #[test]
     fn blit_source_window_snaps_to_whole_physical_pixels() {
-        let mut entry = ContentLayerEntry::new(400.0, 300.0);
+        let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
         entry.mark_rendered((0.0, -300.0), [0.0, 300.0, 0.0, 300.0], 1, true);
         let dest = [0.0, 0.0, 800.0, 600.0];
@@ -561,7 +552,7 @@ mod tests {
                     .iter()
                     .any(|g| g.scroll_container_key.as_deref() == Some(sc.key.as_str()));
                 if has_fresh_quads {
-                    let entry = cache.get_or_create(&sc.key, sc.bounds[2], sc.bounds[3]);
+                    let entry = cache.get_or_create(&sc.key);
                     entry.target = Some(Arc::clone(target));
                     entry.mark_rendered(sc.offset, sc.overscan, rebuild, quiescent);
                     fresh.push((sc.key.clone(), sc.offset));

@@ -130,6 +130,7 @@ struct LayerOffsets {
     /// Offset to add to Overlay quad z-indices (on top of fg_offset).
     overlay_offset: f32,
     /// Minimum z-index of Foreground quads (used for text layer promotion in `from_items`).
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     fg_min: f32,
 }
 
@@ -262,6 +263,9 @@ impl RenderBatch {
     /// For `Quads` batches, this requires access to the sorted quad buffer
     /// and is computed separately. Use `SortedRenderData::batch_min_z()` instead.
     /// This method returns `f32::MAX` for `Quads` as a sentinel.
+    // Dead in no-text builds only transitively: its caller `batch_min_z`
+    // belongs to the texture-quad injection machinery (Phase 4 call).
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     pub fn min_z(&self) -> f32 {
         match self {
             RenderBatch::Quads { .. } => f32::MAX, // Use batch_min_z for quads
@@ -1393,7 +1397,8 @@ pub struct CompositorState {
     pub max_backdrop_regions: usize,
 
     /// Global min z-index for consistent normalization between quads and text.
-    /// Set before rendering interleaved quads/text, used by text rendering functions.
+    /// Set before rendering interleaved quads/text, read by text rendering functions.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     pub current_min_z: Option<f32>,
 
     /// Global max z-index for consistent normalization between quads and text.
@@ -1846,12 +1851,15 @@ impl CompositorState {
     }
 
     /// Returns the physical width.
+    // Read by the text render paths; quad paths destructure `physical_size`.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     #[inline]
     pub fn width(&self) -> u32 {
         self.physical_size.0
     }
 
     /// Returns the physical height.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     #[inline]
     pub fn height(&self) -> u32 {
         self.physical_size.1

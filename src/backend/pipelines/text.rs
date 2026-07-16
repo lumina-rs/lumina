@@ -370,10 +370,13 @@ impl TextPipeline {
     /// the terminal render call (RTT trees, fade layers) share the
     /// submission with passes recorded after it, so the cursor must keep
     /// wrapping continuously to keep in-flight writes on distinct slots.
+    #[cfg(feature = "text")]
     pub(crate) fn begin_frame_uniforms(&self) {
         self.uniform_writes.set(0);
     }
 
+    /// Writes per-pass uniforms into the next dynamic-offset slot and
+    /// returns that slot's byte offset for `set_bind_group`.
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) -> u32 {
         let writes = self.uniform_writes.get() + 1;
         self.uniform_writes.set(writes);
@@ -721,10 +724,13 @@ impl StyledTextPipeline {
     /// the terminal render call (RTT trees, fade layers) share the
     /// submission with passes recorded after it, so the cursor must keep
     /// wrapping continuously to keep in-flight writes on distinct slots.
+    #[cfg(feature = "text")]
     pub(crate) fn begin_frame_uniforms(&self) {
         self.uniform_writes.set(0);
     }
 
+    /// Writes per-pass uniforms into the next dynamic-offset slot and
+    /// returns that slot's byte offset for `set_bind_group`.
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &TextUniforms) -> u32 {
         let writes = self.uniform_writes.get() + 1;
         self.uniform_writes.set(writes);

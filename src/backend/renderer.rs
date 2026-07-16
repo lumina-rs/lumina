@@ -2246,6 +2246,8 @@ impl Renderer<'static> {
     ///
     /// # Errors
     /// Returns an error if GPU initialization fails.
+    // `event_loop` feeds the AccessKit adapter, gated inside.
+    #[cfg_attr(any(not(feature = "a11y"), target_arch = "wasm32"), allow(unused_variables))]
     pub async fn from_arc_window(
         window: Arc<winit::window::Window>,
         width: u32,

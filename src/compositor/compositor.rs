@@ -2797,6 +2797,8 @@ impl Compositor {
     ///     time,
     /// )?;
     /// ```
+    // `textures` and `scale` feed the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     pub fn render_to_view(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -5701,16 +5703,7 @@ impl Compositor {
                 }
             }
 
-            // The entry's viewport is the container's *window* (its bounds);
-            // the texture is larger by the coverage margins recorded below.
-            let (viewport_w, viewport_h) = scroll_containers
-                .iter()
-                .find(|sc| sc.key == *key)
-                .map(|sc| (sc.bounds[2], sc.bounds[3]))
-                .unwrap_or((target.width as f32 / scale, target.height as f32 / scale));
-            let entry = self
-                .content_layer_cache
-                .get_or_create(key, viewport_w, viewport_h);
+            let entry = self.content_layer_cache.get_or_create(key);
             entry.target = Some(std::sync::Arc::clone(target));
             // Record the offset this content was actually positioned with and
             // the coverage margins rendered around it — validity later
@@ -10257,6 +10250,9 @@ impl Compositor {
     /// validity (boundary crossings and settles), so the extra pass overhead
     /// and the transient stencil allocation are not hot-path costs.
     #[allow(clippy::too_many_arguments)]
+    // The ensure_cleared macro's trailing `load_op = Load` is unread on its
+    // final expansion by construction.
+    #[allow(unused_assignments)]
     fn render_scroll_container_content(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,

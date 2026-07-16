@@ -28,6 +28,7 @@
 /// A scene whose quads never rise above its text z values (the common case)
 /// returns no cuts — one band, byte-identical phase structure to the
 /// unbanded renderer.
+#[cfg(feature = "text")]
 pub(crate) fn compute_cuts(
     text_z: impl Iterator<Item = f32>,
     quad_z: impl Iterator<Item = f32>,
@@ -55,11 +56,13 @@ pub(crate) fn band_of(cuts: &[f32], z: f32) -> u32 {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "text")]
     #[test]
     fn no_text_means_no_cuts() {
         assert!(compute_cuts([].into_iter(), [0.0, 5.0].into_iter()).is_empty());
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn no_quads_above_means_no_cuts() {
         // Quads at or below every text z: nothing to split.
@@ -67,6 +70,7 @@ mod tests {
         assert!(cuts.is_empty());
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn single_cut_partitions_quads_around_text() {
         let cuts = compute_cuts([0.0].into_iter(), [0.0, 2.0].into_iter());
@@ -77,12 +81,14 @@ mod tests {
         assert_eq!(band_of(&cuts, 2.0), 1);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn duplicate_text_z_yields_one_cut() {
         let cuts = compute_cuts([0.0, 0.0, 0.0].into_iter(), [1.0].into_iter());
         assert_eq!(cuts, vec![0.0]);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn multiple_cuts_band_in_order() {
         // Page text at 0, card text at 5, quads at 0 / 5 / 9.
@@ -94,6 +100,7 @@ mod tests {
         assert_eq!(band_of(&cuts, 9.0), 2); // decoration above card text
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn text_above_all_quads_folds_into_last_band() {
         // Text at 7 has no quad above it: pruned, no third band.
@@ -102,6 +109,7 @@ mod tests {
         assert_eq!(band_of(&cuts, 7.0), 1); // renders with the final text band
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn non_finite_z_never_cuts_and_bands_low() {
         let cuts = compute_cuts(

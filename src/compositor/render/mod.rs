@@ -1188,6 +1188,8 @@ impl Compositor {
     /// 4. Swap feedback buffers for next frame
     ///
     /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
+    // `scale` feeds the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn render_with_feedback(
         &mut self,
         device: &wgpu::Device,
@@ -2160,6 +2162,8 @@ impl Compositor {
     /// the region's `solid_fallback_color`.
     ///
     /// Uses unified executor with plan_solid_backdrop for consistent rendering.
+    // `scale` feeds the text passes, gated inside.
+    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn render_with_solid_backdrop(
         &mut self,
         device: &wgpu::Device,
