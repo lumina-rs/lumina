@@ -12265,7 +12265,10 @@ mod grid_layout {
                 .height_percent(100.0)
                 .grid_columns([GridTrack::repeat(
                     RepeatCount::AutoFill,
-                    vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+                    vec![GridTrack::minmax(
+                        TrackBound::Px(280.0),
+                        TrackBound::Fr(1.0),
+                    )],
                 )])
                 .grid_auto_rows([GridTrack::Px(100.0)])
                 .gap(16.0),
@@ -12287,13 +12290,21 @@ mod grid_layout {
             let id = tree.find_view_by_key(key).unwrap();
             tree.get_bounds(id).unwrap().y
         };
-        assert_eq!(row_of(&tree, "c2"), 0.0, "three columns: third card in row 1");
+        assert_eq!(
+            row_of(&tree, "c2"),
+            0.0,
+            "three columns: third card in row 1"
+        );
         assert_eq!(row_of(&tree, "c3"), 116.0, "fourth card wraps to row 2");
 
         // Viewport 892 → grid container 592 → 2 columns. Same tree, no
         // rebuild — the column count re-resolves at layout time.
         tree.compute_layout(892.0, 800.0).unwrap();
-        assert_eq!(row_of(&tree, "c1"), 0.0, "two columns: second card in row 1");
+        assert_eq!(
+            row_of(&tree, "c1"),
+            0.0,
+            "two columns: second card in row 1"
+        );
         assert_eq!(row_of(&tree, "c2"), 116.0, "third card wraps to row 2");
     }
 

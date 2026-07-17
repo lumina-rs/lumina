@@ -1757,7 +1757,9 @@ fn default_gradient_space_follows_gamma_compositing() {
 
 mod grid {
     use super::*;
-    use crate::api::style::{Display, GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound};
+    use crate::api::style::{
+        Display, GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound,
+    };
 
     #[test]
     fn default_display_is_flex() {
@@ -1835,7 +1837,10 @@ mod grid {
 
     #[test]
     fn layout_hash_covers_display() {
-        assert_ne!(Style::new().layout_hash(), Style::new().grid().layout_hash());
+        assert_ne!(
+            Style::new().layout_hash(),
+            Style::new().grid().layout_hash()
+        );
     }
 
     #[test]
@@ -1849,11 +1854,17 @@ mod grid {
     fn layout_hash_covers_repeat_count() {
         let fill = Style::new().grid_columns([GridTrack::repeat(
             RepeatCount::AutoFill,
-            vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+            vec![GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0),
+            )],
         )]);
         let fit = Style::new().grid_columns([GridTrack::repeat(
             RepeatCount::AutoFit,
-            vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+            vec![GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0),
+            )],
         )]);
         assert_ne!(fill.layout_hash(), fit.layout_hash());
     }
@@ -1871,7 +1882,9 @@ mod grid {
         );
         assert_ne!(
             base.layout_hash(),
-            Style::new().grid_auto_flow(GridAutoFlow::Column).layout_hash()
+            Style::new()
+                .grid_auto_flow(GridAutoFlow::Column)
+                .layout_hash()
         );
         assert_ne!(base.layout_hash(), Style::new().row_gap(8.0).layout_hash());
         assert_ne!(
@@ -1886,7 +1899,10 @@ mod grid {
             Style::new()
                 .grid_columns([GridTrack::repeat(
                     RepeatCount::AutoFill,
-                    vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+                    vec![GridTrack::minmax(
+                        TrackBound::Px(280.0),
+                        TrackBound::Fr(1.0),
+                    )],
                 )])
                 .grid_auto_rows([GridTrack::Px(180.0)])
                 .gap(16.0)
@@ -1902,7 +1918,9 @@ mod grid {
         let base = Style::new();
         assert_ne!(
             base.visual_hash(),
-            Style::new().grid_columns([GridTrack::Fr(1.0)]).visual_hash()
+            Style::new()
+                .grid_columns([GridTrack::Fr(1.0)])
+                .visual_hash()
         );
         assert_ne!(base.visual_hash(), Style::new().row_gap(8.0).visual_hash());
         assert_ne!(

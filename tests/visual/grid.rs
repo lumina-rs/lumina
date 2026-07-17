@@ -55,7 +55,11 @@ fn render_grid_golden(name: &str, width: u32, height: u32, root: View) {
 
     harness.compositor_mut().queue_positioned_text(&scene.text);
     let result = harness
-        .render_clipped_groups_and_compare(&format!("grid/{name}"), &scene.quad_groups, wgpu::Color::BLACK)
+        .render_clipped_groups_and_compare(
+            &format!("grid/{name}"),
+            &scene.quad_groups,
+            wgpu::Color::BLACK,
+        )
         .expect("Render failed");
 
     assert!(
@@ -83,7 +87,10 @@ fn auto_fill_card_grid() -> View {
         s.width_percent(100.0)
             .grid_columns([GridTrack::repeat(
                 RepeatCount::AutoFill,
-                vec![GridTrack::minmax(TrackBound::Px(140.0), TrackBound::Fr(1.0))],
+                vec![GridTrack::minmax(
+                    TrackBound::Px(140.0),
+                    TrackBound::Fr(1.0),
+                )],
             )])
             .grid_auto_rows([GridTrack::Px(90.0)])
             .gap(12.0)
@@ -156,16 +163,13 @@ fn golden_grid_column_span() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_grid_dashboard_template() {
-    let header = View::new()
-        .text("Header")
-        .font_size(20.0)
-        .with_style(|s| {
-            s.background(Color::srgb(0.20, 0.22, 0.30))
-                .corner_radius(10.0)
-                .padding(10.0)
-                .text_color(Color::WHITE)
-                .grid_column(GridPlacement::LineRange(1, -1))
-        });
+    let header = View::new().text("Header").font_size(20.0).with_style(|s| {
+        s.background(Color::srgb(0.20, 0.22, 0.30))
+            .corner_radius(10.0)
+            .padding(10.0)
+            .text_color(Color::WHITE)
+            .grid_column(GridPlacement::LineRange(1, -1))
+    });
     let grid = View::new()
         .with_style(|s| {
             s.width_percent(100.0)

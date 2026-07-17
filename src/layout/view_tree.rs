@@ -1211,7 +1211,10 @@ impl ViewTree {
                 let (child_w, child_h) = if child.style.overflow == Overflow::Visible {
                     (
                         child_layout.size.width.max(child_layout.content_size.width),
-                        child_layout.size.height.max(child_layout.content_size.height),
+                        child_layout
+                            .size
+                            .height
+                            .max(child_layout.content_size.height),
                     )
                 } else {
                     (child_layout.size.width, child_layout.size.height)

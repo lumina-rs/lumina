@@ -371,18 +371,27 @@ mod tests {
     fn layout_hash_equal_tracks_hash_equal() {
         let a = GridTrack::repeat(
             RepeatCount::AutoFill,
-            vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+            vec![GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0),
+            )],
         );
         let b = GridTrack::repeat(
             RepeatCount::AutoFill,
-            vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+            vec![GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0),
+            )],
         );
         assert_eq!(hash_of(&a), hash_of(&b));
     }
 
     #[test]
     fn layout_hash_distinguishes_payload_values() {
-        assert_ne!(hash_of(&GridTrack::Px(100.0)), hash_of(&GridTrack::Px(200.0)));
+        assert_ne!(
+            hash_of(&GridTrack::Px(100.0)),
+            hash_of(&GridTrack::Px(200.0))
+        );
         assert_ne!(hash_of(&GridTrack::Fr(1.0)), hash_of(&GridTrack::Fr(2.0)));
     }
 
@@ -414,14 +423,8 @@ mod tests {
             p.layout_hash(&mut hasher);
             hasher.finish()
         };
-        assert_ne!(
-            hash(&GridPlacement::Span(2)),
-            hash(&GridPlacement::Span(3))
-        );
-        assert_ne!(
-            hash(&GridPlacement::Line(2)),
-            hash(&GridPlacement::Span(2))
-        );
+        assert_ne!(hash(&GridPlacement::Span(2)), hash(&GridPlacement::Span(3)));
+        assert_ne!(hash(&GridPlacement::Line(2)), hash(&GridPlacement::Span(2)));
         assert_ne!(
             hash(&GridPlacement::LineSpan(1, 2)),
             hash(&GridPlacement::LineRange(1, 2))

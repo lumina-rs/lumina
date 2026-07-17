@@ -232,9 +232,10 @@ pub fn convert_grid_placement(
         crate::api::GridPlacement::Line(line) => {
             (TaffyPlacement::Line(line.into()), TaffyPlacement::Auto)
         }
-        crate::api::GridPlacement::LineSpan(line, span) => {
-            (TaffyPlacement::Line(line.into()), TaffyPlacement::Span(span))
-        }
+        crate::api::GridPlacement::LineSpan(line, span) => (
+            TaffyPlacement::Line(line.into()),
+            TaffyPlacement::Span(span),
+        ),
         crate::api::GridPlacement::LineRange(start, end) => (
             TaffyPlacement::Line(start.into()),
             TaffyPlacement::Line(end.into()),
@@ -628,8 +629,11 @@ mod tests {
             TrackSizingFunction::fit_content(LengthPercentage::length(200.0))
         );
         assert_eq!(
-            convert_track_size(&GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0)))
-                .unwrap(),
+            convert_track_size(&GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0)
+            ))
+            .unwrap(),
             TrackSizingFunction {
                 min: taffy::style::MinTrackSizingFunction::length(280.0),
                 max: taffy::style::MaxTrackSizingFunction::fr(1.0),
@@ -643,7 +647,10 @@ mod tests {
         let components: Vec<taffy::style::GridTemplateComponent<String>> =
             convert_track_list(&[GridTrack::repeat(
                 RepeatCount::AutoFill,
-                vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0),
+                )],
             )]);
         assert_eq!(components.len(), 1);
         match &components[0] {
@@ -774,7 +781,10 @@ mod tests {
             .size(container_width, 800.0)
             .grid_columns([GridTrack::repeat(
                 RepeatCount::AutoFill,
-                vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0),
+                )],
             )])
             .grid_auto_rows([GridTrack::Px(100.0)])
             .gap(16.0);
@@ -815,7 +825,10 @@ mod tests {
                 .size(1200.0, 200.0)
                 .grid_columns([GridTrack::repeat(
                     count,
-                    vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+                    vec![GridTrack::minmax(
+                        TrackBound::Px(280.0),
+                        TrackBound::Fr(1.0),
+                    )],
                 )])
                 .gap(16.0)
         };
@@ -834,8 +847,7 @@ mod tests {
             Overflow::Visible,
         );
         assert_eq!(
-            fill[0].2,
-            288.0,
+            fill[0].2, 288.0,
             "ghost tracks keep auto-fill items at 4-column width"
         );
     }
@@ -893,8 +905,7 @@ mod tests {
         let child = ApiStyle::new().min_width(500.0);
         let (rects, _) = compute_grid(container, vec![child], Overflow::Visible);
         assert_eq!(
-            rects[0].2,
-            500.0,
+            rects[0].2, 500.0,
             "track grows to the item's min-content floor"
         );
     }
@@ -959,7 +970,11 @@ mod tests {
             .grid_auto_rows([GridTrack::Px(60.0)]);
         let children = (0..4).map(|_| ApiStyle::new()).collect();
         let (rects, container_layout) = compute_grid(container, children, Overflow::Visible);
-        assert_eq!(rects[3], (0.0, 180.0, 200.0, 60.0), "items truly extend to 240");
+        assert_eq!(
+            rects[3],
+            (0.0, 180.0, 200.0, 60.0),
+            "items truly extend to 240"
+        );
         assert_eq!(container_layout.size.height, 100.0);
         assert_eq!(
             container_layout.content_size.height, 60.0,
@@ -967,4 +982,3 @@ mod tests {
         );
     }
 }
-

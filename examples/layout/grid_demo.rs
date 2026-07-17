@@ -29,9 +29,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{
-    ActivityState, Color, GridTrack, Renderer, RepeatCount, TrackBound, View, ViewTree,
-};
+use lumina::{ActivityState, Color, GridTrack, Renderer, RepeatCount, TrackBound, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -40,7 +38,14 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 const BG: Color = Color::rgb(23, 23, 31);
 const CARD_TITLES: [&str; 9] = [
-    "Featured", "Analytics", "Reports", "Inbox", "Calendar", "Contacts", "Settings", "Billing",
+    "Featured",
+    "Analytics",
+    "Reports",
+    "Inbox",
+    "Calendar",
+    "Contacts",
+    "Settings",
+    "Billing",
     "Support",
 ];
 
@@ -77,7 +82,10 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
         s.width_percent(100.0)
             .grid_columns([GridTrack::repeat(
                 RepeatCount::AutoFill,
-                vec![GridTrack::minmax(TrackBound::Px(220.0), TrackBound::Fr(1.0))],
+                vec![GridTrack::minmax(
+                    TrackBound::Px(220.0),
+                    TrackBound::Fr(1.0),
+                )],
             )])
             .grid_auto_rows([GridTrack::Px(120.0)])
             .gap(16.0)
