@@ -266,7 +266,6 @@ impl ClippedGroupRange {
 
 /// Describes one quad's backdrop classification for stratum splitting.
 /// Used by [`compute_stratum_boundaries`] to decide where strata split.
-#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 struct QuadBackdropInfo {
     /// Whether this quad is a backdrop quad (material or flag).
@@ -275,57 +274,112 @@ struct QuadBackdropInfo {
     original_z: f32,
 }
 
-/// Computes stratum boundary indices from a sequence of quad backdrop
-/// classifications. Returns a list of `(start, count, backdrop_region_count)`
-/// tuples, one per stratum. The final stratum always has
-/// `backdrop_region_count == 0`.
-///
-/// This is a pure-logic mirror of the accumulator in `render_clipped_quads`.
-/// It exists so the edge-case-rich boundary logic can be tested directly
-/// without GPU resources. **Test-only**: production renders an equivalent
-/// inline loop that also interleaves GPU material lookups and buffer writes.
-/// A follow-up plan consolidates the two (see
-/// `docs/implementation_plans/STRATUM_BOUNDARIES_UNIFICATION_PLAN.md`).
+/// One stratum in local (`0..quads.len()`) index space, as computed by
+/// [`compute_stratum_boundaries`]. `render_clipped_quads` offsets `start`
+/// by the group's position in `scaled_quad_buffer` to build a [`Stratum`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StratumBounds {
+    /// First quad of this stratum's content range (local index).
+    start: u32,
+    /// Number of quads in this stratum's content range.
+    count: u32,
+    /// Local indices of the backdrop quads whose regions attach to this
+    /// stratum. Indices, not a count: merged same-z backdrops need not be
+    /// consecutive — a content quad tied at the same z can sit between
+    /// them in the z-sorted input.
+    region_sources: Vec<u32>,
+}
+
+/// Computes stratum boundaries from a sequence of quad backdrop
+/// classifications. Returns one [`StratumBounds`] per stratum; the final
+/// stratum always has empty `region_sources`.
 ///
 /// **Splitting rule:** every backdrop quad creates a z-boundary. The content
 /// before it closes into a stratum, and the backdrop quad starts the next one.
 /// Multiple backdrops at the same z merge into one boundary (sibling cards
 /// that blur the same source). The backdrop's region is assigned to the
-/// stratum *it closed* (via `last_mut`), so the composite runs after that
-/// stratum's content renders. The backdrop quad's own SDF (glass fill, border)
-/// then renders in the subsequent stratum, on top of the composite.
-#[cfg(test)]
-fn compute_stratum_boundaries(quads: &[QuadBackdropInfo]) -> Vec<(u32, u32, u32)> {
+/// stratum *it closed*, so the composite runs after that stratum's content
+/// renders. The backdrop quad's own SDF (glass fill, border) then renders in
+/// the subsequent stratum, on top of the composite.
+fn compute_stratum_boundaries(quads: &[QuadBackdropInfo]) -> Vec<StratumBounds> {
     if quads.is_empty() {
-        return vec![(0, 0, 0)];
+        return vec![StratumBounds {
+            start: 0,
+            count: 0,
+            region_sources: Vec::new(),
+        }];
     }
 
-    let mut strata: Vec<(u32, u32, u32)> = Vec::new();
+    let mut strata: Vec<StratumBounds> = Vec::new();
     let mut current_start: u32 = 0;
     let mut last_backdrop_z: Option<f32> = None;
 
     for (i, info) in quads.iter().enumerate() {
         if info.is_backdrop {
             let here = i as u32;
-            let is_new_boundary = last_backdrop_z.map_or(true, |z| z < info.original_z);
+            let is_new_boundary = last_backdrop_z.is_none_or(|z| z < info.original_z);
 
             if is_new_boundary {
                 // Close the current stratum (content up to this point).
-                strata.push((current_start, here - current_start, 0));
+                strata.push(StratumBounds {
+                    start: current_start,
+                    count: here - current_start,
+                    region_sources: Vec::new(),
+                });
                 current_start = here;
             }
 
-            // This region belongs to the stratum we just closed.
-            strata.last_mut().unwrap().2 += 1;
+            // This region belongs to the stratum we just closed. A stratum
+            // was pushed above (or one existed from a previous backdrop at
+            // the same z), so `last_mut` is always Some here.
+            if let Some(stratum) = strata.last_mut() {
+                stratum.region_sources.push(here);
+            }
             last_backdrop_z = Some(info.original_z);
         }
     }
 
-    // Close the final stratum — always has 0 regions.
-    let final_end = quads.len() as u32;
-    strata.push((current_start, final_end - current_start, 0));
+    // Close the final stratum — always has no regions.
+    strata.push(StratumBounds {
+        start: current_start,
+        count: quads.len() as u32 - current_start,
+        region_sources: Vec::new(),
+    });
 
     strata
+}
+
+/// Builds the [`BackdropRegion`](crate::compositor::backdrop::BackdropRegion)
+/// for a backdrop quad, using the material's [`BackdropConfig`] when the quad
+/// has one and `default_config` otherwise.
+///
+/// The quad must be un-scaled (logical pixels): `build_material_uniforms`
+/// multiplies `region.bounds()` by `scale` itself when producing the physical
+/// clip/scissor rects — feeding already-scaled values here would double-scale
+/// the composite on HiDPI displays and render it offset from the SDF quad it
+/// was meant to overlay.
+fn build_backdrop_region(
+    q: &QuadInstance,
+    material: Option<&crate::backend::materials::QuadMaterial>,
+    default_config: BackdropConfig,
+) -> crate::compositor::backdrop::BackdropRegion {
+    let config = material
+        .map(BackdropConfig::from_material)
+        .unwrap_or(default_config);
+    // The instance quaternion is a z-axis rotation (0, 0, sin θ/2, cos θ/2);
+    // recover θ from its z/w components.
+    let rotation = 2.0 * q.rotation[2].atan2(q.rotation[3]);
+    crate::compositor::backdrop::BackdropRegion::new_rounded_shape(
+        q.position[0],
+        q.position[1],
+        q.size[0],
+        q.size[1],
+        q.radii,
+        config,
+        q.shape_type(),
+    )
+    .with_polygon(q.polygon_id, q.vertex_count())
+    .with_rotation(rotation)
 }
 
 /// Returns true if two `AlphaMaskRegion` values describe the same mask shape.
@@ -5049,18 +5103,19 @@ impl Compositor {
             // stratum (which gets the backdrop's region), and the backdrop
             // quad starts the next stratum (so its SDF draws on top of the
             // composite). Multiple backdrops at the same z merge into one
-            // boundary. See `compute_stratum_boundaries` for the pure-logic
-            // equivalent and its unit tests.
+            // boundary. The boundary math lives in `compute_stratum_boundaries`;
+            // here we classify each quad (pass 1), compute the boundaries, then
+            // build the regions each stratum references (pass 2).
             let group_start = self.state.scaled_quad_buffer.len() as u32;
-            let mut current_stratum_start = group_start;
-            let mut strata = Vec::<Stratum>::new();
-            let mut last_backdrop_z: Option<f32> = None;
 
             let resources_ref = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
 
+            // Pass 1: classify each quad, z-normalize, and push it to the
+            // shared buffer. `infos` is index-parallel to `instances`.
+            let mut infos: Vec<QuadBackdropInfo> = Vec::with_capacity(instances.len());
             for q in instances.iter() {
                 let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
                 scaled.position[2] = if max_z > 0.0 {
@@ -5069,74 +5124,46 @@ impl Compositor {
                     0.5
                 };
 
-                let material = resources_ref.materials.get(scaled.material_id);
-                let has_material_backdrop = material
+                let is_backdrop = resources_ref
+                    .materials
+                    .get(scaled.material_id)
                     .map(|m| m.backdrop_blur_enabled != 0)
-                    .unwrap_or(false);
-                let has_flag_backdrop = scaled.has_backdrop();
+                    .unwrap_or(false)
+                    || scaled.has_backdrop();
 
-                if has_material_backdrop || has_flag_backdrop {
-                    let here = self.state.scaled_quad_buffer.len() as u32;
-                    let is_new_boundary = last_backdrop_z.is_none_or(|z| z < q.position[2]);
-
-                    if is_new_boundary {
-                        // Close the current stratum (content up to this point).
-                        strata.push(Stratum {
-                            start: current_stratum_start,
-                            count: here - current_stratum_start,
-                            backdrop_regions: Vec::new(),
-                            region_indices: Vec::new(),
-                        });
-                        current_stratum_start = here;
-                    }
-
-                    // Build the BackdropRegion and assign it to the just-closed
-                    // stratum. The composite runs after that stratum's content
-                    // renders, before the next stratum (which starts with this
-                    // backdrop quad) begins.
-                    let config = material
-                        .map(crate::compositor::config::BackdropConfig::from_material)
-                        .unwrap_or(self.state.backdrop_config);
-                    // Build the region from the un-scaled quad (logical pixels).
-                    // `build_material_uniforms` multiplies `region.bounds()` by
-                    // `scale` itself when producing the physical clip/scissor/
-                    // physical rects — feeding already-scaled values here would
-                    // double-scale the composite on HiDPI displays and render
-                    // it offset from the SDF quad it was meant to overlay.
-                    let rotation = 2.0 * q.rotation[2].atan2(q.rotation[3]);
-                    let region = crate::compositor::backdrop::BackdropRegion::new_rounded_shape(
-                        q.position[0],
-                        q.position[1],
-                        q.size[0],
-                        q.size[1],
-                        q.radii,
-                        config,
-                        q.shape_type(),
-                    )
-                    .with_polygon(q.polygon_id, q.vertex_count())
-                    .with_rotation(rotation);
-
-                    // A stratum was pushed above (or one existed from a
-                    // previous backdrop at the same z), so `last_mut` is
-                    // always Some here.
-                    if let Some(stratum) = strata.last_mut() {
-                        stratum.backdrop_regions.push(region);
-                    }
-
-                    last_backdrop_z = Some(q.position[2]);
-                }
-
+                infos.push(QuadBackdropInfo {
+                    is_backdrop,
+                    original_z: q.position[2],
+                });
                 self.state.scaled_quad_buffer.push(scaled);
             }
 
-            // Close the final stratum — always has empty regions.
-            let final_end = self.state.scaled_quad_buffer.len() as u32;
-            strata.push(Stratum {
-                start: current_stratum_start,
-                count: final_end - current_stratum_start,
-                backdrop_regions: Vec::new(),
-                region_indices: Vec::new(),
-            });
+            // Pass 2: build each stratum's regions from its source quads and
+            // lift the local boundary offsets into global buffer positions.
+            // Regions are built from the un-scaled quads — see
+            // `build_backdrop_region` for why.
+            let raw_strata = compute_stratum_boundaries(&infos);
+            let mut strata = Vec::<Stratum>::with_capacity(raw_strata.len());
+            for raw in raw_strata {
+                let backdrop_regions = raw
+                    .region_sources
+                    .iter()
+                    .filter_map(|&idx| instances.get(idx as usize))
+                    .map(|q| {
+                        build_backdrop_region(
+                            q,
+                            resources_ref.materials.get(q.material_id),
+                            self.state.backdrop_config,
+                        )
+                    })
+                    .collect();
+                strata.push(Stratum {
+                    start: group_start + raw.start,
+                    count: raw.count,
+                    backdrop_regions,
+                    region_indices: Vec::new(),
+                });
+            }
 
             // The group's z-band within its phase. Split plain groups are
             // single-band by construction; isolation groups take their
