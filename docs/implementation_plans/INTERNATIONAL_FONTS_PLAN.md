@@ -1,6 +1,12 @@
 # International Font Support Plan
 
-> **Status:** PROPOSED
+> **Status:** PROPOSED — partially superseded by `ON_DEMAND_FONT_FALLBACK_PLAN.md`
+> (2026-07-17). Phases 1–3 (ergonomic `load_font`, locale, WASM fetch helper)
+> are absorbed there with the invalidation semantics that plan requires; the
+> "runtime Unicode block detection" exclusion below is deliberately reversed
+> there (a lumina-ui form on WASM Chrome Android proved app developers cannot
+> predict which scripts users will type). Phases 4 (opt-in compile-time
+> bundles) and 5 (atlas sizing guidance) remain valid, independent work.
 >
 > **Problem:** Lumina bundles Inter, which covers Latin, Cyrillic, and Greek. Users rendering CJK, Arabic, Devanagari, Thai, or other scripts must manually load fonts through a low-level API (`text_renderer.font_system_mut().db_mut().load_font_data(bytes)`). On WASM, where no system fonts exist, non-Latin text produces tofu (missing glyph rectangles) with no clear path to fix it. The locale is hardcoded to `"en-US"`, which affects Han unification glyph selection for CJK users.
 >
