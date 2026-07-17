@@ -147,15 +147,12 @@ impl WebClipboard {
 }
 
 /// Check if the Clipboard API is available.
+///
+/// web-sys' typed API exposes `navigator.clipboard` unconditionally, so the
+/// only thing checkable up front is having a window at all; actual support
+/// surfaces as errors from read/write.
 pub fn is_clipboard_available() -> bool {
-    window()
-        .map(|w| {
-            // Check if navigator.clipboard exists
-            let navigator = w.navigator();
-            // The clipboard() method returns Clipboard, which exists if the API is supported
-            true // If we get here, the API is available
-        })
-        .unwrap_or(false)
+    window().is_some()
 }
 
 #[cfg(test)]
