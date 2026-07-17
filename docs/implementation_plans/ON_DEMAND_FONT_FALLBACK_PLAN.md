@@ -4,9 +4,15 @@
 > (2026-07-17): runtime `load_font` with full invalidation, `.notdef`
 > detection, builder locale, `FallbackResolver`, and the `WebFontFallback`
 > loader wired into `Frame::present()`. Opt-in is
-> `Renderer::enable_font_fallback_with(manifest)`; the no-argument variant
-> ships with the generated Noto manifest in Phase 6. Phase 6 (subsetting
-> tool, hosting repo, wasm demo validation, goldens) is outstanding.
+> `Renderer::enable_font_fallback_with(manifest)`.
+>
+> Phase 6 was **redesigned** the same day, before implementation: the
+> original subsetting-tool + self-hosted-TTF-repo design existed only
+> because we could not parse WOFF2. Verification (see §6.1) showed a
+> pinned pure-Rust decoder handles real Google Fonts slices, both Google
+> endpoints are CORS-open, and the wasm cost is ~240 KiB — so Phase 6 is
+> now WOFF2 ingestion + sourcing slices from Google Fonts' own CDN at
+> runtime. No hosting repo, no subsetting tool. Phase 6 is outstanding.
 >
 > **Problem:** A lumina-ui form demo on WASM (Chrome, Android) rendered CJK input as
 > tofu. On WASM the fontdb contains only what we put in it (Inter via
@@ -52,8 +58,11 @@
    This keeps the primitive reusable for a future desktop
    `queryLocalFonts` provider or an embedded flash-storage provider.
 4. **Opt-in, predictable network.** Nothing fetches unless the app enables
-   fallback and supplies (or accepts) a manifest. Every fetchable URL is
-   visible in the manifest up front.
+   fallback and supplies (or accepts) a manifest. With an explicit manifest,
+   every fetchable URL is visible up front; with the zero-config default,
+   the reachable *hosts* are fixed and known (`fonts.googleapis.com`,
+   `fonts.gstatic.com`) while slice URLs materialize from Google's CSS at
+   runtime (§6.3).
 5. **Honest first paint.** Until a slice arrives, missing glyphs render as
    `.notdef` tofu — the same progressive behavior every browser exhibits with
    webfonts. No layout placeholders, no invisible text.
@@ -296,20 +305,23 @@ private-use codepoints).
 
 ### 4.2 Default manifest
 
-The default manifest is **generated Rust** (`src/text/fallback/manifest_noto.rs`,
-emitted by the Phase 6 subsetting tool, marked `@generated`), not parsed JSON —
-no serde/parsing dependency in core, and the manifest is a compile-time
-constant a reviewer can read. It covers, in slice-count order of expected use:
+*(Redesigned with Phase 6 — the original design generated a static Rust
+manifest from a self-hosted slice repo; see §6 for why that is gone.)*
 
-| Scripts | Family | Slicing |
-|---------|--------|---------|
-| Han + kana + Hangul | Noto Sans SC / TC / JP / KR (locale-picked) | ~100 unicode-range slices per family, à la Google Fonts, ~60–120 KB each |
-| Arabic | Noto Sans Arabic | 1 slice |
-| Devanagari, Thai, Hebrew, Bengali, Tamil, ... | Noto Sans per-script | 1 slice each |
+The default manifest is assembled **at runtime from Google Fonts' css2 API**,
+which serves exactly our schema: `@font-face` blocks with `unicode-range` and
+a slice URL. The only static piece in the binary is a small script→family
+table (§6.3) that says which css2 family to consult for a missing codepoint
+(locale-picked for Han: Noto Sans SC / TC / JP / KR; Noto Sans Arabic;
+Noto Sans per-script for Devanagari, Thai, Hebrew, ...). CJK families come
+pre-sliced by Google (~100 slices, ~15–120 KB each); the resolver's manifest
+grows lazily as family CSS is fetched and parsed
+([`FallbackResolver::extend_manifest`](#63-runtime-manifest-from-the-css2-api)).
 
-Custom manifests are built in code (`FontSliceManifest::builder()` or plain
-struct construction) — an app pointing at its own CDN constructs its own
-slices. No JSON loading in v1.
+Custom manifests are still built in code and passed to
+`enable_font_fallback_with` — an app pointing at its own CDN constructs its
+own slices (TTF, OTF, or WOFF2 — ingestion is format-transparent after §6.2).
+No JSON loading in v1.
 
 ### Phase 4 tests
 
@@ -369,8 +381,8 @@ Opt-in on the WASM `Renderer`:
 ```rust
 #[cfg(target_arch = "wasm32")]
 impl Renderer {
-    /// Enable on-demand font fallback with the default Noto manifest.
-    /// Ships with Phase 6, which generates that manifest.
+    /// Enable on-demand font fallback backed by Google Fonts' CDN.
+    /// Ships with Phase 6 (css2 manifest source).
     pub fn enable_font_fallback(&mut self);
     /// Same, with a custom manifest. Ships with Phase 5.
     pub fn enable_font_fallback_with(&mut self, manifest: FontSliceManifest);
@@ -403,45 +415,119 @@ logic. End-to-end verification is Phase 6's demo on real Chrome Android.
 
 ---
 
-## Phase 6 — Subsetting Tool, Hosting, Demo Validation
+## Phase 6 — WOFF2 Ingestion + Google Fonts CDN Source
 
-### 6.1 Subsetting tool
+*(Redesigned 2026-07-17, superseding the subsetting-tool + self-hosted-TTF
+design. The old design's entire justification was "ttf-parser/fontdb cannot
+read WOFF2, and a decoder is a heavy dependency" — both halves fell to
+verification. The original design is preserved under `git log` of this file
+should the decoder dependency ever rot beyond repair.)*
 
-`scripts/subset_fallback_fonts.py` (fonttools/pyftsubset, dev-only, not a
-crate dependency):
+### 6.1 Verification results (measured 2026-07-17)
 
-- Input: Noto Sans {SC,TC,JP,KR,Arabic,Devanagari,Thai,Hebrew,...} upstream
-  releases + the Google-Fonts-style unicode-range slicing tables.
-- Output: TTF slices (named `noto-sans-jp.012.ttf` etc.), OFL license file
-  alongside, and the generated `manifest_noto.rs` with ranges + URLs.
-- Deterministic output so regeneration diffs cleanly.
+1. **Decoding:** `woff2-patched` 0.4 — pure Rust (brotli-rs, no C),
+   Apache-2.0 — decodes real `fonts.gstatic.com` slices for Noto Sans JP
+   (incl. composite glyphs), SC, Arabic, and Roboto; output validates
+   through both ttf-parser and fontdb. The upstream `woff2` 0.3 crate no
+   longer compiles against current `bytes` (trait-method collisions) — the
+   fork is mandatory and the dependency must be **version-pinned**. The
+   documented `hmtx`-transform limitation did not bite on any real Google
+   slice.
+2. **CORS:** `fonts.googleapis.com/css2` (CSS) and `fonts.gstatic.com`
+   (font bytes) both send `access-control-allow-origin: *`; slices are
+   immutable-cached (`max-age=31536000`). A browser-UA request returns the
+   `unicode-range` + WOFF2 variant — from `fetch()` in a real browser the
+   UA is always a browser UA, so this is the only variant we can receive.
+3. **Size:** the decoder adds ~240 KiB to a wasm cdylib at
+   `opt-level = "s"` + LTO — ~6 % of the ~4 MB release baseline, and less
+   over the wire after transport compression.
 
-### 6.2 Hosting
+### 6.2 WOFF2 ingestion in `load_font_data`
 
-Slices live in a dedicated `lumina-rs/fallback-fonts` repo (fenwyk org)
-served through jsDelivr's GitHub CDN — versioned URLs
-(`cdn.jsdelivr.net/gh/lumina-rs/fallback-fonts@1/...`), immutable, free,
-no infra to run. The default manifest points there; apps that dislike a
-third-party CDN pass a custom manifest with their own base URL.
+`TextRenderer::load_font_data` learns to detect the `wOF2` magic and
+decompress to OpenType before handing bytes to fontdb. Everything downstream
+(invalidation, generations, detection) is untouched; `load_font` becomes
+format-transparent for TTF/OTF/TTC/WOFF2 on every platform.
 
-**Why TTF, not WOFF2:** ttf-parser/fontdb cannot read WOFF2, and adding a
-Brotli+reconstruction decoder is a real dependency for ~30% size on
-already-small slices. TTF slices served with HTTP gzip land close enough.
-Revisit only if slice-transfer size proves to matter.
+This is deliberately a **core capability, not a fallback detail**: WOFF2 is
+the web's standard font format — Google Fonts, Fontsource, Adobe, and Bunny
+serve it primarily or exclusively — and `load_font` silently rejecting the
+bytes every webfont CDN serves is exactly the workaround-forcing gap the
+CSS-parity bar exists to close. Native apps get it too (drop a `.woff2`
+straight from google-webfonts-helper into `load_font`).
 
-### 6.3 Validation
+Dependency: `woff2-patched = "=0.4.0"` (exact pin — the crate is dormant;
+an unpinned upgrade must be a deliberate, re-verified act), optional,
+enabled by the `text` feature. 240 KiB is irrelevant natively and justified
+on wasm; embedded/no-text profiles are unaffected. If the fork ever breaks
+and cannot be fixed by a pin, vendoring it (Apache-2.0) is the escape
+hatch before any return to self-hosted TTF.
+
+Tests: a checked-in ~16 KB `.woff2` fixture (one gstatic Roboto slice, OFL,
+license file alongside) → `load_font_data` returns `true`, family
+addressable, glyphs shape; a truncated WOFF2 → `false`, caches intact;
+TTF loading unaffected.
+
+### 6.3 Runtime manifest from the css2 API
+
+The "default manifest" becomes two small pieces:
+
+1. **A static script→family table** (`src/text/fallback/families.rs`,
+   ordinary reviewed Rust, ~30 entries): Unicode ranges → css2 family name,
+   locale-aware for Han unification (`zh` → Noto Sans SC, `zh-Hant` → TC,
+   `ja` → JP, `ko` → KR; manifest-order default for locale-less CJK), plus
+   the single-family scripts (Arabic, Devanagari, Thai, Hebrew, Bengali,
+   Tamil, ...).
+2. **A css2 `@font-face` parser** (pure function in `src/text/fallback/`,
+   no new dependencies — the format is line-oriented `src: url(...)` +
+   `unicode-range: U+xxxx-yyyy, ...`): CSS text → `Vec<FontSlice>`.
+   Unit-tested against a checked-in snapshot of a real css2 response.
+
+Resolution becomes two-stage. When a missing codepoint maps to a family
+whose CSS hasn't been fetched yet, the loader fetches
+`fonts.googleapis.com/css2?family=<name>` (one small CSS request per family,
+once), parses it, and appends the slices via a new
+`FallbackResolver::extend_manifest(Vec<FontSlice>)`; the next
+resolve pass matches the codepoint to a concrete slice and fetches it. The
+family table entry then carries the same InFlight/Failed/retry state a slice
+does, so CSS fetch failures are capped identically.
+
+What this buys over the old design: no subsetting pipeline to run, no fonts
+repo to create and maintain, no slice-staleness as Noto evolves, slicing
+maintained by Google, and gstatic reliability instead of
+jsDelivr-fronting-our-repo. What it costs: two runtime round-trips on first
+miss (CSS then slice — both tiny, both HTTP-cached for repeat visits).
+
+### 6.4 Opt-in API and the self-hosting story
+
+`Renderer::enable_font_fallback()` (no argument) uses the family table +
+css2 source. `enable_font_fallback_with(manifest)` stays exactly as shipped
+in Phase 5 for apps that must not touch third-party CDNs — now easier to
+satisfy, since a self-hoster can download the WOFF2 files google-webfonts-
+helper emits and serve them unmodified from their own origin.
+
+Document the privacy trade-off explicitly in the guide: the zero-config
+default sends users' IPs to Google's CDN, which EU case law (LG München,
+2022, on Google Fonts specifically) has treated as a GDPR problem absent
+consent. That is a deployment decision Lumina cannot make for the app;
+the guide's job is to make the self-host path a copy-paste recipe.
+
+### 6.5 Validation
 
 - New example `wasm_intl_form`: a lumina-ui form with text fields; typing
-  CJK/Arabic/Thai must resolve from tofu to glyphs within one fetch
-  round-trip. Verified on Chrome Android (the original failing environment)
-  and desktop Chrome.
-- Golden tests (native, no network): fixture-subset fonts checked into
-  `tests/fixtures/fonts/` stand in for fetched slices. Goldens for
-  (a) tofu state before load, (b) resolved state after `load_font` — this
-  pins the swap behavior the web path relies on. Per golden-test scope,
-  these live in `tests/golden/`, engine-level, not example screenshots.
-- `docs/` guide: enabling fallback, writing a custom manifest, self-hosting
-  slices, and when to prefer compile-time bundles instead
+  CJK/Arabic/Thai must resolve from tofu to glyphs within two fetch
+  round-trips (CSS + slice). Verified on Chrome Android (the original
+  failing environment) and desktop Chrome.
+- Golden tests (native, no network): the §6.2 WOFF2 fixture and a CJK
+  subset fixture stand in for fetched slices. Goldens for (a) tofu state
+  before load, (b) resolved state after `load_font` — pinning the swap
+  behavior the web path relies on. Per golden-test scope, these live in
+  `tests/golden/`, engine-level, not example screenshots.
+- css2 parser tested against a checked-in real response snapshot
+  (`tests/fixtures/css2_noto_sans_jp.css`), including multi-range
+  `unicode-range` lines and single-codepoint entries.
+- `docs/` guide: enabling fallback, the GDPR/self-host recipe, writing a
+  custom manifest, and when to prefer compile-time bundles instead
   (INTERNATIONAL_FONTS_PLAN Phase 4).
 
 ---
@@ -450,10 +536,11 @@ Revisit only if slice-transfer size proves to matter.
 
 | Configuration | Binary delta | Network | Who pays |
 |--------------|-------------|---------|----------|
-| Fallback disabled (default) | 0 | 0 | nobody |
-| Enabled, Latin-only session | ~few KB (manifest tables + loader) | 0 | nobody |
-| Enabled, user types Japanese | same | ~60–240 KB once, HTTP-cached | that user, on first CJK input |
-| Enabled, dense CJK document | same | up to a few MB across many slices | proportional to scripts actually rendered |
+| No text feature | 0 | 0 | nobody |
+| Text enabled (WOFF2 ingestion, §6.2) | ~240 KiB wasm (decoder); negligible native | 0 | every text user — buys webfont-format parity |
+| Fallback enabled, Latin-only session | +few KB (family table + parser + loader) | 0 | nobody |
+| Fallback enabled, user types Japanese | same | one CSS (~30 KB) + ~15–120 KB per slice, once, HTTP-cached | that user, on first CJK input |
+| Fallback enabled, dense CJK document | same | up to a few MB across many slices | proportional to scripts actually rendered |
 
 Per-frame steady-state cost: one branch (`missing_coverage.is_empty()` +
 loader-arrival check).
@@ -472,9 +559,17 @@ loader-arrival check).
 - **Local Font Access API:** Chrome desktop only — unavailable on Android,
   the motivating platform. The Phase 2/4 split deliberately leaves room for
   it later as another provider feeding `load_font_data`.
-- **Fetching from Google Fonts directly:** serves WOFF2 (unparseable by
-  ttf-parser) and CSS-wrapped URLs; self-hosted TTF slices are simpler and
-  version-pinned.
+- **Self-hosted TTF slice repo** *(the original Phase 6, rejected on
+  2026-07-17 verification — note this reverses this plan's own earlier
+  rejection of "fetching from Google Fonts directly," which rested on
+  WOFF2 being unparseable)*: required a pyftsubset pipeline, a
+  `lumina-rs/fallback-fonts` repo to create and maintain, re-slicing on
+  every Noto release, and jsDelivr in the default path anyway. With WOFF2
+  ingestion verified cheap and Google's endpoints CORS-open and
+  immutable-cached, self-hosting bought only URL pinning and
+  Google-avoidance — both already served by `enable_font_fallback_with`
+  pointing at the app's own origin. Remains the documented escape hatch if
+  the decoder dependency ever rots beyond a pin or vendor.
 
 ## Out of Scope (named, not stubbed)
 
@@ -497,11 +592,12 @@ loader-arrival check).
 | 1 | `load_font` + full invalidation + generation | — | Small |
 | 2 | `.notdef` detection + `take_missing_coverage` | — | Small |
 | 3 | Locale (builder, WASM `navigator.language` default) | — | Small |
-| 4 | Manifest types + `FallbackResolver` + generated Noto manifest | 6.1 for the generated file | Medium |
+| 4 | Manifest types + `FallbackResolver` | — | Medium |
 | 5 | `WebFontLoader` + Renderer glue + opt-in API | 1, 2, 3, 4 | Medium |
-| 6 | Subsetting tool, hosting repo, demo + goldens + docs | 5 | Medium |
+| 6 | WOFF2 ingestion, css2 manifest source, no-arg opt-in, demo + goldens + docs | 5 | Medium |
 
 Phases 1–3 are independent and individually valuable (Phase 1 alone fixes
-manual loading ergonomics; it is the old plan's most-wanted piece). Phase 4's
-resolver can land with a stub manifest before hosting exists. Phase 6 closes
-the loop on the original bug: CJK in a lumina-ui form on Chrome Android.
+manual loading ergonomics; it is the old plan's most-wanted piece). Within
+Phase 6, §6.2 (WOFF2 ingestion) stands alone — it is webfont-format parity
+for every `load_font` caller and worth landing first. Phase 6 closes the
+loop on the original bug: CJK in a lumina-ui form on Chrome Android.
