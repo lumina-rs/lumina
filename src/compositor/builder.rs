@@ -64,6 +64,9 @@ pub struct CompositorBuilder {
     max_backdrop_regions: Option<usize>,
     /// Whether to enable high-level text support.
     enable_text: bool,
+    /// BCP-47 shaping locale; `None` = platform default (system locale on
+    /// native, `navigator.language` on WASM).
+    locale: Option<String>,
     /// Initial size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
     glyph_atlas_size: u32,
     /// Whether the user explicitly set the glyph atlas size.
@@ -101,6 +104,7 @@ impl CompositorBuilder {
             buffer_capacity: DEFAULT_BUFFER_CAPACITY,
             max_backdrop_regions: None,
             enable_text: false,
+            locale: None,
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
             glyph_atlas_max_size: 4096,
@@ -306,6 +310,33 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the BCP-47 text shaping locale (e.g. `"ja-JP"`, `"zh-CN"`).
+    ///
+    /// The locale affects locale-sensitive shaping — most visibly Han
+    /// unification, where the same codepoint renders with different strokes
+    /// for Chinese, Japanese, and Korean. It also tells font fallback which
+    /// CJK font family to prefer.
+    ///
+    /// Defaults to the system locale on native platforms and the browser's
+    /// `navigator.language` on WASM. Only has effect together with
+    /// [`with_text()`](Self::with_text); the locale is fixed for the
+    /// compositor's lifetime.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Japanese app — CJK codepoints get Japanese glyph variants
+    /// let compositor = Compositor::builder()
+    ///     .with_text()
+    ///     .locale("ja-JP")
+    ///     .build(device, queue, format)?;
+    /// ```
+    #[must_use]
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
+        self
+    }
+
     /// Sets the glyph atlas size for text rendering.
     ///
     /// The atlas is a square texture that caches rasterized glyphs. Larger sizes
@@ -434,6 +465,7 @@ impl CompositorBuilder {
             self.buffer_capacity,
             self.max_backdrop_regions,
             self.enable_text,
+            self.locale.as_deref(),
             glyph_atlas_size,
             self.glyph_atlas_max_size,
             self.sdf_atlas_max_size,
@@ -565,6 +597,18 @@ mod tests {
         let builder = CompositorBuilder::new().with_text();
         assert!(builder.enable_text);
         assert!(builder.text_enabled());
+    }
+
+    #[test]
+    fn builder_locale_defaults_to_platform() {
+        let builder = CompositorBuilder::new();
+        assert!(builder.locale.is_none());
+    }
+
+    #[test]
+    fn builder_locale_stores_value() {
+        let builder = CompositorBuilder::new().locale("zh-CN");
+        assert_eq!(builder.locale.as_deref(), Some("zh-CN"));
     }
 
     #[test]

@@ -390,6 +390,12 @@ pub struct Renderer<'window> {
     #[cfg(target_arch = "wasm32")]
     web_viewport: Option<crate::web::VisualViewportWatcher>,
 
+    // On-demand font fallback (opt-in via `enable_font_fallback_with`).
+    // Fetches font slices for codepoints that shape to `.notdef`; arrivals
+    // are applied at frame start, missing coverage reported at frame end.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    font_fallback: Option<crate::web::WebFontFallback>,
+
     // Accessibility bridge for delivering the view tree to the OS (desktop only).
     // Created automatically when using `from_arc_window` with an invisible window.
     // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
@@ -751,6 +757,8 @@ impl<'window> Renderer<'window> {
             platform_state: crate::platform::winit::WinitState::new(),
             #[cfg(target_arch = "wasm32")]
             web_ime: None,
+            #[cfg(all(target_arch = "wasm32", feature = "text"))]
+            font_fallback: None,
             #[cfg(target_arch = "wasm32")]
             web_ime_allowed: false,
             #[cfg(target_arch = "wasm32")]
@@ -1512,6 +1520,93 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn compositor_mut(&mut self) -> &mut Compositor {
         &mut self.compositor
+    }
+
+    /// Loads a font from raw bytes (TTF/OTF/TTC).
+    ///
+    /// See [`Compositor::load_font`] for the full contract. On top of it,
+    /// this requests a window redraw so text already on screen re-renders
+    /// with the new coverage without waiting for other input.
+    #[cfg(feature = "text")]
+    pub fn load_font(&mut self, data: &[u8]) -> Result<bool, crate::CompositorError> {
+        self.load_fonts(&[data]).map(|loaded| loaded > 0)
+    }
+
+    /// Loads multiple fonts at once. Returns how many were accepted.
+    ///
+    /// See [`Compositor::load_fonts`]. Requests a window redraw when at
+    /// least one font was accepted.
+    #[cfg(feature = "text")]
+    pub fn load_fonts(&mut self, fonts: &[&[u8]]) -> Result<usize, crate::CompositorError> {
+        let loaded = self.compositor.load_fonts(fonts)?;
+        if loaded > 0
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+        Ok(loaded)
+    }
+
+    /// Enables on-demand font fallback over a slice manifest.
+    ///
+    /// From then on, whenever text shapes to `.notdef` (no loaded font
+    /// covers a codepoint), the matching slice from the manifest is fetched
+    /// over the network, loaded, and the affected text reshapes — the same
+    /// progressive behavior as a webfont swap. Nothing is ever fetched for
+    /// text whose coverage is already loaded, and each slice is fetched at
+    /// most once (with capped retries on failure).
+    ///
+    /// The resolver uses the text renderer's shaping locale to choose
+    /// between Han-unification variants (SC/TC/JP/KR), so set
+    /// [`CompositorBuilder::locale`](crate::CompositorBuilder::locale) for
+    /// apps targeting a specific CJK audience; the default is the browser's
+    /// `navigator.language`.
+    ///
+    /// Returns `Err(CompositorError::TextNotEnabled)` when the renderer was
+    /// built without text support.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    pub fn enable_font_fallback_with(
+        &mut self,
+        manifest: crate::text::FontSliceManifest,
+    ) -> Result<(), crate::CompositorError> {
+        let locale = self
+            .compositor
+            .text_renderer()
+            .ok_or(crate::CompositorError::TextNotEnabled)?
+            .locale()
+            .to_string();
+        let fallback = crate::web::WebFontFallback::new(manifest, locale);
+        if let Some(window) = &self.window {
+            let wake = Arc::clone(window);
+            fallback.set_redraw_hook(move || wake.request_redraw());
+        }
+        self.font_fallback = Some(fallback);
+        Ok(())
+    }
+
+    /// Loads fonts that finished fetching since the last frame. Called at
+    /// frame start so this frame already renders with the new coverage.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn apply_arrived_fallback_fonts(&mut self) {
+        if let Some(fallback) = &mut self.font_fallback {
+            fallback.apply_arrived(&mut self.compositor);
+        }
+    }
+
+    /// Turns codepoints that shaped to `.notdef` this frame into slice
+    /// fetches. Called at frame end, after shaping has run.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn request_missing_font_coverage(&mut self) {
+        let Some(fallback) = &mut self.font_fallback else {
+            return;
+        };
+        let Some(text_renderer) = self.compositor.text_renderer_mut() else {
+            return;
+        };
+        let missing = text_renderer.take_missing_coverage();
+        if !missing.is_empty() {
+            fallback.request_missing(&missing);
+        }
     }
 
     /// Maps window coordinates to a byte offset in text with edit decorations.
@@ -3355,6 +3450,11 @@ impl<'r, 'window> Frame<'r, 'window> {
         let _span = tracing::trace_span!("Frame::present").entered();
         use crate::compositor::AutoBackdropRequest;
 
+        // Load fallback fonts that finished fetching since the last frame,
+        // before any shaping — this frame renders with the new coverage.
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        self.renderer.apply_arrived_fallback_fonts();
+
         // Begin profiler frame
         #[cfg(feature = "profiler")]
         {
@@ -3697,6 +3797,11 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Build platform output
         let cursor = self.platform_cursor;
+        // Shaping ran during this frame's render; codepoints that hit
+        // `.notdef` are now recorded — turn them into slice fetches.
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        self.renderer.request_missing_font_coverage();
+
         let ime = self.platform_ime.take();
 
         let ime_allowed = ime.is_some();

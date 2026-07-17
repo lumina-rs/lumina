@@ -2,7 +2,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
@@ -10,6 +10,33 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Sw
 
 /// Maximum number of cached text buffers before LRU eviction kicks in.
 const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
+
+/// The browser's UI language (`navigator.language`), if available.
+#[cfg(target_arch = "wasm32")]
+fn navigator_locale() -> Option<String> {
+    web_sys::window().and_then(|w| w.navigator().language())
+}
+
+/// True for codepoints that should never be reported as missing font
+/// coverage: characters that legitimately shape to `.notdef` in some fonts,
+/// or that render as nothing and thus need no glyph. Fetching a fallback
+/// font for these would be a wasted request that can never resolve.
+///
+/// The list is the small set of default-ignorable ranges that appear in real
+/// text — joiners, directional marks, variation selectors, BOM — not a full
+/// Unicode `Default_Ignorable_Code_Point` table; anything outside it that
+/// shapes to `.notdef` is genuinely missing coverage.
+fn is_coverage_exempt(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || matches!(u32::from(ch),
+            0x200B..=0x200F     // ZWSP, ZWNJ, ZWJ, LRM, RLM
+            | 0x2060..=0x2064   // word joiner, invisible math operators
+            | 0xFE00..=0xFE0F   // variation selectors
+            | 0xFEFF            // BOM / zero-width no-break space
+            | 0xE0100..=0xE01EF // variation selectors supplement
+        )
+}
 
 /// Cache key for shaped text buffers.
 ///
@@ -287,6 +314,19 @@ pub struct TextRenderer {
     /// virtual/alias names that fontdb can't resolve, so we can fall back to
     /// `Family::SansSerif` instead.
     known_families: HashSet<String>,
+    /// Monotonic counter bumped on every successful [`load_font_data`] call.
+    /// Consumers holding shaped artifacts (the compositor's text instance
+    /// cache) compare generations to detect that their cached output was
+    /// produced before a font load and must be regenerated.
+    ///
+    /// [`load_font_data`]: Self::load_font_data
+    font_generation: u64,
+    /// Codepoints that shaped to `.notdef` since the last
+    /// [`take_missing_coverage`] — no loaded font covers them. A `BTreeSet`
+    /// so the drain order is deterministic.
+    ///
+    /// [`take_missing_coverage`]: Self::take_missing_coverage
+    missing_coverage: BTreeSet<char>,
 }
 
 impl TextRenderer {
@@ -299,17 +339,64 @@ impl TextRenderer {
     /// Medium, SemiBold, and Bold weights, and fontdb's generic `SansSerif`
     /// family points to it.
     ///
-    /// Additional fonts can be loaded via `font_system_mut().db_mut().load_font_data()`.
+    /// Additional fonts can be loaded at runtime via [`load_font_data`],
+    /// which also invalidates shaped state so existing text picks up the
+    /// new coverage.
+    ///
+    /// [`load_font_data`]: Self::load_font_data
     pub fn new() -> Self {
-        tracing::info!("Initializing text renderer");
+        Self::new_with_locale(None)
+    }
+
+    /// Creates a text renderer with an explicit BCP-47 shaping locale
+    /// (e.g. `"ja-JP"`, `"zh-CN"`).
+    ///
+    /// The locale drives locale-sensitive shaping — most visibly Han
+    /// unification, where the same codepoint renders with different strokes
+    /// for Chinese, Japanese, and Korean. It is fixed for the renderer's
+    /// lifetime (cosmic-text has no post-construction locale change).
+    ///
+    /// With `None`: native platforms auto-detect the system locale; WASM
+    /// uses the browser's `navigator.language` — the typing user's own
+    /// language, which is the right default for form input — falling back
+    /// to `"en-US"`.
+    pub fn new_with_locale(locale: Option<&str>) -> Self {
+        tracing::info!(locale, "Initializing text renderer");
         #[cfg(target_arch = "wasm32")]
-        let mut font_system = {
+        let font_system = {
             let db = cosmic_text::fontdb::Database::new();
-            FontSystem::new_with_locale_and_db("en-US".to_string(), db)
+            let locale = locale
+                .map(str::to_owned)
+                .or_else(navigator_locale)
+                .unwrap_or_else(|| "en-US".to_string());
+            FontSystem::new_with_locale_and_db(locale, db)
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let mut font_system = FontSystem::new();
+        let font_system = match locale {
+            Some(locale) => {
+                let mut db = cosmic_text::fontdb::Database::new();
+                db.load_system_fonts();
+                FontSystem::new_with_locale_and_db(locale.to_string(), db)
+            }
+            None => FontSystem::new(),
+        };
 
+        Self::from_font_system(font_system)
+    }
+
+    /// The BCP-47 locale text is shaped with.
+    pub fn locale(&self) -> &str {
+        self.font_system.locale()
+    }
+
+    /// Builds a renderer from a pre-constructed [`FontSystem`], layering the
+    /// bundled fonts and generic-family configuration on top.
+    ///
+    /// This is the shared tail of construction: `new()` supplies the
+    /// platform-appropriate font system (system scan on native, empty
+    /// database on WASM); tests supply a controlled database to get
+    /// deterministic coverage regardless of the host's installed fonts.
+    fn from_font_system(mut font_system: FontSystem) -> Self {
         // Load bundled Inter on all platforms so apps get a guaranteed
         // default font with full weight coverage.
         #[cfg(feature = "default-fonts")]
@@ -344,11 +431,7 @@ impl TextRenderer {
             }
         }
 
-        let known_families: HashSet<String> = font_system
-            .db()
-            .faces()
-            .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
-            .collect();
+        let known_families = Self::collect_known_families(&font_system);
 
         Self {
             font_system,
@@ -358,6 +441,120 @@ impl TextRenderer {
             current_frame: 0,
             cache_stats: BufferCacheStats::default(),
             known_families,
+            font_generation: 0,
+            missing_coverage: BTreeSet::new(),
+        }
+    }
+
+    /// Collects every family name fontdb currently knows.
+    fn collect_known_families(font_system: &FontSystem) -> HashSet<String> {
+        font_system
+            .db()
+            .faces()
+            .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
+            .collect()
+    }
+
+    /// Loads a font and invalidates all shaped state so existing text picks
+    /// up the new coverage on its next prepare.
+    ///
+    /// Returns `true` if the database actually gained at least one face;
+    /// malformed data is rejected by fontdb and returns `false`, leaving all
+    /// caches intact.
+    ///
+    /// On success the shaped-buffer cache is cleared, the known-families set
+    /// is rebuilt (so the font is immediately addressable by name in
+    /// `font_family()` lookups), and [`font_generation`] is bumped. The glyph
+    /// atlas and SDF caches need no invalidation: their entries are keyed by
+    /// font id, and a newly loaded font gets fresh ids.
+    ///
+    /// Callers are responsible for triggering a redraw; text on screen keeps
+    /// its stale shape until the next frame renders. The compositor's
+    /// `load_font` wrapper additionally drops its rendered-pixel caches —
+    /// prefer it unless you are driving a `TextRenderer` directly.
+    ///
+    /// [`font_generation`]: Self::font_generation
+    pub fn load_font_data(&mut self, data: Vec<u8>) -> bool {
+        let faces_before = self.font_system.db().len();
+        self.font_system.db_mut().load_font_data(data);
+        let loaded = self.font_system.db().len() > faces_before;
+        if loaded {
+            self.rebuild_known_families();
+            self.clear_buffer_cache();
+            self.font_generation += 1;
+            tracing::info!(
+                faces = self.font_system.db().len(),
+                generation = self.font_generation,
+                "font loaded, shaped caches invalidated"
+            );
+        } else {
+            tracing::warn!("font data rejected by fontdb (malformed or unsupported format)");
+        }
+        loaded
+    }
+
+    /// Rebuilds the known font families cache from fontdb.
+    ///
+    /// Call after loading fonts through a path that bypasses
+    /// [`load_font_data`] (e.g. writing to `font_system_mut().db_mut()`
+    /// directly) so new families are recognized by `font_family()` lookups
+    /// instead of falling back to `Family::SansSerif`.
+    ///
+    /// [`load_font_data`]: Self::load_font_data
+    pub fn rebuild_known_families(&mut self) {
+        self.known_families = Self::collect_known_families(&self.font_system);
+    }
+
+    /// Monotonic counter bumped on every successful [`load_font_data`] call.
+    ///
+    /// Consumers holding shaped artifacts compare generations to detect that
+    /// their cached output predates a font load and must be regenerated.
+    ///
+    /// [`load_font_data`]: Self::load_font_data
+    pub fn font_generation(&self) -> u64 {
+        self.font_generation
+    }
+
+    /// Takes the codepoints that shaped to `.notdef` since the last call —
+    /// characters no loaded font covers.
+    ///
+    /// Font fallback providers poll this per frame and fetch coverage (e.g.
+    /// a Noto subset for the missing script), then feed the bytes back
+    /// through [`load_font_data`]. The set is drained on return; because
+    /// detection runs at shaping time, still-uncovered text reports again
+    /// whenever it reshapes — in particular after any font load, which
+    /// clears the shaped-buffer cache. Callers own request dedup across
+    /// takes.
+    ///
+    /// Returns codepoints in ascending order. When nothing is missing —
+    /// the steady state — this is a branch on an empty set.
+    ///
+    /// [`load_font_data`]: Self::load_font_data
+    pub fn take_missing_coverage(&mut self) -> Vec<char> {
+        if self.missing_coverage.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.missing_coverage)
+            .into_iter()
+            .collect()
+    }
+
+    /// Records codepoints that shaped to `.notdef` (glyph id 0), meaning
+    /// cosmic-text exhausted every loaded font without finding coverage.
+    ///
+    /// Called at each shaping choke point. Cache hits skip it by
+    /// construction — a cached buffer was already scanned when shaped — so
+    /// the cost is O(glyphs) per reshape and zero per frame at steady state.
+    fn record_missing_coverage(&mut self, buffer: &Buffer) {
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter().filter(|g| g.glyph_id == 0) {
+                let cluster = run.text.get(glyph.start..glyph.end).unwrap_or("");
+                for ch in cluster.chars() {
+                    if !is_coverage_exempt(ch) {
+                        self.missing_coverage.insert(ch);
+                    }
+                }
+            }
         }
     }
 
@@ -523,6 +720,8 @@ impl TextRenderer {
             };
             buffer.set_ellipsize(&mut self.font_system, mode);
         }
+
+        self.record_missing_coverage(&buffer);
 
         // Evict old entries if cache is full
         if self.buffer_cache.len() >= BUFFER_CACHE_MAX_ENTRIES {
@@ -856,6 +1055,8 @@ impl TextRenderer {
             None,
         );
 
+        self.record_missing_coverage(&buffer);
+
         buffer
     }
 
@@ -894,6 +1095,7 @@ impl TextRenderer {
             Shaping::Advanced,
             None,
         );
+        self.record_missing_coverage(buffer);
     }
 
     /// Creates a text buffer with middle truncation for long text.
@@ -3324,6 +3526,248 @@ mod tests {
             assert!(
                 db.query(&query).is_some(),
                 "Inter {label} should resolve to a font"
+            );
+        }
+    }
+
+    // =========================================================================
+    // Runtime Font Loading Tests
+    // =========================================================================
+
+    /// A renderer whose font database starts empty except for the bundled
+    /// fonts `from_font_system` layers on top — the same construction WASM
+    /// uses. Keeps coverage deterministic regardless of the host's installed
+    /// fonts.
+    fn renderer_without_system_fonts() -> TextRenderer {
+        let db = cosmic_text::fontdb::Database::new();
+        TextRenderer::from_font_system(FontSystem::new_with_locale_and_db("en-US".to_string(), db))
+    }
+
+    const INTER_REGULAR: &[u8] = include_bytes!("../../fonts/Inter-Regular.ttf");
+
+    #[test]
+    fn load_font_data_accepts_valid_font() {
+        let mut renderer = renderer_without_system_fonts();
+        assert!(
+            renderer.load_font_data(INTER_REGULAR.to_vec()),
+            "valid TTF data must be accepted"
+        );
+        assert_eq!(renderer.font_generation(), 1);
+        assert!(
+            renderer.known_families.contains("Inter"),
+            "loaded font must be addressable by family name immediately"
+        );
+    }
+
+    #[test]
+    fn load_font_data_rejects_malformed_data() {
+        let mut renderer = renderer_without_system_fonts();
+        // Populate the buffer cache to observe that a rejected load leaves it alone.
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        let cached_before = renderer.buffer_cache.len();
+
+        assert!(!renderer.load_font_data(vec![0xDE, 0xAD, 0xBE, 0xEF]));
+        assert_eq!(
+            renderer.font_generation(),
+            0,
+            "rejected load must not bump the generation"
+        );
+        assert_eq!(
+            renderer.buffer_cache.len(),
+            cached_before,
+            "rejected load must not clear shaped caches"
+        );
+    }
+
+    #[test]
+    fn load_font_data_clears_buffer_cache() {
+        let mut renderer = renderer_without_system_fonts();
+        let _ = renderer.create_buffer("Hello", 16.0, 20.0);
+        assert!(
+            !renderer.buffer_cache.is_empty(),
+            "create_buffer should have populated the cache"
+        );
+
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+        assert!(
+            renderer.buffer_cache.is_empty(),
+            "buffers shaped before a font load must be dropped — the new font \
+             may change glyph selection for previously-unresolvable characters"
+        );
+    }
+
+    #[test]
+    fn load_font_data_generation_is_monotonic() {
+        let mut renderer = renderer_without_system_fonts();
+        assert_eq!(renderer.font_generation(), 0);
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+        assert_eq!(renderer.font_generation(), 1);
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+        assert_eq!(renderer.font_generation(), 2);
+    }
+
+    #[test]
+    fn loaded_font_shapes_real_glyphs() {
+        let mut renderer = renderer_without_system_fonts();
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+
+        let buffer = renderer.create_buffer("Hello", 16.0, 20.0);
+        let glyph_ids: Vec<u16> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(glyph_ids.len(), 5, "one glyph per character of 'Hello'");
+        assert!(
+            glyph_ids.iter().all(|&id| id != 0),
+            "a runtime-loaded font must shape to real glyphs, not .notdef: {glyph_ids:?}"
+        );
+    }
+
+    #[test]
+    fn rebuild_known_families_reflects_database_changes() {
+        let mut renderer = renderer_without_system_fonts();
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+        assert!(renderer.known_families.contains("Inter"));
+
+        // Mutate the database behind the cache's back, then rebuild — the set
+        // must reflect the database's current state, not its state at init.
+        let ids: Vec<_> = renderer.font_system.db().faces().map(|f| f.id).collect();
+        for id in ids {
+            renderer.font_system.db_mut().remove_face(id);
+        }
+        renderer.rebuild_known_families();
+        assert!(
+            renderer.known_families.is_empty(),
+            "rebuild must drop families whose faces are gone"
+        );
+    }
+
+    // =========================================================================
+    // Missing Coverage Detection Tests
+    // =========================================================================
+
+    /// A renderer with exactly Inter Regular loaded — Latin/Cyrillic/Greek
+    /// coverage, no CJK — regardless of the host's fonts or feature flags.
+    fn renderer_with_inter_only() -> TextRenderer {
+        let mut renderer = renderer_without_system_fonts();
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+        // Drain anything recorded during setup so tests observe only their own text.
+        let _ = renderer.take_missing_coverage();
+        renderer
+    }
+
+    #[test]
+    fn missing_coverage_reports_uncovered_codepoints() {
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer("Hi 你好", 16.0, 20.0);
+        assert_eq!(
+            renderer.take_missing_coverage(),
+            vec!['你', '好'],
+            "only the CJK characters lack coverage; Latin and the space do not"
+        );
+    }
+
+    #[test]
+    fn take_missing_coverage_drains_the_set() {
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer("你", 16.0, 20.0);
+        assert_eq!(renderer.take_missing_coverage(), vec!['你']);
+        assert!(
+            renderer.take_missing_coverage().is_empty(),
+            "a second take without reshaping must return nothing"
+        );
+    }
+
+    #[test]
+    fn missing_coverage_empty_for_covered_text() {
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer("Hello, world!", 16.0, 20.0);
+        assert!(renderer.take_missing_coverage().is_empty());
+    }
+
+    #[test]
+    fn missing_coverage_exempts_invisible_codepoints() {
+        let mut renderer = renderer_with_inter_only();
+        // ZWJ and variation selector are default-ignorable: even if no loaded
+        // font maps them, no fallback fetch can ever be warranted.
+        let _ = renderer.create_buffer("a\u{200D}b\u{FE0F}c", 16.0, 20.0);
+        assert!(renderer.take_missing_coverage().is_empty());
+    }
+
+    #[test]
+    fn cache_hit_does_not_rereport_missing_coverage() {
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer("你", 16.0, 20.0);
+        assert_eq!(renderer.take_missing_coverage(), vec!['你']);
+
+        // Same text again — served from the buffer cache, no reshape, no report.
+        let _ = renderer.create_buffer("你", 16.0, 20.0);
+        assert!(renderer.take_missing_coverage().is_empty());
+    }
+
+    #[test]
+    fn missing_coverage_rereports_after_font_load() {
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer("你", 16.0, 20.0);
+        assert_eq!(renderer.take_missing_coverage(), vec!['你']);
+
+        // A font load clears the shaped-buffer cache, so the same text
+        // reshapes — and, still uncovered (this load adds no CJK), reports
+        // again. Fallback providers rely on this to retry until a fetch
+        // actually lands coverage; dedup across takes is their job.
+        assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
+        let _ = renderer.create_buffer("你", 16.0, 20.0);
+        assert_eq!(renderer.take_missing_coverage(), vec!['你']);
+    }
+
+    #[test]
+    fn set_buffer_text_records_missing_coverage() {
+        let mut renderer = renderer_with_inter_only();
+        let mut buffer = renderer.create_buffer("Hello", 16.0, 20.0);
+        assert!(renderer.take_missing_coverage().is_empty());
+
+        renderer.set_buffer_text(&mut buffer, "価格");
+        assert_eq!(
+            renderer.take_missing_coverage(),
+            vec!['価', '格'],
+            "editing paths must feed detection — form fields are the motivating case"
+        );
+    }
+
+    #[test]
+    fn create_buffer_rich_records_missing_coverage() {
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer_rich(
+            [("plain ", Attrs::new()), ("你", Attrs::new())],
+            16.0,
+            20.0,
+        );
+        assert_eq!(renderer.take_missing_coverage(), vec!['你']);
+    }
+
+    #[test]
+    fn new_with_locale_sets_shaping_locale() {
+        let renderer = TextRenderer::new_with_locale(Some("ja-JP"));
+        assert_eq!(renderer.locale(), "ja-JP");
+    }
+
+    #[test]
+    fn coverage_exemption_classifies_correctly() {
+        for exempt in [
+            ' ',
+            '\t',
+            '\n',
+            '\u{200D}',
+            '\u{FE0F}',
+            '\u{FEFF}',
+            '\u{E0100}',
+        ] {
+            assert!(is_coverage_exempt(exempt), "{exempt:?} should be exempt");
+        }
+        for real in ['A', 'ß', '你', 'ع', '€'] {
+            assert!(
+                !is_coverage_exempt(real),
+                "{real:?} is real coverage demand"
             );
         }
     }

@@ -768,6 +768,7 @@ impl Compositor {
         buffer_capacity: usize,
         max_backdrop_regions: Option<usize>,
         enable_text: bool,
+        text_locale: Option<&str>,
         glyph_atlas_size: u32,
         glyph_atlas_max_size: u32,
         sdf_atlas_max_size: u32,
@@ -896,7 +897,7 @@ impl Compositor {
                 vibrant_text_instance_buffer,
                 rtt_text_instance_buffer,
             ) = if enable_text {
-                let mut tr = TextRenderer::new();
+                let mut tr = TextRenderer::new_with_locale(text_locale);
                 tr.set_scale_factor(scale_factor);
 
                 let atlas = GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size);
@@ -9083,10 +9084,68 @@ impl Compositor {
         self.queue_positioned_text(&offset_items);
     }
 
+    /// Loads a font from raw bytes (TTF/OTF/TTC).
+    ///
+    /// The font becomes available immediately for all subsequent text
+    /// rendering — both by family name and as a shaping fallback when the
+    /// primary family lacks glyphs for certain characters. Text already
+    /// queued or rendered picks up the new coverage on the next frame: all
+    /// shaped-text caches and rendered-pixel caches holding pre-load output
+    /// are invalidated here.
+    ///
+    /// Returns `Ok(true)` if the font was loaded, `Ok(false)` if fontdb
+    /// rejected the data (malformed or unsupported format), and
+    /// `Err(CompositorError::TextNotEnabled)` when built without
+    /// `CompositorBuilder::with_text()`.
+    ///
+    /// Trigger a redraw after loading; the compositor does not render on its
+    /// own.
+    ///
+    /// # Example
+    /// ```ignore
+    /// compositor.load_font(include_bytes!("fonts/NotoSansJP-Regular.ttf"))?;
+    /// ```
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn load_font(&mut self, data: &[u8]) -> Result<bool, CompositorError> {
+        self.load_fonts(&[data]).map(|loaded| loaded > 0)
+    }
+
+    /// Loads multiple fonts at once. Returns how many were accepted.
+    ///
+    /// Equivalent to calling [`load_font`](Self::load_font) per font, but
+    /// the rendered-pixel caches are dropped once at the end rather than
+    /// per font.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn load_fonts(&mut self, fonts: &[&[u8]]) -> Result<usize, CompositorError> {
+        let text_renderer = self
+            .text_renderer_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let loaded = fonts
+            .iter()
+            .filter(|data| text_renderer.load_font_data(data.to_vec()))
+            .count();
+        if loaded > 0 {
+            // The TextRenderer invalidated shaped state (buffer cache, font
+            // generation). Rendered-pixel caches still hold frames drawn with
+            // the old coverage — tofu, or fallback glyphs the new font now
+            // overrides — so drop them the same way resize() does.
+            self.state.blur_cache.clear();
+            self.content_layer_cache.clear();
+            self.layer_filter_cache.clear();
+        }
+        Ok(loaded)
+    }
+
     /// Returns a mutable reference to the internal TextRenderer.
     ///
     /// This is only available when high-level text support is enabled.
-    /// Use this for advanced text operations like loading custom fonts.
+    /// Use this for advanced text operations like loading custom fonts —
+    /// though prefer [`load_font`](Self::load_font), which also invalidates
+    /// shaped-text and rendered-pixel caches.
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]

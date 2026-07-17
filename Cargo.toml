@@ -131,6 +131,8 @@ web-sys = { version = "0.3.83", features = [
     "Navigator",
     "Clipboard",
     "ClipboardEvent",
+    # For on-demand font fallback fetching
+    "Response",
 ] }
 
 # WASM testing dependencies
