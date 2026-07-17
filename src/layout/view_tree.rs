@@ -1184,6 +1184,44 @@ impl ViewTree {
     pub fn content_size(&self, id: ViewId) -> Option<(f32, f32)> {
         let node = self.view_to_node.get(&id)?;
         let layout = self.layout.get_layout(*node).ok()?;
+
+        // Taffy 0.12's grid algorithm measures each item's content-size
+        // contribution relative to the item's own grid area rather than the
+        // container, so items placed in overflowing tracks (an auto-filled
+        // card grid taller than its scroll viewport) under-report the
+        // scrollable extent (pinned by
+        // `taffy_grid_content_size_underreports_implicit_tracks`). Derive
+        // the extent from the children's laid-out bounds instead for grid
+        // containers; when a taffy upgrade fixes the pin, this correction
+        // can be removed.
+        if let Some(view) = self.view_at(id)
+            && view.style.display == crate::api::Display::Grid
+        {
+            let mut extent = (layout.content_size.width, layout.content_size.height);
+            for child in &view.children {
+                let Some(child_node) = self.view_to_node.get(&child.id()) else {
+                    continue;
+                };
+                let Ok(child_layout) = self.layout.get_layout(*child_node) else {
+                    continue;
+                };
+                // Taffy's own per-item contribution rule: a child that clips
+                // contributes its border box; a visible child also carries
+                // its own content overflow.
+                let (child_w, child_h) = if child.style.overflow == Overflow::Visible {
+                    (
+                        child_layout.size.width.max(child_layout.content_size.width),
+                        child_layout.size.height.max(child_layout.content_size.height),
+                    )
+                } else {
+                    (child_layout.size.width, child_layout.size.height)
+                };
+                extent.0 = extent.0.max(child_layout.location.x + child_w);
+                extent.1 = extent.1.max(child_layout.location.y + child_h);
+            }
+            return Some(extent);
+        }
+
         Some((layout.content_size.width, layout.content_size.height))
     }
 

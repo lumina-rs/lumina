@@ -12248,3 +12248,82 @@ mod scroll_ancestors {
         assert!(tree.scroll_ancestors_of_key("field").is_empty());
     }
 }
+
+mod grid_layout {
+    use super::*;
+    use crate::api::{GridTrack, RepeatCount, TrackBound};
+
+    /// The motivating grid behavior: the auto-fill column count derives from
+    /// the **container's** laid-out width — here constrained by a sidebar —
+    /// not the viewport, and it re-resolves on every layout pass.
+    #[test]
+    fn auto_fill_column_count_follows_container_width() {
+        let sidebar = View::new().style(Style::new().width(300.0).height_percent(100.0));
+        let mut grid = View::new().key("grid").style(
+            Style::new()
+                .flex_grow(1.0)
+                .height_percent(100.0)
+                .grid_columns([GridTrack::repeat(
+                    RepeatCount::AutoFill,
+                    vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+                )])
+                .grid_auto_rows([GridTrack::Px(100.0)])
+                .gap(16.0),
+        );
+        let card_keys = ["c0", "c1", "c2", "c3"];
+        for key in card_keys {
+            grid = grid.child(View::new().key(key));
+        }
+        let root = View::new()
+            .style(Style::new().fill().row())
+            .child(sidebar)
+            .child(grid);
+
+        let mut tree = ViewTree::new(root).unwrap();
+
+        // Viewport 1200 → grid container 900 → floor((900 + 16) / 296) = 3 columns.
+        tree.compute_layout(1200.0, 800.0).unwrap();
+        let row_of = |tree: &ViewTree, key: &str| {
+            let id = tree.find_view_by_key(key).unwrap();
+            tree.get_bounds(id).unwrap().y
+        };
+        assert_eq!(row_of(&tree, "c2"), 0.0, "three columns: third card in row 1");
+        assert_eq!(row_of(&tree, "c3"), 116.0, "fourth card wraps to row 2");
+
+        // Viewport 892 → grid container 592 → 2 columns. Same tree, no
+        // rebuild — the column count re-resolves at layout time.
+        tree.compute_layout(892.0, 800.0).unwrap();
+        assert_eq!(row_of(&tree, "c1"), 0.0, "two columns: second card in row 1");
+        assert_eq!(row_of(&tree, "c2"), 116.0, "third card wraps to row 2");
+    }
+
+    /// A scrollable grid reports the full extent of its implicit tracks.
+    /// Exercises the ViewTree-side correction for taffy's grid content_size
+    /// (see `taffy_grid_content_size_underreports_implicit_tracks`).
+    #[test]
+    fn grid_content_size_reports_implicit_track_extent() {
+        let mut grid = View::new().key("grid").style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .overflow(Overflow::Scroll)
+                .grid_columns([GridTrack::Fr(1.0)])
+                .grid_auto_rows([GridTrack::Px(60.0)]),
+        );
+        for _ in 0..4 {
+            grid = grid.child(View::new());
+        }
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(grid);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+
+        assert_eq!(
+            tree.content_size_by_key("grid"),
+            Some((200.0, 240.0)),
+            "four implicit 60px rows overflow the 100px viewport"
+        );
+    }
+}

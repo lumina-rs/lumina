@@ -98,6 +98,7 @@ pub use api::{
     DEFAULT_LINE_HEIGHT_RATIO,
     DeferredShape,
     Dimension,
+    Display,
     DisplayConfig,
     DragConfig,
     DragData,
@@ -129,6 +130,9 @@ pub use api::{
     ForeignTextureError,
     ForeignTextureId,
     GesturePhase,
+    GridAutoFlow,
+    GridPlacement,
+    GridTrack,
     ImageFit,
     ImageFitTransform,
     // IME (Input Method Editor) types
@@ -160,6 +164,7 @@ pub use api::{
     PreeditStyle,
     // Quad (direct GPU rendering with fluent API)
     Quad,
+    RepeatCount,
     RichText,
     Rotation3D,
     ScrollEvent,
@@ -189,6 +194,7 @@ pub use api::{
     TextSpan,
     TextValign,
     TextureId,
+    TrackBound,
     Transition,
     TriangleDirection,
     View,
