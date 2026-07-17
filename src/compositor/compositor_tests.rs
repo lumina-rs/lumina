@@ -851,7 +851,7 @@ fn alpha_masks_mismatch_shape() {
 // Stratum boundary accumulator tests
 // ---------------------------------------------------------------------------
 
-use super::{QuadBackdropInfo, compute_stratum_boundaries};
+use super::{QuadBackdropInfo, StratumBounds, compute_stratum_boundaries};
 
 fn q(is_backdrop: bool, z: f32) -> QuadBackdropInfo {
     QuadBackdropInfo {
@@ -860,24 +860,31 @@ fn q(is_backdrop: bool, z: f32) -> QuadBackdropInfo {
     }
 }
 
+fn sb(start: u32, count: u32, region_sources: &[u32]) -> StratumBounds {
+    StratumBounds {
+        start,
+        count,
+        region_sources: region_sources.to_vec(),
+    }
+}
+
 /// Zero backdrops → single stratum spanning all quads, no regions.
 #[test]
 fn strata_zero_backdrops() {
     let quads = [q(false, 1.0), q(false, 2.0), q(false, 3.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata, vec![(0, 3, 0)]);
+    assert_eq!(strata, vec![sb(0, 3, &[])]);
 }
 
 /// One backdrop in the middle splits into two strata:
-/// stratum 0 = content before backdrop (with 1 region for the blur composite),
-/// stratum 1 = backdrop quad + content after (no regions, SDF draws on top).
+/// stratum 0 = content before backdrop (with the backdrop's region for the
+/// blur composite), stratum 1 = backdrop quad + content after (no regions,
+/// SDF draws on top).
 #[test]
 fn strata_one_backdrop_middle() {
     let quads = [q(false, 1.0), q(false, 2.0), q(true, 3.0), q(false, 4.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 2);
-    assert_eq!(strata[0], (0, 2, 1));
-    assert_eq!(strata[1], (2, 2, 0));
+    assert_eq!(strata, vec![sb(0, 2, &[2]), sb(2, 2, &[])]);
 }
 
 /// Two backdrops at the same z merge into one boundary.
@@ -885,9 +892,13 @@ fn strata_one_backdrop_middle() {
 fn strata_two_backdrops_same_z() {
     let quads = [q(false, 1.0), q(true, 2.0), q(true, 2.0), q(false, 3.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 2);
-    assert_eq!(strata[0], (0, 1, 2)); // content before, 2 merged regions
-    assert_eq!(strata[1], (1, 3, 0)); // both backdrops + trailing content
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 1, &[1, 2]), // content before, 2 merged regions
+            sb(1, 3, &[]),     // both backdrops + trailing content
+        ]
+    );
 }
 
 /// Two backdrops at distinct z → three strata.
@@ -901,10 +912,14 @@ fn strata_two_backdrops_distinct_z() {
         q(false, 5.0),
     ];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 3);
-    assert_eq!(strata[0], (0, 1, 1)); // content before z=2 backdrop
-    assert_eq!(strata[1], (1, 2, 1)); // z=2 quad + middle content, z=4's region
-    assert_eq!(strata[2], (3, 2, 0)); // z=4 quad + trailing content
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 1, &[1]), // content before z=2 backdrop
+            sb(1, 2, &[3]), // z=2 quad + middle content, z=4's region
+            sb(3, 2, &[]),  // z=4 quad + trailing content
+        ]
+    );
 }
 
 /// First quad is a backdrop → stratum 0 has count=0 (empty content, blur runs
@@ -913,9 +928,13 @@ fn strata_two_backdrops_distinct_z() {
 fn strata_backdrop_is_first_quad() {
     let quads = [q(true, 1.0), q(false, 2.0), q(false, 3.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 2);
-    assert_eq!(strata[0], (0, 0, 1)); // empty, 1 region
-    assert_eq!(strata[1], (0, 3, 0)); // backdrop + content
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 0, &[0]), // empty, 1 region
+            sb(0, 3, &[]),  // backdrop + content
+        ]
+    );
 }
 
 /// Last quad is a backdrop → two strata.
@@ -923,9 +942,13 @@ fn strata_backdrop_is_first_quad() {
 fn strata_backdrop_is_last_quad() {
     let quads = [q(false, 1.0), q(false, 2.0), q(true, 3.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 2);
-    assert_eq!(strata[0], (0, 2, 1)); // content before, 1 region
-    assert_eq!(strata[1], (2, 1, 0)); // backdrop quad only
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 2, &[2]), // content before, 1 region
+            sb(2, 1, &[]),  // backdrop quad only
+        ]
+    );
 }
 
 /// Every quad is a backdrop at distinct z → N+1 strata (empty first + one per quad).
@@ -933,18 +956,22 @@ fn strata_backdrop_is_last_quad() {
 fn strata_every_quad_is_backdrop() {
     let quads = [q(true, 1.0), q(true, 2.0), q(true, 3.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 4);
-    assert_eq!(strata[0], (0, 0, 1)); // empty, z=1 region
-    assert_eq!(strata[1], (0, 1, 1)); // z=1 quad, z=2 region
-    assert_eq!(strata[2], (1, 1, 1)); // z=2 quad, z=3 region
-    assert_eq!(strata[3], (2, 1, 0)); // z=3 quad, no regions
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 0, &[0]), // empty, z=1 region
+            sb(0, 1, &[1]), // z=1 quad, z=2 region
+            sb(1, 1, &[2]), // z=2 quad, z=3 region
+            sb(2, 1, &[]),  // z=3 quad, no regions
+        ]
+    );
 }
 
 /// Empty group → single stratum with zero count.
 #[test]
 fn strata_empty_group() {
     let strata = compute_stratum_boundaries(&[]);
-    assert_eq!(strata, vec![(0, 0, 0)]);
+    assert_eq!(strata, vec![sb(0, 0, &[])]);
 }
 
 /// All backdrops at the same z → two strata: one with all regions, one with all quads.
@@ -952,9 +979,106 @@ fn strata_empty_group() {
 fn strata_all_backdrops_same_z() {
     let quads = [q(true, 1.0), q(true, 1.0), q(true, 1.0)];
     let strata = compute_stratum_boundaries(&quads);
-    assert_eq!(strata.len(), 2);
-    assert_eq!(strata[0], (0, 0, 3)); // empty, 3 merged regions
-    assert_eq!(strata[1], (0, 3, 0)); // all 3 backdrop quads
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 0, &[0, 1, 2]), // empty, 3 merged regions
+            sb(0, 3, &[]),        // all 3 backdrop quads
+        ]
+    );
+}
+
+/// Merged same-z backdrops need not be consecutive: a content quad tied at
+/// the same z can sit between them in the z-sorted input. The region sources
+/// must be the backdrop quads' indices — the interleaved content quad must
+/// not appear. This is the case a count-based reconstruction ("the first N
+/// quads of the next stratum") gets wrong.
+#[test]
+fn strata_interleaved_same_z_backdrops_attach_correct_sources() {
+    let quads = [q(true, 5.0), q(false, 5.0), q(true, 5.0), q(false, 6.0)];
+    let strata = compute_stratum_boundaries(&quads);
+    assert_eq!(
+        strata,
+        vec![
+            sb(0, 0, &[0, 2]), // both backdrops, NOT the content quad at 1
+            sb(0, 4, &[]),     // everything renders in the merged stratum
+        ]
+    );
+}
+
+/// Structural invariants over every backdrop placement pattern of length 6
+/// (z ascending with ties): strata tile `0..len` contiguously, every region
+/// source is a backdrop quad, and stratum N's sources all lie inside stratum
+/// N+1's range (the backdrop that closed N opens N+1). Production adds a
+/// constant `group_start` to every `start`, which preserves all of these.
+#[test]
+fn strata_tile_input_and_sources_are_next_stratum_backdrops() {
+    const LEN: usize = 6;
+    for pattern in 0u32..(1 << LEN) {
+        for z_step in [0.0, 1.0] {
+            // z_step 0.0 makes every quad the same z (maximal merging);
+            // 1.0 gives strictly ascending z (no merging).
+            let quads: Vec<QuadBackdropInfo> = (0..LEN)
+                .map(|i| q(pattern & (1 << i) != 0, i as f32 * z_step))
+                .collect();
+            let strata = compute_stratum_boundaries(&quads);
+
+            let mut expected_start = 0u32;
+            for (i, stratum) in strata.iter().enumerate() {
+                assert_eq!(
+                    stratum.start, expected_start,
+                    "pattern {pattern:06b} z_step {z_step}: stratum {i} not contiguous"
+                );
+                expected_start += stratum.count;
+
+                for &src in &stratum.region_sources {
+                    assert!(
+                        quads[src as usize].is_backdrop,
+                        "pattern {pattern:06b} z_step {z_step}: source {src} is not a backdrop"
+                    );
+                    let next = &strata[i + 1];
+                    assert!(
+                        (next.start..next.start + next.count).contains(&src),
+                        "pattern {pattern:06b} z_step {z_step}: source {src} outside next stratum"
+                    );
+                }
+            }
+            assert_eq!(
+                expected_start,
+                quads.len() as u32,
+                "pattern {pattern:06b} z_step {z_step}: strata do not cover the input"
+            );
+            assert!(
+                strata.last().is_some_and(|s| s.region_sources.is_empty()),
+                "pattern {pattern:06b} z_step {z_step}: final stratum has regions"
+            );
+        }
+    }
+}
+
+/// The rotation embedded in a `BackdropRegion` recovers the z-axis rotation
+/// angle from the instance quaternion `(0, 0, sin θ/2, cos θ/2)`.
+#[test]
+fn build_backdrop_region_rotation_extraction() {
+    use crate::backend::buffers::QuadInstance;
+
+    for degrees in [0.0f32, 45.0, 90.0, 180.0] {
+        let theta = degrees.to_radians();
+        let quad = QuadInstance {
+            rotation: [0.0, 0.0, (theta / 2.0).sin(), (theta / 2.0).cos()],
+            ..QuadInstance::default()
+        };
+        let region = super::build_backdrop_region(
+            &quad,
+            None,
+            crate::compositor::config::BackdropConfig::default(),
+        );
+        assert!(
+            (region.rotation - theta).abs() < 1e-5,
+            "{degrees}°: expected {theta}, got {}",
+            region.rotation
+        );
+    }
 }
 
 /// Validates the primitive the container-sized scroll RTT design builds on:
