@@ -1,5 +1,7 @@
 # Plain Render Path Scaling Plan
 
+**Status: COMPLETE — merged to main 6157867 (2026-07-17).** Both fixes landed (b327ccc): batches break only at render-layer transitions (with exact composite mid-batch splitting), and every direct entry begins a guarded per-frame style epoch. Validated live: the stock 10,000-quad benchmark sustains 82.6 FPS over 13,187 frames with flat frame times, versus one frame then device-lost before. 3,559 unit tests (3 new), 275 goldens bit-identical. The diagnostics hardening section (example device-lost recovery, CLI quad count) remains open follow-up.
+
 ## Context
 
 The flagship benchmark (`cargo run --release --example benchmark`, 10,000 quads) renders one frame and then black-screens on macOS/Metal. Investigation (2026-07-17) found **two independent bugs in the plain `Compositor::render(RenderRequest)` path**, both invisible to the golden suite (headless, few quads, one frame) and both scaling with properties real apps have: animated styles and interleaved materials.
