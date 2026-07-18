@@ -1,6 +1,8 @@
 # Glitch-Free Reactive Core Plan
 
-**Status: DRAFT — parked until triggered.** Trigger on whichever comes first: (a) lumina-ui's build path starts mixing raw-signal and derived reads in the same build closures (the moment both `viewport()` and a `Computed<SizeClass>` are readable, a diamond is one innocent line away), or (b) the first double-triggered presence/FLIP/spring side effect traced to a glitch run. Nothing currently shipping depends on this.
+**Status: COMPLETE (2026-07-18, branch `reactive-core`).** Implemented as specified: audit recorded below (no consumers rely on nested execution, so phases 2–4 landed as one rewrite commit), `src/api/state.rs` became the `src/api/state/` module (node/signal/computed/effect), all semantics-change tests flipped, new diamond/laziness/re-tracking/cycle/drop tests plus the randomized-DAG proptest are in `state/tests.rs` and `state/proptests.rs`, and lumina-ui's RESPONSIVE_DESIGN.md rebuild-granularity note was updated (lumina-ui 688034c). One deliberate deviation from the Design section: the `ReactiveNode` trait exposes `state`/`set_state`/`for_each_observer` accessors and the mark phase lives in free functions (`mark_dirty`/`mark_check`) rather than a `mark()` method — same algorithm, less duplication across the three node types. The original trigger analysis is kept below for context.
+
+**Original trigger (for the record):** whichever comes first: (a) lumina-ui's build path starts mixing raw-signal and derived reads in the same build closures (the moment both `viewport()` and a `Computed<SizeClass>` are readable, a diamond is one innocent line away), or (b) the first double-triggered presence/FLIP/spring side effect traced to a glitch run.
 
 ## Context
 
