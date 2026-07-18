@@ -318,6 +318,13 @@ impl Compositor {
         // Pre-registered materials (e.g., in resumed()) remain valid throughout the
         // application lifetime.
 
+        // Begin the frame's style epoch if no prep pass (render_to_view)
+        // already did, then mark the frame consumed so the next one starts
+        // afresh. The two statements stay adjacent: the flag must reset even
+        // if rendering below errors out.
+        self.prepare_frame_styles();
+        self.state.frame_resources_prepared = false;
+
         // Prepare the owned instance buffers for this frame (reset append
         // cursors + clear the debug overlapping-write log). See
         // CompositorResources::begin_frame.
@@ -425,6 +432,11 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: InstanceRenderRequest,
     ) -> Result<(), CompositorError> {
+        // Begin the frame's style epoch if no prep pass already did, then
+        // mark the frame consumed (see the identical pattern in `render`).
+        self.prepare_frame_styles();
+        self.state.frame_resources_prepared = false;
+
         // Prepare the owned instance buffers for this frame (reset append
         // cursors + clear the debug overlapping-write log). See
         // CompositorResources::begin_frame.
@@ -532,6 +544,11 @@ impl Compositor {
             Self::grow_text_buffers_if_needed(&mut self.state, resources, device);
         }
         self.frame_number += 1;
+
+        // Begin the frame's style epoch if no prep pass already did, then
+        // mark the frame consumed (see the identical pattern in `render`).
+        self.prepare_frame_styles();
+        self.state.frame_resources_prepared = false;
 
         // Prepare the owned instance buffers for this frame (reset append
         // cursors + clear the debug overlapping-write log). RTT passes wrote

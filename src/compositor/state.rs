@@ -362,13 +362,21 @@ impl SortedRenderData {
             )
         };
 
-        // Build batches
+        // Build batches. A batch extends across material changes — material_id
+        // is per-instance data the SDF shader resolves per fragment, so a
+        // single draw handles any material mix. Batches break only at render
+        // layer transitions: content selection (BelowContentBoundary /
+        // AtOrAboveContentBoundary) slices batches by min-z at the
+        // background/foreground boundary, so a batch must never span layers.
+        // Splitting any finer (e.g. per material run) shreds mixed-material
+        // scenes into one render pass per run — thousands of passes per frame
+        // at scale, enough to exhaust Metal's 4096 command buffers.
         let mut batches: Vec<RenderBatch> = Vec::new();
         for (i, q) in sorted_quads.iter().enumerate() {
             let can_extend = if let Some(RenderBatch::Quads { start, count }) = batches.last() {
                 sorted_quads
                     .get((*start + *count - 1) as usize)
-                    .map(|prev| prev.material_id == q.material_id)
+                    .map(|prev| prev.render_layer() == q.render_layer())
                     .unwrap_or(false)
             } else {
                 false
@@ -522,15 +530,21 @@ impl SortedRenderData {
                     let quad_index = sorted_quads.len() as u32;
                     sorted_quads.push(q);
 
-                    // Try to extend existing quad batch only if same material
-                    // Different materials need separate batches for correct z-threshold selection
+                    // Extend the current quad batch across material changes —
+                    // material_id is per-instance data the SDF shader resolves
+                    // per fragment, so one draw handles any material mix.
+                    // Break only at render layer transitions: content
+                    // selection slices batches by min-z at the background/
+                    // foreground boundary, so a batch must never span layers.
+                    // Finer splits (per material run) shred mixed-material
+                    // scenes into one render pass per run and can exhaust
+                    // Metal's 4096 command buffers in a single large frame.
                     let can_extend =
                         if let Some(RenderBatch::Quads { start, count }) = batches.last() {
-                            // Check if the previous quad has the same material
                             let prev_quad_idx = (*start + *count - 1) as usize;
                             sorted_quads
                                 .get(prev_quad_idx)
-                                .map(|prev| prev.material_id == q.material_id)
+                                .map(|prev| prev.render_layer() == q.render_layer())
                                 .unwrap_or(false)
                         } else {
                             false
@@ -619,8 +633,18 @@ impl SortedRenderData {
             z_index,
             content_size,
         };
+        self.insert_composite_batch(batch, z_index);
+    }
 
-        // Find insertion position to maintain z-order
+    /// Inserts a z-ordered composite batch, splitting a straddled quad batch.
+    ///
+    /// The batch lands after every batch wholly below `z_index`. When a
+    /// `Quads` batch's z-span straddles `z_index` (its first quad below, a
+    /// later quad above), that batch splits at the first quad above
+    /// `z_index` so the composite interleaves at its exact z-position —
+    /// placement must not depend on where other batch boundaries happen to
+    /// fall.
+    fn insert_composite_batch(&mut self, batch: RenderBatch, z_index: f32) {
         let pos = self
             .batches
             .iter()
@@ -628,9 +652,34 @@ impl SortedRenderData {
             .position(|(i, _)| self.batch_min_z(i) > z_index)
             .unwrap_or(self.batches.len());
 
+        if pos > 0
+            && let RenderBatch::Quads { start, count } = self.batches[pos - 1]
+            && let Some(quads) = self
+                .sorted_quads
+                .get(start as usize..(start + count) as usize)
+        {
+            // Quads within a batch are z-sorted; find the first strictly
+            // above the insertion z. `split` is at least 1 here: if every
+            // quad were above z_index, this batch's min z would have placed
+            // the insertion point before it.
+            let split = quads.partition_point(|q| q.position[2] <= z_index) as u32;
+            if split < count {
+                self.batches[pos - 1] = RenderBatch::Quads {
+                    start,
+                    count: split,
+                };
+                self.batches.insert(
+                    pos,
+                    RenderBatch::Quads {
+                        start: start + split,
+                        count: count - split,
+                    },
+                );
+            }
+        }
+
         self.batches.insert(pos, batch);
 
-        // Update max_z if needed
         if z_index > self.max_z {
             self.max_z = z_index;
         }
@@ -653,19 +702,7 @@ impl SortedRenderData {
             opacity,
             z_index,
         };
-
-        let pos = self
-            .batches
-            .iter()
-            .enumerate()
-            .position(|(i, _)| self.batch_min_z(i) > z_index)
-            .unwrap_or(self.batches.len());
-
-        self.batches.insert(pos, batch);
-
-        if z_index > self.max_z {
-            self.max_z = z_index;
-        }
+        self.insert_composite_batch(batch, z_index);
     }
 
     /// Selects batches matching a content selector.
@@ -2323,21 +2360,19 @@ mod tests {
         let threshold = sorted.layer_z_threshold();
         assert!(threshold > 20.0 && threshold < 21.0);
 
-        // BelowContentBoundary should select quads with z < threshold (the bg quads)
+        // Batches break at the layer transition, so min-z selection is exact:
+        // the background batch falls below the boundary, the foreground batch
+        // at or above it. (Before layer-boundary splitting, one batch spanned
+        // both layers and AtOrAboveContentBoundary lost the foreground quads.)
         let below = sorted
             .select_batches(&ContentSelector::BelowContentBoundary, &text_ranges)
             .unwrap();
-        // All quads are in one batch, but we're filtering by z
-        // The batch min_z is 10.0 which is < threshold, so the batch is included
         assert_eq!(below.len(), 1);
 
-        // AtOrAboveContentBoundary should select quads with z >= threshold
         let above = sorted
             .select_batches(&ContentSelector::AtOrAboveContentBoundary, &text_ranges)
             .unwrap();
-        // The batch min_z is 10.0 which is < threshold, so batch NOT included
-        // (batching groups all quads together, selection is by batch min_z)
-        assert_eq!(above.len(), 0);
+        assert_eq!(above.len(), 1);
     }
 
     #[cfg(feature = "text")]
@@ -2694,29 +2729,75 @@ mod tests {
         assert!((result.max_z - 15.0).abs() < 0.01);
     }
 
+    /// Material changes never split a batch: material_id is per-instance
+    /// data the shader resolves per fragment, so one draw covers any mix.
+    /// (Splitting per material run once shredded mixed scenes into one
+    /// render pass per run — thousands of passes at scale, enough to
+    /// exhaust Metal's 4096 command buffers in a single frame.)
     #[test]
-    fn from_quads_different_materials_split_batches() {
+    fn from_quads_batches_span_material_changes() {
+        let quads: Vec<QuadInstance> = (0..100)
+            .map(|i| {
+                QuadInstance::new()
+                    .at(i as f32, 0.0)
+                    .size(10.0, 10.0)
+                    .z(i as f32)
+                    // Alternate through 3 materials — worst case for a
+                    // material-based splitter (a break at every quad).
+                    .material(i % 3)
+            })
+            .collect();
+        let result = SortedRenderData::from_quads(&quads);
+        assert_eq!(result.sorted_quads.len(), 100);
+        assert_eq!(result.batches.len(), 1);
+        match &result.batches[0] {
+            RenderBatch::Quads { start, count } => {
+                assert_eq!(*start, 0);
+                assert_eq!(*count, 100);
+            }
+            _ => panic!("expected Quads batch"),
+        }
+    }
+
+    /// Batches break exactly at render-layer transitions: content selection
+    /// (BelowContentBoundary / AtOrAboveContentBoundary) slices batches by
+    /// min-z at the background/foreground boundary, so a batch must never
+    /// span layers.
+    #[test]
+    fn from_quads_batches_split_at_layer_transitions() {
         let quads = vec![
             QuadInstance::new()
                 .at(0.0, 0.0)
                 .size(10.0, 10.0)
                 .z(1.0)
-                .material(0),
+                .layer(RenderLayer::Background),
             QuadInstance::new()
                 .at(10.0, 0.0)
                 .size(10.0, 10.0)
                 .z(2.0)
-                .material(1),
+                .layer(RenderLayer::Background),
             QuadInstance::new()
                 .at(20.0, 0.0)
                 .size(10.0, 10.0)
-                .z(3.0)
-                .material(0),
+                .z(1.0)
+                .layer(RenderLayer::Foreground),
+            QuadInstance::new()
+                .at(30.0, 0.0)
+                .size(10.0, 10.0)
+                .z(2.0)
+                .layer(RenderLayer::Overlay),
         ];
         let result = SortedRenderData::from_quads(&quads);
-        assert_eq!(result.sorted_quads.len(), 3);
-        // Different material_ids → split into 3 batches
         assert_eq!(result.batches.len(), 3);
+        let counts: Vec<u32> = result
+            .batches
+            .iter()
+            .map(|b| match b {
+                RenderBatch::Quads { count, .. } => *count,
+                _ => panic!("expected Quads batch"),
+            })
+            .collect();
+        assert_eq!(counts, vec![2, 1, 1]);
     }
 
     #[test]
@@ -2766,10 +2847,9 @@ mod tests {
         );
     }
 
-    /// A TextureQuad injected into quad-only sorted data lands between the
-    /// batches its z-index separates — RTT composites interleave with quads
-    /// in every feature configuration, not just when text batching splits
-    /// the quads.
+    /// A TextureQuad injected mid-batch splits the straddled quad batch so
+    /// the composite interleaves at its exact z-position — RTT composites
+    /// interleave with quads regardless of where batch boundaries fall.
     #[test]
     fn from_quads_texture_quad_injection_z_interleaves() {
         let quads = vec![
@@ -2785,16 +2865,42 @@ mod tests {
                 .material(1),
         ];
         let mut result = SortedRenderData::from_quads(&quads);
-        assert_eq!(result.batches.len(), 2, "materials split into two batches");
+        assert_eq!(result.batches.len(), 1, "one z-sorted quad batch");
 
-        // Inject between the background and overlay batches.
+        // Inject inside the batch's z-span: the batch must split around it.
         result.insert_texture_quad(0, [0.0, 0.0, 10.0, 10.0], 1.0, [0.0; 4], 50.0, [10.0, 10.0]);
 
         assert_eq!(result.batches.len(), 3);
         assert!(
-            matches!(result.batches[1], RenderBatch::TextureQuad { z_index, .. } if z_index == 50.0),
-            "TextureQuad should sort between the two quad batches"
+            matches!(result.batches[0], RenderBatch::Quads { start: 0, count: 1 }),
+            "z=5 quad renders below the composite"
         );
+        assert!(
+            matches!(result.batches[1], RenderBatch::TextureQuad { z_index, .. } if z_index == 50.0),
+            "TextureQuad should sort between the two quads"
+        );
+        assert!(
+            matches!(result.batches[2], RenderBatch::Quads { start: 1, count: 1 }),
+            "z=90 quad renders above the composite"
+        );
+    }
+
+    /// A composite whose z lies above a batch's entire span inserts after it
+    /// without splitting.
+    #[test]
+    fn texture_quad_above_batch_span_does_not_split() {
+        let quads = vec![
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0),
+            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(10.0),
+        ];
+        let mut result = SortedRenderData::from_quads(&quads);
+        result.insert_texture_quad(0, [0.0, 0.0, 10.0, 10.0], 1.0, [0.0; 4], 50.0, [10.0, 10.0]);
+        assert_eq!(result.batches.len(), 2);
+        assert!(matches!(
+            result.batches[0],
+            RenderBatch::Quads { start: 0, count: 2 }
+        ));
+        assert!(matches!(result.batches[1], RenderBatch::TextureQuad { .. }));
     }
 
     /// Proves from_quads produces identical output to from_items with empty text.

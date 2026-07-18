@@ -2872,6 +2872,15 @@ impl Compositor {
         tracker.set_render_target_count(1);
         self.frame_tracker = Some(tracker);
 
+        // Begin the frame's style epoch if no prep pass (an RTT loop in the
+        // same encoder) already did, then mark the frame consumed so the
+        // next one starts afresh. Every in-tree caller submits this call's
+        // encoder before the next compositor entry runs, which is what makes
+        // the immediate reset safe — the next entry's clear cannot outrun
+        // this call's recorded passes.
+        self.prepare_frame_styles();
+        self.state.frame_resources_prepared = false;
+
         // Prepare the owned instance buffers for this frame (reset append
         // cursors + clear the debug overlapping-write log). Any RTT passes
         // wrote `rtt_buffer` before this terminal call; clearing here readies
@@ -9646,6 +9655,38 @@ impl Compositor {
         }
     }
 
+    /// Starts the frame's style epoch for the direct render entry points
+    /// (`render`, `render_with_auto_backdrop`, `render_instances`,
+    /// `render_to_view`): clears the style dedup table once per frame so
+    /// per-frame-unique appearances (animated colors) cannot accumulate
+    /// across frames — unbounded growth re-uploads the whole table every
+    /// frame and eventually exceeds wgpu's 128 MiB buffer-binding limit.
+    ///
+    /// Guarded by the same `frame_resources_prepared` flag as
+    /// [`prepare_frame_resources`](Self::prepare_frame_resources), because
+    /// the epoch must span *all* of a frame's calls: an RTT prep pass
+    /// (`render_quads_and_text_to_texture`) records deferred passes whose
+    /// style ids must still be valid when a later terminal call syncs the
+    /// style buffer into the same submission. Style ids are append-stable
+    /// within an epoch, so only the first call of the frame may clear.
+    /// Every entry point then resets the flag immediately after preparing,
+    /// mirroring `render_clipped_quads` — safe because prep passes begin
+    /// the epoch themselves before the entry point runs, and every in-tree
+    /// `render_to_view` caller submits its encoder before the next entry.
+    ///
+    /// Unlike the clipped path this deliberately leaves `materials` alone:
+    /// the direct entry points document that pre-registered material ids
+    /// stay valid across frames.
+    pub(crate) fn prepare_frame_styles(&mut self) {
+        if self.state.frame_resources_prepared {
+            return;
+        }
+        self.state.frame_resources_prepared = true;
+        if let Some(resources) = self.resources.as_mut() {
+            resources.styles.clear();
+        }
+    }
+
     /// Renders each [`FadeLayer`](crate::layout::FadeLayer) to a pooled
     /// texture, returning the composites for `render_clipped_quads` to blit
     /// with group opacity.
@@ -9834,6 +9875,12 @@ impl Compositor {
         let (width, height) = (bounds.width.ceil() as u32, bounds.height.ceil() as u32);
         let width = width.max(1);
         let height = height.max(1);
+
+        // This pass populates the style table; make sure the frame's style
+        // epoch has begun so the ids recorded here stay valid until the
+        // terminal render call syncs and submits. No-op when a fade prep or
+        // earlier RTT pass already began the epoch.
+        self.prepare_frame_styles();
 
         // Acquire target from pool
         let resources = self
