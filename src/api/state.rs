@@ -322,28 +322,31 @@ impl Effect {
 }
 
 impl EffectInner {
+    /// Runs `f` with this effect installed as the current tracking context,
+    /// so any `Signal::get()` calls during `f` register this effect as an
+    /// observer. Saves and restores the previous context to support nesting.
+    fn with_tracking<R>(self: &Rc<Self>, f: impl FnOnce() -> R) -> R {
+        let prev = CURRENT_EFFECT.with(|current| current.borrow_mut().replace(Rc::downgrade(self)));
+
+        let result = f();
+
+        CURRENT_EFFECT.with(|current| {
+            *current.borrow_mut() = prev;
+        });
+
+        result
+    }
+
     /// Runs the effect callback with dependency tracking.
-    ///
-    /// Sets `CURRENT_EFFECT` so that any `Signal::get()` calls during the
-    /// callback register this effect as an observer. Saves and restores the
-    /// previous tracking context to support nested effects.
     fn run(self: &Rc<Self>) {
         // Prevent recursive runs (e.g., if an effect modifies a signal it reads)
         if self.running.get() {
             return;
         }
 
-        // Save and restore the previous tracking context so nested effects
-        // (Effect::new inside a callback) don't clobber the outer context.
-        let prev = CURRENT_EFFECT.with(|current| current.borrow_mut().replace(Rc::downgrade(self)));
-
         self.running.set(true);
-        (self.callback.borrow())();
+        self.with_tracking(|| (self.callback.borrow())());
         self.running.set(false);
-
-        CURRENT_EFFECT.with(|current| {
-            *current.borrow_mut() = prev;
-        });
     }
 }
 
@@ -353,86 +356,124 @@ impl fmt::Debug for Effect {
     }
 }
 
-/// A derived value computed from other signals.
+/// A change-only derived signal (a memo).
 ///
-/// Computed values are like read-only signals that automatically update
-/// when their dependencies change. They cache their value and only
-/// recompute when necessary.
+/// A `Computed` caches the result of its compute function and recomputes it
+/// eagerly whenever a signal read during the last run changes (dependencies
+/// are re-tracked dynamically on every run, like [`Effect`]). Downstream
+/// observers — effects that call [`get`](Self::get) — subscribe to the
+/// *derived* value and are notified only when a recompute produces a value
+/// that differs per `PartialEq`. Source changes that leave the derived value
+/// identical are absorbed silently.
+///
+/// This is the primitive for coarse-grained derivation: a size class over a
+/// viewport width, a validity flag over a form, a page count over a list —
+/// anywhere many upstream changes collapse into few downstream ones.
+///
+/// # Eager evaluation
+///
+/// The compute function runs once per source change even if nobody reads the
+/// result — that recompute is what determines whether observers need to be
+/// notified, so it cannot be deferred. This is the standard memo trade-off:
+/// pay a (cheap, pure) recompute per upstream change to suppress (expensive)
+/// downstream work.
+///
+/// # Glitches
+///
+/// Updates propagate in subscription order, not topological order. If an
+/// effect reads both a signal and a `Computed` derived from it (a diamond),
+/// the effect may run twice per change or observe one value updated before
+/// the other. Wrap multi-signal updates in [`batch`] to reduce intermediate
+/// runs; full glitch-freedom is out of scope.
 ///
 /// # Example
 ///
 /// ```ignore
-/// let first_name = Signal::new("John".to_string());
-/// let last_name = Signal::new("Doe".to_string());
+/// #[derive(Clone, Copy, PartialEq, Debug)]
+/// enum SizeClass { Compact, Regular }
 ///
-/// let full_name = Computed::new({
-///     let first = first_name.clone();
-///     let last = last_name.clone();
-///     move || format!("{} {}", first.get(), last.get())
+/// let width = Signal::new(390.0_f32);
+///
+/// let class = Computed::new({
+///     let width = width.clone();
+///     move || if width.get() < 600.0 { SizeClass::Compact } else { SizeClass::Regular }
 /// });
 ///
-/// assert_eq!(full_name.get(), "John Doe");
-///
-/// first_name.set("Jane".to_string());
-/// assert_eq!(full_name.get(), "Jane Doe");
+/// // An effect reading `class.get()` re-runs only when the class itself
+/// // changes, not on every resize pixel:
+/// width.set(500.0);  // still Compact — observers not notified
+/// width.set(800.0);  // crosses the breakpoint — observers re-run
+/// assert_eq!(class.get(), SizeClass::Regular);
 /// ```
 pub struct Computed<T> {
     inner: Rc<ComputedInner<T>>,
 }
 
 struct ComputedInner<T> {
-    compute: Box<dyn Fn() -> T>,
-    cached: RefCell<Option<T>>,
-    dirty: Cell<bool>,
-    #[allow(dead_code)]
-    effect: Option<Effect>,
+    /// The derived value. `Signal::set`'s `PartialEq` skip provides the
+    /// notify-only-on-change gating; its observer list gives downstream
+    /// effects something to subscribe to.
+    value: Signal<T>,
+    /// Keeps the recompute effect alive for as long as any handle exists.
+    /// Sources hold only `Weak` references to it, so this is not a cycle:
+    /// dropping the last `Computed` handle drops the effect and its
+    /// subscriptions die with it.
+    _effect: Effect,
 }
 
-impl<T: Clone + 'static> Computed<T> {
+impl<T: Clone + PartialEq + 'static> Computed<T> {
     /// Creates a new computed value from the given function.
     ///
-    /// The function is called to compute the initial value and again
-    /// whenever any signal accessed within it changes.
+    /// The function runs once immediately (tracking its signal reads) and
+    /// again whenever a tracked signal changes.
     pub fn new<F>(compute: F) -> Self
     where
         F: Fn() -> T + 'static,
     {
-        let inner = Rc::new(ComputedInner {
-            compute: Box::new(compute),
-            cached: RefCell::new(None),
-            dirty: Cell::new(true),
-            effect: None,
+        // The recompute effect's callback needs the output signal, but the
+        // signal needs an initial value computed under the effect's tracking
+        // context (so sources subscribe *this* effect, not an enclosing one —
+        // Computed::new may be called from inside a running build effect).
+        // Break the ordering knot by creating the effect with a placeholder
+        // callback, running the initial compute under its tracking context,
+        // then installing the real callback.
+        let effect_inner = Rc::new(EffectInner {
+            callback: RefCell::new(Box::new(|| {})),
+            running: Cell::new(false),
         });
 
-        // Create an effect to track dependencies and mark dirty
-        let weak_inner = Rc::downgrade(&inner);
-        let effect = Effect::new(move || {
-            if let Some(inner) = weak_inner.upgrade() {
-                // Recompute and cache the value
-                let value = (inner.compute)();
-                *inner.cached.borrow_mut() = Some(value);
-                inner.dirty.set(false);
-            }
+        let value = Signal::new(effect_inner.with_tracking(&compute));
+
+        *effect_inner.callback.borrow_mut() = Box::new({
+            let value = value.clone();
+            move || value.set(compute())
         });
 
-        // We need to store the effect to keep it alive, but Rust's ownership
-        // makes this tricky. We'll use a simpler approach: just recompute lazily.
-        drop(effect);
-
-        // Actually, let's use a simpler lazy computation model
-        Self { inner }
+        Self {
+            inner: Rc::new(ComputedInner {
+                value,
+                _effect: Effect {
+                    inner: effect_inner,
+                },
+            }),
+        }
     }
 
-    /// Returns the current computed value.
+    /// Returns the cached derived value, tracking this access.
     ///
-    /// The value is recomputed if any dependencies have changed.
+    /// If called within an [`Effect`], the effect subscribes to the derived
+    /// value and re-runs only when it changes — not on every source change.
+    /// The compute function is never invoked by reads.
     pub fn get(&self) -> T {
-        // For simplicity, always recompute. A more sophisticated implementation
-        // would track dependencies and cache the result.
-        //
-        // This is still useful because it abstracts the computation logic
-        // and the value is derived from signals that may change.
-        (self.inner.compute)()
+        self.inner.value.get()
+    }
+
+    /// Returns the cached derived value without tracking dependencies.
+    ///
+    /// Use this to read the value in event handlers or other non-reactive
+    /// contexts without subscribing to changes.
+    pub fn get_untracked(&self) -> T {
+        self.inner.value.get_untracked()
     }
 }
 
@@ -444,20 +485,20 @@ impl<T> Clone for Computed<T> {
     }
 }
 
-impl<T: Clone + fmt::Debug + 'static> fmt::Debug for Computed<T> {
+impl<T: Clone + fmt::Debug> fmt::Debug for Computed<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Computed")
-            .field("value", &self.get())
+            .field("value", &self.inner.value.get_untracked())
             .finish()
     }
 }
 
-/// Creates a memo (cached computed value) from a function.
+/// Creates a memo (cached, change-only computed value) from a function.
 ///
 /// This is a convenience function equivalent to `Computed::new`.
 pub fn memo<T, F>(compute: F) -> Computed<T>
 where
-    T: Clone + 'static,
+    T: Clone + PartialEq + 'static,
     F: Fn() -> T + 'static,
 {
     Computed::new(compute)
@@ -939,5 +980,230 @@ mod tests {
         // sig_b change NOW triggers re-run (tracked after branch switch)
         sig_b.set(22);
         assert_eq!(output.get(), 22);
+    }
+
+    /// Wraps a compute closure so tests can count invocations.
+    fn counted<T: Clone>(
+        count: &Rc<Cell<usize>>,
+        f: impl Fn() -> T + 'static,
+    ) -> impl Fn() -> T + 'static {
+        let count = count.clone();
+        move || {
+            count.set(count.get() + 1);
+            f()
+        }
+    }
+
+    #[test]
+    fn computed_caches_value_between_reads() {
+        let compute_count = Rc::new(Cell::new(0));
+        let source = Signal::new(2);
+
+        let doubled = Computed::new(counted(&compute_count, {
+            let source = source.clone();
+            move || source.get() * 2
+        }));
+
+        assert_eq!(compute_count.get(), 1); // Exactly one compute at construction
+
+        assert_eq!(doubled.get(), 4);
+        assert_eq!(doubled.get(), 4);
+        assert_eq!(compute_count.get(), 1); // Reads never recompute
+    }
+
+    #[test]
+    fn computed_recomputes_when_source_changes() {
+        let compute_count = Rc::new(Cell::new(0));
+        let source = Signal::new(2);
+
+        let doubled = Computed::new(counted(&compute_count, {
+            let source = source.clone();
+            move || source.get() * 2
+        }));
+
+        source.set(5);
+        assert_eq!(compute_count.get(), 2);
+        assert_eq!(doubled.get(), 10);
+
+        // Setting the source to the same value doesn't recompute
+        source.set(5);
+        assert_eq!(compute_count.get(), 2);
+    }
+
+    #[test]
+    fn computed_notifies_observers_only_on_value_change() {
+        let source = Signal::new(3);
+        // Derived value collapses many source values into one: 0..=9 -> 0, 10..=19 -> 1, ...
+        let decade = Computed::new({
+            let source = source.clone();
+            move || source.get() / 10
+        });
+
+        let run_count = Rc::new(Cell::new(0));
+        let observed = Rc::new(Cell::new(-1));
+        let _effect = Effect::new({
+            let decade = decade.clone();
+            let run_count = run_count.clone();
+            let observed = observed.clone();
+            move || {
+                observed.set(decade.get());
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        assert_eq!(run_count.get(), 1);
+        assert_eq!(observed.get(), 0);
+
+        // Source changes, derived value identical — observer must not re-run
+        source.set(7);
+        source.set(9);
+        assert_eq!(run_count.get(), 1);
+
+        // Derived value changes — observer re-runs once
+        source.set(15);
+        assert_eq!(run_count.get(), 2);
+        assert_eq!(observed.get(), 1);
+    }
+
+    #[test]
+    fn computed_retracks_dynamic_dependencies() {
+        let compute_count = Rc::new(Cell::new(0));
+        let branch = Signal::new(0usize);
+        let sig_a = Signal::new(10);
+        let sig_b = Signal::new(20);
+
+        let active = Computed::new(counted(&compute_count, {
+            let branch = branch.clone();
+            let sig_a = sig_a.clone();
+            let sig_b = sig_b.clone();
+            move || {
+                if branch.get() == 0 {
+                    sig_a.get()
+                } else {
+                    sig_b.get()
+                }
+            }
+        }));
+
+        assert_eq!(active.get(), 10);
+        assert_eq!(compute_count.get(), 1);
+
+        // sig_a is tracked from the initial run
+        sig_a.set(11);
+        assert_eq!(active.get(), 11);
+        assert_eq!(compute_count.get(), 2);
+
+        // sig_b is not tracked yet — no recompute
+        sig_b.set(21);
+        assert_eq!(compute_count.get(), 2);
+        assert_eq!(active.get(), 11);
+
+        // Switching the branch re-tracks: now sig_b drives recomputes
+        branch.set(1);
+        assert_eq!(active.get(), 21);
+
+        sig_b.set(22);
+        assert_eq!(active.get(), 22);
+    }
+
+    #[test]
+    fn computed_batches_source_updates() {
+        let compute_count = Rc::new(Cell::new(0));
+        let a = Signal::new(1);
+        let b = Signal::new(2);
+
+        let sum = Computed::new(counted(&compute_count, {
+            let a = a.clone();
+            let b = b.clone();
+            move || a.get() + b.get()
+        }));
+
+        let run_count = Rc::new(Cell::new(0));
+        let observed = Rc::new(Cell::new(0));
+        let _effect = Effect::new({
+            let sum = sum.clone();
+            let run_count = run_count.clone();
+            let observed = observed.clone();
+            move || {
+                observed.set(sum.get());
+                run_count.set(run_count.get() + 1);
+            }
+        });
+
+        batch(|| {
+            a.set(10);
+            b.set(20);
+        });
+
+        // One recompute for both source updates, one observer run with the
+        // final value — no intermediate states observed.
+        assert_eq!(compute_count.get(), 2); // construction + one batched recompute
+        assert_eq!(run_count.get(), 2); // initial + one batched notification
+        assert_eq!(observed.get(), 30);
+    }
+
+    #[test]
+    fn computed_created_inside_effect_tracks_privately() {
+        // A Computed built inside a running effect (e.g. a build closure) must
+        // subscribe its *own* effect to the sources, not the enclosing one.
+        let source = Signal::new(1);
+        let outer_runs = Rc::new(Cell::new(0));
+        let created = Rc::new(RefCell::new(Vec::new()));
+
+        let _outer = Effect::new({
+            let source = source.clone();
+            let outer_runs = outer_runs.clone();
+            let created = created.clone();
+            move || {
+                outer_runs.set(outer_runs.get() + 1);
+                let c = Computed::new({
+                    let source = source.clone();
+                    move || source.get() * 2
+                });
+                created.borrow_mut().push(c);
+            }
+        });
+
+        assert_eq!(outer_runs.get(), 1);
+
+        // The source change recomputes the Computed but must not re-run the
+        // outer effect (which never read the source directly).
+        source.set(5);
+        assert_eq!(outer_runs.get(), 1);
+        assert_eq!(created.borrow()[0].get(), 10);
+    }
+
+    #[test]
+    fn computed_stops_and_unsubscribes_on_drop() {
+        let compute_count = Rc::new(Cell::new(0));
+        let source = Signal::new(1);
+
+        {
+            let _derived = Computed::new(counted(&compute_count, {
+                let source = source.clone();
+                move || source.get() + 1
+            }));
+            assert_eq!(source.inner.observers.borrow().len(), 1);
+        } // Computed dropped: its effect (the source's only observer) dies
+
+        source.set(2);
+        assert_eq!(compute_count.get(), 1); // No recompute after drop
+
+        // notify_observers pruned the dead weak reference
+        assert!(source.inner.observers.borrow().is_empty());
+    }
+
+    #[test]
+    fn computed_clone_shares_state() {
+        let source = Signal::new(1);
+        let a = Computed::new({
+            let source = source.clone();
+            move || source.get() * 10
+        });
+        let b = a.clone();
+
+        source.set(3);
+        assert_eq!(a.get(), 30);
+        assert_eq!(b.get(), 30);
     }
 }
