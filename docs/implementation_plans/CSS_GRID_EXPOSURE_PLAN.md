@@ -1,8 +1,18 @@
 # CSS Grid Exposure — `display: grid` on `lumina::Style`
 
-**Status:** Proposed
+**Status:** ✅ Phases 1–3 merged to `main` (ca90047, 2026-07-17). Phase 4 (lumina-ui `responsive_grid()` rewrite + RESPONSIVE_DESIGN.md update) open; theme-format and inspector grid support remain named follow-ups.
 **Date:** 2026-07-17
 **Repos touched:** `lumina` (the primitive), `lumina-ui` (`responsive_grid()` becomes sugar; `RESPONSIVE_DESIGN.md` Phase 3 update)
+
+> **Implementation notes beyond the plan.** Taffy 0.12.1's grid algorithm
+> computes each item's content-size contribution relative to the item's own
+> grid area, not the container, so scrollable grids under-report their
+> extent; `ViewTree::content_size` derives grid containers' extent from
+> child bounds instead, pinned by
+> `taffy_grid_content_size_underreports_implicit_tracks` (remove the
+> correction when a taffy upgrade makes the pin fail). Also pinned:
+> `repeat(auto-fill, [1fr])` with no definite track size collapses to a
+> single zero-width column in taffy.
 
 ## Summary
 
