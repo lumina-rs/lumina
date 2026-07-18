@@ -3816,6 +3816,24 @@ mod tests {
     }
 
     #[test]
+    fn load_font_data_accepts_woff2_with_overlap_bitmap() {
+        // A real gstatic slice from the build Google serves to desktop
+        // browser UAs, which sets the transformed-glyf overlapSimpleBitmap
+        // flag. The registry woff2-patched crate mis-sizes that bitmap
+        // (4-byte padded instead of the spec's plain (numGlyphs + 7) >> 3)
+        // and rejects 92 of 101 Noto Sans SC slices as truncated — in the
+        // browser that surfaced as codepoints that never resolved from
+        // tofu. Pins the vendored fix (vendor/woff2-patched/VENDORED.md).
+        const OVERLAP_SLICE: &[u8] =
+            include_bytes!("../../tests/fixtures/fonts/noto-sans-sc-overlap-subset.woff2");
+        let mut renderer = renderer_without_system_fonts();
+        assert!(
+            renderer.load_font_data(OVERLAP_SLICE.to_vec()),
+            "overlap-bitmap WOFF2 slices must decode"
+        );
+    }
+
+    #[test]
     fn new_with_locale_sets_shaping_locale() {
         let renderer = TextRenderer::new_with_locale(Some("ja-JP"));
         assert_eq!(renderer.locale(), "ja-JP");

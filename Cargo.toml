@@ -35,11 +35,12 @@ taffy = { version = "0.12.1", features = ["content_size"] }
 cosmic-text = { version = "0.18.2", optional = true }
 
 # WOFF2 decompression so load_font accepts the web's standard font format
-# (every webfont CDN serves WOFF2). Pure Rust (brotli-rs, no C). EXACT pin:
-# the crate is dormant and its upstream (woff2 0.3) already bit-rotted against
-# newer `bytes`; any version bump must be re-verified against real
-# fonts.gstatic.com slices. Vendor it (Apache-2.0) before loosening the pin.
-woff2-patched = { version = "=0.4.0", optional = true }
+# (every webfont CDN serves WOFF2). Pure Rust (brotli-rs, no C). Vendored:
+# the registry crate is dormant and mis-sizes the overlapSimpleBitmap, which
+# fails most Google Fonts slices served to desktop browsers — see
+# vendor/woff2-patched/VENDORED.md. Re-verify against real
+# fonts.gstatic.com slices before replacing with any registry version.
+woff2-patched = { path = "vendor/woff2-patched", optional = true }
 
 # Font database (re-exported by cosmic-text, but we need it directly for SDF cache keys)
 fontdb = { version = "0.23", optional = true }

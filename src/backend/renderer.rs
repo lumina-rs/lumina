@@ -822,6 +822,11 @@ impl<'window> Renderer<'window> {
         self.window = Some(window);
         #[cfg(target_arch = "wasm32")]
         self.init_web_ime();
+        // Font fallback may have been enabled before the window existed
+        // (setup callbacks often run first) — its wake-on-arrival hook
+        // needs the window, so (re)install it now.
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        self.install_font_fallback_redraw_hook();
     }
 
     /// Creates the web text-input driver for the window's canvas.
@@ -1670,11 +1675,19 @@ impl<'window> Renderer<'window> {
 
     #[cfg(all(target_arch = "wasm32", feature = "text"))]
     fn install_font_fallback(&mut self, fallback: crate::web::WebFontFallback) {
-        if let Some(window) = &self.window {
+        self.font_fallback = Some(fallback);
+        self.install_font_fallback_redraw_hook();
+    }
+
+    /// Points the fallback's wake-on-arrival hook at the current window.
+    /// Split from installation because either side can exist first: enable
+    /// before `set_window` (setup callbacks) or after.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn install_font_fallback_redraw_hook(&mut self) {
+        if let (Some(fallback), Some(window)) = (&self.font_fallback, &self.window) {
             let wake = Arc::clone(window);
             fallback.set_redraw_hook(move || wake.request_redraw());
         }
-        self.font_fallback = Some(fallback);
     }
 
     /// Loads fonts that finished fetching since the last frame. Called at
