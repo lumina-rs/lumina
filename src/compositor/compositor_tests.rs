@@ -1081,6 +1081,50 @@ fn build_backdrop_region_rotation_extraction() {
     }
 }
 
+/// Repeated direct-path renders with per-frame-unique appearances must not
+/// accumulate style entries across frames. Before the per-frame style epoch,
+/// the direct entry points never cleared the style dedup table, so animated
+/// colors grew it without bound — the whole table re-uploaded every frame
+/// and the bind group eventually exceeded wgpu's 128 MiB binding limit.
+#[test]
+fn styles_clear_per_frame_on_direct_path() {
+    use crate::api::{Color, Quad};
+    use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+
+    let config = HeadlessConfig::new(64, 64).force_software(true);
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+
+    const QUADS: usize = 8;
+    for frame in 0..3usize {
+        // Every color is unique across all frames, so without a per-frame
+        // clear the style table grows by QUADS entries each iteration.
+        let instances: Vec<_> = (0..QUADS)
+            .map(|i| {
+                let t = (frame * QUADS + i) as f32 / (3 * QUADS) as f32;
+                Quad::new()
+                    .at(i as f32 * 8.0, 0.0)
+                    .size(8.0, 8.0)
+                    .background(Color::srgb(t, 0.5, 1.0 - t))
+                    .to_instance(ctx.compositor_mut())
+            })
+            .collect();
+        ctx.render(&instances, wgpu::Color::BLACK);
+
+        let styles_len = ctx
+            .compositor_mut()
+            .resources
+            .as_ref()
+            .expect("resources initialized")
+            .styles
+            .len();
+        assert!(
+            styles_len <= QUADS,
+            "frame {frame}: style table holds {styles_len} entries for {QUADS} \
+             unique styles — the per-frame style epoch is not clearing"
+        );
+    }
+}
+
 /// Validates the primitive the container-sized scroll RTT design builds on:
 /// rendering the same content through frame uniforms `(viewport_offset O,
 /// viewport_size V)` into a V-sized texture is exactly a crop at `O` of the
