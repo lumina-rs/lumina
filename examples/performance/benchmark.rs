@@ -8,6 +8,10 @@
 //!
 //! Target: 10,000 animated quads at 60fps (16.6ms frame time).
 //!
+//! Usage: `cargo run --release --example benchmark -- [quad_count] [shape]`
+//! - `quad_count`: 1 to 100,000 (default 10,000)
+//! - `shape`: rounded-rect | ellipse | triangle | hexagon | star | mixed
+//!
 //! Controls:
 //! - Space: Pause/Resume animation
 //! - Up/Down: Adjust quad count
@@ -19,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::{PresentationMode, RenderError};
+use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::RenderRequest;
 use lumina::{CLASSIC_STAR_RATIO, Compositor, Quad, Shape, Style, TriangleDirection};
 use winit::application::ApplicationHandler;
@@ -28,8 +32,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-const QUAD_COUNT: usize = 10_000;
+const DEFAULT_QUAD_COUNT: usize = 10_000;
+/// Matches the compositor's `buffer_capacity` — more quads would not fit.
+const MAX_QUAD_COUNT: usize = 100_000;
 const FPS_SAMPLE_COUNT: usize = 120;
+/// Consecutive surface-acquisition failures tolerated (reconfiguring between
+/// attempts) before concluding the surface is dead and exiting.
+const MAX_ACQUIRE_FAILURES: u32 = 3;
 
 /// Shape rendering mode for benchmarking different primitive types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +60,18 @@ impl ShapeMode {
             Self::Hexagon => "Hexagon",
             Self::Star => "Star",
             Self::Mixed => "Mixed",
+        }
+    }
+
+    fn parse(arg: &str) -> Option<Self> {
+        match arg.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "roundedrect" => Some(Self::RoundedRect),
+            "ellipse" => Some(Self::Ellipse),
+            "triangle" => Some(Self::Triangle),
+            "hexagon" => Some(Self::Hexagon),
+            "star" => Some(Self::Star),
+            "mixed" => Some(Self::Mixed),
+            _ => None,
         }
     }
 }
@@ -264,10 +285,11 @@ struct BenchmarkApp {
     quad_count: usize,
     paused: bool,
     shape_mode: ShapeMode,
+    consecutive_acquire_failures: u32,
 }
 
 impl BenchmarkApp {
-    fn new() -> Self {
+    fn new(quad_count: usize, shape_mode: ShapeMode) -> Self {
         Self {
             window: None,
             gpu: None,
@@ -276,9 +298,10 @@ impl BenchmarkApp {
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             last_frame: Instant::now(),
             frame_count: 0,
-            quad_count: QUAD_COUNT,
+            quad_count,
             paused: false,
-            shape_mode: ShapeMode::RoundedRect,
+            shape_mode,
+            consecutive_acquire_failures: 0,
         }
     }
 
@@ -364,19 +387,19 @@ impl BenchmarkApp {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(RenderError::SurfaceAcquire("timeout".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                return Err(RenderError::SurfaceAcquire("outdated".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(RenderError::SurfaceAcquire("lost".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
                 return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::SurfaceAcquire("validation error".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
             }
         };
         let view = output
@@ -449,7 +472,7 @@ impl ApplicationHandler for BenchmarkApp {
         }
 
         let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Benchmark - 10,000 Quads")
+            .with_title(format!("Lumina Benchmark - {} Quads", self.quad_count))
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
@@ -482,6 +505,7 @@ impl ApplicationHandler for BenchmarkApp {
         println!("========================");
         println!("Scale factor: {:.1}x", scale_factor);
         println!("Quads: {}", self.quad_count);
+        println!("Shape mode: {}", self.shape_mode.name());
         println!();
         println!("Controls:");
         println!("  Space: Pause/Resume animation");
@@ -509,7 +533,7 @@ impl ApplicationHandler for BenchmarkApp {
                             println!("{}", if self.paused { "Paused" } else { "Resumed" });
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            self.quad_count = (self.quad_count + 1000).min(100_000);
+                            self.quad_count = (self.quad_count + 1000).min(MAX_QUAD_COUNT);
                             println!("Quad count: {}", self.quad_count);
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
@@ -552,18 +576,39 @@ impl ApplicationHandler for BenchmarkApp {
             }
             WindowEvent::RedrawRequested => {
                 match self.render() {
-                    Ok(()) => {}
-                    Err(RenderError::SurfaceAcquire(ref msg)) if msg == "lost" => {
+                    Ok(()) => {
+                        self.consecutive_acquire_failures = 0;
+                    }
+                    Err(RenderError::SurfaceOccluded)
+                    | Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout)) => {
+                        // Transient; skip the frame and try again.
+                    }
+                    Err(RenderError::SurfaceAcquire(failure)) => {
+                        // Outdated / Lost / Validation: reconfigure and retry a
+                        // few frames. A healthy surface recovers immediately; a
+                        // lost device fails every acquire, so give up loudly
+                        // instead of error-spamming a black window at poll rate.
+                        self.consecutive_acquire_failures += 1;
+                        if self.consecutive_acquire_failures >= MAX_ACQUIRE_FAILURES {
+                            eprintln!();
+                            eprintln!(
+                                "Surface acquisition failed {} times in a row (last: {failure:?}) \
+                                 despite reconfiguring — the GPU device is likely lost.",
+                                self.consecutive_acquire_failures
+                            );
+                            eprintln!(
+                                "Re-run with RUST_LOG=wgpu_hal=warn to see the underlying cause."
+                            );
+                            self.print_final_stats();
+                            event_loop.exit();
+                            return;
+                        }
                         if let Some(ref mut gpu) = self.gpu {
                             let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
                             gpu.resize(w, h);
                         }
                     }
-                    Err(e) => {
-                        if !matches!(e, RenderError::SurfaceOccluded) {
-                            eprintln!("Render error: {e}");
-                        }
-                    }
+                    Err(e) => eprintln!("Render error: {e}"),
                 }
 
                 if let Some(window) = &self.window {
@@ -581,12 +626,40 @@ impl ApplicationHandler for BenchmarkApp {
     }
 }
 
+/// Parses `[quad_count] [shape]` in either order: a numeric argument is the
+/// quad count, anything else must name a shape mode.
+fn parse_args() -> (usize, ShapeMode) {
+    let mut quad_count = DEFAULT_QUAD_COUNT;
+    let mut shape_mode = ShapeMode::RoundedRect;
+
+    for arg in std::env::args().skip(1) {
+        if let Ok(count) = arg.parse::<usize>() {
+            quad_count = count.clamp(1, MAX_QUAD_COUNT);
+            if quad_count != count {
+                eprintln!("Quad count {count} out of range, clamped to {quad_count}");
+            }
+        } else if let Some(mode) = ShapeMode::parse(&arg) {
+            shape_mode = mode;
+        } else {
+            eprintln!("Unrecognized argument: {arg}");
+            eprintln!("Usage: benchmark [quad_count] [shape]");
+            eprintln!("  quad_count: 1 to {MAX_QUAD_COUNT} (default {DEFAULT_QUAD_COUNT})");
+            eprintln!("  shape: rounded-rect | ellipse | triangle | hexagon | star | mixed");
+            std::process::exit(2);
+        }
+    }
+
+    (quad_count, shape_mode)
+}
+
 fn main() {
     tracing_subscriber::fmt::init();
+
+    let (quad_count, shape_mode) = parse_args();
 
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = BenchmarkApp::new();
+    let mut app = BenchmarkApp::new(quad_count, shape_mode);
     event_loop.run_app(&mut app).unwrap();
 }

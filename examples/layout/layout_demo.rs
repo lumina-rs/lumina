@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::{PresentationMode, RenderError};
+use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::{
     AlignItems, Color, Compositor, CompositorBuilder, JustifyContent, RenderRequest, View, ViewTree,
 };
@@ -286,19 +286,19 @@ impl App {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(RenderError::SurfaceAcquire("timeout".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                return Err(RenderError::SurfaceAcquire("outdated".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(RenderError::SurfaceAcquire("lost".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
                 return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::SurfaceAcquire("validation error".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
             }
         };
         let view = output

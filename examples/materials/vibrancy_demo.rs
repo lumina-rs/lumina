@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::RenderError;
+use lumina::backend::{RenderError, SurfaceFailure};
 use lumina::compositor::{BackdropConfig, BlurAlgorithm};
 use lumina::{
     AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, Renderer, View,
@@ -630,7 +630,7 @@ impl ApplicationHandler for VibrancyApp {
                     .present()
                 {
                     match e {
-                        RenderError::SurfaceAcquire(ref msg) if msg == "lost" => {
+                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
                             // Surface lost, renderer will reconfigure on next frame
                         }
                         e => {

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::RenderError;
+use lumina::backend::{RenderError, SurfaceFailure};
 use lumina::{Quad, Renderer, TextureId, TextureOptions};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -498,7 +498,7 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 match self.render() {
                     Ok(()) => {}
-                    Err(RenderError::SurfaceAcquire(ref msg)) if msg == "lost" => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost)) => {
                         // Surface lost, renderer will reconfigure on next frame
                     }
                     Err(e) => {

@@ -18,7 +18,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::RenderError;
+use lumina::backend::{RenderError, SurfaceFailure};
 use lumina::math::Spring1D;
 use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineHit, TimelineOverlay};
 use lumina::{Color, Quad, Renderer};
@@ -544,7 +544,7 @@ impl ApplicationHandler for App {
 
                 if let Err(e) = self.render() {
                     match e {
-                        RenderError::SurfaceAcquire(ref msg) if msg == "lost" => {
+                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
                             // Renderer handles surface loss internally
                         }
                         _ => eprintln!("Render error: {e}"),

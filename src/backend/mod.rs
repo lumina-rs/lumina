@@ -92,7 +92,9 @@ pub use render_targets::{
     DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager,
     TexturePool,
 };
-pub use renderer::{Frame, PresentationMode, RenderError, Renderer, RendererConfig};
+pub use renderer::{
+    Frame, PresentationMode, RenderError, Renderer, RendererConfig, SurfaceFailure,
+};
 pub use style_buffer::{StyleBuffer, StyleError};
 #[cfg(feature = "svg")]
 pub use textures::rasterize_svg_to_straight_alpha;

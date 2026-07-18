@@ -79,6 +79,42 @@ use crate::compositor::{
 };
 use crate::layout::{InteractionContext, Rect};
 
+/// Reason a surface texture acquisition failed.
+///
+/// Mirrors the failure variants of [`wgpu::Surface::get_current_texture`] so
+/// applications can react to each case without matching on error strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceFailure {
+    /// Acquisition timed out. Transient — skip the frame and try again.
+    Timeout,
+    /// The surface configuration no longer matches the underlying surface
+    /// (e.g. after a resize). Reconfigure the surface and try again.
+    Outdated,
+    /// The surface has been lost and must be recreated before it can present
+    /// again. If the device itself is lost, all GPU resources must be
+    /// recreated.
+    Lost,
+    /// A validation error was raised inside acquisition. If this repeats every
+    /// frame, the device is most likely lost (the surface will never recover
+    /// on its own); run with `RUST_LOG=wgpu_hal=warn` to see the underlying
+    /// cause.
+    Validation,
+}
+
+impl std::fmt::Display for SurfaceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout => f.write_str("timeout"),
+            Self::Outdated => f.write_str("outdated"),
+            Self::Lost => f.write_str("surface lost"),
+            Self::Validation => f.write_str(
+                "validation error (if persistent, the device is likely lost; \
+                 run with RUST_LOG=wgpu_hal=warn for the underlying cause)",
+            ),
+        }
+    }
+}
+
 /// Errors that can occur during rendering.
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -90,7 +126,7 @@ pub enum RenderError {
     DeviceRequest(#[from] wgpu::RequestDeviceError),
     /// Surface texture acquisition failed
     #[error("surface texture acquisition failed: {0}")]
-    SurfaceAcquire(String),
+    SurfaceAcquire(SurfaceFailure),
     /// Surface is occluded (window not visible) — skip the frame, not a real error.
     ///
     /// Returned when the OS compositor reports the window is fully behind other
@@ -1842,22 +1878,22 @@ impl<'window> Renderer<'window> {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(RenderError::SurfaceAcquire("timeout".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 // Reconfigure the surface so the next get_current_texture()
                 // returns a texture matching the current config dimensions.
                 self.surface.configure(&self.device, &self.surface_config);
-                return Err(RenderError::SurfaceAcquire("outdated".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(RenderError::SurfaceAcquire("lost".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
                 return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::SurfaceAcquire("validation error".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
             }
         };
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -3746,6 +3782,38 @@ mod tests {
     #[test]
     fn presentation_mode_default_is_mailbox() {
         assert_eq!(PresentationMode::default(), PresentationMode::Mailbox);
+    }
+
+    #[test]
+    fn surface_acquire_failures_are_matchable_without_strings() {
+        // Apps react to acquisition failures by matching the typed payload;
+        // each wgpu failure case must stay a distinct value.
+        let failures = [
+            SurfaceFailure::Timeout,
+            SurfaceFailure::Outdated,
+            SurfaceFailure::Lost,
+            SurfaceFailure::Validation,
+        ];
+        for (i, a) in failures.iter().enumerate() {
+            for b in &failures[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let err = RenderError::SurfaceAcquire(SurfaceFailure::Lost);
+        assert!(matches!(
+            err,
+            RenderError::SurfaceAcquire(SurfaceFailure::Lost)
+        ));
+    }
+
+    #[test]
+    fn surface_failure_validation_message_names_device_loss() {
+        // Persistent Validation failures were a black screen with no hint of
+        // the real cause; the message must surface the device-lost suspicion
+        // and how to see the underlying error.
+        let msg = RenderError::SurfaceAcquire(SurfaceFailure::Validation).to_string();
+        assert!(msg.contains("device is likely lost"), "got: {msg}");
+        assert!(msg.contains("RUST_LOG=wgpu_hal=warn"), "got: {msg}");
     }
 
     #[test]

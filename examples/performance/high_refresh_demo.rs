@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::{PresentationMode, RenderError};
+use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::InstanceRenderRequest;
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
 use lumina::{Color, Compositor, CompositorBuilder, Quad};
@@ -476,19 +476,19 @@ impl HighRefreshApp {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(RenderError::SurfaceAcquire("timeout".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                return Err(RenderError::SurfaceAcquire("outdated".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(RenderError::SurfaceAcquire("lost".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
                 return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::SurfaceAcquire("validation error".into()));
+                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
             }
         };
         let view = output
@@ -666,7 +666,7 @@ impl ApplicationHandler for HighRefreshApp {
 
                 if let Err(e) = self.render() {
                     match e {
-                        RenderError::SurfaceAcquire(ref msg) if msg == "lost" => {
+                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
                             if let Some(gpu) = &mut self.gpu {
                                 let (w, h) = gpu.size();
                                 gpu.resize(w, h);

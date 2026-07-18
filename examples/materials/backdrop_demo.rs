@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use lumina::Quad;
 use lumina::Renderer;
-use lumina::backend::RenderError;
+use lumina::backend::{RenderError, SurfaceFailure};
 
 // ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
@@ -502,7 +502,7 @@ impl ApplicationHandler for BackdropApp {
                     .present()
                 {
                     match e {
-                        RenderError::SurfaceAcquire(ref msg) if msg == "lost" => {
+                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
                             // Surface lost, renderer will reconfigure on next frame
                         }
                         e => {
