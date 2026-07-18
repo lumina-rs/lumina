@@ -112,6 +112,16 @@ Signal write variants map cleanly:
 
 The last row needs a **pre-implementation audit**: grep every `Effect::new`/`Signal::set` consumer (`src/web/bridge.rs`, `src/layout/timer.rs`, `src/math/animation_events.rs`, `src/api/events.rs`, `src/api/view.rs`; lumina-ui `app.rs`, `component.rs` (7 sites), `theme/mod.rs`, `widgets/`) for reliance on *nested* execution order — effect X observing effect Y's writes mid-run. Expected: none, since batching already defers nesting today and nothing may depend on non-batched nesting specifically. Verify, don't assume.
 
+### Audit findings (2026-07-18)
+
+Both repos swept exhaustively; **no SUSPECT sites**. The semantics changes above are unobservable to all current consumers.
+
+**lumina**: `Effect`/`Computed` are instantiated in exactly one place — `state.rs`'s own `#[cfg(test)]` module. Zero production creation sites. The `Effect` in `compositor/render/*` is an unrelated render-plan enum. Apparent usage in `web/bridge.rs`, `api/view.rs`, `api/events.rs`, `layout/timer.rs` is doc examples or tests. The only production signal writes (`math/animation_events.rs` `emit_*` → `set_unchecked`) fire from frame-loop tick code at top level, never inside an effect callback.
+
+**lumina-ui**: zero `Computed`/`memo` sites (so the laziness changes have no consumers). Exactly two production effects, both build effects — `component.rs:162` and `app.rs:1086` — plus five test effects. Every effect callback writes only non-reactive `Cell`/`RefCell` state (`pending_view`, `dirty`, `needs_rebuild`, `first_run`); all 402 `Signal` write sites live in event handlers or per-frame/lifecycle code running from top-level dispatch. The one behavior lumina-ui depends on — top-level `set()` synchronously re-running build effects before returning — is preserved by the rewrite.
+
+Consequence for sequencing: with no external consumers to keep afloat mid-migration, phases 2–4 need no intermediate scaffolding (there is nothing to break between commits); they land as one coherent rewrite commit, with the test suite as the gate.
+
 ## Validation
 
 Port every existing test; the ones that change encode the semantics table above (e.g. `computed_caches_value_between_reads` asserts compute count 0 after construction, 1 after first read).
