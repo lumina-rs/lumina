@@ -162,6 +162,18 @@ pub enum InspectorCommand {
     RequestSnapshot,
     /// Request window position and size info.
     RequestWindowInfo,
+    /// Request a new window content size in logical pixels.
+    ///
+    /// This is a request to the windowing system: the window manager may
+    /// clamp the size (minimum size, display bounds) or apply it
+    /// asynchronously. Tools should query the resulting size afterwards
+    /// rather than assuming the request was honored.
+    Resize {
+        /// Target content width in logical pixels.
+        width: f32,
+        /// Target content height in logical pixels.
+        height: f32,
+    },
 }
 
 impl ViewTree {
@@ -466,6 +478,10 @@ mod tests {
                 value: "100.0".to_string(),
             },
             InspectorCommand::RequestSnapshot,
+            InspectorCommand::Resize {
+                width: 600.0,
+                height: 400.0,
+            },
         ];
 
         for cmd in &commands {
@@ -481,6 +497,19 @@ mod tests {
         let cmd: InspectorCommand = serde_json::from_str(json).unwrap();
         match cmd {
             InspectorCommand::Highlight { id } => assert_eq!(id, 42),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn resize_command_deserializes_from_json() {
+        let json = r#"{"Resize":{"width":600.0,"height":400.0}}"#;
+        let cmd: InspectorCommand = serde_json::from_str(json).unwrap();
+        match cmd {
+            InspectorCommand::Resize { width, height } => {
+                assert_eq!(width, 600.0);
+                assert_eq!(height, 400.0);
+            }
             _ => panic!("wrong variant"),
         }
     }
