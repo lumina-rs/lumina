@@ -1,0 +1,1122 @@
+//! Unit tests for the reactive core.
+//!
+//! The first half ports the pre-rewrite suite (behavior unchanged unless a
+//! comment says otherwise); the second half locks in the push-pull
+//! semantics: glitch-free diamonds, laziness, transitive equality cuts,
+//! edge removal on re-track, and the flush-queue corners.
+
+use super::node::take_mark_visits;
+use super::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+#[test]
+fn signal_get_set() {
+    let signal = Signal::new(42);
+    assert_eq!(signal.get(), 42);
+
+    signal.set(100);
+    assert_eq!(signal.get(), 100);
+}
+
+#[test]
+fn signal_update() {
+    let signal = Signal::new(10);
+    signal.update(|v| *v += 5);
+    assert_eq!(signal.get(), 15);
+}
+
+#[test]
+fn signal_clone_shares_state() {
+    let a = Signal::new("hello".to_string());
+    let b = a.clone();
+
+    a.set("world".to_string());
+    assert_eq!(b.get(), "world");
+}
+
+#[test]
+fn effect_runs_immediately() {
+    let ran = Rc::new(Cell::new(false));
+    let _effect = Effect::new({
+        let ran = ran.clone();
+        move || {
+            ran.set(true);
+        }
+    });
+    assert!(ran.get());
+}
+
+#[test]
+fn effect_runs_on_signal_change() {
+    let signal = Signal::new(0);
+    let values = Rc::new(RefCell::new(Vec::new()));
+
+    let _effect = Effect::new({
+        let signal = signal.clone();
+        let values = values.clone();
+        move || {
+            values.borrow_mut().push(signal.get());
+        }
+    });
+
+    signal.set(1);
+    signal.set(2);
+    signal.set(3);
+
+    assert_eq!(*values.borrow(), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn effect_does_not_run_on_same_value() {
+    let signal = Signal::new(42);
+    let run_count = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let signal = signal.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = signal.get();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1); // Initial run
+
+    signal.set(42); // Same value
+    assert_eq!(run_count.get(), 1); // Should not run again
+
+    signal.set(100); // Different value
+    assert_eq!(run_count.get(), 2);
+}
+
+#[test]
+fn computed_derives_from_signals() {
+    let a = Signal::new(2);
+    let b = Signal::new(3);
+
+    let sum = Computed::new({
+        let a = a.clone();
+        let b = b.clone();
+        move || a.get() + b.get()
+    });
+
+    assert_eq!(sum.get(), 5);
+
+    a.set(10);
+    assert_eq!(sum.get(), 13);
+
+    b.set(20);
+    assert_eq!(sum.get(), 30);
+}
+
+#[test]
+fn effect_stops_when_dropped() {
+    let signal = Signal::new(0);
+    let values = Rc::new(RefCell::new(Vec::new()));
+
+    {
+        let _effect = Effect::new({
+            let signal = signal.clone();
+            let values = values.clone();
+            move || {
+                values.borrow_mut().push(signal.get());
+            }
+        });
+
+        signal.set(1);
+        assert_eq!(values.borrow().len(), 2); // 0 and 1
+    } // Effect dropped here
+
+    signal.set(2);
+    signal.set(3);
+    assert_eq!(values.borrow().len(), 2); // Still 2, effect no longer running
+}
+
+#[test]
+fn get_untracked_does_not_create_dependency() {
+    let signal = Signal::new(0);
+    let run_count = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let signal = signal.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = signal.get_untracked();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1); // Initial run
+
+    signal.set(1);
+    assert_eq!(run_count.get(), 1); // Should not re-run (untracked)
+}
+
+#[test]
+fn nested_effects_work() {
+    let outer_signal = Signal::new(0);
+    let inner_signal = Signal::new(0);
+    let outer_count = Rc::new(Cell::new(0));
+    let inner_count = Rc::new(Cell::new(0));
+
+    let _outer_effect = Effect::new({
+        let outer_signal = outer_signal.clone();
+        let outer_count = outer_count.clone();
+        move || {
+            let _ = outer_signal.get();
+            outer_count.set(outer_count.get() + 1);
+        }
+    });
+
+    let _inner_effect = Effect::new({
+        let inner_signal = inner_signal.clone();
+        let inner_count = inner_count.clone();
+        move || {
+            let _ = inner_signal.get();
+            inner_count.set(inner_count.get() + 1);
+        }
+    });
+
+    outer_signal.set(1);
+    inner_signal.set(1);
+
+    assert_eq!(outer_count.get(), 2);
+    assert_eq!(inner_count.get(), 2);
+}
+
+#[test]
+fn batch_defers_effect_execution() {
+    let x = Signal::new(0);
+    let y = Signal::new(0);
+    let run_count = Rc::new(Cell::new(0));
+    let observed_sum = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let x = x.clone();
+        let y = y.clone();
+        let run_count = run_count.clone();
+        let observed_sum = observed_sum.clone();
+        move || {
+            observed_sum.set(x.get() + y.get());
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1); // Initial run
+    assert_eq!(observed_sum.get(), 0);
+
+    // Without batch: would run twice
+    // With batch: runs once with final values
+    batch(|| {
+        x.set(10);
+        y.set(20);
+    });
+
+    assert_eq!(run_count.get(), 2); // Only one additional run
+    assert_eq!(observed_sum.get(), 30); // Sees final values
+}
+
+#[test]
+fn batch_returns_value() {
+    let result = batch(|| 42);
+    assert_eq!(result, 42);
+
+    let signal = Signal::new(0);
+    let result = batch(|| {
+        signal.set(5);
+        signal.get_untracked() * 2
+    });
+    assert_eq!(result, 10);
+}
+
+#[test]
+fn nested_batches_only_flush_at_outermost() {
+    let signal = Signal::new(0);
+    let run_count = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let signal = signal.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = signal.get();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1); // Initial run
+
+    batch(|| {
+        signal.set(1);
+        // Effect still deferred
+
+        batch(|| {
+            signal.set(2);
+            // Still deferred (inner batch)
+        });
+        // Inner batch ends, but we're still in outer batch - no flush yet
+
+        signal.set(3);
+        // Still deferred
+    });
+    // Outer batch ends, effects flush now
+
+    assert_eq!(run_count.get(), 2); // Only one additional run total
+    assert_eq!(signal.get_untracked(), 3); // Final value
+}
+
+#[test]
+fn batch_deduplicates_effects() {
+    let x = Signal::new(0);
+    let run_count = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let x = x.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = x.get();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1); // Initial run
+
+    // Multiple updates to same signal - effect should only run once
+    batch(|| {
+        x.set(1);
+        x.set(2);
+        x.set(3);
+    });
+
+    assert_eq!(run_count.get(), 2); // Only one additional run
+}
+
+#[test]
+fn batch_multiple_signals_same_effect() {
+    let x = Signal::new(0);
+    let y = Signal::new(0);
+    let run_count = Rc::new(Cell::new(0));
+
+    // One effect depending on both signals
+    let _effect = Effect::new({
+        let x = x.clone();
+        let y = y.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = x.get() + y.get();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1); // Initial run
+
+    // Update both signals - effect should still only run once
+    batch(|| {
+        x.set(1);
+        y.set(2);
+    });
+
+    assert_eq!(run_count.get(), 2); // Only one additional run
+}
+
+#[test]
+fn batch_with_no_changes() {
+    let signal = Signal::new(42);
+    let run_count = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let signal = signal.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = signal.get();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1);
+
+    // Batch with no actual changes
+    batch(|| {
+        signal.set(42); // Same value, no change
+    });
+
+    assert_eq!(run_count.get(), 1); // No additional runs
+}
+
+#[test]
+fn effect_retracks_dynamic_dependencies() {
+    // Simulates a UI where the build function conditionally reads different
+    // signals depending on a "branch" signal (like an active tab).
+    let branch = Signal::new(0usize);
+    let sig_a = Signal::new(10);
+    let sig_b = Signal::new(20);
+    let output = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let branch = branch.clone();
+        let sig_a = sig_a.clone();
+        let sig_b = sig_b.clone();
+        let output = output.clone();
+        move || {
+            let val = if branch.get() == 0 {
+                sig_a.get()
+            } else {
+                sig_b.get()
+            };
+            output.set(val);
+        }
+    });
+
+    // Initial: branch=0, reads sig_a
+    assert_eq!(output.get(), 10);
+    assert_eq!(sig_a.observer_count(), 1);
+    assert_eq!(sig_b.observer_count(), 0);
+
+    // sig_a change triggers re-run (tracked from initial run)
+    sig_a.set(11);
+    assert_eq!(output.get(), 11);
+
+    // sig_b change does NOT trigger re-run (not tracked yet)
+    sig_b.set(21);
+    assert_eq!(output.get(), 11);
+
+    // Switch branch — Effect re-runs, now reads sig_b instead of sig_a.
+    // Re-tracking removes the stale sig_a edge entirely.
+    branch.set(1);
+    assert_eq!(output.get(), 21);
+    assert_eq!(sig_a.observer_count(), 0);
+    assert_eq!(sig_b.observer_count(), 1);
+
+    // sig_b change NOW triggers re-run (tracked after branch switch)
+    sig_b.set(22);
+    assert_eq!(output.get(), 22);
+
+    // The stale sig_a edge is gone: this wakes nothing
+    sig_a.set(99);
+    assert_eq!(output.get(), 22);
+}
+
+/// Wraps a compute closure so tests can count invocations.
+fn counted<T: Clone>(
+    count: &Rc<Cell<usize>>,
+    f: impl Fn() -> T + 'static,
+) -> impl Fn() -> T + 'static {
+    let count = count.clone();
+    move || {
+        count.set(count.get() + 1);
+        f()
+    }
+}
+
+#[test]
+fn computed_is_lazy_and_caches_between_reads() {
+    let compute_count = Rc::new(Cell::new(0));
+    let source = Signal::new(2);
+
+    let doubled = Computed::new(counted(&compute_count, {
+        let source = source.clone();
+        move || source.get() * 2
+    }));
+
+    // Semantics change from the eager core: construction computes nothing.
+    assert_eq!(compute_count.get(), 0);
+
+    assert_eq!(doubled.get(), 4); // First read computes
+    assert_eq!(compute_count.get(), 1);
+
+    assert_eq!(doubled.get(), 4);
+    assert_eq!(doubled.get(), 4);
+    assert_eq!(compute_count.get(), 1); // Further reads hit the cache
+}
+
+#[test]
+fn computed_recomputes_on_read_after_source_change() {
+    let compute_count = Rc::new(Cell::new(0));
+    let source = Signal::new(2);
+
+    let doubled = Computed::new(counted(&compute_count, {
+        let source = source.clone();
+        move || source.get() * 2
+    }));
+
+    assert_eq!(doubled.get(), 4);
+    assert_eq!(compute_count.get(), 1);
+
+    // Semantics change from the eager core: the write alone computes
+    // nothing — the next read does.
+    source.set(5);
+    assert_eq!(compute_count.get(), 1);
+    assert_eq!(doubled.get(), 10);
+    assert_eq!(compute_count.get(), 2);
+
+    // Setting the source to the same value doesn't dirty anything
+    source.set(5);
+    assert_eq!(doubled.get(), 10);
+    assert_eq!(compute_count.get(), 2);
+}
+
+#[test]
+fn computed_notifies_observers_only_on_value_change() {
+    let source = Signal::new(3);
+    // Derived value collapses many source values into one: 0..=9 -> 0, 10..=19 -> 1, ...
+    let decade = Computed::new({
+        let source = source.clone();
+        move || source.get() / 10
+    });
+
+    let run_count = Rc::new(Cell::new(0));
+    let observed = Rc::new(Cell::new(-1));
+    let _effect = Effect::new({
+        let decade = decade.clone();
+        let run_count = run_count.clone();
+        let observed = observed.clone();
+        move || {
+            observed.set(decade.get());
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1);
+    assert_eq!(observed.get(), 0);
+
+    // Source changes, derived value identical — observer must not re-run
+    source.set(7);
+    source.set(9);
+    assert_eq!(run_count.get(), 1);
+
+    // Derived value changes — observer re-runs once
+    source.set(15);
+    assert_eq!(run_count.get(), 2);
+    assert_eq!(observed.get(), 1);
+}
+
+#[test]
+fn computed_retracks_dynamic_dependencies() {
+    let compute_count = Rc::new(Cell::new(0));
+    let branch = Signal::new(0usize);
+    let sig_a = Signal::new(10);
+    let sig_b = Signal::new(20);
+
+    let active = Computed::new(counted(&compute_count, {
+        let branch = branch.clone();
+        let sig_a = sig_a.clone();
+        let sig_b = sig_b.clone();
+        move || {
+            if branch.get() == 0 {
+                sig_a.get()
+            } else {
+                sig_b.get()
+            }
+        }
+    }));
+
+    assert_eq!(active.get(), 10);
+    assert_eq!(compute_count.get(), 1);
+
+    // sig_a is tracked from the first run
+    sig_a.set(11);
+    assert_eq!(active.get(), 11);
+    assert_eq!(compute_count.get(), 2);
+
+    // sig_b is not tracked yet — no recompute even on read
+    sig_b.set(21);
+    assert_eq!(active.get(), 11);
+    assert_eq!(compute_count.get(), 2);
+
+    // Switching the branch re-tracks: now sig_b drives recomputes
+    branch.set(1);
+    assert_eq!(active.get(), 21);
+
+    sig_b.set(22);
+    assert_eq!(active.get(), 22);
+}
+
+#[test]
+fn computed_retracking_removes_stale_edges() {
+    let compute_count = Rc::new(Cell::new(0));
+    let branch = Signal::new(0usize);
+    let sig_a = Signal::new(10);
+    let sig_b = Signal::new(20);
+
+    let active = Computed::new(counted(&compute_count, {
+        let branch = branch.clone();
+        let sig_a = sig_a.clone();
+        let sig_b = sig_b.clone();
+        move || {
+            if branch.get() == 0 {
+                sig_a.get()
+            } else {
+                sig_b.get()
+            }
+        }
+    }));
+
+    assert_eq!(active.get(), 10);
+    assert_eq!(sig_a.observer_count(), 1);
+
+    branch.set(1);
+    assert_eq!(active.get(), 20);
+    let computes_after_switch = compute_count.get();
+
+    // The stale sig_a edge was removed on re-track: writing sig_a neither
+    // marks nor recomputes anything, even on a subsequent read.
+    assert_eq!(sig_a.observer_count(), 0);
+    sig_a.set(99);
+    assert_eq!(active.get(), 20);
+    assert_eq!(compute_count.get(), computes_after_switch);
+}
+
+#[test]
+fn computed_batches_source_updates() {
+    let compute_count = Rc::new(Cell::new(0));
+    let a = Signal::new(1);
+    let b = Signal::new(2);
+
+    let sum = Computed::new(counted(&compute_count, {
+        let a = a.clone();
+        let b = b.clone();
+        move || a.get() + b.get()
+    }));
+
+    let run_count = Rc::new(Cell::new(0));
+    let observed = Rc::new(Cell::new(0));
+    let _effect = Effect::new({
+        let sum = sum.clone();
+        let run_count = run_count.clone();
+        let observed = observed.clone();
+        move || {
+            observed.set(sum.get());
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    batch(|| {
+        a.set(10);
+        b.set(20);
+    });
+
+    // One recompute for both source updates, one observer run with the
+    // final value — no intermediate states observed.
+    assert_eq!(compute_count.get(), 2); // effect's first read + one batched recompute
+    assert_eq!(run_count.get(), 2); // initial + one batched notification
+    assert_eq!(observed.get(), 30);
+}
+
+#[test]
+fn computed_created_inside_effect_tracks_privately() {
+    // A Computed built inside a running effect (e.g. a build closure) must
+    // subscribe its *own* node to the sources, not the enclosing effect.
+    let source = Signal::new(1);
+    let outer_runs = Rc::new(Cell::new(0));
+    let created = Rc::new(RefCell::new(Vec::new()));
+
+    let _outer = Effect::new({
+        let source = source.clone();
+        let outer_runs = outer_runs.clone();
+        let created = created.clone();
+        move || {
+            outer_runs.set(outer_runs.get() + 1);
+            let c = Computed::new({
+                let source = source.clone();
+                move || source.get() * 2
+            });
+            created.borrow_mut().push(c);
+        }
+    });
+
+    assert_eq!(outer_runs.get(), 1);
+
+    // The source change must not re-run the outer effect (which never read
+    // the source directly).
+    source.set(5);
+    assert_eq!(outer_runs.get(), 1);
+    assert_eq!(created.borrow()[0].get(), 10);
+}
+
+#[test]
+fn computed_stops_and_unsubscribes_on_drop() {
+    let compute_count = Rc::new(Cell::new(0));
+    let source = Signal::new(1);
+
+    {
+        let derived = Computed::new(counted(&compute_count, {
+            let source = source.clone();
+            move || source.get() + 1
+        }));
+        assert_eq!(derived.get(), 2); // First read subscribes
+        assert_eq!(source.observer_count(), 1);
+    } // Computed dropped: the source's only observer dies
+
+    source.set(2);
+    assert_eq!(compute_count.get(), 1); // No recompute after drop
+
+    // notify pruned the dead weak reference
+    assert_eq!(source.observer_count(), 0);
+}
+
+#[test]
+fn computed_clone_shares_state() {
+    let source = Signal::new(1);
+    let a = Computed::new({
+        let source = source.clone();
+        move || source.get() * 10
+    });
+    let b = a.clone();
+
+    source.set(3);
+    assert_eq!(a.get(), 30);
+    assert_eq!(b.get(), 30);
+}
+
+// ─── Push-pull semantics: the tests below encode the rewrite's contract ───
+
+#[test]
+fn diamond_effect_runs_once_and_consistently() {
+    // A → B, A → C, effect E reads both: the classic glitch shape. Under
+    // push-only propagation E ran twice per change, once against stale C.
+    let a = Signal::new(1);
+    let b = memo({
+        let a = a.clone();
+        move || a.get() + 1
+    });
+    let c = memo({
+        let a = a.clone();
+        move || a.get() * 2
+    });
+
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let _e = Effect::new({
+        let b = b.clone();
+        let c = c.clone();
+        let runs = runs.clone();
+        move || {
+            runs.borrow_mut().push((b.get(), c.get()));
+        }
+    });
+
+    a.set(5);
+    a.set(7);
+
+    // One run per transaction, and every observed pair is derived from the
+    // same settled `a` — never new-B with stale-C.
+    assert_eq!(*runs.borrow(), vec![(2, 2), (6, 10), (8, 14)]);
+}
+
+#[test]
+fn diamond_raw_and_derived_runs_once() {
+    // The same shape without a second Computed: an effect reading a signal
+    // and something derived from it. This needs no Computed misuse to
+    // build — one innocent line in a build closure creates it.
+    let a = Signal::new(1);
+    let tenfold = memo({
+        let a = a.clone();
+        move || a.get() * 10
+    });
+
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let _e = Effect::new({
+        let a = a.clone();
+        let tenfold = tenfold.clone();
+        let runs = runs.clone();
+        move || {
+            runs.borrow_mut().push((a.get(), tenfold.get()));
+        }
+    });
+
+    a.set(3);
+
+    assert_eq!(*runs.borrow(), vec![(1, 10), (3, 30)]);
+}
+
+#[test]
+fn computed_of_computed_diamond_consistent() {
+    // Depth-2 derivation: A → B → C with the effect reading A and C. This
+    // is the case a two-tier flush (computeds before effects) cannot fix.
+    let a = Signal::new(2);
+    let b = memo({
+        let a = a.clone();
+        move || a.get() + 1
+    });
+    let c = memo({
+        let b = b.clone();
+        move || b.get() * 2
+    });
+
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let _e = Effect::new({
+        let a = a.clone();
+        let c = c.clone();
+        let runs = runs.clone();
+        move || {
+            runs.borrow_mut().push((a.get(), c.get()));
+        }
+    });
+
+    a.set(5);
+
+    assert_eq!(*runs.borrow(), vec![(2, 6), (5, 12)]);
+}
+
+#[test]
+fn transitive_equality_cut_stops_wave() {
+    // A → B → C → E where B recomputes to an equal value: C must not
+    // recompute and E must not run. Equality cuts propagate, they don't
+    // just gate one hop.
+    let source = Signal::new(3);
+    let b_count = Rc::new(Cell::new(0));
+    let decade = Computed::new(counted(&b_count, {
+        let source = source.clone();
+        move || source.get() / 10
+    }));
+    let c_count = Rc::new(Cell::new(0));
+    let label = Computed::new(counted(&c_count, {
+        let decade = decade.clone();
+        move || decade.get() + 1
+    }));
+
+    let run_count = Rc::new(Cell::new(0));
+    let _e = Effect::new({
+        let label = label.clone();
+        let run_count = run_count.clone();
+        move || {
+            let _ = label.get();
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!((b_count.get(), c_count.get(), run_count.get()), (1, 1, 1));
+
+    // Same decade: B recomputes once, C and E are untouched.
+    source.set(7);
+    assert_eq!((b_count.get(), c_count.get(), run_count.get()), (2, 1, 1));
+
+    // New decade: the whole chain advances exactly once.
+    source.set(15);
+    assert_eq!((b_count.get(), c_count.get(), run_count.get()), (3, 2, 2));
+}
+
+#[test]
+fn unread_computed_never_recomputes() {
+    let compute_count = Rc::new(Cell::new(0));
+    let source = Signal::new(1);
+
+    let derived = Computed::new(counted(&compute_count, {
+        let source = source.clone();
+        move || source.get() * 2
+    }));
+
+    // Nobody reads it: source churn costs zero recomputes.
+    source.set(2);
+    source.set(3);
+    source.set(4);
+    assert_eq!(compute_count.get(), 0);
+
+    // The first read computes once, against the settled source.
+    assert_eq!(derived.get(), 8);
+    assert_eq!(compute_count.get(), 1);
+}
+
+#[test]
+fn writes_inside_effect_cascade_settles_same_flush() {
+    // An effect writing a signal mid-flush queues the dependents of that
+    // write into the same flush: the cascade completes before the outermost
+    // set() returns.
+    let s = Signal::new(0);
+    let t = Signal::new(0);
+
+    let e1_runs = Rc::new(Cell::new(0));
+    let _e1 = Effect::new({
+        let s = s.clone();
+        let t = t.clone();
+        let e1_runs = e1_runs.clone();
+        move || {
+            e1_runs.set(e1_runs.get() + 1);
+            t.set(s.get() * 2);
+        }
+    });
+
+    let seen = Rc::new(Cell::new(-1));
+    let e2_runs = Rc::new(Cell::new(0));
+    let _e2 = Effect::new({
+        let t = t.clone();
+        let seen = seen.clone();
+        let e2_runs = e2_runs.clone();
+        move || {
+            seen.set(t.get());
+            e2_runs.set(e2_runs.get() + 1);
+        }
+    });
+
+    s.set(3);
+
+    assert_eq!(e1_runs.get(), 2);
+    assert_eq!(e2_runs.get(), 2);
+    assert_eq!(seen.get(), 6); // Settled by the time s.set() returned
+}
+
+#[test]
+fn effect_writing_own_dependency_terminates() {
+    // A self-normalizing effect (clamping a signal it reads) must not
+    // reschedule itself — the Computing state absorbs the self-mark, same
+    // contract as the old core's `running` flag.
+    let s = Signal::new(20);
+    let runs = Rc::new(Cell::new(0));
+
+    let _e = Effect::new({
+        let s = s.clone();
+        let runs = runs.clone();
+        move || {
+            runs.set(runs.get() + 1);
+            if s.get() > 10 {
+                s.set(10);
+            }
+        }
+    });
+
+    assert_eq!(s.get_untracked(), 10);
+    assert_eq!(runs.get(), 1);
+
+    s.set(25);
+    assert_eq!(s.get_untracked(), 10);
+    assert_eq!(runs.get(), 2);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "reactive cycle")]
+fn computed_cycle_hits_guard() {
+    // Mutually recursive computeds, wired up after both have settled values
+    // so the cycle is hit through the Check path rather than first-compute
+    // recursion. Debug builds flag it; release builds fall back to the
+    // cached value (no panic — asserted implicitly by the crate-wide ban).
+    let flag = Signal::new(false);
+    let s = Signal::new(1);
+    let slot: Rc<RefCell<Option<Computed<i32>>>> = Rc::new(RefCell::new(None));
+
+    let a = Computed::new({
+        let flag = flag.clone();
+        let s = s.clone();
+        let slot = slot.clone();
+        move || {
+            if flag.get() {
+                slot.borrow().as_ref().map_or(0, |b| b.get())
+            } else {
+                s.get()
+            }
+        }
+    });
+    let b = Computed::new({
+        let a = a.clone();
+        move || a.get() + 1
+    });
+    *slot.borrow_mut() = Some(b.clone());
+
+    assert_eq!(a.get(), 1);
+    assert_eq!(b.get(), 2);
+
+    flag.set(true);
+    let _ = a.get(); // a → b → a: the Computing guard fires
+}
+
+#[test]
+fn effect_dropped_mid_flush_does_not_run() {
+    let s = Signal::new(0);
+    let slot: Rc<RefCell<Option<Effect>>> = Rc::new(RefCell::new(None));
+
+    // e1 subscribes first, so it flushes first and drops e2 while e2 is
+    // still queued.
+    let _e1 = Effect::new({
+        let s = s.clone();
+        let slot = slot.clone();
+        move || {
+            let _ = s.get();
+            drop(slot.borrow_mut().take());
+        }
+    });
+
+    let e2_runs = Rc::new(Cell::new(0));
+    let e2 = Effect::new({
+        let s = s.clone();
+        let e2_runs = e2_runs.clone();
+        move || {
+            let _ = s.get();
+            e2_runs.set(e2_runs.get() + 1);
+        }
+    });
+    *slot.borrow_mut() = Some(e2);
+    assert_eq!(e2_runs.get(), 1);
+
+    s.set(1);
+
+    assert!(slot.borrow().is_none());
+    assert_eq!(e2_runs.get(), 1); // Queued but dropped before its turn
+}
+
+#[test]
+fn drop_releases_edges_both_directions() {
+    let source = Signal::new(1);
+
+    let derived = Computed::new({
+        let source = source.clone();
+        move || source.get() + 1
+    });
+    assert_eq!(derived.get(), 2);
+    assert_eq!(source.observer_count(), 1);
+
+    {
+        let _e = Effect::new({
+            let derived = derived.clone();
+            move || {
+                let _ = derived.get();
+            }
+        });
+        assert_eq!(derived.observer_count(), 1);
+    }
+    // Dropping the effect kills its upward edge immediately (weak) and its
+    // downward strong refs with it.
+    assert_eq!(derived.observer_count(), 0);
+
+    drop(derived);
+    source.set(2); // notify prunes the dead weak edge
+    assert_eq!(source.observer_count(), 0);
+}
+
+#[test]
+fn set_quiet_is_invisible_to_resolve() {
+    let s = Signal::new(1);
+    let runs = Rc::new(Cell::new(0));
+    let observed = Rc::new(Cell::new(0));
+
+    let _e = Effect::new({
+        let s = s.clone();
+        let runs = runs.clone();
+        let observed = observed.clone();
+        move || {
+            observed.set(s.get());
+            runs.set(runs.get() + 1);
+        }
+    });
+    assert_eq!((runs.get(), observed.get()), (1, 1));
+
+    // Quiet write: visible to reads, invisible to the graph.
+    s.set_quiet(5);
+    assert_eq!(s.get_untracked(), 5);
+    assert_eq!(runs.get(), 1);
+
+    // Documented contract: a later set() compares against the quietly
+    // written value, so set(5) is a no-op...
+    s.set(5);
+    assert_eq!(runs.get(), 1);
+
+    // ...while a genuinely new value propagates normally.
+    s.set(6);
+    assert_eq!((runs.get(), observed.get()), (2, 6));
+}
+
+#[test]
+fn set_unchecked_always_notifies() {
+    let s = Signal::new(1);
+    let runs = Rc::new(Cell::new(0));
+
+    let _e = Effect::new({
+        let s = s.clone();
+        let runs = runs.clone();
+        move || {
+            let _ = s.get();
+            runs.set(runs.get() + 1);
+        }
+    });
+    assert_eq!(runs.get(), 1);
+
+    s.set_unchecked(1); // Same value — still a change notification
+    assert_eq!(runs.get(), 2);
+}
+
+#[test]
+fn get_untracked_on_computed_resolves_without_subscribing() {
+    let compute_count = Rc::new(Cell::new(0));
+    let source = Signal::new(1);
+    let derived = Computed::new(counted(&compute_count, {
+        let source = source.clone();
+        move || source.get() * 2
+    }));
+
+    // Untracked never means stale: the read resolves first.
+    assert_eq!(derived.get_untracked(), 2);
+    source.set(5);
+    assert_eq!(derived.get_untracked(), 10);
+
+    // But it adds no edge: an effect using get_untracked doesn't re-run.
+    let runs = Rc::new(Cell::new(0));
+    let other = Signal::new(0);
+    let _e = Effect::new({
+        let other = other.clone();
+        let derived = derived.clone();
+        let runs = runs.clone();
+        move || {
+            let _ = other.get();
+            let _ = derived.get_untracked();
+            runs.set(runs.get() + 1);
+        }
+    });
+    assert_eq!(runs.get(), 1);
+    assert_eq!(derived.observer_count(), 0);
+
+    source.set(9);
+    assert_eq!(runs.get(), 1);
+    assert_eq!(derived.get_untracked(), 18);
+}
+
+#[test]
+fn effect_created_inside_batch_runs_immediately() {
+    let ran_during_batch = Rc::new(Cell::new(false));
+    batch({
+        let ran_during_batch = ran_during_batch.clone();
+        move || {
+            let _e = Effect::new({
+                let ran_during_batch = ran_during_batch.clone();
+                move || ran_during_batch.set(true)
+            });
+            // Construction is not a signal write: the first run is not
+            // deferred by an open batch.
+            assert!(ran_during_batch.get());
+        }
+    });
+}
+
+#[test]
+fn computed_debug_does_not_compute() {
+    let compute_count = Rc::new(Cell::new(0));
+    let derived = Computed::new(counted(&compute_count, || 42));
+
+    // Debug must never run user code.
+    let shown = format!("{derived:?}");
+    assert!(shown.contains("not yet computed"), "got: {shown}");
+    assert_eq!(compute_count.get(), 0);
+
+    assert_eq!(derived.get(), 42);
+    let shown = format!("{derived:?}");
+    assert!(shown.contains("42"), "got: {shown}");
+}
+
+#[test]
+fn mark_phase_touches_each_edge_at_most_once() {
+    // Graph: a → b (memo), a → e, b → e. Three edges; a single set must
+    // visit each at most once — O(edges) flag flips, no re-walks.
+    let a = Signal::new(0);
+    let b = memo({
+        let a = a.clone();
+        move || a.get() + 1
+    });
+    let _e = Effect::new({
+        let a = a.clone();
+        let b = b.clone();
+        move || {
+            let _ = a.get() + b.get();
+        }
+    });
+
+    let _ = take_mark_visits(); // discard construction-time visits
+    a.set(1);
+    assert_eq!(take_mark_visits(), 3);
+}
