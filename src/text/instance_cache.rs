@@ -6,11 +6,16 @@
 //! are reused with a position delta applied, skipping the expensive glyph
 //! iteration and atlas lookup path entirely.
 //!
-//! # Atlas Invalidation
+//! # Invalidation
 //!
 //! Cached instances store UV coordinates into the glyph atlas. When the atlas
 //! grows or evicts shelves, these UVs become stale. Each cache entry records
 //! the atlas generation at creation time; mismatches trigger regeneration.
+//!
+//! Entries also record the text renderer's font generation. Loading a font at
+//! runtime bumps it, which invalidates every entry shaped before the load —
+//! glyphs that previously fell back (or shaped to `.notdef`) may now resolve
+//! against the new font.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -41,6 +46,8 @@ struct TextInstanceCacheEntry {
     base_position: [f32; 2],
     /// Atlas generation when instances were created.
     atlas_generation: u64,
+    /// Text renderer font generation when instances were created.
+    font_generation: u64,
     /// Last frame this entry was accessed.
     last_access_frame: u64,
 }
@@ -52,7 +59,8 @@ pub struct TextInstanceCacheStats {
     pub hits: u64,
     /// Cache misses this frame.
     pub misses: u64,
-    /// Misses due to atlas generation change (stale UVs).
+    /// Misses due to atlas generation change (stale UVs) or font generation
+    /// change (glyph selection may differ after a font load).
     pub stale_misses: u64,
     /// Total entries in the cache.
     pub entries: usize,
@@ -98,23 +106,25 @@ impl TextInstanceCache {
     /// Returns `None` if:
     /// - No entry exists for this hash
     /// - The atlas generation doesn't match (UVs are stale)
+    /// - The font generation doesn't match (instances were shaped before a
+    ///   font load and glyph selection may have changed)
     pub fn get(
         &mut self,
         content_hash: u64,
         atlas_generation: u64,
+        font_generation: u64,
     ) -> Option<(&CachedInstances, [f32; 2])> {
-        // Check atlas generation first to decide hit vs stale
-        let atlas_matches = self
-            .entries
-            .get(&content_hash)
-            .is_some_and(|e| e.atlas_generation == atlas_generation);
+        // Check generations first to decide hit vs stale
+        let generations_match = self.entries.get(&content_hash).is_some_and(|e| {
+            e.atlas_generation == atlas_generation && e.font_generation == font_generation
+        });
 
-        if !atlas_matches {
-            // Remove stale entry if it exists (atlas generation mismatch) or no entry
+        if !generations_match {
+            // Remove stale entry if it exists (generation mismatch) or no entry
             if self.entries.remove(&content_hash).is_some() {
                 tracing::trace!(
                     hash = content_hash,
-                    "text cache miss: atlas generation changed (stale)"
+                    "text cache miss: atlas or font generation changed (stale)"
                 );
                 self.frame_stale_misses += 1;
             } else {
@@ -124,7 +134,7 @@ impl TextInstanceCache {
             return None;
         }
 
-        // Atlas matches — update LRU and return
+        // Generations match — update LRU and return
         let current_frame = self.current_frame;
         if let Some(entry) = self.entries.get_mut(&content_hash) {
             entry.last_access_frame = current_frame;
@@ -143,6 +153,7 @@ impl TextInstanceCache {
         instances: CachedInstances,
         base_position: [f32; 2],
         atlas_generation: u64,
+        font_generation: u64,
     ) {
         self.entries.insert(
             content_hash,
@@ -150,6 +161,7 @@ impl TextInstanceCache {
                 instances,
                 base_position,
                 atlas_generation,
+                font_generation,
                 last_access_frame: self.current_frame,
             },
         );
@@ -489,9 +501,10 @@ mod tests {
             CachedInstances::Plain(instances.clone()),
             [100.0, 200.0],
             atlas_gen,
+            0,
         );
 
-        let result = cache.get(hash, atlas_gen);
+        let result = cache.get(hash, atlas_gen, 0);
         assert!(result.is_some());
         let (cached, base_pos) = result.unwrap();
         assert_eq!(base_pos, [100.0, 200.0]);
@@ -504,21 +517,36 @@ mod tests {
     #[test]
     fn cache_miss_returns_none() {
         let mut cache = TextInstanceCache::new();
-        assert!(cache.get(42, 0).is_none());
+        assert!(cache.get(42, 0, 0).is_none());
     }
 
     #[test]
     fn cache_atlas_invalidation() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
 
         // Same atlas generation → hit
-        assert!(cache.get(42, 0).is_some());
+        assert!(cache.get(42, 0, 0).is_some());
         // Different atlas generation → miss (and entry removed)
-        assert!(cache.get(42, 1).is_none());
+        assert!(cache.get(42, 1, 0).is_none());
         // Entry was removed, so another lookup also misses
-        assert!(cache.get(42, 0).is_none());
+        assert!(cache.get(42, 0, 0).is_none());
+    }
+
+    #[test]
+    fn cache_font_generation_invalidation() {
+        let mut cache = TextInstanceCache::new();
+        let instances = vec![make_test_instance(0.0, 0.0)];
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
+
+        // Same font generation → hit
+        assert!(cache.get(42, 0, 0).is_some());
+        // Font loaded since the entry was shaped → stale miss (entry removed)
+        assert!(cache.get(42, 0, 1).is_none());
+        assert_eq!(cache.frame_stats().stale_misses, 1);
+        // Entry was removed, so another lookup also misses
+        assert!(cache.get(42, 0, 1).is_none());
     }
 
     #[test]
@@ -528,9 +556,9 @@ mod tests {
             make_test_instance(110.0, 205.0),
             make_test_instance(120.0, 205.0),
         ];
-        cache.insert(42, CachedInstances::Plain(instances), [100.0, 200.0], 0);
+        cache.insert(42, CachedInstances::Plain(instances), [100.0, 200.0], 0, 0);
 
-        let (cached, base_pos) = cache.get(42, 0).unwrap();
+        let (cached, base_pos) = cache.get(42, 0, 0).unwrap();
         let new_pos = [150.0, 300.0];
         let delta = [new_pos[0] - base_pos[0], new_pos[1] - base_pos[1]];
 
@@ -562,7 +590,13 @@ mod tests {
 
         // Fill beyond capacity
         for i in 0..=MAX_ENTRIES as u64 {
-            cache.insert(i, CachedInstances::Plain(instances.clone()), [0.0, 0.0], 0);
+            cache.insert(
+                i,
+                CachedInstances::Plain(instances.clone()),
+                [0.0, 0.0],
+                0,
+                0,
+            );
         }
 
         // Should have evicted the oldest
@@ -573,7 +607,7 @@ mod tests {
     fn cache_stale_eviction() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
 
         // Advance past stale threshold
         for _ in 0..STALE_FRAME_THRESHOLD + 1 {
@@ -581,18 +615,18 @@ mod tests {
         }
 
         // Entry should have been evicted
-        assert!(cache.get(42, 0).is_none());
+        assert!(cache.get(42, 0, 0).is_none());
     }
 
     #[test]
     fn cache_frame_stats() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
 
         cache.advance_frame();
-        cache.get(42, 0); // hit
-        cache.get(99, 0); // miss
+        cache.get(42, 0, 0); // hit
+        cache.get(99, 0, 0); // miss
 
         let stats = cache.frame_stats();
         assert_eq!(stats.hits, 1);
@@ -604,12 +638,12 @@ mod tests {
     fn cache_clear() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
         assert_eq!(cache.entries.len(), 1);
 
         cache.clear();
         assert_eq!(cache.entries.len(), 0);
-        assert!(cache.get(42, 0).is_none());
+        assert!(cache.get(42, 0, 0).is_none());
     }
 
     #[test]
@@ -630,9 +664,15 @@ mod tests {
             z_index: [0.0; 4],
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         };
-        cache.insert(42, CachedInstances::Styled(vec![instance]), [0.0, 0.0], 0);
+        cache.insert(
+            42,
+            CachedInstances::Styled(vec![instance]),
+            [0.0, 0.0],
+            0,
+            0,
+        );
 
-        let result = cache.get(42, 0);
+        let result = cache.get(42, 0, 0);
         assert!(result.is_some());
         match result.unwrap().0 {
             CachedInstances::Plain(_) => panic!("Expected styled instances"),

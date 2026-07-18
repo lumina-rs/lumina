@@ -48,6 +48,8 @@
 mod bridge;
 mod clipboard;
 pub mod cursor;
+#[cfg(feature = "text")]
+mod font_loader;
 pub mod ime;
 mod preferences;
 pub mod viewport;
@@ -57,6 +59,8 @@ pub use bridge::{
     request_animation_frame,
 };
 pub use clipboard::{WebClipboard, WebClipboardError, WebClipboardResult, is_clipboard_available};
+#[cfg(feature = "text")]
+pub use font_loader::WebFontFallback;
 pub use ime::{WebIme, WebImeError, WebImeResult, WebInputMode};
 pub use preferences::{
     ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,

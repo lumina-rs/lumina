@@ -426,6 +426,12 @@ pub struct Renderer<'window> {
     #[cfg(target_arch = "wasm32")]
     web_viewport: Option<crate::web::VisualViewportWatcher>,
 
+    // On-demand font fallback (opt-in via `enable_font_fallback_with`).
+    // Fetches font slices for codepoints that shape to `.notdef`; arrivals
+    // are applied at frame start, missing coverage reported at frame end.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    font_fallback: Option<crate::web::WebFontFallback>,
+
     // Accessibility bridge for delivering the view tree to the OS (desktop only).
     // Created automatically when using `from_arc_window` with an invisible window.
     // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
@@ -787,6 +793,8 @@ impl<'window> Renderer<'window> {
             platform_state: crate::platform::winit::WinitState::new(),
             #[cfg(target_arch = "wasm32")]
             web_ime: None,
+            #[cfg(all(target_arch = "wasm32", feature = "text"))]
+            font_fallback: None,
             #[cfg(target_arch = "wasm32")]
             web_ime_allowed: false,
             #[cfg(target_arch = "wasm32")]
@@ -1548,6 +1556,128 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn compositor_mut(&mut self) -> &mut Compositor {
         &mut self.compositor
+    }
+
+    /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF2).
+    ///
+    /// See [`Compositor::load_font`] for the full contract. On top of it,
+    /// this requests a window redraw so text already on screen re-renders
+    /// with the new coverage without waiting for other input.
+    #[cfg(feature = "text")]
+    pub fn load_font(&mut self, data: &[u8]) -> Result<bool, crate::CompositorError> {
+        self.load_fonts(&[data]).map(|loaded| loaded > 0)
+    }
+
+    /// Loads multiple fonts at once. Returns how many were accepted.
+    ///
+    /// See [`Compositor::load_fonts`]. Requests a window redraw when at
+    /// least one font was accepted.
+    #[cfg(feature = "text")]
+    pub fn load_fonts(&mut self, fonts: &[&[u8]]) -> Result<usize, crate::CompositorError> {
+        let loaded = self.compositor.load_fonts(fonts)?;
+        if loaded > 0
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+        Ok(loaded)
+    }
+
+    /// Enables on-demand font fallback backed by Google Fonts' CDN.
+    ///
+    /// From then on, whenever text shapes to `.notdef` (no loaded font
+    /// covers a codepoint), the responsible Noto family is looked up in a
+    /// built-in script table, its slice manifest is fetched from
+    /// `fonts.googleapis.com` (once per family), the covering WOFF2 slice
+    /// is fetched from `fonts.gstatic.com`, loaded, and the affected text
+    /// reshapes — the same progressive behavior as a webfont swap. A user
+    /// who never types a script never downloads it; slices are ~15–120 KB
+    /// and HTTP-cached across sessions.
+    ///
+    /// The shaping locale picks the Han-unification family (SC/TC/JP/KR),
+    /// so set
+    /// [`CompositorBuilder::locale`](crate::CompositorBuilder::locale) for
+    /// apps targeting a specific CJK audience; the default is the browser's
+    /// `navigator.language` — the typing user's own language.
+    ///
+    /// **Privacy:** this contacts Google's CDN from the user's browser,
+    /// disclosing their IP to Google. Deployments that must not do that
+    /// (e.g. strict GDPR readings) should self-host their fallback fonts
+    /// and use [`enable_font_fallback_with`](Self::enable_font_fallback_with)
+    /// instead.
+    ///
+    /// Returns `Err(CompositorError::TextNotEnabled)` when the renderer was
+    /// built without text support.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    pub fn enable_font_fallback(&mut self) -> Result<(), crate::CompositorError> {
+        let locale = self.text_locale()?;
+        self.install_font_fallback(crate::web::WebFontFallback::google_fonts(locale));
+        Ok(())
+    }
+
+    /// Enables on-demand font fallback over an explicit slice manifest —
+    /// the self-hosted alternative to
+    /// [`enable_font_fallback`](Self::enable_font_fallback).
+    ///
+    /// Same behavior, but every fetchable URL comes from `manifest`, so no
+    /// third party is contacted. Slices may be TTF, OTF, or WOFF2 (files
+    /// straight from google-webfonts-helper serve unmodified). Each slice
+    /// is fetched at most once, with capped retries on failure.
+    ///
+    /// Returns `Err(CompositorError::TextNotEnabled)` when the renderer was
+    /// built without text support.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    pub fn enable_font_fallback_with(
+        &mut self,
+        manifest: crate::text::FontSliceManifest,
+    ) -> Result<(), crate::CompositorError> {
+        let locale = self.text_locale()?;
+        self.install_font_fallback(crate::web::WebFontFallback::with_manifest(manifest, locale));
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn text_locale(&self) -> Result<String, crate::CompositorError> {
+        Ok(self
+            .compositor
+            .text_renderer()
+            .ok_or(crate::CompositorError::TextNotEnabled)?
+            .locale()
+            .to_string())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn install_font_fallback(&mut self, fallback: crate::web::WebFontFallback) {
+        if let Some(window) = &self.window {
+            let wake = Arc::clone(window);
+            fallback.set_redraw_hook(move || wake.request_redraw());
+        }
+        self.font_fallback = Some(fallback);
+    }
+
+    /// Loads fonts that finished fetching since the last frame. Called at
+    /// frame start so this frame already renders with the new coverage.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn apply_arrived_fallback_fonts(&mut self) {
+        if let Some(fallback) = &mut self.font_fallback {
+            fallback.apply_arrived(&mut self.compositor);
+        }
+    }
+
+    /// Turns codepoints that shaped to `.notdef` this frame into slice
+    /// fetches. Called at frame end, after shaping has run.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn request_missing_font_coverage(&mut self) {
+        let Some(fallback) = &mut self.font_fallback else {
+            return;
+        };
+        let Some(text_renderer) = self.compositor.text_renderer_mut() else {
+            return;
+        };
+        let missing = text_renderer.take_missing_coverage();
+        if !missing.is_empty() {
+            fallback.request_missing(&missing);
+        }
     }
 
     /// Maps window coordinates to a byte offset in text with edit decorations.
@@ -3391,6 +3521,11 @@ impl<'r, 'window> Frame<'r, 'window> {
         let _span = tracing::trace_span!("Frame::present").entered();
         use crate::compositor::AutoBackdropRequest;
 
+        // Load fallback fonts that finished fetching since the last frame,
+        // before any shaping — this frame renders with the new coverage.
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        self.renderer.apply_arrived_fallback_fonts();
+
         // Begin profiler frame
         #[cfg(feature = "profiler")]
         {
@@ -3733,6 +3868,11 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Build platform output
         let cursor = self.platform_cursor;
+        // Shaping ran during this frame's render; codepoints that hit
+        // `.notdef` are now recorded — turn them into slice fetches.
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        self.renderer.request_missing_font_coverage();
+
         let ime = self.platform_ime.take();
 
         let ime_allowed = ime.is_some();

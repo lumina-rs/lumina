@@ -34,6 +34,13 @@ taffy = { version = "0.12.1", features = ["content_size"] }
 # Optional: disabled for embedded-minimal builds with pre-rendered text assets
 cosmic-text = { version = "0.18.2", optional = true }
 
+# WOFF2 decompression so load_font accepts the web's standard font format
+# (every webfont CDN serves WOFF2). Pure Rust (brotli-rs, no C). EXACT pin:
+# the crate is dormant and its upstream (woff2 0.3) already bit-rotted against
+# newer `bytes`; any version bump must be re-verified against real
+# fonts.gstatic.com slices. Vendor it (Apache-2.0) before loosening the pin.
+woff2-patched = { version = "=0.4.0", optional = true }
+
 # Font database (re-exported by cosmic-text, but we need it directly for SDF cache keys)
 fontdb = { version = "0.23", optional = true }
 
@@ -131,6 +138,8 @@ web-sys = { version = "0.3.83", features = [
     "Navigator",
     "Clipboard",
     "ClipboardEvent",
+    # For on-demand font fallback fetching
+    "Response",
 ] }
 
 # WASM testing dependencies
@@ -173,7 +182,7 @@ a11y = ["accesskit", "accesskit_winit"]
 
 # Text rendering via cosmic-text
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb"]
+text = ["cosmic-text", "fontdb", "dep:woff2-patched"]
 
 # Bundled Inter font — provides a guaranteed default on all platforms.
 # Adds ~1.6MB to the binary. Disable if you load your own fonts.

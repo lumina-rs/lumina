@@ -46,6 +46,7 @@ pub(crate) fn accumulate_text_instances(
 
     let scale_factor = text_renderer.scale_factor();
     let atlas_gen = glyph_atlas.generation();
+    let font_gen = text_renderer.font_generation();
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
         font_size: text.font_size,
@@ -70,7 +71,7 @@ pub(crate) fn accumulate_text_instances(
     // Check cache — clone data to release borrow before extending buffers
     let cached = state
         .text_instance_cache
-        .get(content_hash, atlas_gen)
+        .get(content_hash, atlas_gen, font_gen)
         .map(|(instances, base_pos)| (instances.clone(), base_pos));
 
     if let Some((cached_instances, base_pos)) = cached {
@@ -126,6 +127,7 @@ pub(crate) fn accumulate_text_instances(
             CachedInstances::Styled(instances.clone()),
             text.position,
             atlas_gen,
+            font_gen,
         );
 
         let params = TextTransformParams {
@@ -153,6 +155,7 @@ pub(crate) fn accumulate_text_instances(
             CachedInstances::Plain(instances.clone()),
             text.position,
             atlas_gen,
+            font_gen,
         );
 
         let params = TextTransformParams {
@@ -192,6 +195,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
 
     let scale_factor = text_renderer.scale_factor();
     let atlas_gen = glyph_atlas.generation();
+    let font_gen = text_renderer.font_generation();
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
         font_size: text.font_size,
@@ -216,7 +220,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     // Check cache
     let cached = state
         .text_instance_cache
-        .get(content_hash, atlas_gen)
+        .get(content_hash, atlas_gen, font_gen)
         .map(|(instances, base_pos)| (instances.clone(), base_pos));
 
     if let Some((cached_instances, base_pos)) = cached {
@@ -264,6 +268,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         CachedInstances::Plain(instances.clone()),
         text.position,
         atlas_gen,
+        font_gen,
     );
 
     let params = TextTransformParams {

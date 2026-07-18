@@ -66,6 +66,7 @@
 mod atlas;
 mod clipboard;
 mod commands;
+mod fallback;
 mod field;
 pub(crate) mod instance_cache;
 mod renderer;
@@ -85,6 +86,9 @@ mod sdf_generator;
 pub use atlas::{AtlasStats, GlyphAtlas, GlyphLocation, GlyphUv};
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
+pub use fallback::{
+    CssFetch, FallbackEngine, FallbackResolver, FetchPlan, FontFetch, FontSlice, FontSliceManifest,
+};
 pub use field::TextField;
 pub use instance_cache::TextInstanceCacheStats;
 pub use renderer::{BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextSelection};
