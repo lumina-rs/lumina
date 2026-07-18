@@ -14,15 +14,25 @@
 > now WOFF2 ingestion + sourcing slices from Google Fonts' own CDN at
 > runtime. No hosting repo, no subsetting tool.
 >
-> §6.2–6.4 and the golden/doc halves of §6.5 are implemented (2026-07-18):
-> WOFF2-transparent `load_font_data` (gstatic fixture in
+> **COMPLETE** (2026-07-18). §6.2–6.4 landed with the golden/doc halves of
+> §6.5: WOFF2-transparent `load_font_data` (gstatic fixture in
 > `tests/fixtures/fonts/`), css2 parser + script→family table +
 > `FallbackEngine` (`src/text/fallback/`), engine-driven `WebFontFallback`,
 > `Renderer::enable_font_fallback()`, before/after swap goldens
 > (`tests/golden/font_fallback/`), and `docs/reference/FONT_FALLBACK.md`.
-> Outstanding: §6.5's live validation — the `wasm_intl_form` demo exercised
-> on Chrome Android (the originally failing environment) and desktop
-> Chrome, which needs a lumina-ui example and a real device.
+>
+> §6.5 live validation ran against lumina-ui's `form_demo_web` (the
+> originally failing demo, now fallback-enabled with its bundled 16 MB OTF
+> deleted) served via trunk + a cloudflared tunnel. It caught two real bugs,
+> fixed in `12acca0`: the registry woff2-patched crate mis-sizes the
+> transformed-glyf `overlapSimpleBitmap` (4-byte-padded instead of the
+> spec's plain `(numGlyphs + 7) >> 3`), rejecting 92 of 101 slices of the
+> font build Google serves to *desktop* browser UAs — the crate is now
+> vendored at `vendor/woff2-patched/` with the fix (see its VENDORED.md);
+> and `enable_font_fallback()` before `set_window()` skipped the
+> wake-on-arrival redraw hook, so `set_window` now (re)installs it.
+> User-confirmed: typed CJK resolves from tofu to glyphs, including while
+> idle.
 >
 > **Problem:** A lumina-ui form demo on WASM (Chrome, Android) rendered CJK input as
 > tofu. On WASM the fontdb contains only what we put in it (Inter via
