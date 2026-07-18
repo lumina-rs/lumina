@@ -893,6 +893,28 @@ impl<'window> Renderer<'window> {
         Some((pos.x, pos.y, size.width, size.height, scale))
     }
 
+    /// Requests a new window content size in logical pixels.
+    ///
+    /// This is a request to the windowing system, not a guarantee: the
+    /// window manager may clamp the size (minimum size, display bounds)
+    /// or apply it asynchronously. When the size actually changes, the
+    /// resulting `WindowEvent::Resized` flows through the app's normal
+    /// resize path. Query [`window_content_origin`](Self::window_content_origin)
+    /// afterwards for the size that actually took effect.
+    ///
+    /// Returns `false` if no window is set or the requested size is not
+    /// finite and positive.
+    pub fn request_inner_size(&self, width: f32, height: f32) -> bool {
+        let Some(window) = self.window.as_ref() else {
+            return false;
+        };
+        if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
+            return false;
+        }
+        let _ = window.request_inner_size(winit::dpi::LogicalSize::new(width, height));
+        true
+    }
+
     /// Updates the compositor's logical/physical size for layout without
     /// reconfiguring the surface. Call this when a resize is pending but
     /// the surface can't be reconfigured yet (SurfaceTexture may be alive).
