@@ -1,6 +1,6 @@
 # CSS Grid Exposure — `display: grid` on `lumina::Style`
 
-**Status:** ✅ Phases 1–3 merged to `main` (ca90047, 2026-07-17). Phase 4 (lumina-ui `responsive_grid()` rewrite + RESPONSIVE_DESIGN.md update) open; theme-format and inspector grid support remain named follow-ups.
+**Status:** ✅ COMPLETE. Phases 1–3 merged to `main` (ca90047, 2026-07-17). Phase 4: lumina-ui `responsive_grid()` + RESPONSIVE_DESIGN.md landed as lumina-ui `a3d4f0e` (2026-07-18); theme-format grid support (CSS grid-template strings in `style_format.rs`, with `Display` impls on the grid types emitting the same syntax) and inspector grid display landed 2026-07-18. Remaining scope cut, not debt: §6 alignment properties, exposed when a consumer appears.
 **Date:** 2026-07-17
 **Repos touched:** `lumina` (the primitive), `lumina-ui` (`responsive_grid()` becomes sugar; `RESPONSIVE_DESIGN.md` Phase 3 update)
 

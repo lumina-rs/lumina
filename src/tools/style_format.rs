@@ -7,6 +7,7 @@
 //! - The common visual, layout, shape, shadow, and transform
 //!   [`Style`](crate::api::Style) properties
 //! - CSS-style `box_shadow` lists (stacked outer + inset shadows)
+//! - CSS Grid templates and placement (`grid_columns`, `grid_column`, …)
 //! - Multiple named styles per theme file
 //!
 //! # Example Theme File
@@ -35,13 +36,27 @@
 //! padding_trbl = [12.0, 24.0, 12.0, 24.0]
 //! # Stacked: a soft drop shadow plus an inset top highlight.
 //! box_shadow = "0 6px 8px #0000004d, inset 0 4px 8px #ffffff40"
+//!
+//! [styles.gallery]
+//! # A responsive card grid — track lists use CSS grid-template syntax.
+//! # Setting any grid container field switches the style to grid layout.
+//! grid_columns = "repeat(auto-fill, minmax(280px, 1fr))"
+//! grid_auto_rows = "120px"
+//! gap = 16.0
+//!
+//! [styles.hero_card]
+//! # Placement on the child, CSS grid-line syntax.
+//! grid_column = "span 2"
 //! ```
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{AlignItems, Color, Dimension, FlexDirection, JustifyContent, Style, TextureId};
+use crate::api::{
+    AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement, GridTrack,
+    JustifyContent, RepeatCount, Style, TextureId, TrackBound,
+};
 use crate::backend::materials::Shadow;
 
 /// A complete theme definition containing colors and named styles.
@@ -252,6 +267,51 @@ pub struct StyleDef {
     /// Gap between children in pixels.
     pub gap: Option<f32>,
 
+    /// Gap between rows in pixels, overriding `gap` on the row axis.
+    pub row_gap: Option<f32>,
+
+    /// Gap between columns in pixels, overriding `gap` on the column axis.
+    pub column_gap: Option<f32>,
+
+    // === Grid Properties ===
+    /// Layout algorithm: `"flex"` (default) or `"grid"`.
+    ///
+    /// Only needed for grids with purely implicit tracks — setting any grid
+    /// container field below switches to grid automatically, mirroring the
+    /// [`Style`](crate::api::Style) builders.
+    pub display: Option<String>,
+
+    /// Explicit column tracks in CSS grid-template syntax.
+    ///
+    /// Tracks are space-separated: `auto`, `min-content`, `max-content`,
+    /// lengths (`240px` or bare `240`), `50%`, `1fr`, `fit-content(200px)`,
+    /// `minmax(280px, 1fr)`, and `repeat(count, tracks)` where count is a
+    /// number, `auto-fill`, or `auto-fit`.
+    /// Example: `"repeat(auto-fill, minmax(280px, 1fr))"`.
+    pub grid_columns: Option<String>,
+
+    /// Explicit row tracks (same syntax as `grid_columns`).
+    pub grid_rows: Option<String>,
+
+    /// Sizing of implicit rows created by auto-placement (same syntax).
+    pub grid_auto_rows: Option<String>,
+
+    /// Sizing of implicit columns created by auto-placement (same syntax).
+    pub grid_auto_columns: Option<String>,
+
+    /// How auto-placed children flow into tracks: `"row"` (default) or `"column"`.
+    pub grid_auto_flow: Option<String>,
+
+    /// This style's column placement within its grid **parent**, in CSS
+    /// grid-line syntax: `"auto"`, `"span 2"`, `"3"`, `"2 / 4"`, `"2 / span 3"`.
+    /// Lines are 1-based; negative lines count from the end. Does not switch
+    /// the style itself to grid layout.
+    pub grid_column: Option<String>,
+
+    /// This style's row placement within its grid parent (same syntax as
+    /// `grid_column`).
+    pub grid_row: Option<String>,
+
     /// Uniform margin on all sides.
     pub margin: Option<f32>,
 
@@ -387,11 +447,50 @@ impl StyleDef {
         if let Some(g) = self.gap {
             style.gap = g;
         }
+        if let Some(g) = self.row_gap {
+            style.row_gap = Some(g);
+        }
+        if let Some(g) = self.column_gap {
+            style.column_gap = Some(g);
+        }
         if let Some(m) = self.margin {
             style.margin = [m; 4];
         }
         if let Some(m) = self.margin_trbl {
             style.margin = m;
+        }
+
+        // Grid properties. Container fields switch the display to grid,
+        // mirroring the Style builders' auto-promotion; placement fields
+        // don't (the parent decides the layout algorithm, as in CSS).
+        if let Some(d) = &self.display {
+            style.display = parse_display(d);
+        }
+        if let Some(t) = &self.grid_columns {
+            style.grid_template_columns = parse_track_list(t);
+            style.display = Display::Grid;
+        }
+        if let Some(t) = &self.grid_rows {
+            style.grid_template_rows = parse_track_list(t);
+            style.display = Display::Grid;
+        }
+        if let Some(t) = &self.grid_auto_rows {
+            style.grid_auto_rows = parse_track_list(t);
+            style.display = Display::Grid;
+        }
+        if let Some(t) = &self.grid_auto_columns {
+            style.grid_auto_columns = parse_track_list(t);
+            style.display = Display::Grid;
+        }
+        if let Some(flow) = &self.grid_auto_flow {
+            style.grid_auto_flow = parse_grid_auto_flow(flow);
+            style.display = Display::Grid;
+        }
+        if let Some(p) = &self.grid_column {
+            style.grid_column = parse_grid_placement(p);
+        }
+        if let Some(p) = &self.grid_row {
+            style.grid_row = parse_grid_placement(p);
         }
 
         // Visual properties
@@ -720,6 +819,180 @@ fn parse_align_items(s: &str) -> AlignItems {
     }
 }
 
+/// Parses a display string: `"grid"` selects grid layout, anything else flex.
+fn parse_display(s: &str) -> Display {
+    match s.trim().to_lowercase().as_str() {
+        "grid" => Display::Grid,
+        _ => Display::Flex,
+    }
+}
+
+/// Parses a grid-auto-flow string.
+fn parse_grid_auto_flow(s: &str) -> GridAutoFlow {
+    match s.trim().to_lowercase().as_str() {
+        "column" | "col" => GridAutoFlow::Column,
+        _ => GridAutoFlow::Row,
+    }
+}
+
+/// Parses a CSS grid track list (space-separated tracks, function arguments
+/// kept together). Unparseable tracks are skipped so a single typo degrades
+/// to fewer tracks rather than dropping the whole template.
+fn parse_track_list(spec: &str) -> Vec<GridTrack> {
+    let spec = spec.to_lowercase();
+    split_outside_parens(&spec, char::is_whitespace)
+        .into_iter()
+        .filter_map(parse_track)
+        .collect()
+}
+
+/// Splits `s` at characters matching `at`, ignoring matches inside
+/// parentheses so function arguments stay intact. Empty pieces are dropped.
+fn split_outside_parens(s: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 && at(c) => {
+                if start < i {
+                    pieces.push(&s[start..i]);
+                }
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if start < s.len() {
+        pieces.push(&s[start..]);
+    }
+    pieces
+}
+
+/// Returns the argument text of `name(args)`, or `None` if `s` is not a call
+/// to that function. Expects lowercased input.
+fn strip_function<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    s.strip_prefix(name)?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')
+}
+
+/// Parses one track, including `repeat(...)`. Expects lowercased input.
+fn parse_track(token: &str) -> Option<GridTrack> {
+    let token = token.trim();
+    if let Some(args) = strip_function(token, "repeat") {
+        // The count never contains commas or parens, so the first comma
+        // separates it from the track list.
+        let (count, tracks) = args.split_once(',')?;
+        let count = parse_repeat_count(count)?;
+        // A repeat inside a repeat is not valid CSS. The conversion layer
+        // would drop it (asserting in debug builds); rejecting it here keeps
+        // hot-reloaded theme files from ever reaching that assertion.
+        let tracks: Vec<GridTrack> = split_outside_parens(tracks, char::is_whitespace)
+            .into_iter()
+            .filter(|t| strip_function(t.trim(), "repeat").is_none())
+            .filter_map(parse_track)
+            .collect();
+        if tracks.is_empty() {
+            return None;
+        }
+        return Some(GridTrack::Repeat { count, tracks });
+    }
+    if let Some(args) = strip_function(token, "minmax") {
+        let (min, max) = args.split_once(',')?;
+        let min = parse_track_bound(min)?;
+        let max = parse_track_bound(max)?;
+        // An fr minimum is not valid CSS; the engine resolves it to `auto`
+        // (asserting in debug builds). Coerce here for the same reason as
+        // nested repeat above.
+        let min = match min {
+            TrackBound::Fr(_) => TrackBound::Auto,
+            other => other,
+        };
+        return Some(GridTrack::MinMax { min, max });
+    }
+    if let Some(args) = strip_function(token, "fit-content") {
+        return parse_px(args.trim()).map(GridTrack::FitContent);
+    }
+    Some(match parse_track_bound(token)? {
+        TrackBound::Auto => GridTrack::Auto,
+        TrackBound::Px(px) => GridTrack::Px(px),
+        TrackBound::Percent(p) => GridTrack::Percent(p),
+        TrackBound::Fr(fr) => GridTrack::Fr(fr),
+        TrackBound::MinContent => GridTrack::MinContent,
+        TrackBound::MaxContent => GridTrack::MaxContent,
+    })
+}
+
+/// Parses a scalar track size (the vocabulary allowed inside `minmax()`).
+/// Expects lowercased input.
+fn parse_track_bound(token: &str) -> Option<TrackBound> {
+    let token = token.trim();
+    match token {
+        "auto" => return Some(TrackBound::Auto),
+        "min-content" => return Some(TrackBound::MinContent),
+        "max-content" => return Some(TrackBound::MaxContent),
+        _ => {}
+    }
+    if let Some(percent) = token.strip_suffix('%') {
+        return percent.parse::<f32>().ok().map(TrackBound::Percent);
+    }
+    if let Some(fr) = token.strip_suffix("fr") {
+        return fr.parse::<f32>().ok().map(TrackBound::Fr);
+    }
+    parse_px(token).map(TrackBound::Px)
+}
+
+/// Parses the `repeat()` count argument: a number, `auto-fill`, or `auto-fit`.
+/// Expects lowercased input.
+fn parse_repeat_count(s: &str) -> Option<RepeatCount> {
+    match s.trim() {
+        "auto-fill" => Some(RepeatCount::AutoFill),
+        "auto-fit" => Some(RepeatCount::AutoFit),
+        n => n.parse::<u16>().ok().map(RepeatCount::Count),
+    }
+}
+
+/// Parses CSS grid-line placement: `auto`, `span N`, `L`, `L / span N`,
+/// `L / E`. Lines are 1-based and may be negative (counting from the end).
+/// Invalid input resolves to auto-placement.
+fn parse_grid_placement(s: &str) -> GridPlacement {
+    let s = s.trim().to_lowercase();
+    match s.split_once('/') {
+        None => {
+            if let Some(span) = s.strip_prefix("span") {
+                span.trim()
+                    .parse::<u16>()
+                    .map(GridPlacement::Span)
+                    .unwrap_or_default()
+            } else {
+                s.parse::<i16>()
+                    .map(GridPlacement::Line)
+                    .unwrap_or_default()
+            }
+        }
+        Some((start, end)) => {
+            let Ok(start) = start.trim().parse::<i16>() else {
+                return GridPlacement::Auto;
+            };
+            if let Some(span) = end.trim().strip_prefix("span") {
+                span.trim()
+                    .parse::<u16>()
+                    .map(|n| GridPlacement::LineSpan(start, n))
+                    .unwrap_or_default()
+            } else {
+                end.trim()
+                    .parse::<i16>()
+                    .map(|e| GridPlacement::LineRange(start, e))
+                    .unwrap_or_default()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -998,6 +1271,223 @@ mod tests {
         assert!(matches!(parse_align_items("start"), AlignItems::Start));
         assert!(matches!(parse_align_items("end"), AlignItems::End));
         assert!(matches!(parse_align_items("center"), AlignItems::Center));
+    }
+
+    // ==================== Grid Parsing Tests ====================
+
+    #[test]
+    fn test_parse_track_list_scalar_vocabulary() {
+        let tracks =
+            parse_track_list("auto 240px 50% 1.5fr min-content max-content fit-content(200px)");
+        assert_eq!(
+            tracks,
+            vec![
+                GridTrack::Auto,
+                GridTrack::Px(240.0),
+                GridTrack::Percent(50.0),
+                GridTrack::Fr(1.5),
+                GridTrack::MinContent,
+                GridTrack::MaxContent,
+                GridTrack::FitContent(200.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_track_list_bare_numbers_are_px() {
+        assert_eq!(
+            parse_track_list("240 1fr"),
+            vec![GridTrack::Px(240.0), GridTrack::Fr(1.0)]
+        );
+    }
+
+    #[test]
+    fn test_parse_track_list_auto_fill_card_grid() {
+        let tracks = parse_track_list("repeat(auto-fill, minmax(280px, 1fr))");
+        assert_eq!(
+            tracks,
+            vec![GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0)
+                )],
+            )]
+        );
+    }
+
+    #[test]
+    fn test_parse_track_list_exact_repeat_with_multiple_tracks() {
+        let tracks = parse_track_list("repeat(3, 100px 1fr) auto");
+        assert_eq!(
+            tracks,
+            vec![
+                GridTrack::repeat(3u16, vec![GridTrack::Px(100.0), GridTrack::Fr(1.0)]),
+                GridTrack::Auto,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_track_list_skips_malformed_tracks() {
+        assert_eq!(
+            parse_track_list("garbage 1fr bogus(3)"),
+            vec![GridTrack::Fr(1.0)]
+        );
+    }
+
+    #[test]
+    fn test_parse_track_coerces_fr_minimum_to_auto() {
+        // An fr minimum is invalid CSS; the parser applies the engine's
+        // release-mode coercion so debug builds never hit the assertion.
+        assert_eq!(
+            parse_track_list("minmax(1fr, 280px)"),
+            vec![GridTrack::minmax(TrackBound::Auto, TrackBound::Px(280.0))]
+        );
+    }
+
+    #[test]
+    fn test_parse_track_rejects_nested_repeat() {
+        // The inner repeat is dropped; the surviving track is kept.
+        assert_eq!(
+            parse_track_list("repeat(2, repeat(2, 1fr) 100px)"),
+            vec![GridTrack::repeat(2u16, vec![GridTrack::Px(100.0)])]
+        );
+        // A repeat with nothing valid left is dropped entirely.
+        assert!(parse_track_list("repeat(2, repeat(2, 1fr))").is_empty());
+    }
+
+    #[test]
+    fn test_parse_grid_placement_forms() {
+        assert_eq!(parse_grid_placement("auto"), GridPlacement::Auto);
+        assert_eq!(parse_grid_placement("span 2"), GridPlacement::Span(2));
+        assert_eq!(parse_grid_placement("3"), GridPlacement::Line(3));
+        assert_eq!(parse_grid_placement("-1"), GridPlacement::Line(-1));
+        assert_eq!(
+            parse_grid_placement("2 / 4"),
+            GridPlacement::LineRange(2, 4)
+        );
+        assert_eq!(
+            parse_grid_placement("2 / span 3"),
+            GridPlacement::LineSpan(2, 3)
+        );
+        assert_eq!(parse_grid_placement("nonsense"), GridPlacement::Auto);
+        assert_eq!(parse_grid_placement("x / y"), GridPlacement::Auto);
+    }
+
+    #[test]
+    fn test_style_def_grid_columns_promotes_to_grid() {
+        let def = StyleDef {
+            grid_columns: Some("repeat(auto-fill, minmax(280px, 1fr))".to_string()),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+
+        assert_eq!(style.display, Display::Grid);
+        assert_eq!(
+            style.grid_template_columns,
+            vec![GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0)
+                )],
+            )]
+        );
+    }
+
+    #[test]
+    fn test_style_def_explicit_display_grid() {
+        // Purely implicit grid: display alone switches the algorithm.
+        let def = StyleDef {
+            display: Some("grid".to_string()),
+            grid_auto_rows: Some("120px".to_string()),
+            grid_auto_flow: Some("column".to_string()),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+
+        assert_eq!(style.display, Display::Grid);
+        assert_eq!(style.grid_auto_rows, vec![GridTrack::Px(120.0)]);
+        assert_eq!(style.grid_auto_flow, GridAutoFlow::Column);
+    }
+
+    #[test]
+    fn test_style_def_placement_does_not_promote() {
+        // Placement describes the child's slot in its parent; the child
+        // itself stays flex, as with the Style builders.
+        let def = StyleDef {
+            grid_column: Some("span 2".to_string()),
+            grid_row: Some("1 / 3".to_string()),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+
+        assert_eq!(style.display, Display::Flex);
+        assert_eq!(style.grid_column, GridPlacement::Span(2));
+        assert_eq!(style.grid_row, GridPlacement::LineRange(1, 3));
+    }
+
+    #[test]
+    fn test_style_def_per_axis_gaps() {
+        let def = StyleDef {
+            gap: Some(16.0),
+            row_gap: Some(24.0),
+            column_gap: Some(8.0),
+            ..Default::default()
+        };
+        let style = def.to_style(&ColorPalette::default());
+
+        assert_eq!(style.gap, 16.0);
+        assert_eq!(style.row_gap, Some(24.0));
+        assert_eq!(style.column_gap, Some(8.0));
+    }
+
+    #[test]
+    fn test_grid_toml_end_to_end() {
+        let toml = r##"
+            [styles.gallery]
+            grid_columns = "repeat(auto-fill, minmax(280px, 1fr))"
+            grid_auto_rows = "120px"
+            gap = 16.0
+
+            [styles.hero]
+            grid_column = "span 2"
+        "##;
+        let theme = ThemeFile::from_toml(toml).unwrap();
+
+        let gallery = theme.get_style("gallery").unwrap();
+        assert_eq!(gallery.display, Display::Grid);
+        assert_eq!(gallery.grid_template_columns.len(), 1);
+        assert_eq!(gallery.grid_auto_rows, vec![GridTrack::Px(120.0)]);
+
+        let hero = theme.get_style("hero").unwrap();
+        assert_eq!(hero.display, Display::Flex);
+        assert_eq!(hero.grid_column, GridPlacement::Span(2));
+    }
+
+    #[test]
+    fn test_track_list_round_trips_through_display_syntax() {
+        // The Display impls emit CSS grid syntax; parsing their output
+        // reproduces the tracks, so themes can be written from live styles.
+        let tracks = vec![
+            GridTrack::Px(240.0),
+            GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0),
+                )],
+            ),
+            GridTrack::FitContent(200.0),
+            GridTrack::MinContent,
+        ];
+        let css = tracks
+            .iter()
+            .map(|t| t.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(parse_track_list(&css), tracks);
     }
 
     // ==================== StyleDef Tests ====================

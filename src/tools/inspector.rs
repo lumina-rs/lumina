@@ -31,8 +31,8 @@
 //! ```
 
 use crate::api::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Key, Overflow, Position, Quad,
-    Shape, Style, View, ViewId,
+    AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement, GridTrack,
+    JustifyContent, Key, Overflow, Position, Quad, Shape, Style, View, ViewId,
 };
 use crate::backend::buffers::RenderLayer;
 use crate::layout::{PositionedText, Rect, TextMeasurer, ViewTree};
@@ -111,6 +111,8 @@ pub struct InspectorData {
     pub shape_name: String,
 
     // === Layout ===
+    /// Layout algorithm (Flex or Grid)
+    pub display: Display,
     /// Flex direction
     pub flex_direction: FlexDirection,
     /// Justify content
@@ -119,10 +121,30 @@ pub struct InspectorData {
     pub align_items: AlignItems,
     /// Gap between children (if non-zero)
     pub gap: Option<f32>,
+    /// Row gap override (if set)
+    pub row_gap: Option<f32>,
+    /// Column gap override (if set)
+    pub column_gap: Option<f32>,
     /// Overflow mode
     pub overflow: Overflow,
     /// Position type
     pub position: Position,
+
+    // === Grid ===
+    /// Explicit column tracks (empty for non-grid or implicit-only grids)
+    pub grid_template_columns: Vec<GridTrack>,
+    /// Explicit row tracks (empty for non-grid or implicit-only grids)
+    pub grid_template_rows: Vec<GridTrack>,
+    /// Sizing of implicit rows created by auto-placement (empty if unset)
+    pub grid_auto_rows: Vec<GridTrack>,
+    /// Sizing of implicit columns created by auto-placement (empty if unset)
+    pub grid_auto_columns: Vec<GridTrack>,
+    /// How auto-placed children flow into tracks
+    pub grid_auto_flow: GridAutoFlow,
+    /// This view's column placement within its grid parent
+    pub grid_column: GridPlacement,
+    /// This view's row placement within its grid parent
+    pub grid_row: GridPlacement,
 
     // === Borders ===
     /// Per-edge border `[top, right, bottom, left]` as `(width, Color)`
@@ -318,12 +340,22 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         z_index,
         opacity,
         shape_name: shape_display_name(&style.shape),
+        display: style.display,
         flex_direction: style.flex_direction,
         justify_content: style.justify_content,
         align_items: style.align_items,
         gap,
+        row_gap: style.row_gap,
+        column_gap: style.column_gap,
         overflow: style.overflow,
         position: style.position,
+        grid_template_columns: style.grid_template_columns.clone(),
+        grid_template_rows: style.grid_template_rows.clone(),
+        grid_auto_rows: style.grid_auto_rows.clone(),
+        grid_auto_columns: style.grid_auto_columns.clone(),
+        grid_auto_flow: style.grid_auto_flow,
+        grid_column: style.grid_column,
+        grid_row: style.grid_row,
         borders,
         shadow_softness,
         shadow_color,
@@ -345,12 +377,22 @@ struct InspectorDataStyle {
     z_index: Option<f32>,
     opacity: Option<f32>,
     shape_name: &'static str,
+    display: Display,
     flex_direction: FlexDirection,
     justify_content: JustifyContent,
     align_items: AlignItems,
     gap: Option<f32>,
+    row_gap: Option<f32>,
+    column_gap: Option<f32>,
     overflow: Overflow,
     position: Position,
+    grid_template_columns: Vec<GridTrack>,
+    grid_template_rows: Vec<GridTrack>,
+    grid_auto_rows: Vec<GridTrack>,
+    grid_auto_columns: Vec<GridTrack>,
+    grid_auto_flow: GridAutoFlow,
+    grid_column: GridPlacement,
+    grid_row: GridPlacement,
     borders: [Option<(f32, Color)>; 4],
     shadow_softness: Option<f32>,
     shadow_color: Option<Color>,
@@ -662,12 +704,22 @@ impl Inspector {
             z_index: sd.z_index,
             opacity: sd.opacity,
             shape_name: sd.shape_name.to_string(),
+            display: sd.display,
             flex_direction: sd.flex_direction,
             justify_content: sd.justify_content,
             align_items: sd.align_items,
             gap: sd.gap,
+            row_gap: sd.row_gap,
+            column_gap: sd.column_gap,
             overflow: sd.overflow,
             position: sd.position,
+            grid_template_columns: sd.grid_template_columns,
+            grid_template_rows: sd.grid_template_rows,
+            grid_auto_rows: sd.grid_auto_rows,
+            grid_auto_columns: sd.grid_auto_columns,
+            grid_auto_flow: sd.grid_auto_flow,
+            grid_column: sd.grid_column,
+            grid_row: sd.grid_row,
             borders: sd.borders,
             shadow_softness: sd.shadow_softness,
             shadow_color: sd.shadow_color,
@@ -1211,9 +1263,18 @@ impl Inspector {
         if let Some(gap) = data.gap {
             props.push(("Gap".into(), format!("{:.1}", gap)));
         }
+        if let Some(gap) = data.row_gap {
+            props.push(("Row Gap".into(), format!("{:.1}", gap)));
+        }
+        if let Some(gap) = data.column_gap {
+            props.push(("Col Gap".into(), format!("{:.1}", gap)));
+        }
 
         // Layout
-        if data.flex_direction != FlexDirection::Row {
+        if data.display != Display::Flex {
+            props.push(("Display".into(), format!("{:?}", data.display)));
+        }
+        if data.display == Display::Flex && data.flex_direction != FlexDirection::Row {
             props.push(("Direction".into(), format!("{:?}", data.flex_direction)));
         }
         if data.justify_content != JustifyContent::Start {
@@ -1227,6 +1288,38 @@ impl Inspector {
         }
         if data.overflow != Overflow::Visible {
             props.push(("Overflow".into(), format!("{:?}", data.overflow)));
+        }
+
+        // Grid (values in CSS grid syntax)
+        if !data.grid_template_columns.is_empty() {
+            props.push((
+                "Grid Cols".into(),
+                format_track_list(&data.grid_template_columns),
+            ));
+        }
+        if !data.grid_template_rows.is_empty() {
+            props.push((
+                "Grid Rows".into(),
+                format_track_list(&data.grid_template_rows),
+            ));
+        }
+        if !data.grid_auto_rows.is_empty() {
+            props.push(("Auto Rows".into(), format_track_list(&data.grid_auto_rows)));
+        }
+        if !data.grid_auto_columns.is_empty() {
+            props.push((
+                "Auto Cols".into(),
+                format_track_list(&data.grid_auto_columns),
+            ));
+        }
+        if data.grid_auto_flow != GridAutoFlow::Row {
+            props.push(("Grid Flow".into(), data.grid_auto_flow.to_string()));
+        }
+        if data.grid_column != GridPlacement::Auto {
+            props.push(("Grid Col".into(), data.grid_column.to_string()));
+        }
+        if data.grid_row != GridPlacement::Auto {
+            props.push(("Grid Row".into(), data.grid_row.to_string()));
         }
 
         // Appearance
@@ -1476,6 +1569,16 @@ fn format_color(c: Color) -> String {
     }
 }
 
+/// Formats a track list as CSS grid-template syntax for display
+/// (e.g. `repeat(auto-fill, minmax(280px, 1fr))`, `240px 1fr`).
+fn format_track_list(tracks: &[GridTrack]) -> String {
+    tracks
+        .iter()
+        .map(|t| t.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Creates a single-line property View for the info panel.
 ///
 /// Uses a single text element "Label: Value" to avoid flex Row measurement
@@ -1538,12 +1641,22 @@ mod tests {
             z_index: None,
             opacity: None,
             shape_name: "RoundedRect".to_string(),
+            display: Display::Flex,
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
             gap: None,
+            row_gap: None,
+            column_gap: None,
             overflow: Overflow::Visible,
             position: Position::Relative,
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_auto_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_column: GridPlacement::Auto,
+            grid_row: GridPlacement::Auto,
             borders: [None; 4],
             shadow_softness: None,
             shadow_color: None,
@@ -1837,6 +1950,68 @@ mod tests {
         let data = data.unwrap();
         assert_eq!(data.view_id, root_id);
         assert_eq!(data.bounds.width, 200.0);
+    }
+
+    #[test]
+    fn inspector_inspect_extracts_grid_fields() {
+        use crate::api::{RepeatCount, TrackBound};
+
+        let child = View::new().with_style(|s| s.grid_column_span(2).height(40.0));
+        let parent = View::new()
+            .with_style(|s| {
+                s.width(600.0)
+                    .height(400.0)
+                    .grid_columns([GridTrack::repeat(
+                        RepeatCount::AutoFill,
+                        vec![GridTrack::minmax(
+                            TrackBound::Px(280.0),
+                            TrackBound::Fr(1.0),
+                        )],
+                    )])
+                    .grid_auto_rows([GridTrack::Px(120.0)])
+                    .row_gap(24.0)
+            })
+            .child(child);
+
+        let mut tree = ViewTree::new(parent).expect("failed to create view tree");
+        tree.compute_layout(800.0, 600.0).unwrap();
+        let root_id = tree.root().id();
+        let child_id = tree.root().child_views()[0].id();
+
+        let inspector = Inspector::new();
+
+        let container = inspector.inspect(root_id, &tree).unwrap();
+        assert_eq!(container.display, Display::Grid);
+        assert_eq!(
+            format_track_list(&container.grid_template_columns),
+            "repeat(auto-fill, minmax(280px, 1fr))"
+        );
+        assert_eq!(format_track_list(&container.grid_auto_rows), "120px");
+        assert_eq!(container.row_gap, Some(24.0));
+        assert_eq!(container.column_gap, None);
+        assert_eq!(container.grid_column, GridPlacement::Auto);
+
+        let item = inspector.inspect(child_id, &tree).unwrap();
+        assert_eq!(item.display, Display::Flex);
+        assert!(item.grid_template_columns.is_empty());
+        assert_eq!(item.grid_column, GridPlacement::Span(2));
+        assert_eq!(item.grid_row, GridPlacement::Auto);
+    }
+
+    #[test]
+    fn inspector_flex_data_reports_no_grid() {
+        let inspector = Inspector::new();
+        let tree = create_test_tree();
+
+        let data = inspector.inspect(tree.root().id(), &tree).unwrap();
+        assert_eq!(data.display, Display::Flex);
+        assert!(data.grid_template_columns.is_empty());
+        assert!(data.grid_template_rows.is_empty());
+        assert!(data.grid_auto_rows.is_empty());
+        assert!(data.grid_auto_columns.is_empty());
+        assert_eq!(data.grid_auto_flow, GridAutoFlow::Row);
+        assert_eq!(data.grid_column, GridPlacement::Auto);
+        assert_eq!(data.grid_row, GridPlacement::Auto);
     }
 
     #[test]

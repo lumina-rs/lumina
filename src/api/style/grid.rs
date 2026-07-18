@@ -141,6 +141,70 @@ impl From<f32> for GridTrack {
     }
 }
 
+/// Formats a track length minimally: whole values print without a decimal
+/// point (`280px`, not `280.0px`), fractional values keep their digits.
+fn fmt_len(f: &mut std::fmt::Formatter<'_>, value: f32, unit: &str) -> std::fmt::Result {
+    if value.fract() == 0.0 {
+        write!(f, "{}{unit}", value as i64)
+    } else {
+        write!(f, "{value}{unit}")
+    }
+}
+
+impl std::fmt::Display for GridTrack {
+    /// Formats as CSS grid-template syntax: `280px`, `1fr`, `auto`,
+    /// `minmax(280px, 1fr)`, `repeat(auto-fill, minmax(280px, 1fr))`.
+    /// Track lists join with single spaces.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GridTrack::Auto => f.write_str("auto"),
+            GridTrack::Px(px) => fmt_len(f, *px, "px"),
+            GridTrack::Percent(p) => fmt_len(f, *p, "%"),
+            GridTrack::Fr(fr) => fmt_len(f, *fr, "fr"),
+            GridTrack::MinContent => f.write_str("min-content"),
+            GridTrack::MaxContent => f.write_str("max-content"),
+            GridTrack::FitContent(px) => {
+                f.write_str("fit-content(")?;
+                fmt_len(f, *px, "px")?;
+                f.write_str(")")
+            }
+            GridTrack::MinMax { min, max } => write!(f, "minmax({min}, {max})"),
+            GridTrack::Repeat { count, tracks } => {
+                write!(f, "repeat({count},")?;
+                for track in tracks {
+                    write!(f, " {track}")?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for TrackBound {
+    /// Formats as CSS grid syntax: `280px`, `1fr`, `auto`, `min-content`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TrackBound::Auto => f.write_str("auto"),
+            TrackBound::Px(px) => fmt_len(f, *px, "px"),
+            TrackBound::Percent(p) => fmt_len(f, *p, "%"),
+            TrackBound::Fr(fr) => fmt_len(f, *fr, "fr"),
+            TrackBound::MinContent => f.write_str("min-content"),
+            TrackBound::MaxContent => f.write_str("max-content"),
+        }
+    }
+}
+
+impl std::fmt::Display for RepeatCount {
+    /// Formats as the CSS `repeat()` count argument: `3`, `auto-fill`, `auto-fit`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RepeatCount::Count(n) => write!(f, "{n}"),
+            RepeatCount::AutoFill => f.write_str("auto-fill"),
+            RepeatCount::AutoFit => f.write_str("auto-fit"),
+        }
+    }
+}
+
 /// A scalar bound inside [`GridTrack::MinMax`].
 ///
 /// Covers every [`GridTrack`] variant except `FitContent`, `MinMax`, and
@@ -285,6 +349,20 @@ impl GridPlacement {
     }
 }
 
+impl std::fmt::Display for GridPlacement {
+    /// Formats as CSS grid-line placement syntax: `auto`, `span 2`, `3`,
+    /// `2 / span 3`, `2 / 4`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GridPlacement::Auto => f.write_str("auto"),
+            GridPlacement::Span(n) => write!(f, "span {n}"),
+            GridPlacement::Line(line) => write!(f, "{line}"),
+            GridPlacement::LineSpan(line, span) => write!(f, "{line} / span {span}"),
+            GridPlacement::LineRange(start, end) => write!(f, "{start} / {end}"),
+        }
+    }
+}
+
 /// How auto-placed grid items flow into tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -295,6 +373,16 @@ pub enum GridAutoFlow {
     Row,
     /// Fill each column in turn, adding columns as needed.
     Column,
+}
+
+impl std::fmt::Display for GridAutoFlow {
+    /// Formats as CSS `grid-auto-flow` syntax: `row` or `column`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GridAutoFlow::Row => f.write_str("row"),
+            GridAutoFlow::Column => f.write_str("column"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +501,49 @@ mod tests {
         let wider = GridTrack::repeat(RepeatCount::AutoFill, vec![GridTrack::Px(320.0)]);
         assert_ne!(hash_of(&fill), hash_of(&fit));
         assert_ne!(hash_of(&fill), hash_of(&wider));
+    }
+
+    #[test]
+    fn display_formats_scalar_tracks_as_css() {
+        assert_eq!(GridTrack::Auto.to_string(), "auto");
+        assert_eq!(GridTrack::Px(280.0).to_string(), "280px");
+        assert_eq!(GridTrack::Px(12.5).to_string(), "12.5px");
+        assert_eq!(GridTrack::Percent(50.0).to_string(), "50%");
+        assert_eq!(GridTrack::Fr(1.0).to_string(), "1fr");
+        assert_eq!(GridTrack::MinContent.to_string(), "min-content");
+        assert_eq!(GridTrack::MaxContent.to_string(), "max-content");
+        assert_eq!(
+            GridTrack::FitContent(200.0).to_string(),
+            "fit-content(200px)"
+        );
+    }
+
+    #[test]
+    fn display_formats_composite_tracks_as_css() {
+        let card = GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0));
+        assert_eq!(card.to_string(), "minmax(280px, 1fr)");
+
+        let grid = GridTrack::repeat(RepeatCount::AutoFill, vec![card]);
+        assert_eq!(grid.to_string(), "repeat(auto-fill, minmax(280px, 1fr))");
+
+        let exact = GridTrack::repeat(3u16, vec![GridTrack::Px(100.0), GridTrack::Fr(1.0)]);
+        assert_eq!(exact.to_string(), "repeat(3, 100px 1fr)");
+    }
+
+    #[test]
+    fn display_formats_placements_as_css() {
+        assert_eq!(GridPlacement::Auto.to_string(), "auto");
+        assert_eq!(GridPlacement::Span(2).to_string(), "span 2");
+        assert_eq!(GridPlacement::Line(3).to_string(), "3");
+        assert_eq!(GridPlacement::Line(-1).to_string(), "-1");
+        assert_eq!(GridPlacement::LineSpan(2, 3).to_string(), "2 / span 3");
+        assert_eq!(GridPlacement::LineRange(2, 4).to_string(), "2 / 4");
+    }
+
+    #[test]
+    fn display_formats_auto_flow_as_css() {
+        assert_eq!(GridAutoFlow::Row.to_string(), "row");
+        assert_eq!(GridAutoFlow::Column.to_string(), "column");
     }
 
     #[test]
