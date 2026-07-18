@@ -12,12 +12,29 @@
 //! [`resolve`](FallbackResolver::resolve) every frame without duplicating
 //! requests or retrying permanently failed fetches forever.
 //!
+//! Three layers build on each other, all pure and natively testable:
+//!
+//! - [`FallbackResolver`] — codepoints → slices from a known manifest.
+//! - `css`/`families` — the zero-config source: a script→family table and
+//!   a parser for Google Fonts css2 responses, which are `@font-face`
+//!   blocks in exactly the slice schema.
+//! - [`FallbackEngine`] — the orchestration state machine (pending chars,
+//!   family CSS lifecycle, slice fetch lifecycle). Platform loaders like
+//!   `web::WebFontFallback` are thin I/O shims around it.
+//!
 //! [`TextRenderer::take_missing_coverage`]: super::TextRenderer::take_missing_coverage
+
+mod css;
+mod engine;
+mod families;
 
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-/// Fetch attempts per slice before it is permanently skipped.
+pub use engine::{CssFetch, FallbackEngine, FetchPlan, FontFetch};
+
+/// Fetch attempts per resource (slice or family CSS) before it is
+/// permanently skipped.
 const MAX_FETCH_ATTEMPTS: u8 = 3;
 
 /// One fetchable font subset, mirroring a CSS `@font-face` rule with
@@ -90,7 +107,7 @@ impl FontSliceManifest {
 
 /// Request lifecycle of one slice, tracked parallel to the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SliceState {
+enum FetchState {
     /// Never requested.
     Idle,
     /// A fetch is in flight; `attempts` counts this one.
@@ -120,7 +137,7 @@ enum SliceState {
 pub struct FallbackResolver {
     manifest: FontSliceManifest,
     /// Parallel to `manifest.slices`.
-    states: Vec<SliceState>,
+    states: Vec<FetchState>,
     /// User locale driving preferred-slice choice (e.g. Han unification).
     locale: String,
     /// Codepoints no manifest slice covers — remembered so they are decided
@@ -131,7 +148,7 @@ pub struct FallbackResolver {
 impl FallbackResolver {
     /// Creates a resolver over a manifest for a user locale (BCP-47).
     pub fn new(manifest: FontSliceManifest, locale: impl Into<String>) -> Self {
-        let states = vec![SliceState::Idle; manifest.slices.len()];
+        let states = vec![FetchState::Idle; manifest.slices.len()];
         Self {
             manifest,
             states,
@@ -163,12 +180,12 @@ impl FallbackResolver {
                 continue;
             };
             match self.states[index] {
-                SliceState::Idle => {
-                    self.states[index] = SliceState::InFlight { attempts: 1 };
+                FetchState::Idle => {
+                    self.states[index] = FetchState::InFlight { attempts: 1 };
                     to_fetch.push(index);
                 }
-                SliceState::Failed { attempts } if attempts < MAX_FETCH_ATTEMPTS => {
-                    self.states[index] = SliceState::InFlight {
+                FetchState::Failed { attempts } if attempts < MAX_FETCH_ATTEMPTS => {
+                    self.states[index] = FetchState::InFlight {
                         attempts: attempts + 1,
                     };
                     to_fetch.push(index);
@@ -184,6 +201,20 @@ impl FallbackResolver {
             .collect()
     }
 
+    /// Appends slices to the manifest, idle and fetchable.
+    ///
+    /// This is how runtime manifest sources grow the resolver: the engine
+    /// parses a family's css2 response into slices and extends here. Newly
+    /// visible coverage is picked up by the next [`resolve`](Self::resolve)
+    /// call; already-unresolvable codepoints stay unresolvable (the engine
+    /// only hands a codepoint to the resolver after its family source is
+    /// settled, so extension never races a premature verdict).
+    pub fn extend_manifest(&mut self, slices: Vec<FontSlice>) {
+        self.states
+            .extend(std::iter::repeat_n(FetchState::Idle, slices.len()));
+        self.manifest.slices.extend(slices);
+    }
+
     /// Records the outcome of a fetch started by [`resolve`](Self::resolve),
     /// identified by the slice URL. Unknown URLs and slices not in flight
     /// are ignored.
@@ -191,11 +222,11 @@ impl FallbackResolver {
         let Some(index) = self.manifest.slices.iter().position(|s| s.url == url) else {
             return;
         };
-        if let SliceState::InFlight { attempts } = self.states[index] {
+        if let FetchState::InFlight { attempts } = self.states[index] {
             self.states[index] = if success {
-                SliceState::Loaded
+                FetchState::Loaded
             } else {
-                SliceState::Failed { attempts }
+                FetchState::Failed { attempts }
             };
         }
     }

@@ -54,6 +54,9 @@ mod premult_color_matrix;
 #[path = "visual/premult_drop_shadow.rs"]
 mod premult_drop_shadow;
 
+#[path = "visual/font_fallback.rs"]
+mod font_fallback;
+
 #[path = "visual/gel.rs"]
 mod gel;
 

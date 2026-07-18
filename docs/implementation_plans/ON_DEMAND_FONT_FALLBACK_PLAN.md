@@ -12,7 +12,17 @@
 > pinned pure-Rust decoder handles real Google Fonts slices, both Google
 > endpoints are CORS-open, and the wasm cost is ~240 KiB — so Phase 6 is
 > now WOFF2 ingestion + sourcing slices from Google Fonts' own CDN at
-> runtime. No hosting repo, no subsetting tool. Phase 6 is outstanding.
+> runtime. No hosting repo, no subsetting tool.
+>
+> §6.2–6.4 and the golden/doc halves of §6.5 are implemented (2026-07-18):
+> WOFF2-transparent `load_font_data` (gstatic fixture in
+> `tests/fixtures/fonts/`), css2 parser + script→family table +
+> `FallbackEngine` (`src/text/fallback/`), engine-driven `WebFontFallback`,
+> `Renderer::enable_font_fallback()`, before/after swap goldens
+> (`tests/golden/font_fallback/`), and `docs/reference/FONT_FALLBACK.md`.
+> Outstanding: §6.5's live validation — the `wasm_intl_form` demo exercised
+> on Chrome Android (the originally failing environment) and desktop
+> Chrome, which needs a lumina-ui example and a real device.
 >
 > **Problem:** A lumina-ui form demo on WASM (Chrome, Android) rendered CJK input as
 > tofu. On WASM the fontdb contains only what we put in it (Inter via

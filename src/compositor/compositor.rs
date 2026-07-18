@@ -9084,7 +9084,7 @@ impl Compositor {
         self.queue_positioned_text(&offset_items);
     }
 
-    /// Loads a font from raw bytes (TTF/OTF/TTC).
+    /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF2).
     ///
     /// The font becomes available immediately for all subsequent text
     /// rendering — both by family name and as a shaping fallback when the

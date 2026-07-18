@@ -458,9 +458,13 @@ impl TextRenderer {
     /// Loads a font and invalidates all shaped state so existing text picks
     /// up the new coverage on its next prepare.
     ///
+    /// Accepts TTF, OTF, TTC, and WOFF2 — WOFF2 (the format every webfont
+    /// CDN serves) is detected by magic and decompressed before entering
+    /// fontdb, so bytes fetched from e.g. `fonts.gstatic.com` load directly.
+    ///
     /// Returns `true` if the database actually gained at least one face;
-    /// malformed data is rejected by fontdb and returns `false`, leaving all
-    /// caches intact.
+    /// malformed data is rejected (by the WOFF2 decoder or fontdb) and
+    /// returns `false`, leaving all caches intact.
     ///
     /// On success the shaped-buffer cache is cleared, the known-families set
     /// is rebuilt (so the font is immediately addressable by name in
@@ -475,6 +479,17 @@ impl TextRenderer {
     ///
     /// [`font_generation`]: Self::font_generation
     pub fn load_font_data(&mut self, data: Vec<u8>) -> bool {
+        let data = if data.starts_with(b"wOF2") {
+            match woff2_patched::convert_woff2_to_ttf(&mut std::io::Cursor::new(&data)) {
+                Ok(opentype) => opentype,
+                Err(error) => {
+                    tracing::warn!(?error, "WOFF2 decompression failed; font rejected");
+                    return false;
+                }
+            }
+        } else {
+            data
+        };
         let faces_before = self.font_system.db().len();
         self.font_system.db_mut().load_font_data(data);
         let loaded = self.font_system.db().len() > faces_before;
@@ -3743,6 +3758,61 @@ mod tests {
             20.0,
         );
         assert_eq!(renderer.take_missing_coverage(), vec!['你']);
+    }
+
+    // =========================================================================
+    // WOFF2 Ingestion Tests
+    // =========================================================================
+
+    /// A real fonts.gstatic.com slice of Noto Sans SC (OFL, license file
+    /// alongside). Its cmap covers U+56F9 '囹' among ~140 Han codepoints.
+    const NOTO_SC_SUBSET_WOFF2: &[u8] =
+        include_bytes!("../../tests/fixtures/fonts/noto-sans-sc-subset.woff2");
+
+    #[test]
+    fn load_font_data_accepts_woff2() {
+        let mut renderer = renderer_without_system_fonts();
+        assert!(
+            renderer.load_font_data(NOTO_SC_SUBSET_WOFF2.to_vec()),
+            "a real gstatic WOFF2 slice must decompress and load"
+        );
+        assert_eq!(renderer.font_generation(), 1);
+    }
+
+    #[test]
+    fn woff2_coverage_resolves_reported_tofu() {
+        // The full fallback round-trip the web path performs, minus the
+        // network: tofu is reported, WOFF2 bytes arrive, the same text
+        // reshapes to real glyphs and nothing is missing anymore.
+        let mut renderer = renderer_with_inter_only();
+        let _ = renderer.create_buffer("囹", 16.0, 20.0);
+        assert_eq!(renderer.take_missing_coverage(), vec!['囹']);
+
+        assert!(renderer.load_font_data(NOTO_SC_SUBSET_WOFF2.to_vec()));
+        let buffer = renderer.create_buffer("囹", 16.0, 20.0);
+        let glyph_ids: Vec<u16> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>())
+            .collect();
+        assert!(
+            !glyph_ids.is_empty() && glyph_ids.iter().all(|&id| id != 0),
+            "loaded slice must provide a real glyph for 囹: {glyph_ids:?}"
+        );
+        assert!(
+            renderer.take_missing_coverage().is_empty(),
+            "covered text must stop reporting missing coverage"
+        );
+    }
+
+    #[test]
+    fn load_font_data_rejects_truncated_woff2() {
+        let mut renderer = renderer_without_system_fonts();
+        assert!(!renderer.load_font_data(NOTO_SC_SUBSET_WOFF2[..64].to_vec()));
+        assert_eq!(
+            renderer.font_generation(),
+            0,
+            "a failed WOFF2 decode must not invalidate anything"
+        );
     }
 
     #[test]

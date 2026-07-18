@@ -1522,7 +1522,7 @@ impl<'window> Renderer<'window> {
         &mut self.compositor
     }
 
-    /// Loads a font from raw bytes (TTF/OTF/TTC).
+    /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF2).
     ///
     /// See [`Compositor::load_font`] for the full contract. On top of it,
     /// this requests a window redraw so text already on screen re-renders
@@ -1547,20 +1547,46 @@ impl<'window> Renderer<'window> {
         Ok(loaded)
     }
 
-    /// Enables on-demand font fallback over a slice manifest.
+    /// Enables on-demand font fallback backed by Google Fonts' CDN.
     ///
     /// From then on, whenever text shapes to `.notdef` (no loaded font
-    /// covers a codepoint), the matching slice from the manifest is fetched
-    /// over the network, loaded, and the affected text reshapes — the same
-    /// progressive behavior as a webfont swap. Nothing is ever fetched for
-    /// text whose coverage is already loaded, and each slice is fetched at
-    /// most once (with capped retries on failure).
+    /// covers a codepoint), the responsible Noto family is looked up in a
+    /// built-in script table, its slice manifest is fetched from
+    /// `fonts.googleapis.com` (once per family), the covering WOFF2 slice
+    /// is fetched from `fonts.gstatic.com`, loaded, and the affected text
+    /// reshapes — the same progressive behavior as a webfont swap. A user
+    /// who never types a script never downloads it; slices are ~15–120 KB
+    /// and HTTP-cached across sessions.
     ///
-    /// The resolver uses the text renderer's shaping locale to choose
-    /// between Han-unification variants (SC/TC/JP/KR), so set
+    /// The shaping locale picks the Han-unification family (SC/TC/JP/KR),
+    /// so set
     /// [`CompositorBuilder::locale`](crate::CompositorBuilder::locale) for
     /// apps targeting a specific CJK audience; the default is the browser's
-    /// `navigator.language`.
+    /// `navigator.language` — the typing user's own language.
+    ///
+    /// **Privacy:** this contacts Google's CDN from the user's browser,
+    /// disclosing their IP to Google. Deployments that must not do that
+    /// (e.g. strict GDPR readings) should self-host their fallback fonts
+    /// and use [`enable_font_fallback_with`](Self::enable_font_fallback_with)
+    /// instead.
+    ///
+    /// Returns `Err(CompositorError::TextNotEnabled)` when the renderer was
+    /// built without text support.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    pub fn enable_font_fallback(&mut self) -> Result<(), crate::CompositorError> {
+        let locale = self.text_locale()?;
+        self.install_font_fallback(crate::web::WebFontFallback::google_fonts(locale));
+        Ok(())
+    }
+
+    /// Enables on-demand font fallback over an explicit slice manifest —
+    /// the self-hosted alternative to
+    /// [`enable_font_fallback`](Self::enable_font_fallback).
+    ///
+    /// Same behavior, but every fetchable URL comes from `manifest`, so no
+    /// third party is contacted. Slices may be TTF, OTF, or WOFF2 (files
+    /// straight from google-webfonts-helper serve unmodified). Each slice
+    /// is fetched at most once, with capped retries on failure.
     ///
     /// Returns `Err(CompositorError::TextNotEnabled)` when the renderer was
     /// built without text support.
@@ -1569,19 +1595,28 @@ impl<'window> Renderer<'window> {
         &mut self,
         manifest: crate::text::FontSliceManifest,
     ) -> Result<(), crate::CompositorError> {
-        let locale = self
+        let locale = self.text_locale()?;
+        self.install_font_fallback(crate::web::WebFontFallback::with_manifest(manifest, locale));
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn text_locale(&self) -> Result<String, crate::CompositorError> {
+        Ok(self
             .compositor
             .text_renderer()
             .ok_or(crate::CompositorError::TextNotEnabled)?
             .locale()
-            .to_string();
-        let fallback = crate::web::WebFontFallback::new(manifest, locale);
+            .to_string())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn install_font_fallback(&mut self, fallback: crate::web::WebFontFallback) {
         if let Some(window) = &self.window {
             let wake = Arc::clone(window);
             fallback.set_redraw_hook(move || wake.request_redraw());
         }
         self.font_fallback = Some(fallback);
-        Ok(())
     }
 
     /// Loads fonts that finished fetching since the last frame. Called at
