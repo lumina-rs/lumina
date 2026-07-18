@@ -164,3 +164,6 @@ mod filter_space;
 
 #[path = "visual/layer_filter.rs"]
 mod layer_filter;
+
+#[path = "visual/grid.rs"]
+mod grid;

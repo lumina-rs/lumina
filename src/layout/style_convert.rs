@@ -5,7 +5,8 @@
 use taffy::prelude::*;
 
 use crate::api::{
-    AlignItems, DeferredShape, Dimension, Edge, FlexDirection, JustifyContent, Overflow, Position,
+    AlignItems, DeferredShape, Dimension, Edge, FlexDirection, GridTrack, JustifyContent, Overflow,
+    Position, TrackBound,
 };
 
 /// Converts a Lumina Style to a Taffy Style.
@@ -27,7 +28,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
     };
 
     Style {
-        display: Display::Flex,
+        display: convert_display(style.display),
         position: convert_position(style.position),
         inset: taffy::Rect {
             top: convert_inset(style.inset_top),
@@ -53,9 +54,16 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         flex_grow: style.flex_grow,
         flex_shrink,
         gap: Size {
-            width: LengthPercentage::length(style.gap),
-            height: LengthPercentage::length(style.gap),
+            width: LengthPercentage::length(style.column_gap.unwrap_or(style.gap)),
+            height: LengthPercentage::length(style.row_gap.unwrap_or(style.gap)),
         },
+        grid_template_columns: convert_track_list(&style.grid_template_columns),
+        grid_template_rows: convert_track_list(&style.grid_template_rows),
+        grid_auto_rows: convert_auto_tracks(&style.grid_auto_rows),
+        grid_auto_columns: convert_auto_tracks(&style.grid_auto_columns),
+        grid_auto_flow: convert_grid_auto_flow(style.grid_auto_flow),
+        grid_column: convert_grid_placement(style.grid_column),
+        grid_row: convert_grid_placement(style.grid_row),
         padding: {
             let (pt, pr, pb, pl) = callout_padding_offsets(style);
             taffy::Rect {
@@ -76,6 +84,171 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             taffy::Point { x: o, y: o }
         },
         ..Default::default()
+    }
+}
+
+/// Converts Lumina Display to Taffy Display.
+pub fn convert_display(display: crate::api::Display) -> taffy::Display {
+    match display {
+        crate::api::Display::Flex => taffy::Display::Flex,
+        crate::api::Display::Grid => taffy::Display::Grid,
+    }
+}
+
+/// Converts a `minmax()` minimum bound to Taffy's min track sizing function.
+///
+/// `fr` is not a valid minimum in CSS; it resolves to `auto`, matching
+/// taffy's own coercion (debug builds assert first so the mistake is caught
+/// in development).
+fn convert_track_bound_min(bound: TrackBound) -> taffy::style::MinTrackSizingFunction {
+    use taffy::style::MinTrackSizingFunction as Min;
+    match bound {
+        TrackBound::Auto => Min::auto(),
+        TrackBound::Px(px) => Min::length(px),
+        TrackBound::Percent(p) => Min::percent(p / 100.0),
+        TrackBound::Fr(_) => {
+            debug_assert!(
+                false,
+                "fr is not a valid minmax() minimum; it resolves to auto"
+            );
+            Min::auto()
+        }
+        TrackBound::MinContent => Min::min_content(),
+        TrackBound::MaxContent => Min::max_content(),
+    }
+}
+
+/// Converts a `minmax()` maximum bound to Taffy's max track sizing function.
+fn convert_track_bound_max(bound: TrackBound) -> taffy::style::MaxTrackSizingFunction {
+    use taffy::style::MaxTrackSizingFunction as Max;
+    match bound {
+        TrackBound::Auto => Max::auto(),
+        TrackBound::Px(px) => Max::length(px),
+        TrackBound::Percent(p) => Max::percent(p / 100.0),
+        TrackBound::Fr(f) => Max::fr(f),
+        TrackBound::MinContent => Max::min_content(),
+        TrackBound::MaxContent => Max::max_content(),
+    }
+}
+
+/// Converts a scalar (non-`Repeat`) track to Taffy's track sizing function.
+///
+/// Returns `None` for [`GridTrack::Repeat`], which has no scalar equivalent —
+/// callers decide whether a repetition is legal in their position.
+fn convert_track_size(track: &GridTrack) -> Option<TrackSizingFunction> {
+    Some(match track {
+        GridTrack::Auto => TrackSizingFunction::AUTO,
+        GridTrack::Px(px) => TrackSizingFunction::from_length(*px),
+        GridTrack::Percent(p) => TrackSizingFunction::from_percent(*p / 100.0),
+        GridTrack::Fr(f) => TrackSizingFunction::from_fr(*f),
+        GridTrack::MinContent => TrackSizingFunction::MIN_CONTENT,
+        GridTrack::MaxContent => TrackSizingFunction::MAX_CONTENT,
+        GridTrack::FitContent(px) => {
+            TrackSizingFunction::fit_content(LengthPercentage::length(*px))
+        }
+        GridTrack::MinMax { min, max } => TrackSizingFunction {
+            min: convert_track_bound_min(*min),
+            max: convert_track_bound_max(*max),
+        },
+        GridTrack::Repeat { .. } => return None,
+    })
+}
+
+/// Converts a Lumina track list to Taffy's `grid-template-*` component list.
+pub fn convert_track_list<S: taffy::style::CheapCloneStr>(
+    tracks: &[GridTrack],
+) -> Vec<taffy::style::GridTemplateComponent<S>> {
+    let mut components = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        match track {
+            GridTrack::Repeat {
+                count,
+                tracks: repeated,
+            } => {
+                let repeated: Vec<TrackSizingFunction> = repeated
+                    .iter()
+                    .filter_map(|inner| {
+                        let converted = convert_track_size(inner);
+                        debug_assert!(
+                            converted.is_some(),
+                            "repeat() cannot be nested inside repeat(); the inner repetition is dropped"
+                        );
+                        converted
+                    })
+                    .collect();
+                components.push(taffy::style::GridTemplateComponent::Repeat(
+                    taffy::style::GridTemplateRepetition {
+                        count: convert_repeat_count(*count),
+                        tracks: repeated,
+                        line_names: Vec::new(),
+                    },
+                ));
+            }
+            single => {
+                if let Some(size) = convert_track_size(single) {
+                    components.push(taffy::style::GridTemplateComponent::Single(size));
+                }
+            }
+        }
+    }
+    components
+}
+
+/// Converts a Lumina track list to Taffy's `grid-auto-*` sizing list.
+///
+/// `repeat()` is not valid in `grid-auto-rows`/`grid-auto-columns`; such
+/// entries are dropped (debug builds assert first).
+pub fn convert_auto_tracks(tracks: &[GridTrack]) -> Vec<TrackSizingFunction> {
+    tracks
+        .iter()
+        .filter_map(|track| {
+            let converted = convert_track_size(track);
+            debug_assert!(
+                converted.is_some(),
+                "repeat() is not valid in grid_auto_rows/grid_auto_columns; the entry is dropped"
+            );
+            converted
+        })
+        .collect()
+}
+
+/// Converts a Lumina repeat count to Taffy's repetition count.
+pub fn convert_repeat_count(count: crate::api::RepeatCount) -> taffy::style::RepetitionCount {
+    match count {
+        crate::api::RepeatCount::Count(n) => taffy::style::RepetitionCount::Count(n),
+        crate::api::RepeatCount::AutoFill => taffy::style::RepetitionCount::AutoFill,
+        crate::api::RepeatCount::AutoFit => taffy::style::RepetitionCount::AutoFit,
+    }
+}
+
+/// Converts a Lumina grid placement to Taffy's start/end line pair.
+pub fn convert_grid_placement(
+    placement: crate::api::GridPlacement,
+) -> taffy::geometry::Line<taffy::style::GridPlacement> {
+    use taffy::style::GridPlacement as TaffyPlacement;
+    let (start, end) = match placement {
+        crate::api::GridPlacement::Auto => (TaffyPlacement::Auto, TaffyPlacement::Auto),
+        crate::api::GridPlacement::Span(n) => (TaffyPlacement::Span(n), TaffyPlacement::Auto),
+        crate::api::GridPlacement::Line(line) => {
+            (TaffyPlacement::Line(line.into()), TaffyPlacement::Auto)
+        }
+        crate::api::GridPlacement::LineSpan(line, span) => (
+            TaffyPlacement::Line(line.into()),
+            TaffyPlacement::Span(span),
+        ),
+        crate::api::GridPlacement::LineRange(start, end) => (
+            TaffyPlacement::Line(start.into()),
+            TaffyPlacement::Line(end.into()),
+        ),
+    };
+    taffy::geometry::Line { start, end }
+}
+
+/// Converts a Lumina grid auto-flow to Taffy's.
+pub fn convert_grid_auto_flow(flow: crate::api::GridAutoFlow) -> taffy::style::GridAutoFlow {
+    match flow {
+        crate::api::GridAutoFlow::Row => taffy::style::GridAutoFlow::Row,
+        crate::api::GridAutoFlow::Column => taffy::style::GridAutoFlow::Column,
     }
 }
 
@@ -384,5 +557,428 @@ mod tests {
         assert_eq!(taffy_style.padding.right, LengthPercentage::length(4.0));
         // Bottom should include pointer height (4.0 + 8.0 = 12.0)
         assert_eq!(taffy_style.padding.bottom, LengthPercentage::length(12.0));
+    }
+
+    // ==================== Grid conversion tests ====================
+
+    use crate::api::{
+        GridAutoFlow, GridPlacement, GridTrack, RepeatCount, Style as ApiStyle, TrackBound,
+    };
+
+    #[test]
+    fn convert_display_maps_both_variants() {
+        assert_eq!(
+            convert_display(crate::api::Display::Flex),
+            taffy::Display::Flex
+        );
+        assert_eq!(
+            convert_display(crate::api::Display::Grid),
+            taffy::Display::Grid
+        );
+    }
+
+    #[test]
+    fn default_style_still_converts_to_flex_with_uniform_gap() {
+        let taffy_style = convert_style_to_taffy(&ApiStyle::new().gap(10.0), Overflow::Visible);
+        assert_eq!(taffy_style.display, taffy::Display::Flex);
+        assert_eq!(taffy_style.gap.width, LengthPercentage::length(10.0));
+        assert_eq!(taffy_style.gap.height, LengthPercentage::length(10.0));
+        assert!(taffy_style.grid_template_columns.is_empty());
+        assert!(taffy_style.grid_auto_rows.is_empty());
+    }
+
+    #[test]
+    fn per_axis_gaps_override_the_shorthand() {
+        let style = ApiStyle::new().gap(10.0).column_gap(4.0);
+        let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
+        // taffy gap.width is the column gap, gap.height the row gap.
+        assert_eq!(taffy_style.gap.width, LengthPercentage::length(4.0));
+        assert_eq!(taffy_style.gap.height, LengthPercentage::length(10.0));
+    }
+
+    #[test]
+    fn convert_track_size_maps_scalar_variants() {
+        assert_eq!(
+            convert_track_size(&GridTrack::Auto).unwrap(),
+            TrackSizingFunction::AUTO
+        );
+        assert_eq!(
+            convert_track_size(&GridTrack::Px(240.0)).unwrap(),
+            TrackSizingFunction::from_length(240.0)
+        );
+        // Lumina percent convention: 100.0 = 100%, taffy's: 1.0 = 100%.
+        assert_eq!(
+            convert_track_size(&GridTrack::Percent(50.0)).unwrap(),
+            TrackSizingFunction::from_percent(0.5)
+        );
+        // fr sets {min: auto, max: fr} — taffy's own FromFr convention.
+        assert_eq!(
+            convert_track_size(&GridTrack::Fr(2.0)).unwrap(),
+            TrackSizingFunction::from_fr(2.0)
+        );
+        assert_eq!(
+            convert_track_size(&GridTrack::MinContent).unwrap(),
+            TrackSizingFunction::MIN_CONTENT
+        );
+        assert_eq!(
+            convert_track_size(&GridTrack::MaxContent).unwrap(),
+            TrackSizingFunction::MAX_CONTENT
+        );
+        assert_eq!(
+            convert_track_size(&GridTrack::FitContent(200.0)).unwrap(),
+            TrackSizingFunction::fit_content(LengthPercentage::length(200.0))
+        );
+        assert_eq!(
+            convert_track_size(&GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0)
+            ))
+            .unwrap(),
+            TrackSizingFunction {
+                min: taffy::style::MinTrackSizingFunction::length(280.0),
+                max: taffy::style::MaxTrackSizingFunction::fr(1.0),
+            }
+        );
+        assert!(convert_track_size(&GridTrack::repeat(2u16, vec![GridTrack::Auto])).is_none());
+    }
+
+    #[test]
+    fn convert_track_list_maps_repeat() {
+        let components: Vec<taffy::style::GridTemplateComponent<String>> =
+            convert_track_list(&[GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0),
+                )],
+            )]);
+        assert_eq!(components.len(), 1);
+        match &components[0] {
+            taffy::style::GridTemplateComponent::Repeat(repetition) => {
+                assert_eq!(repetition.count, taffy::style::RepetitionCount::AutoFill);
+                assert_eq!(repetition.tracks.len(), 1);
+                assert!(repetition.line_names.is_empty());
+            }
+            other => panic!("expected Repeat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn convert_grid_placement_covers_the_full_table() {
+        use taffy::style::GridPlacement as TP;
+        let line = |i: i16| TP::Line(i.into());
+
+        let cases = [
+            (GridPlacement::Auto, TP::Auto, TP::Auto),
+            (GridPlacement::Span(2), TP::Span(2), TP::Auto),
+            (GridPlacement::Line(3), line(3), TP::Auto),
+            (GridPlacement::Line(-1), line(-1), TP::Auto),
+            (GridPlacement::LineSpan(2, 3), line(2), TP::Span(3)),
+            (GridPlacement::LineRange(1, -1), line(1), line(-1)),
+        ];
+        for (input, start, end) in cases {
+            let converted = convert_grid_placement(input);
+            assert_eq!(converted.start, start, "start of {input:?}");
+            assert_eq!(converted.end, end, "end of {input:?}");
+        }
+    }
+
+    #[test]
+    fn convert_grid_auto_flow_maps_both_variants() {
+        assert_eq!(
+            convert_grid_auto_flow(GridAutoFlow::Row),
+            taffy::style::GridAutoFlow::Row
+        );
+        assert_eq!(
+            convert_grid_auto_flow(GridAutoFlow::Column),
+            taffy::style::GridAutoFlow::Column
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "fr is not a valid minmax() minimum")]
+    fn fr_minimum_asserts_in_debug() {
+        let _ = convert_track_size(&GridTrack::minmax(TrackBound::Fr(1.0), TrackBound::Fr(1.0)));
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn fr_minimum_coerces_to_auto_in_release() {
+        let converted =
+            convert_track_size(&GridTrack::minmax(TrackBound::Fr(1.0), TrackBound::Fr(1.0)))
+                .unwrap();
+        assert_eq!(
+            converted.min_sizing_function(),
+            taffy::style::MinTrackSizingFunction::auto()
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "repeat() cannot be nested")]
+    fn nested_repeat_asserts_in_debug() {
+        let _: Vec<taffy::style::GridTemplateComponent<String>> =
+            convert_track_list(&[GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::repeat(2u16, vec![GridTrack::Auto])],
+            )]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "repeat() is not valid in grid_auto_rows")]
+    fn repeat_in_auto_tracks_asserts_in_debug() {
+        let _ = convert_auto_tracks(&[GridTrack::repeat(2u16, vec![GridTrack::Auto])]);
+    }
+
+    // ==================== Taffy grid behavior pins ====================
+    //
+    // Like `taffy_width_percent_with_max_width_redistribution` above, these
+    // document the layout engine's behavior for the grid features lumina
+    // exposes, so an engine upgrade that changes them fails loudly here
+    // rather than silently in application layouts.
+
+    /// Builds a grid container with the given children and returns
+    /// `(child_rects, container_layout)` where each rect is (x, y, w, h).
+    fn compute_grid(
+        container: crate::api::Style,
+        children: Vec<crate::api::Style>,
+        parent_overflow: Overflow,
+    ) -> (Vec<(f32, f32, f32, f32)>, taffy::Layout) {
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let child_nodes: Vec<NodeId> = children
+            .iter()
+            .map(|style| {
+                tree.new_leaf(convert_style_to_taffy(style, container.overflow))
+                    .unwrap()
+            })
+            .collect();
+        let root = tree
+            .new_with_children(
+                convert_style_to_taffy(&container, parent_overflow),
+                &child_nodes,
+            )
+            .unwrap();
+        tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        let rects = child_nodes
+            .iter()
+            .map(|&node| {
+                let layout = tree.layout(node).unwrap();
+                (
+                    layout.location.x,
+                    layout.location.y,
+                    layout.size.width,
+                    layout.size.height,
+                )
+            })
+            .collect();
+        (rects, *tree.layout(root).unwrap())
+    }
+
+    fn auto_fill_cards(container_width: f32, count: usize) -> Vec<(f32, f32, f32, f32)> {
+        let container = ApiStyle::new()
+            .size(container_width, 800.0)
+            .grid_columns([GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::minmax(
+                    TrackBound::Px(280.0),
+                    TrackBound::Fr(1.0),
+                )],
+            )])
+            .grid_auto_rows([GridTrack::Px(100.0)])
+            .gap(16.0);
+        let children = (0..count).map(|_| ApiStyle::new()).collect();
+        compute_grid(container, children, Overflow::Visible).0
+    }
+
+    /// The motivating behavior: the column count comes from the container's
+    /// laid-out width — `floor((width + gap) / (min + gap))` — recomputed
+    /// every layout pass. This is the math `responsive_grid()` in lumina-ui
+    /// approximates at build time from the viewport.
+    #[test]
+    fn taffy_auto_fill_column_count() {
+        // 1200px: floor((1200 + 16) / (280 + 16)) = 4 columns of (1200 - 3*16)/4 = 288.
+        let rects = auto_fill_cards(1200.0, 8);
+        assert_eq!(rects[0], (0.0, 0.0, 288.0, 100.0));
+        assert_eq!(
+            rects[1].0,
+            288.0 + 16.0,
+            "second column starts after track + gap"
+        );
+        assert_eq!(rects[3].1, 0.0, "fourth card still in the first row");
+        assert_eq!(rects[4].1, 116.0, "fifth card wraps to the second row");
+
+        // 600px: floor((600 + 16) / (280 + 16)) = 2 columns of (600 - 16)/2 = 292.
+        let rects = auto_fill_cards(600.0, 8);
+        assert_eq!(rects[0].2, 292.0);
+        assert_eq!(rects[1].1, 0.0, "second card in the first row");
+        assert_eq!(rects[2].1, 116.0, "third card wraps to the second row");
+    }
+
+    /// auto-fit collapses unoccupied repetitions (and their gaps), so two
+    /// items stretch across the container; auto-fill keeps the ghost tracks.
+    #[test]
+    fn taffy_auto_fit_collapses_empty_tracks() {
+        let template = |count: RepeatCount| {
+            ApiStyle::new()
+                .size(1200.0, 200.0)
+                .grid_columns([GridTrack::repeat(
+                    count,
+                    vec![GridTrack::minmax(
+                        TrackBound::Px(280.0),
+                        TrackBound::Fr(1.0),
+                    )],
+                )])
+                .gap(16.0)
+        };
+        let two_children = || vec![ApiStyle::new(), ApiStyle::new()];
+
+        let (fit, _) = compute_grid(
+            template(RepeatCount::AutoFit),
+            two_children(),
+            Overflow::Visible,
+        );
+        assert_eq!(fit[0].2, 592.0, "two occupied tracks share (1200 - 16) / 2");
+
+        let (fill, _) = compute_grid(
+            template(RepeatCount::AutoFill),
+            two_children(),
+            Overflow::Visible,
+        );
+        assert_eq!(
+            fill[0].2, 288.0,
+            "ghost tracks keep auto-fill items at 4-column width"
+        );
+    }
+
+    /// CSS requires a definite size somewhere in an auto-repeated track;
+    /// `repeat(auto-fill, 1fr)` is invalid. Document what taffy does with it
+    /// instead of assuming.
+    #[test]
+    fn taffy_auto_repeat_with_pure_fr_track() {
+        let container = ApiStyle::new()
+            .size(600.0, 200.0)
+            .grid_columns([GridTrack::repeat(
+                RepeatCount::AutoFill,
+                vec![GridTrack::Fr(1.0)],
+            )])
+            .grid_auto_rows([GridTrack::Px(100.0)]);
+        let (rects, _) = compute_grid(
+            container,
+            vec![ApiStyle::new(), ApiStyle::new()],
+            Overflow::Visible,
+        );
+        // Taffy generates a single repetition whose track collapses to zero
+        // width: items land in one invisible column, stacked into implicit
+        // rows. Auto-repeated tracks need a definite size (use minmax with a
+        // px/percent bound), or the grid silently vanishes.
+        assert_eq!(rects[0], (0.0, 0.0, 0.0, 100.0));
+        assert_eq!(rects[1], (0.0, 100.0, 0.0, 100.0));
+    }
+
+    /// Percent tracks resolve against the container's content box (inside
+    /// padding), not its border box.
+    #[test]
+    fn taffy_percent_track_resolves_against_content_box() {
+        let container = ApiStyle::new()
+            .size(1000.0, 200.0)
+            .padding(50.0)
+            .grid_columns([GridTrack::Percent(50.0), GridTrack::Fr(1.0)]);
+        let (rects, _) = compute_grid(
+            container,
+            vec![ApiStyle::new(), ApiStyle::new()],
+            Overflow::Visible,
+        );
+        assert_eq!(rects[0].2, 450.0, "50% of the 900px content box");
+        assert_eq!(rects[1].2, 450.0, "1fr takes the remaining content box");
+    }
+
+    /// An item's min-content floor wins over `1fr`: an unshrinkable child
+    /// (e.g. text min_size injected by tree_helpers) forces the track wider
+    /// than the container, overflowing — CSS-consistent, not a clipping bug.
+    #[test]
+    fn taffy_min_content_floor_beats_fr() {
+        let container = ApiStyle::new()
+            .size(300.0, 200.0)
+            .grid_columns([GridTrack::Fr(1.0)]);
+        let child = ApiStyle::new().min_width(500.0);
+        let (rects, _) = compute_grid(container, vec![child], Overflow::Visible);
+        assert_eq!(
+            rects[0].2, 500.0,
+            "track grows to the item's min-content floor"
+        );
+    }
+
+    /// A span reaching past the explicit template creates implicit tracks,
+    /// sized by grid_auto_columns.
+    #[test]
+    fn taffy_span_creates_implicit_tracks() {
+        let container = ApiStyle::new()
+            .size(600.0, 200.0)
+            .grid_columns([GridTrack::Px(100.0), GridTrack::Px(100.0)])
+            .grid_auto_columns([GridTrack::Px(50.0)])
+            .gap(10.0);
+        let child = ApiStyle::new().grid_column_span(3);
+        let (rects, _) = compute_grid(container, vec![child], Overflow::Visible);
+        // 100 + 10 + 100 + 10 + 50 = two explicit tracks, one implicit, two gaps.
+        assert_eq!(rects[0].2, 270.0);
+    }
+
+    /// Grid items ignore flex_shrink entirely, so the scroll-container
+    /// flex_shrink override (`parent_overflow == Scroll` → shrink 0) cannot
+    /// affect a grid child either way.
+    #[test]
+    fn taffy_grid_item_ignores_flex_shrink() {
+        let container = || {
+            ApiStyle::new()
+                .size(200.0, 200.0)
+                .grid_columns([GridTrack::Px(300.0)])
+        };
+        let (shrinkable, _) = compute_grid(
+            container(),
+            vec![ApiStyle::new().flex_shrink(1.0)],
+            Overflow::Visible,
+        );
+        let (unshrinkable, _) = compute_grid(
+            container(),
+            vec![ApiStyle::new().flex_shrink(0.0)],
+            Overflow::Visible,
+        );
+        let (in_scroll_parent, _) = compute_grid(
+            container().overflow(Overflow::Scroll),
+            vec![ApiStyle::new().flex_shrink(1.0)],
+            Overflow::Scroll,
+        );
+        assert_eq!(shrinkable[0].2, 300.0, "track width wins over shrink");
+        assert_eq!(shrinkable[0], unshrinkable[0]);
+        assert_eq!(shrinkable[0].2, in_scroll_parent[0].2);
+    }
+
+    /// Taffy 0.12's grid algorithm computes each item's content-size
+    /// contribution relative to the item's own grid area, not the container
+    /// (`compute/grid/alignment.rs` passes `x - grid_area.left`), so a grid
+    /// whose implicit tracks overflow reports only one row's extent.
+    /// `ViewTree::content_size` corrects this from child bounds; when a
+    /// taffy upgrade makes this pin fail, the correction can be removed.
+    #[test]
+    fn taffy_grid_content_size_underreports_implicit_tracks() {
+        let container = ApiStyle::new()
+            .size(200.0, 100.0)
+            .overflow(Overflow::Scroll)
+            .grid_columns([GridTrack::Fr(1.0)])
+            .grid_auto_rows([GridTrack::Px(60.0)]);
+        let children = (0..4).map(|_| ApiStyle::new()).collect();
+        let (rects, container_layout) = compute_grid(container, children, Overflow::Visible);
+        assert_eq!(
+            rects[3],
+            (0.0, 180.0, 200.0, 60.0),
+            "items truly extend to 240"
+        );
+        assert_eq!(container_layout.size.height, 100.0);
+        assert_eq!(
+            container_layout.content_size.height, 60.0,
+            "taffy reports one row's extent, not the 240px the items occupy"
+        );
     }
 }

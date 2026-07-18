@@ -140,6 +140,25 @@ impl Overflow {
     }
 }
 
+/// Layout algorithm for a view's children.
+///
+/// Grid container builders on [`Style`](super::Style)
+/// ([`grid_columns`](super::Style::grid_columns) and friends) set this to
+/// `Grid` automatically; [`Style::grid`](super::Style::grid) exists for grids
+/// with only implicit tracks. As in CSS, flex properties are inert on a grid
+/// container and grid placement properties are inert on a flex child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum Display {
+    /// Flexbox layout (default).
+    #[default]
+    Flex,
+    /// CSS Grid layout — children are placed into tracks defined by the
+    /// `grid_template_*` and `grid_auto_*` style properties.
+    Grid,
+}
+
 /// Flex direction for layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FlexDirection {

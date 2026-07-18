@@ -404,6 +404,10 @@ path = "examples/layout/multi_viewtree_demo.rs"
 name = "drag_demo"
 path = "examples/layout/drag_demo.rs"
 
+[[example]]
+name = "grid_demo"
+path = "examples/layout/grid_demo.rs"
+
 # --- State ---
 [[example]]
 name = "state_demo"

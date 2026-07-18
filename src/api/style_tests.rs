@@ -1752,3 +1752,180 @@ fn default_gradient_space_follows_gamma_compositing() {
         .expect("explicit space still promotes");
     assert_eq!(def.config[2] as u32, ColorSpace::Oklab as u32);
 }
+
+// === Grid Tests ===
+
+mod grid {
+    use super::*;
+    use crate::api::style::{
+        Display, GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound,
+    };
+
+    #[test]
+    fn default_display_is_flex() {
+        assert_eq!(Style::new().display, Display::Flex);
+        assert_eq!(Style::default().display, Display::Flex);
+    }
+
+    #[test]
+    fn new_and_default_agree_on_grid_fields() {
+        let new = Style::new();
+        let default = Style::default();
+        assert_eq!(new.display, default.display);
+        assert_eq!(new.row_gap, default.row_gap);
+        assert_eq!(new.column_gap, default.column_gap);
+        assert_eq!(new.grid_template_columns, default.grid_template_columns);
+        assert_eq!(new.grid_template_rows, default.grid_template_rows);
+        assert_eq!(new.grid_auto_rows, default.grid_auto_rows);
+        assert_eq!(new.grid_auto_columns, default.grid_auto_columns);
+        assert_eq!(new.grid_auto_flow, default.grid_auto_flow);
+        assert_eq!(new.grid_column, default.grid_column);
+        assert_eq!(new.grid_row, default.grid_row);
+    }
+
+    #[test]
+    fn container_builders_promote_display_to_grid() {
+        assert_eq!(Style::new().grid().display, Display::Grid);
+        assert_eq!(
+            Style::new().grid_columns([GridTrack::Fr(1.0)]).display,
+            Display::Grid
+        );
+        assert_eq!(
+            Style::new().grid_rows([GridTrack::Px(40.0)]).display,
+            Display::Grid
+        );
+        assert_eq!(
+            Style::new().grid_auto_rows([GridTrack::Px(40.0)]).display,
+            Display::Grid
+        );
+        assert_eq!(
+            Style::new().grid_auto_columns([GridTrack::Auto]).display,
+            Display::Grid
+        );
+        assert_eq!(
+            Style::new().grid_auto_flow(GridAutoFlow::Column).display,
+            Display::Grid
+        );
+    }
+
+    #[test]
+    fn placement_builders_do_not_promote_display() {
+        // The parent decides the layout algorithm; a child declaring its
+        // placement must not turn itself into a grid container.
+        assert_eq!(
+            Style::new().grid_column(GridPlacement::Span(2)).display,
+            Display::Flex
+        );
+        assert_eq!(Style::new().grid_row_span(2).display, Display::Flex);
+        assert_eq!(Style::new().grid_column_span(3).display, Display::Flex);
+    }
+
+    #[test]
+    fn span_builders_set_placement() {
+        let style = Style::new().grid_column_span(2).grid_row_span(3);
+        assert_eq!(style.grid_column, GridPlacement::Span(2));
+        assert_eq!(style.grid_row, GridPlacement::Span(3));
+    }
+
+    #[test]
+    fn gap_builders_set_overrides() {
+        let style = Style::new().gap(16.0).row_gap(24.0);
+        assert_eq!(style.gap, 16.0);
+        assert_eq!(style.row_gap, Some(24.0));
+        assert_eq!(style.column_gap, None);
+    }
+
+    #[test]
+    fn layout_hash_covers_display() {
+        assert_ne!(
+            Style::new().layout_hash(),
+            Style::new().grid().layout_hash()
+        );
+    }
+
+    #[test]
+    fn layout_hash_covers_template_tracks() {
+        let base = Style::new().grid_columns([GridTrack::Px(280.0)]);
+        let changed = Style::new().grid_columns([GridTrack::Px(320.0)]);
+        assert_ne!(base.layout_hash(), changed.layout_hash());
+    }
+
+    #[test]
+    fn layout_hash_covers_repeat_count() {
+        let fill = Style::new().grid_columns([GridTrack::repeat(
+            RepeatCount::AutoFill,
+            vec![GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0),
+            )],
+        )]);
+        let fit = Style::new().grid_columns([GridTrack::repeat(
+            RepeatCount::AutoFit,
+            vec![GridTrack::minmax(
+                TrackBound::Px(280.0),
+                TrackBound::Fr(1.0),
+            )],
+        )]);
+        assert_ne!(fill.layout_hash(), fit.layout_hash());
+    }
+
+    #[test]
+    fn layout_hash_covers_placement_and_flow_and_gaps() {
+        let base = Style::new();
+        assert_ne!(
+            base.layout_hash(),
+            Style::new().grid_column_span(2).layout_hash()
+        );
+        assert_ne!(
+            base.layout_hash(),
+            Style::new().grid_row(GridPlacement::Line(2)).layout_hash()
+        );
+        assert_ne!(
+            base.layout_hash(),
+            Style::new()
+                .grid_auto_flow(GridAutoFlow::Column)
+                .layout_hash()
+        );
+        assert_ne!(base.layout_hash(), Style::new().row_gap(8.0).layout_hash());
+        assert_ne!(
+            base.layout_hash(),
+            Style::new().column_gap(8.0).layout_hash()
+        );
+    }
+
+    #[test]
+    fn layout_hash_identical_grid_styles_agree() {
+        let make = || {
+            Style::new()
+                .grid_columns([GridTrack::repeat(
+                    RepeatCount::AutoFill,
+                    vec![GridTrack::minmax(
+                        TrackBound::Px(280.0),
+                        TrackBound::Fr(1.0),
+                    )],
+                )])
+                .grid_auto_rows([GridTrack::Px(180.0)])
+                .gap(16.0)
+        };
+        assert_eq!(make().layout_hash(), make().layout_hash());
+        assert_eq!(make().visual_hash(), make().visual_hash());
+    }
+
+    #[test]
+    fn visual_hash_covers_grid_fields() {
+        // visual_hash is a superset of layout_hash; a template change must
+        // invalidate cached scene fragments.
+        let base = Style::new();
+        assert_ne!(
+            base.visual_hash(),
+            Style::new()
+                .grid_columns([GridTrack::Fr(1.0)])
+                .visual_hash()
+        );
+        assert_ne!(base.visual_hash(), Style::new().row_gap(8.0).visual_hash());
+        assert_ne!(
+            base.visual_hash(),
+            Style::new().grid_column_span(2).visual_hash()
+        );
+    }
+}

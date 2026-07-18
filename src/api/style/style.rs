@@ -7,8 +7,10 @@ use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
-    AlignItems, Dimension, FlexDirection, ImageFit, JustifyContent, Overflow, Position, TextureId,
+    AlignItems, Dimension, Display, FlexDirection, ImageFit, JustifyContent, Overflow, Position,
+    TextureId,
 };
+use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::style_override::{StyleOverride, lerp_array, lerp_f32};
 use crate::api::filter::{Filter, FilterChain};
 
@@ -38,6 +40,12 @@ pub struct Style {
     pub max_width: Dimension,
     /// Maximum height.
     pub max_height: Dimension,
+    /// Layout algorithm for children: flexbox (default) or CSS Grid.
+    ///
+    /// Grid container builders ([`grid_columns`](Self::grid_columns) and
+    /// friends) set this to [`Display::Grid`] automatically. As in CSS, flex
+    /// properties are inert on a grid container.
+    pub display: Display,
     /// Flex direction for children.
     pub flex_direction: FlexDirection,
     /// Main axis alignment.
@@ -50,6 +58,44 @@ pub struct Style {
     pub flex_shrink: f32,
     /// Gap between children in pixels.
     pub gap: f32,
+
+    /// Row gap override in pixels. `None` (default) falls back to
+    /// [`gap`](Self::gap). Applies between flex lines and grid rows.
+    pub row_gap: Option<f32>,
+
+    /// Column gap override in pixels. `None` (default) falls back to
+    /// [`gap`](Self::gap). Applies between flex items and grid columns.
+    pub column_gap: Option<f32>,
+
+    // === Grid Properties ===
+    /// Explicit column tracks for a grid container (CSS
+    /// `grid-template-columns`). Empty (default) means no explicit columns —
+    /// auto-placement creates implicit tracks sized by
+    /// [`grid_auto_columns`](Self::grid_auto_columns).
+    pub grid_template_columns: Vec<GridTrack>,
+
+    /// Explicit row tracks for a grid container (CSS `grid-template-rows`).
+    /// Empty (default) means no explicit rows.
+    pub grid_template_rows: Vec<GridTrack>,
+
+    /// Sizing for implicit rows created by auto-placement (CSS
+    /// `grid-auto-rows`). Empty (default) means `auto`.
+    pub grid_auto_rows: Vec<GridTrack>,
+
+    /// Sizing for implicit columns created by auto-placement (CSS
+    /// `grid-auto-columns`). Empty (default) means `auto`.
+    pub grid_auto_columns: Vec<GridTrack>,
+
+    /// How auto-placed children flow into tracks (CSS `grid-auto-flow`).
+    pub grid_auto_flow: GridAutoFlow,
+
+    /// This view's column placement when its **parent** is a grid container
+    /// (CSS `grid-column`). Inert under a flex parent, as in CSS.
+    pub grid_column: GridPlacement,
+
+    /// This view's row placement when its **parent** is a grid container
+    /// (CSS `grid-row`). Inert under a flex parent, as in CSS.
+    pub grid_row: GridPlacement,
 
     /// Margin around the element.
     ///
@@ -504,12 +550,22 @@ impl Style {
             min_height: Dimension::Auto,
             max_width: Dimension::Auto,
             max_height: Dimension::Auto,
+            display: Display::Flex,
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             gap: 0.0,
+            row_gap: None,
+            column_gap: None,
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_auto_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_column: GridPlacement::Auto,
+            grid_row: GridPlacement::Auto,
             margin: [0.0; 4],
             // Position defaults
             position: Position::Relative,
@@ -881,6 +937,122 @@ impl Style {
     #[inline]
     pub const fn gap(mut self, px: f32) -> Self {
         self.gap = px;
+        self
+    }
+
+    /// Sets the row gap in pixels, overriding [`gap`](Self::gap) on that axis.
+    #[inline]
+    pub const fn row_gap(mut self, px: f32) -> Self {
+        self.row_gap = Some(px);
+        self
+    }
+
+    /// Sets the column gap in pixels, overriding [`gap`](Self::gap) on that axis.
+    #[inline]
+    pub const fn column_gap(mut self, px: f32) -> Self {
+        self.column_gap = Some(px);
+        self
+    }
+
+    // === Grid Builders ===
+
+    /// Makes this view a grid container (CSS `display: grid`).
+    ///
+    /// Only needed for grids with purely implicit tracks — the track-list
+    /// builders ([`grid_columns`](Self::grid_columns),
+    /// [`grid_rows`](Self::grid_rows), [`grid_auto_rows`](Self::grid_auto_rows),
+    /// [`grid_auto_columns`](Self::grid_auto_columns),
+    /// [`grid_auto_flow`](Self::grid_auto_flow)) switch to grid automatically.
+    #[inline]
+    pub const fn grid(mut self) -> Self {
+        self.display = Display::Grid;
+        self
+    }
+
+    /// Sets explicit column tracks and makes this view a grid container.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Fixed sidebar + fluid main column:
+    /// Style::new().grid_columns([GridTrack::Px(240.0), GridTrack::Fr(1.0)])
+    ///
+    /// // Responsive card grid — as many ≥280px equal columns as fit:
+    /// Style::new().grid_columns([GridTrack::repeat(
+    ///     RepeatCount::AutoFill,
+    ///     vec![GridTrack::minmax(TrackBound::Px(280.0), TrackBound::Fr(1.0))],
+    /// )])
+    /// ```
+    #[inline]
+    pub fn grid_columns(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
+        self.grid_template_columns = tracks.into();
+        self.display = Display::Grid;
+        self
+    }
+
+    /// Sets explicit row tracks and makes this view a grid container.
+    #[inline]
+    pub fn grid_rows(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
+        self.grid_template_rows = tracks.into();
+        self.display = Display::Grid;
+        self
+    }
+
+    /// Sets the sizing of implicit rows created by auto-placement and makes
+    /// this view a grid container.
+    #[inline]
+    pub fn grid_auto_rows(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
+        self.grid_auto_rows = tracks.into();
+        self.display = Display::Grid;
+        self
+    }
+
+    /// Sets the sizing of implicit columns created by auto-placement and
+    /// makes this view a grid container.
+    #[inline]
+    pub fn grid_auto_columns(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
+        self.grid_auto_columns = tracks.into();
+        self.display = Display::Grid;
+        self
+    }
+
+    /// Sets how auto-placed children flow into tracks and makes this view a
+    /// grid container.
+    #[inline]
+    pub const fn grid_auto_flow(mut self, flow: GridAutoFlow) -> Self {
+        self.grid_auto_flow = flow;
+        self.display = Display::Grid;
+        self
+    }
+
+    /// Sets this view's column placement within its grid **parent**.
+    ///
+    /// Does not make this view a grid container — the parent decides the
+    /// layout algorithm, as in CSS.
+    #[inline]
+    pub const fn grid_column(mut self, placement: GridPlacement) -> Self {
+        self.grid_column = placement;
+        self
+    }
+
+    /// Sets this view's row placement within its grid **parent**.
+    #[inline]
+    pub const fn grid_row(mut self, placement: GridPlacement) -> Self {
+        self.grid_row = placement;
+        self
+    }
+
+    /// Makes this view span the given number of columns in its grid parent.
+    #[inline]
+    pub const fn grid_column_span(mut self, span: u16) -> Self {
+        self.grid_column = GridPlacement::Span(span);
+        self
+    }
+
+    /// Makes this view span the given number of rows in its grid parent.
+    #[inline]
+    pub const fn grid_row_span(mut self, span: u16) -> Self {
+        self.grid_row = GridPlacement::Span(span);
         self
     }
 
@@ -2563,6 +2735,16 @@ impl Style {
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
         self.gap.to_bits().hash(&mut hasher);
+        hash_opt_f32(&self.row_gap, &mut hasher);
+        hash_opt_f32(&self.column_gap, &mut hasher);
+        discriminant(&self.display).hash(&mut hasher);
+        hash_grid_tracks(&self.grid_template_columns, &mut hasher);
+        hash_grid_tracks(&self.grid_template_rows, &mut hasher);
+        hash_grid_tracks(&self.grid_auto_rows, &mut hasher);
+        hash_grid_tracks(&self.grid_auto_columns, &mut hasher);
+        discriminant(&self.grid_auto_flow).hash(&mut hasher);
+        self.grid_column.layout_hash(&mut hasher);
+        self.grid_row.layout_hash(&mut hasher);
         for &m in &self.margin {
             m.to_bits().hash(&mut hasher);
         }
@@ -2749,6 +2931,18 @@ impl Style {
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
         self.gap.to_bits().hash(&mut hasher);
+        hash_opt_f32(&self.row_gap, &mut hasher);
+        hash_opt_f32(&self.column_gap, &mut hasher);
+
+        // Display + grid
+        discriminant(&self.display).hash(&mut hasher);
+        hash_grid_tracks(&self.grid_template_columns, &mut hasher);
+        hash_grid_tracks(&self.grid_template_rows, &mut hasher);
+        hash_grid_tracks(&self.grid_auto_rows, &mut hasher);
+        hash_grid_tracks(&self.grid_auto_columns, &mut hasher);
+        discriminant(&self.grid_auto_flow).hash(&mut hasher);
+        self.grid_column.layout_hash(&mut hasher);
+        self.grid_row.layout_hash(&mut hasher);
 
         // Spacing
         for &m in &self.margin {
@@ -2787,6 +2981,25 @@ impl Style {
 // =============================================================================
 // Hashing helpers for visual_hash (private, file-scoped)
 // =============================================================================
+
+fn hash_opt_f32(value: &Option<f32>, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    match value {
+        Some(v) => {
+            1u8.hash(hasher);
+            v.to_bits().hash(hasher);
+        }
+        None => 0u8.hash(hasher),
+    }
+}
+
+fn hash_grid_tracks(tracks: &[GridTrack], hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    tracks.len().hash(hasher);
+    for track in tracks {
+        track.layout_hash(hasher);
+    }
+}
 
 fn hash_color(c: &Color, hasher: &mut impl std::hash::Hasher) {
     use std::hash::Hash;

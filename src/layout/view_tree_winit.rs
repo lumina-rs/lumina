@@ -1421,8 +1421,14 @@ mod touch_tests {
         tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 90.0);
         tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 90.0);
 
-        assert!(log.lock().unwrap().is_empty(), "captured gesture is never stolen");
-        assert!(moves.load(Ordering::SeqCst) >= 2, "moves keep flowing to the captor");
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "captured gesture is never stolen"
+        );
+        assert!(
+            moves.load(Ordering::SeqCst) >= 2,
+            "moves keep flowing to the captor"
+        );
         assert!(tree.captured().is_none(), "release ends the capture");
     }
 
