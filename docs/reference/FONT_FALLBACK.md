@@ -7,8 +7,9 @@ coverage yourself or enable on-demand fallback.
 
 ## Loading fonts manually
 
-`load_font` accepts TTF, OTF, TTC, and WOFF2 — WOFF2 (what every webfont
-CDN serves) is detected and decompressed transparently:
+`load_font` accepts TTF, OTF, TTC, WOFF, and WOFF2 — the WOFF formats
+(what every webfont CDN serves) are detected and decompressed
+transparently:
 
 ```rust
 // Compositor, Renderer, or TextRenderer — same contract at every level.

@@ -34,13 +34,14 @@ taffy = { version = "0.12.1", features = ["content_size"] }
 # Optional: disabled for embedded-minimal builds with pre-rendered text assets
 cosmic-text = { version = "0.19", optional = true }
 
-# WOFF2 decompression so load_font accepts the web's standard font format
-# (every webfont CDN serves WOFF2). Pure Rust (brotli-rs, no C). Vendored:
-# the registry crate is dormant and mis-sizes the overlapSimpleBitmap, which
-# fails most Google Fonts slices served to desktop browsers — see
-# vendor/woff2-patched/VENDORED.md. Re-verify against real
-# fonts.gstatic.com slices before replacing with any registry version.
-woff2-patched = { path = "vendor/woff2-patched", optional = true }
+# WOFF/WOFF2 decompression so load_font accepts the web's standard font
+# formats (every webfont CDN serves WOFF2). Pure Rust, no C, actively
+# maintained by the taffy maintainer and used by blitz-dom/rari. Chosen
+# over the woff2-rs fork lineage, whose decoders mis-size the
+# transformed-glyf overlapSimpleBitmap and reject most Google Fonts slices
+# served to desktop browsers; wuff decodes our full real-slice corpus
+# (tests/fixtures/fonts/ keeps the regression files).
+wuff = { version = "0.2.8", optional = true }
 
 # Font database (re-exported by cosmic-text, but we need it directly for SDF cache keys)
 fontdb = { version = "0.23", optional = true }
@@ -183,7 +184,7 @@ a11y = ["accesskit", "accesskit_winit"]
 
 # Text rendering via cosmic-text
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb", "dep:woff2-patched"]
+text = ["cosmic-text", "fontdb", "dep:wuff"]
 
 # Bundled Inter font — provides a guaranteed default on all platforms.
 # Adds ~1.6MB to the binary. Disable if you load your own fonts.

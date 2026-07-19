@@ -34,6 +34,14 @@
 > User-confirmed: typed CJK resolves from tofu to glyphs, including while
 > idle.
 >
+> **Addendum (2026-07-19):** a fork-network survey found `wuff` — an
+> independent, actively maintained pure-Rust WOFF/WOFF2 decoder by the
+> taffy maintainer, used by blitz-dom and MDN's rari — which passes the
+> full real-slice corpus including the overlap-flagged files. The vendored
+> woff2-patched copy was replaced by a normal `wuff` dependency (also
+> gaining WOFF1 support), removing the vendor directory and the
+> crates.io-publication blocker a path dependency would have been.
+>
 > **Problem:** A lumina-ui form demo on WASM (Chrome, Android) rendered CJK input as
 > tofu. On WASM the fontdb contains only what we put in it (Inter via
 > `default-fonts`), and the browser gives WASM no access to Android's system

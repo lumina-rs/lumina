@@ -1585,7 +1585,7 @@ impl<'window> Renderer<'window> {
         &mut self.compositor
     }
 
-    /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF2).
+    /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF/WOFF2).
     ///
     /// See [`Compositor::load_font`] for the full contract. On top of it,
     /// this requests a window redraw so text already on screen re-renders

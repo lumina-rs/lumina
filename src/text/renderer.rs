@@ -458,12 +458,13 @@ impl TextRenderer {
     /// Loads a font and invalidates all shaped state so existing text picks
     /// up the new coverage on its next prepare.
     ///
-    /// Accepts TTF, OTF, TTC, and WOFF2 — WOFF2 (the format every webfont
-    /// CDN serves) is detected by magic and decompressed before entering
-    /// fontdb, so bytes fetched from e.g. `fonts.gstatic.com` load directly.
+    /// Accepts TTF, OTF, TTC, WOFF, and WOFF2. The WOFF formats — what
+    /// every webfont CDN serves — are detected by magic and decompressed
+    /// before entering fontdb, so bytes fetched from e.g.
+    /// `fonts.gstatic.com` load directly.
     ///
     /// Returns `true` if the database actually gained at least one face;
-    /// malformed data is rejected (by the WOFF2 decoder or fontdb) and
+    /// malformed data is rejected (by the WOFF decoders or fontdb) and
     /// returns `false`, leaving all caches intact.
     ///
     /// On success the shaped-buffer cache is cleared, the known-families set
@@ -479,16 +480,19 @@ impl TextRenderer {
     ///
     /// [`font_generation`]: Self::font_generation
     pub fn load_font_data(&mut self, data: Vec<u8>) -> bool {
-        let data = if data.starts_with(b"wOF2") {
-            match woff2_patched::convert_woff2_to_ttf(&mut std::io::Cursor::new(&data)) {
-                Ok(opentype) => opentype,
-                Err(error) => {
-                    tracing::warn!(?error, "WOFF2 decompression failed; font rejected");
-                    return false;
-                }
-            }
+        let decompressed = if data.starts_with(b"wOF2") {
+            wuff::decompress_woff2(&data)
+        } else if data.starts_with(b"wOFF") {
+            wuff::decompress_woff1(&data)
         } else {
-            data
+            Ok(data)
+        };
+        let data = match decompressed {
+            Ok(opentype) => opentype,
+            Err(error) => {
+                tracing::warn!(%error, "WOFF decompression failed; font rejected");
+                return false;
+            }
         };
         let faces_before = self.font_system.db().len();
         self.font_system.db_mut().load_font_data(data);
@@ -3810,11 +3814,11 @@ mod tests {
     fn load_font_data_accepts_woff2_with_overlap_bitmap() {
         // A real gstatic slice from the build Google serves to desktop
         // browser UAs, which sets the transformed-glyf overlapSimpleBitmap
-        // flag. The registry woff2-patched crate mis-sizes that bitmap
-        // (4-byte padded instead of the spec's plain (numGlyphs + 7) >> 3)
-        // and rejects 92 of 101 Noto Sans SC slices as truncated — in the
+        // flag. The woff2-rs crate lineage mis-sizes that bitmap (4-byte
+        // padded instead of the spec's plain (numGlyphs + 7) >> 3) and
+        // rejects 92 of 101 Noto Sans SC slices as truncated — in the
         // browser that surfaced as codepoints that never resolved from
-        // tofu. Pins the vendored fix (vendor/woff2-patched/VENDORED.md).
+        // tofu. Any decoder swap must keep passing this file.
         const OVERLAP_SLICE: &[u8] =
             include_bytes!("../../tests/fixtures/fonts/noto-sans-sc-overlap-subset.woff2");
         let mut renderer = renderer_without_system_fonts();
@@ -3822,6 +3826,21 @@ mod tests {
             renderer.load_font_data(OVERLAP_SLICE.to_vec()),
             "overlap-bitmap WOFF2 slices must decode"
         );
+    }
+
+    #[test]
+    fn load_font_data_accepts_woff1() {
+        // The same subset as the overlap fixture, wrapped as WOFF1 with
+        // stored (uncompressed) tables — legal per spec. Older sites and
+        // some CDN fallback paths still serve WOFF1.
+        const WOFF1_SUBSET: &[u8] =
+            include_bytes!("../../tests/fixtures/fonts/noto-sans-sc-subset.woff");
+        let mut renderer = renderer_without_system_fonts();
+        assert!(
+            renderer.load_font_data(WOFF1_SUBSET.to_vec()),
+            "WOFF1 fonts must decompress and load"
+        );
+        assert_eq!(renderer.font_generation(), 1);
     }
 
     #[test]
