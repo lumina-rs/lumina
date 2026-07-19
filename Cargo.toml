@@ -32,7 +32,7 @@ taffy = { version = "0.12.1", features = ["content_size"] }
 
 # Typography - Native-quality text shaping with font fallback
 # Optional: disabled for embedded-minimal builds with pre-rendered text assets
-cosmic-text = { version = "0.18.2", optional = true }
+cosmic-text = { version = "0.19", optional = true }
 
 # WOFF2 decompression so load_font accepts the web's standard font format
 # (every webfont CDN serves WOFF2). Pure Rust (brotli-rs, no C). Vendored:

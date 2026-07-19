@@ -684,7 +684,7 @@ impl TextRenderer {
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
 
         if let Some(width) = max_width {
-            buffer.set_size(&mut self.font_system, Some(width * scale), None);
+            buffer.set_size(Some(width * scale), None);
         }
 
         let mut attrs = if let Some(family) = font_family {
@@ -722,7 +722,7 @@ impl TextRenderer {
             attrs = attrs.font_features(cosmic_features);
         }
 
-        buffer.set_text(&mut self.font_system, text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
 
         // Apply ellipsizing if requested
         if ellipsize > 0 {
@@ -733,8 +733,10 @@ impl TextRenderer {
                 3 => Ellipsize::Start(EllipsizeHeightLimit::Lines(1)),
                 _ => Ellipsize::None,
             };
-            buffer.set_ellipsize(&mut self.font_system, mode);
+            buffer.set_ellipsize(mode);
         }
+
+        buffer.shape_until_scroll(&mut self.font_system, false);
 
         self.record_missing_coverage(&buffer);
 
@@ -1061,14 +1063,8 @@ impl TextRenderer {
         let metrics = Metrics::new(font_size * scale, line_height * scale);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
 
-        // set_rich_text takes: font_system, iter, default_attrs, shaping, alignment
-        buffer.set_rich_text(
-            &mut self.font_system,
-            spans,
-            &Attrs::new(),
-            Shaping::Advanced,
-            None,
-        );
+        buffer.set_rich_text(spans, &Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
 
         self.record_missing_coverage(&buffer);
 
@@ -1103,13 +1099,8 @@ impl TextRenderer {
     /// * `buffer` - The buffer to update
     /// * `text` - The new text content
     pub fn set_buffer_text(&mut self, buffer: &mut Buffer, text: &str) {
-        buffer.set_text(
-            &mut self.font_system,
-            text,
-            &Attrs::new(),
-            Shaping::Advanced,
-            None,
-        );
+        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
         self.record_missing_coverage(buffer);
     }
 
