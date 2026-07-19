@@ -264,6 +264,10 @@ pub struct StyleDef {
     /// Flex shrink factor.
     pub flex_shrink: Option<f32>,
 
+    /// Flex basis — starting main-axis size before growing/shrinking.
+    /// Examples: `"0px"`, `"25%"`, `"auto"`
+    pub flex_basis: Option<String>,
+
     /// Gap between children in pixels.
     pub gap: Option<f32>,
 
@@ -443,6 +447,9 @@ impl StyleDef {
         }
         if let Some(fs) = self.flex_shrink {
             style.flex_shrink = fs;
+        }
+        if let Some(fb) = &self.flex_basis {
+            style.flex_basis = parse_dimension(fb);
         }
         if let Some(g) = self.gap {
             style.gap = g;
@@ -1778,6 +1785,7 @@ mod tests {
             align_items: Some("start".to_string()),
             flex_grow: Some(1.0),
             flex_shrink: Some(0.0),
+            flex_basis: Some("25%".to_string()),
             gap: Some(8.0),
             ..Default::default()
         };
@@ -1790,6 +1798,10 @@ mod tests {
         assert!(matches!(style.align_items, AlignItems::Start));
         assert!((style.flex_grow - 1.0).abs() < 0.01);
         assert!((style.flex_shrink - 0.0).abs() < 0.01);
+        assert!(matches!(
+            style.flex_basis,
+            crate::api::Dimension::Percent(p) if (p - 25.0).abs() < 0.01
+        ));
         assert!((style.gap - 8.0).abs() < 0.01);
     }
 

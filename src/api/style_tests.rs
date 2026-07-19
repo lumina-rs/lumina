@@ -396,6 +396,25 @@ fn style_flex_shrink() {
 }
 
 #[test]
+fn style_flex_basis() {
+    let style = Style::new().flex_basis(120.0);
+    assert_eq!(style.flex_basis, Dimension::Px(120.0));
+
+    let style = Style::new().flex_basis_percent(25.0);
+    assert_eq!(style.flex_basis, Dimension::Percent(25.0));
+
+    assert_eq!(Style::new().flex_basis, Dimension::Auto);
+}
+
+#[test]
+fn style_flex_shorthand_sets_grow_shrink_and_zero_basis() {
+    let style = Style::new().flex(3.0);
+    assert_eq!(style.flex_grow, 3.0);
+    assert_eq!(style.flex_shrink, 1.0);
+    assert_eq!(style.flex_basis, Dimension::Px(0.0));
+}
+
+#[test]
 fn style_gap() {
     let style = Style::new().gap(8.0);
     assert_eq!(style.gap, 8.0);
@@ -1268,6 +1287,14 @@ fn layout_hash_flex_shrink_changes_hash() {
     let mut modified = Style::new();
     modified.flex_shrink = 0.0;
     assert_ne!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_flex_basis_changes_hash() {
+    let base = Style::new();
+    let modified = Style::new().flex_basis(0.0);
+    assert_ne!(base.layout_hash(), modified.layout_hash());
+    assert_ne!(base.visual_hash(), modified.visual_hash());
 }
 
 #[test]

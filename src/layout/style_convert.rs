@@ -53,6 +53,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         align_items: Some(convert_align_items(style.align_items)),
         flex_grow: style.flex_grow,
         flex_shrink,
+        flex_basis: convert_dimension(style.flex_basis),
         gap: Size {
             width: LengthPercentage::length(style.column_gap.unwrap_or(style.gap)),
             height: LengthPercentage::length(style.row_gap.unwrap_or(style.gap)),
@@ -532,6 +533,115 @@ mod tests {
         assert_eq!(
             second_layout.size.width, 300.0,
             "second should be capped at max_width"
+        );
+        assert_eq!(
+            first_layout.size.width, 1100.0,
+            "first absorbs the freed 50px"
+        );
+        let total = first_layout.size.width + second_layout.size.width;
+        assert_eq!(total, 1400.0, "no dead space — children fill the container");
+    }
+
+    #[test]
+    fn convert_style_maps_flex_basis() {
+        let px = convert_style_to_taffy(
+            &crate::api::Style::new().flex_basis(120.0),
+            Overflow::Visible,
+        );
+        assert_eq!(px.flex_basis, taffy::Dimension::length(120.0));
+
+        let pct = convert_style_to_taffy(
+            &crate::api::Style::new().flex_basis_percent(25.0),
+            Overflow::Visible,
+        );
+        assert_eq!(pct.flex_basis, taffy::Dimension::percent(0.25));
+
+        let auto = convert_style_to_taffy(&crate::api::Style::new(), Overflow::Visible);
+        assert_eq!(auto.flex_basis, taffy::Dimension::auto());
+    }
+
+    /// The basis is axis-agnostic: it sizes the main axis of the *parent's*
+    /// flex direction. The same `flex_basis(200)` child must start at 200px
+    /// wide in a row container and 200px tall in a column container.
+    #[test]
+    fn flex_basis_follows_parent_main_axis() {
+        use taffy::prelude::*;
+
+        for (direction, is_row) in [
+            (crate::api::FlexDirection::Row, true),
+            (crate::api::FlexDirection::Column, false),
+        ] {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+
+            let child_style = convert_style_to_taffy(
+                &crate::api::Style::new().flex_basis(200.0).flex_shrink(0.0),
+                Overflow::Visible,
+            );
+            let child = tree.new_leaf(child_style).unwrap();
+
+            let container_style = convert_style_to_taffy(
+                &crate::api::Style::new()
+                    .width(600.0)
+                    .height(400.0)
+                    .flex_direction(direction),
+                Overflow::Visible,
+            );
+            let container = tree.new_with_children(container_style, &[child]).unwrap();
+
+            tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
+            let layout = tree.layout(child).unwrap();
+
+            if is_row {
+                assert_eq!(layout.size.width, 200.0, "row: basis is the width");
+                assert_eq!(layout.size.height, 400.0, "row: cross axis stretches");
+            } else {
+                assert_eq!(layout.size.height, 200.0, "column: basis is the height");
+                assert_eq!(layout.size.width, 600.0, "column: cross axis stretches");
+            }
+        }
+    }
+
+    /// Contrast case for `taffy_flex_grow_with_max_width_redistribution` above:
+    /// with `flex(n)` and whole-number factors, the space freed by the
+    /// max_width cap is redistributed — the dead space is gone.
+    ///
+    /// Same 3:1 ratio as that test's 0.75:0.25, but the factors matter beyond
+    /// the ratio: CSS gives a flex line whose grow factors sum below 1 only
+    /// that *fraction* of the free space, so fractional factors leave dead
+    /// space by spec even after a sibling freezes at its max. Whole-number
+    /// factors (the `flex: n` idiom) consume all of it.
+    #[test]
+    fn flex_shorthand_absorbs_space_freed_by_max_width() {
+        use taffy::prelude::*;
+
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+
+        let first_style =
+            convert_style_to_taffy(&crate::api::Style::new().flex(3.0), Overflow::Visible);
+        let first = tree.new_leaf(first_style).unwrap();
+
+        let second_style = convert_style_to_taffy(
+            &crate::api::Style::new().flex(1.0).max_width(300.0),
+            Overflow::Visible,
+        );
+        let second = tree.new_leaf(second_style).unwrap();
+
+        let container_style = convert_style_to_taffy(
+            &crate::api::Style::new().width(1400.0).height(800.0).row(),
+            Overflow::Visible,
+        );
+        let container = tree
+            .new_with_children(container_style, &[first, second])
+            .unwrap();
+
+        tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
+
+        let first_layout = tree.layout(first).unwrap();
+        let second_layout = tree.layout(second).unwrap();
+
+        assert_eq!(
+            second_layout.size.width, 300.0,
+            "second is capped at max_width"
         );
         assert_eq!(
             first_layout.size.width, 1100.0,

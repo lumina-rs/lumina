@@ -56,6 +56,11 @@ pub struct Style {
     pub flex_grow: f32,
     /// Flex shrink factor.
     pub flex_shrink: f32,
+    /// Flex basis — the starting main-axis size before free space is
+    /// distributed (CSS `flex-basis`). Axis-agnostic: it acts as width in a
+    /// row container and height in a column container. `Auto` (default)
+    /// falls back to the item's main-axis size.
+    pub flex_basis: Dimension,
     /// Gap between children in pixels.
     pub gap: f32,
 
@@ -556,6 +561,7 @@ impl Style {
             align_items: AlignItems::Stretch,
             flex_grow: 0.0,
             flex_shrink: 1.0,
+            flex_basis: Dimension::Auto,
             gap: 0.0,
             row_gap: None,
             column_gap: None,
@@ -930,6 +936,48 @@ impl Style {
     #[inline]
     pub const fn flex_shrink(mut self, shrink: f32) -> Self {
         self.flex_shrink = shrink;
+        self
+    }
+
+    /// Sets the flex basis in pixels (CSS `flex-basis`).
+    ///
+    /// The basis is the starting main-axis size before free space is
+    /// distributed: width in a row container, height in a column container.
+    #[inline]
+    pub const fn flex_basis(mut self, px: f32) -> Self {
+        self.flex_basis = Dimension::Px(px);
+        self
+    }
+
+    /// Sets the flex basis as a percentage (0–100) of the parent's main-axis size.
+    #[inline]
+    pub const fn flex_basis_percent(mut self, percent: f32) -> Self {
+        self.flex_basis = Dimension::Percent(percent);
+        self
+    }
+
+    /// Makes this view flexible with the given grow factor — the CSS `flex: n`
+    /// shorthand: grow `factor`, shrink `1`, basis `0`.
+    ///
+    /// The zero basis is the point: siblings share space in exact proportion
+    /// to their factors, ignoring content size. It also lets space freed by a
+    /// `max_width`-capped sibling be reabsorbed — with the default auto basis,
+    /// that space is simply left dead.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Sidebar takes 1 share, content takes 3 — a 25% / 75% split that
+    /// // holds at any window width.
+    /// let sidebar = View::new().style(Style::new().flex(1.0));
+    /// let content = View::new().style(Style::new().flex(3.0));
+    /// let split = View::new().style(Style::new().row()).children(vec![sidebar, content]);
+    /// ```
+    #[inline]
+    pub const fn flex(mut self, factor: f32) -> Self {
+        self.flex_grow = factor;
+        self.flex_shrink = 1.0;
+        self.flex_basis = Dimension::Px(0.0);
         self
     }
 
@@ -2734,6 +2782,7 @@ impl Style {
         discriminant(&self.align_items).hash(&mut hasher);
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
+        self.flex_basis.layout_hash(&mut hasher);
         self.gap.to_bits().hash(&mut hasher);
         hash_opt_f32(&self.row_gap, &mut hasher);
         hash_opt_f32(&self.column_gap, &mut hasher);
@@ -2930,6 +2979,7 @@ impl Style {
         discriminant(&self.align_items).hash(&mut hasher);
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
+        self.flex_basis.layout_hash(&mut hasher);
         self.gap.to_bits().hash(&mut hasher);
         hash_opt_f32(&self.row_gap, &mut hasher);
         hash_opt_f32(&self.column_gap, &mut hasher);
