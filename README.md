@@ -24,7 +24,7 @@ Lumina is that missing layer. A GPU-accelerated compositor where the rendering i
 
 ### Standing on shoulders
 
-The Rust UI ecosystem has produced remarkable work. Projects like Iced, egui, Slint, Dioxus, and Tauri have pushed the boundaries of what's possible, each solving real problems for real users. Lumina exists because of their work — and because the rendering layer they all need doesn't have to be built separately each time.
+The Rust UI ecosystem has produced remarkable work. Projects like Iced, egui, Slint, Floem, Dioxus, and Tauri have pushed the boundaries of what's possible, each solving real problems for real users. Lumina exists because of their work — and because the rendering layer they all need doesn't have to be built separately each time.
 
 ### Design philosophy
 
@@ -436,6 +436,7 @@ Lumina is a **compositor**, not a framework. It's designed to complement—not c
 | **Iced** | Elm-inspired architecture, clean API | Could use Lumina for rendering effects |
 | **egui** | Immediate mode simplicity, rapid prototyping | Could layer Lumina for advanced visuals |
 | **Slint** | Declarative DSL, embedded focus | Could share compositor infrastructure |
+| **Floem** | Fine-grained reactivity, editor-scale virtualization (powers Lapce) | Could share compositor infrastructure |
 | **Dioxus** | React-like ergonomics, cross-platform | Could benefit from shared rendering |
 | **Tauri** | Web tech integration, small binaries | Native rendering alternative to webview |
 

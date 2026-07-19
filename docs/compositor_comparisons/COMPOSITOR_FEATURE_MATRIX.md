@@ -12,7 +12,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | iOS | UIKit/SwiftUI | Mobile-optimized with gesture/haptics |
 | Windows | Windows.UI.Composition | Modern Windows visual layer |
 | Android | RenderThread/Compose | Material Design effects |
-| Rust | Iced, egui, Slint | API design reference |
+| Rust | Iced, egui, Slint, Floem | API design reference |
 
 ## Status Legend
 
@@ -260,21 +260,27 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 
 ## I. Rust Ecosystem Comparison
 
-| Feature | Lumina | Iced | egui | Slint |
-|---------|--------|------|------|-------|
-| **Rendering mode** | Retained | Retained | Immediate | Retained |
-| **Layout** | Flexbox/Grid | Flexbox | Immediate | Declarative |
-| **Animation** | Spring physics | None built-in | None built-in | Built-in |
-| **Backdrop blur** | :white_check_mark: | :x: | :x: | :x: |
-| **Vibrancy/Materials** | :white_check_mark: | :x: | :x: | :x: |
-| **Text shaping** | cosmic-text | cosmic-text | epaint | i-slint |
-| **Accessibility** | AccessKit | AccessKit (WIP) | :x: | AccessKit |
-| **IME support** | :white_check_mark: | :x: | Partial | :white_check_mark: |
-| **Gradients** | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: |
-| **3D transforms** | :x: | :x: | :x: | :x: |
-| **Per-region blur** | :white_check_mark: | :x: | :x: | :x: |
-| **SDF text** | :white_check_mark: | :x: | :x: | :x: |
-| **Text decorations** | :white_check_mark: | :large_orange_diamond: | :large_orange_diamond: | :white_check_mark: |
+| Feature | Lumina | Iced | egui | Slint | Floem |
+|---------|--------|------|------|-------|-------|
+| **Rendering mode** | Retained | Retained | Immediate | Retained | Retained |
+| **Layout** | Flexbox/Grid | Flexbox | Immediate | Declarative | Flexbox/Grid (taffy) |
+| **Animation** | Spring physics | None built-in | None built-in | Built-in | Built-in (style transitions + keyframes) |
+| **Backdrop blur** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Vibrancy/Materials** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Text shaping** | cosmic-text | cosmic-text | epaint | i-slint | parley (main) |
+| **Accessibility** | AccessKit | AccessKit (WIP) | :x: | AccessKit | :x: |
+| **IME support** | :white_check_mark: | :x: | Partial | :white_check_mark: | Partial |
+| **Gradients** | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: | :large_orange_diamond: |
+| **3D transforms** | :x: | :x: | :x: | :x: | :x: |
+| **Per-region blur** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **SDF text** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Text decorations** | :white_check_mark: | :large_orange_diamond: | :large_orange_diamond: | :white_check_mark: | :x: |
+
+Floem column verified against its main branch, 2026-07-19: no accesskit dependency
+(their issue #8, open since 2023); IME works with an open bug tail (editor
+delete-composed-text unimplemented); gradients only via a raw `peniko::Brush`
+background, no styling props; text shaping is cosmic-text in released 0.2.0,
+parley on main.
 
 ### Lumina Differentiators
 1. **Backdrop blur**: No other Rust UI framework has this
@@ -347,3 +353,4 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 - [Iced GitHub](https://github.com/iced-rs/iced)
 - [egui GitHub](https://github.com/emilk/egui)
 - [Slint](https://slint-ui.com/)
+- [Floem GitHub](https://github.com/lapce/floem)
