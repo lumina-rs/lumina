@@ -1,6 +1,6 @@
 # Frame Pacing Plan: FramePacer, Compositor Runner, Occlusion-Aware Idle
 
-**Status:** Not started
+**Status:** Phase 1 complete (FramePacer + PacedClock); Phases 2–5 not started
 **Created:** 2026-07-20
 **Depends on:** nothing (61b9fc2 — the `frame().unwrap()` panic fix — already merged)
 
@@ -137,7 +137,8 @@ Decision table for `decide()`:
 | Visible | false | None | `Sleep` |
 | HiddenByEvent | anything | Some(t) | `WakeAt(t)` — logic fires, no render |
 | HiddenByEvent | anything | None | `Sleep` — Occluded(false)/input wakes us |
-| HiddenInferred | anything | any | `WakeAt(min(deadline, last_probe + HEARTBEAT))` |
+| HiddenInferred, probe due | anything | any | `Render` — the probe *is* a frame; its acquire result resolves the state |
+| HiddenInferred, probe not due | anything | any | `WakeAt(min(deadline, last_probe + HEARTBEAT))` |
 
 Rules encoded by the type (each gets a unit test):
 

@@ -292,8 +292,8 @@ pub use api::{HdrConfig, ToneMapOperator};
 
 // Engine re-exports (always available)
 pub use engine::{
-    ActivityState, CursorPosition, DamageRegion, DamageTracker, Engine, InterpolatedQuad,
-    InterpolatedState, LateUniforms, QuadState,
+    ActivityState, CursorPosition, DamageRegion, DamageTracker, DecideInputs, Engine, FramePacer,
+    InterpolatedQuad, InterpolatedState, LateUniforms, Pace, QuadState,
 };
 
 // Layout re-exports (always available)
