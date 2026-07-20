@@ -21,12 +21,12 @@
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::Quad;
 use lumina::Renderer;
-use lumina::backend::{RenderError, SurfaceFailure};
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 
 // ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
@@ -36,18 +36,15 @@ use lumina::{
 #[cfg(feature = "dev-tools")]
 use lumina::{Inspector, Key};
 
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const FPS_SAMPLE_COUNT: usize = 120;
 
 struct BackdropApp {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — freezes automatically while the window is hidden.
+    anim_time: f32,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     blur_radius: f32,
@@ -65,9 +62,7 @@ struct BackdropApp {
 impl BackdropApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             blur_radius: 16.0,
@@ -93,16 +88,14 @@ impl BackdropApp {
     }
 
     /// Rebuilds the ViewTree with current blur settings.
-    fn rebuild_view_tree(&mut self) {
-        if let Some(renderer) = &self.renderer {
-            let (w, h) = renderer.size();
-            let blur = if self.blur_enabled {
-                self.blur_radius
-            } else {
-                0.0
-            };
-            self.view_tree = Some(create_panel_view_tree(w, h, blur));
-        }
+    fn rebuild_view_tree(&mut self, renderer: &Renderer) {
+        let (w, h) = renderer.size();
+        let blur = if self.blur_enabled {
+            self.blur_radius
+        } else {
+            0.0
+        };
+        self.view_tree = Some(create_panel_view_tree(w, h, blur));
     }
 }
 
@@ -264,29 +257,9 @@ fn keycode_to_key(keycode: KeyCode) -> Option<Key> {
     }
 }
 
-impl ApplicationHandler for BackdropApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Backdrop Blur Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        // Create renderer - it handles all GPU setup internally
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        // Configure global backdrop settings
+impl App for BackdropApp {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        // Configure global backdrop settings.
         renderer
             .compositor_mut()
             .set_backdrop_config(lumina::compositor::BackdropConfig {
@@ -296,18 +269,7 @@ impl ApplicationHandler for BackdropApp {
                 ..Default::default()
             });
 
-        // Initialize ViewTree
-        let (w, h) = renderer.size();
-        let blur = if self.blur_enabled {
-            self.blur_radius
-        } else {
-            0.0
-        };
-        self.view_tree = Some(create_panel_view_tree(w, h, blur));
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
+        self.rebuild_view_tree(renderer);
 
         println!("Lumina Backdrop Blur Demo");
         println!("=========================");
@@ -325,99 +287,85 @@ impl ApplicationHandler for BackdropApp {
         println!("Blur radius: {:.1}", self.blur_radius);
         #[cfg(feature = "dev-tools")]
         println!("Inspector: DISABLED (press F12 to enable)");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Let renderer handle resize, scale factor, and cursor events
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
+    // The background animates continuously; keep redrawing while visible.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    // Try inspector first (F12)
-                    #[cfg(feature = "dev-tools")]
-                    if let PhysicalKey::Code(keycode) = event.physical_key
-                        && let Some(key) = keycode_to_key(keycode)
-                    {
-                        let was_enabled = self.inspector.is_enabled();
-                        if self.inspector.handle_key(key) {
-                            if self.inspector.is_enabled() != was_enabled {
-                                println!(
-                                    "Inspector: {}",
-                                    if self.inspector.is_enabled() {
-                                        "ENABLED - hover to highlight, click to select"
-                                    } else {
-                                        "DISABLED"
-                                    }
-                                );
-                            }
-                            if let Some(window) = &self.window {
-                                window.request_redraw();
-                            }
-                            return;
-                        }
-                    }
-
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Space) => {
-                            self.blur_enabled = !self.blur_enabled;
-                            self.rebuild_view_tree();
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                // Try inspector first (F12).
+                #[cfg(feature = "dev-tools")]
+                if let PhysicalKey::Code(keycode) = event.physical_key
+                    && let Some(key) = keycode_to_key(keycode)
+                {
+                    let was_enabled = self.inspector.is_enabled();
+                    if self.inspector.handle_key(key) {
+                        if self.inspector.is_enabled() != was_enabled {
                             println!(
-                                "Backdrop blur: {}",
-                                if self.blur_enabled {
-                                    "ENABLED"
+                                "Inspector: {}",
+                                if self.inspector.is_enabled() {
+                                    "ENABLED - hover to highlight, click to select"
                                 } else {
                                     "DISABLED"
                                 }
                             );
                         }
-                        PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            self.blur_radius = (self.blur_radius + 2.0).min(50.0);
-                            self.rebuild_view_tree();
-                            // Also update global config for tint/downsample
-                            if let Some(renderer) = &mut self.renderer {
-                                let mut config = *renderer.compositor().backdrop_config();
-                                config.blur_radius = self.blur_radius;
-                                renderer.compositor_mut().set_backdrop_config(config);
-                            }
-                            println!("Blur radius: {:.1}", self.blur_radius);
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            self.blur_radius = (self.blur_radius - 2.0).max(1.0);
-                            self.rebuild_view_tree();
-                            // Also update global config for tint/downsample
-                            if let Some(renderer) = &mut self.renderer {
-                                let mut config = *renderer.compositor().backdrop_config();
-                                config.blur_radius = self.blur_radius;
-                                renderer.compositor_mut().set_backdrop_config(config);
-                            }
-                            println!("Blur radius: {:.1}", self.blur_radius);
-                        }
-                        _ => {}
+                        return;
                     }
+                }
+
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                        cx.exit();
+                    }
+                    PhysicalKey::Code(KeyCode::Space) => {
+                        self.blur_enabled = !self.blur_enabled;
+                        self.rebuild_view_tree(cx.renderer);
+                        println!(
+                            "Backdrop blur: {}",
+                            if self.blur_enabled {
+                                "ENABLED"
+                            } else {
+                                "DISABLED"
+                            }
+                        );
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        self.blur_radius = (self.blur_radius + 2.0).min(50.0);
+                        self.rebuild_view_tree(cx.renderer);
+                        // Also update global config for tint/downsample.
+                        let mut config = *cx.renderer.compositor().backdrop_config();
+                        config.blur_radius = self.blur_radius;
+                        cx.renderer.compositor_mut().set_backdrop_config(config);
+                        println!("Blur radius: {:.1}", self.blur_radius);
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        self.blur_radius = (self.blur_radius - 2.0).max(1.0);
+                        self.rebuild_view_tree(cx.renderer);
+                        let mut config = *cx.renderer.compositor().backdrop_config();
+                        config.blur_radius = self.blur_radius;
+                        cx.renderer.compositor_mut().set_backdrop_config(config);
+                        println!("Blur radius: {:.1}", self.blur_radius);
+                    }
+                    _ => {}
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    let (x, y) = renderer.to_logical(position.x as f32, position.y as f32);
-                    self.mouse_pos = (x, y);
+                let (x, y) = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                self.mouse_pos = (x, y);
 
-                    #[cfg(feature = "dev-tools")]
-                    if let Some(view_tree) = &self.view_tree {
-                        self.inspector.update_hover(x, y, view_tree);
-                    }
+                #[cfg(feature = "dev-tools")]
+                if let Some(view_tree) = &self.view_tree {
+                    self.inspector.update_hover(x, y, view_tree);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if state.is_pressed() && button == winit::event::MouseButton::Left {
+                if state.is_pressed() && *button == winit::event::MouseButton::Left {
                     #[cfg(feature = "dev-tools")]
                     if self.inspector.is_enabled()
                         && let Some(view_tree) = &self.view_tree
@@ -443,107 +391,91 @@ impl ApplicationHandler for BackdropApp {
                 }
             }
             WindowEvent::Resized(_) => {
-                // Renderer already handled resize above
-                self.rebuild_view_tree();
-            }
-            WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
-
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let time = self.start_time.elapsed().as_secs_f32();
-                let (width, height) = renderer.size();
-
-                // Background: Procedural animated content
-                let background = create_background_instances(width, height, time);
-
-                // Foreground: Static panels from ViewTree (with backdrop blur in style)
-                let foreground = self
-                    .view_tree
-                    .as_ref()
-                    .map(|tree| tree.generate_quads())
-                    .unwrap_or_default();
-
-                // Add inspector overlay (quads + text) if enabled
-                #[cfg(feature = "dev-tools")]
-                let foreground = {
-                    let mut fg = foreground;
-                    if let Some(view_tree) = &self.view_tree {
-                        let text_measurer = renderer.compositor_mut().text_renderer_mut().unwrap();
-                        let overlay =
-                            self.inspector
-                                .render_overlay(view_tree, width, height, text_measurer);
-                        fg.extend(overlay.quads);
-                        renderer
-                            .compositor_mut()
-                            .queue_positioned_text(&overlay.text);
-                    }
-                    fg
-                };
-
-                // Combine background and foreground - auto-backdrop detection
-                // will see the backdrop flag on foreground quads and apply blur
-                let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
-
-                let clear_color = wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
-                };
-
-                // Renderer handles everything: surface, encoding, backdrop detection, present
-                let rendered = renderer
-                    .frame(clear_color, time)
-                    .and_then(|frame| frame.quads(&all_quads).present());
-                if let Err(e) = rendered {
-                    match e {
-                        // Transient: window hidden or surface reconfiguring —
-                        // skip this frame and render on the next redraw.
-                        RenderError::SurfaceOccluded
-                        | RenderError::SurfaceAcquire(
-                            SurfaceFailure::Lost | SurfaceFailure::Outdated,
-                        ) => {}
-                        e => {
-                            eprintln!("Render error: {e}");
-                        }
-                    }
-                }
-
-                // Track frame time
-                let frame_time = frame_start.elapsed().as_secs_f64();
-                if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-                    self.frame_times.pop_front();
-                }
-                self.frame_times.push_back(frame_time);
-                self.frame_count += 1;
-
-                // Print stats every 120 frames
-                if self.frame_count.is_multiple_of(120) {
-                    println!(
-                        "FPS: {:.1} | Backdrop blur: {}",
-                        self.avg_fps(),
-                        self.blur_enabled
-                    );
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.rebuild_view_tree(cx.renderer);
             }
             _ => {}
         }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+
+        // frame.dt is paced (zero across any hidden interval), so the
+        // animation freezes on occlusion without special-casing it.
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+        let (width, height) = (frame.width, frame.height);
+
+        // Background: procedural animated content.
+        let background = create_background_instances(width, height, time);
+
+        // Foreground: static panels from the ViewTree (backdrop blur in style).
+        let foreground = self
+            .view_tree
+            .as_ref()
+            .map(|tree| tree.generate_quads())
+            .unwrap_or_default();
+
+        // Add inspector overlay (quads + text) if enabled.
+        #[cfg(feature = "dev-tools")]
+        let foreground = {
+            let mut fg = foreground;
+            if let Some(view_tree) = &self.view_tree {
+                let text_measurer = frame.renderer.compositor_mut().text_renderer_mut().unwrap();
+                let overlay =
+                    self.inspector
+                        .render_overlay(view_tree, width, height, text_measurer);
+                fg.extend(overlay.quads);
+                frame
+                    .renderer
+                    .compositor_mut()
+                    .queue_positioned_text(&overlay.text);
+            }
+            fg
+        };
+
+        // Combine background and foreground — auto-backdrop detection sees
+        // the backdrop flag on foreground quads and applies blur.
+        let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
+
+        let clear_color = wgpu::Color {
+            r: 0.05,
+            g: 0.05,
+            b: 0.08,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .quads(&all_quads)
+            .present()?;
+
+        // Track frame time and print stats periodically.
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(frame_time);
+        self.frame_count += 1;
+
+        if self.frame_count.is_multiple_of(120) {
+            println!(
+                "FPS: {:.1} | Backdrop blur: {}",
+                self.avg_fps(),
+                self.blur_enabled
+            );
+        }
+
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = BackdropApp::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina Backdrop Blur Demo")
+        .size(1280, 720)
+        .run(BackdropApp::new())
+        .expect("event loop failed");
 }

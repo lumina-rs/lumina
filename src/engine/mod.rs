@@ -14,10 +14,12 @@ use web_time::Instant;
 pub mod activity;
 mod damage;
 mod interpolation;
+pub mod pacer;
 
 pub use activity::ActivityState;
 pub use damage::{DamageRegion, DamageTracker};
 pub use interpolation::{InterpolatedQuad, InterpolatedState, QuadState};
+pub use pacer::{DecideInputs, FramePacer, Pace};
 
 // Re-export cursor types for convenience
 pub use crate::backend::cursors::{CursorPosition, LateUniforms};
