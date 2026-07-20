@@ -250,6 +250,13 @@ pub(super) fn enqueue_effect(effect: Weak<dyn ReactiveNode>) {
     FLUSH_QUEUE.with(|q| q.borrow_mut().push(effect));
 }
 
+/// Backstop for divergent effect cascades: the most waves one `flush()`
+/// call will process before giving up. A convergent cascade of depth `n`
+/// settles in `n` waves; real dependency chains are a handful deep, so a
+/// flush that reaches 100 waves is effects endlessly re-writing each
+/// other's dependencies. (Preact and Vue cap the equivalent loop at 100.)
+const MAX_FLUSH_WAVES: usize = 100;
+
 /// Runs queued effects until the queue drains.
 ///
 /// Effects that write signals mid-flush mark and append to the live queue —
@@ -257,6 +264,15 @@ pub(super) fn enqueue_effect(effect: Weak<dyn ReactiveNode>) {
 /// same flush and still completes before the outermost `set()` returns.
 /// Re-entrant calls (a `set()` inside a running effect callback) return
 /// immediately; the in-progress flush drains their marks.
+///
+/// A cascade that never converges — effects writing each other's
+/// dependencies with ever-changing values — is cut off after
+/// [`MAX_FLUSH_WAVES`] waves. Debug builds assert; release builds stop
+/// flushing and return. The unprocessed effects stay marked *and queued*
+/// (they must: the mark phase never re-enqueues an already-marked effect),
+/// so the next transaction's flush picks them up rather than stranding
+/// them. The counter is local to one `flush()` call — separate
+/// transactions each get a fresh budget.
 pub(super) fn flush() {
     if FLUSHING.with(Cell::get) {
         return;
@@ -273,11 +289,22 @@ pub(super) fn flush() {
     }
     let _guard = FlushGuard;
 
+    let mut waves = 0;
     loop {
-        let wave = FLUSH_QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
-        if wave.is_empty() {
+        if FLUSH_QUEUE.with(|q| q.borrow().is_empty()) {
             break;
         }
+        waves += 1;
+        debug_assert!(
+            waves <= MAX_FLUSH_WAVES,
+            "reactive flush aborted after {MAX_FLUSH_WAVES} waves: a cascade of effect \
+             writes failed to converge (effects are rewriting each other's dependencies \
+             with ever-changing values)"
+        );
+        if waves > MAX_FLUSH_WAVES {
+            break;
+        }
+        let wave = FLUSH_QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
         for weak in wave {
             // Effects dropped after being queued simply skip.
             if let Some(node) = weak.upgrade() {
