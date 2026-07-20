@@ -1,6 +1,6 @@
 # Frame Pacing Plan: FramePacer, Compositor Runner, Occlusion-Aware Idle
 
-**Status:** Phase 1 complete (FramePacer + PacedClock); Phases 2–5 not started
+**Status:** Phases 1–2 complete (FramePacer, AppLoop runner, vibrancy+backdrop ported); Phases 3–5 not started
 **Created:** 2026-07-20
 **Depends on:** nothing (61b9fc2 — the `frame().unwrap()` panic fix — already merged)
 
@@ -189,20 +189,41 @@ The runner owns, once, correctly:
 
 - `EventLoop` creation, `ControlFlow` driven exclusively by `Pace`
   (`about_to_wait` = feed `decide()`, act on the result).
-- Window/renderer init including the wasm split (async adapter/device via
-  `spawn_local`, `renderer.set_window`, canvas-size query — the rules from
-  CLAUDE.md's WASM section become library code instead of per-example lore).
+- Window/renderer init (`pollster::block_on(Renderer::from_arc_window)`);
+  startup errors are captured and surfaced from `run`, never unwrapped.
 - `observe_window_event` / `observe_frame_result` wiring — the
   `SurfaceOccluded` handling class of bug (61b9fc2) becomes impossible to
   re-introduce in an example.
 - Frame-result classification: transient states silently skipped, real
-  errors surfaced through the runner's error return, never a panic.
-- `event_loop.exit()` guarded off wasm.
+  errors printed, never a panic.
+- `event_loop.exit()`.
+
+**Correction to the original Piece 2 plan (native-only, not wasm):** the web
+target does *not* drive a winit event loop — it runs entirely through
+`LuminaApp` + `requestAnimationFrame` + a canvas (`src/web/bridge.rs`, and
+the `web_demo`/`rich_text_web` examples), with no `ApplicationHandler`
+anywhere. A winit-based runner is therefore inherently native; building a
+winit-on-wasm path would duplicate the existing first-class web runner and
+design for a case that doesn't exist. `AppLoop` is gated
+`#[cfg(not(target_arch = "wasm32"))]`. The cross-platform pacing primitive
+is `FramePacer` (already compiles on wasm); occlusion-aware pacing for the
+web path is a future `LuminaApp` concern, and the browser already throttles
+hidden-tab rAF.
+
+**Continuous animation:** the runner owns no spring/timer engine, so
+`animations_active` is never set by it. Time-driven demos declare
+`App::is_animating() -> bool`; the runner ORs it into `has_continuous`, so
+the pacer gates it on visibility like any other frame driver. A paused demo
+returns `false` and the loop genuinely idles — strictly better than the old
+`ControlFlow::Poll` which spun even while paused. Demos advance their own
+`anim_time` by the paced `FrameCx::dt`, which is zero across hidden
+intervals, so animation freezes on both pause and occlusion with no
+special-casing.
 
 Out of scope for the runner (stated so it doesn't creep): multi-window,
 custom surfaces (games embedding the Compositor keep using it directly),
 anything ViewTree-specific. ViewTree examples still call
-`tree.generate_quads()` inside `run` — the runner doesn't need to know.
+`tree.generate_quads()` inside `render` — the runner doesn't need to know.
 
 ### Piece 3: lumina-ui adoption
 

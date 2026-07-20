@@ -23,21 +23,17 @@
 //!   Q/Escape  - Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::backend::{RenderError, SurfaceFailure};
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::{BackdropConfig, BlurAlgorithm};
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, Renderer, View,
-    ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, View, ViewTree,
 };
 
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1920;
 const WINDOW_HEIGHT: u32 = 1080;
@@ -81,13 +77,13 @@ impl MaterialPreset {
 }
 
 struct VibrancyApp {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+    /// Animation clock in visible seconds — advanced by the paced frame
+    /// delta, so it freezes automatically while the window is hidden and
+    /// (separately) while the user pauses.
+    anim_time: f32,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
-    pause_time: f32,
 
     // Current configuration
     blur_algorithm: BlurAlgorithm,
@@ -108,13 +104,10 @@ struct VibrancyApp {
 impl VibrancyApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             paused: false,
-            pause_time: 0.0,
 
             blur_algorithm: BlurAlgorithm::Kawase,
             blur_radius: 20.0,
@@ -135,7 +128,7 @@ impl VibrancyApp {
         }
     }
 
-    fn update_backdrop_config(&mut self) {
+    fn update_backdrop_config(&self, renderer: &mut Renderer) {
         let config = BackdropConfig {
             algorithm: self.blur_algorithm,
             blur_radius: self.blur_radius,
@@ -150,21 +143,17 @@ impl VibrancyApp {
             reduced_transparency: self.reduced_transparency,
             ..Default::default()
         };
-        if let Some(ref mut renderer) = self.renderer {
-            renderer.compositor_mut().set_backdrop_config(config);
-        }
+        renderer.compositor_mut().set_backdrop_config(config);
     }
 
-    fn rebuild_view_tree(&mut self) {
-        if let Some(renderer) = &self.renderer {
-            let (w, h) = renderer.size();
-            self.view_tree = Some(create_panel_view_tree(
-                w,
-                h,
-                self.blur_radius,
-                &self.presets,
-            ));
-        }
+    fn rebuild_view_tree(&mut self, renderer: &Renderer) {
+        let (w, h) = renderer.size();
+        self.view_tree = Some(create_panel_view_tree(
+            w,
+            h,
+            self.blur_radius,
+            &self.presets,
+        ));
     }
 
     fn avg_fps(&self) -> f64 {
@@ -407,40 +396,14 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-impl ApplicationHandler for VibrancyApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+impl App for VibrancyApp {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        // This demo lets users switch algorithms live, so enable all of them.
+        renderer.enable_all_blur_algorithms()?;
 
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Visual Vibrancy Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        // Create renderer - handles all GPU setup internally
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        // Enable all blur algorithms since this demo lets users switch between them
-        renderer
-            .enable_all_blur_algorithms()
-            .expect("Failed to enable blur algorithms");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
-        // Apply initial config and build view tree
-        self.update_backdrop_config();
-        self.rebuild_view_tree();
+        // Apply initial config and build the panel view tree.
+        self.update_backdrop_config(renderer);
+        self.rebuild_view_tree(renderer);
 
         println!("\n========================================");
         println!("   Lumina Visual Vibrancy Demo");
@@ -462,223 +425,197 @@ impl ApplicationHandler for VibrancyApp {
         println!("  Q/Escape  - Quit\n");
 
         self.print_status();
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Let renderer handle resize and scale factor
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
+    // Animate continuously while visible and running; idle when paused.
+    // Occlusion still stops rendering regardless of this flag.
+    fn is_animating(&self) -> bool {
+        !self.paused
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Space) => {
-                            self.paused = !self.paused;
-                            if self.paused {
-                                self.pause_time = self.start_time.elapsed().as_secs_f32();
-                            } else {
-                                self.start_time = Instant::now()
-                                    - std::time::Duration::from_secs_f32(self.pause_time);
-                            }
-                            println!(
-                                "Animation: {}",
-                                if self.paused { "PAUSED" } else { "RUNNING" }
-                            );
-                        }
-
-                        // Algorithm selection
-                        PhysicalKey::Code(KeyCode::Digit1) => {
-                            self.blur_algorithm = BlurAlgorithm::Gaussian;
-                            self.update_backdrop_config();
-                            println!("Algorithm: Gaussian (highest quality, ~2.1ms @ 1080p)");
-                        }
-                        PhysicalKey::Code(KeyCode::Digit2) => {
-                            self.blur_algorithm = BlurAlgorithm::Kawase;
-                            self.update_backdrop_config();
-                            println!("Algorithm: Kawase (balanced, ~0.3ms @ 1080p)");
-                        }
-                        PhysicalKey::Code(KeyCode::Digit3) => {
-                            self.blur_algorithm = BlurAlgorithm::DualFilter;
-                            self.update_backdrop_config();
-                            println!("Algorithm: DualFilter (fastest, ~0.15ms @ 1080p)");
-                        }
-
-                        // Blur radius
-                        PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            self.blur_radius = (self.blur_radius + 2.0).min(60.0);
-                            self.update_backdrop_config();
-                            self.rebuild_view_tree();
-                            println!("Blur radius: {:.1}", self.blur_radius);
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            self.blur_radius = (self.blur_radius - 2.0).max(1.0);
-                            self.update_backdrop_config();
-                            self.rebuild_view_tree();
-                            println!("Blur radius: {:.1}", self.blur_radius);
-                        }
-
-                        // Vibrancy
-                        PhysicalKey::Code(KeyCode::KeyV) => {
-                            self.vibrancy = (self.vibrancy + 0.1).min(2.5);
-                            self.update_backdrop_config();
-                            println!("Vibrancy: {:.2}", self.vibrancy);
-                        }
-                        PhysicalKey::Code(KeyCode::KeyB) => {
-                            self.vibrancy = (self.vibrancy - 0.1).max(0.0);
-                            self.update_backdrop_config();
-                            println!("Vibrancy: {:.2}", self.vibrancy);
-                        }
-
-                        // Noise
-                        PhysicalKey::Code(KeyCode::KeyN) => {
-                            self.noise_intensity = (self.noise_intensity + 0.005).min(0.1);
-                            self.update_backdrop_config();
-                            println!("Noise: {:.3}", self.noise_intensity);
-                        }
-                        PhysicalKey::Code(KeyCode::KeyM) => {
-                            self.noise_intensity = (self.noise_intensity - 0.005).max(0.0);
-                            self.update_backdrop_config();
-                            println!("Noise: {:.3}", self.noise_intensity);
-                        }
-
-                        // Linear color space
-                        PhysicalKey::Code(KeyCode::KeyL) => {
-                            self.linear_space = !self.linear_space;
-                            self.update_backdrop_config();
-                            println!(
-                                "Linear color space: {} ({})",
-                                self.linear_space,
-                                if self.linear_space {
-                                    "prevents dark halos"
-                                } else {
-                                    "may show halos around bright objects"
-                                }
-                            );
-                        }
-
-                        // Reduced transparency (accessibility)
-                        PhysicalKey::Code(KeyCode::KeyR) => {
-                            self.reduced_transparency = !self.reduced_transparency;
-                            self.update_backdrop_config();
-                            println!(
-                                "Reduced transparency: {} (accessibility mode)",
-                                self.reduced_transparency
-                            );
-                        }
-
-                        // Print full status
-                        PhysicalKey::Code(KeyCode::KeyS) => {
-                            self.print_status();
-                        }
-
-                        _ => {}
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                        cx.exit();
                     }
+                    PhysicalKey::Code(KeyCode::Space) => {
+                        self.paused = !self.paused;
+                        println!(
+                            "Animation: {}",
+                            if self.paused { "PAUSED" } else { "RUNNING" }
+                        );
+                    }
+
+                    // Algorithm selection
+                    PhysicalKey::Code(KeyCode::Digit1) => {
+                        self.blur_algorithm = BlurAlgorithm::Gaussian;
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Algorithm: Gaussian (highest quality, ~2.1ms @ 1080p)");
+                    }
+                    PhysicalKey::Code(KeyCode::Digit2) => {
+                        self.blur_algorithm = BlurAlgorithm::Kawase;
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Algorithm: Kawase (balanced, ~0.3ms @ 1080p)");
+                    }
+                    PhysicalKey::Code(KeyCode::Digit3) => {
+                        self.blur_algorithm = BlurAlgorithm::DualFilter;
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Algorithm: DualFilter (fastest, ~0.15ms @ 1080p)");
+                    }
+
+                    // Blur radius (also affects the view tree's backdrop_blur)
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        self.blur_radius = (self.blur_radius + 2.0).min(60.0);
+                        self.update_backdrop_config(cx.renderer);
+                        self.rebuild_view_tree(cx.renderer);
+                        println!("Blur radius: {:.1}", self.blur_radius);
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        self.blur_radius = (self.blur_radius - 2.0).max(1.0);
+                        self.update_backdrop_config(cx.renderer);
+                        self.rebuild_view_tree(cx.renderer);
+                        println!("Blur radius: {:.1}", self.blur_radius);
+                    }
+
+                    // Vibrancy
+                    PhysicalKey::Code(KeyCode::KeyV) => {
+                        self.vibrancy = (self.vibrancy + 0.1).min(2.5);
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Vibrancy: {:.2}", self.vibrancy);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyB) => {
+                        self.vibrancy = (self.vibrancy - 0.1).max(0.0);
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Vibrancy: {:.2}", self.vibrancy);
+                    }
+
+                    // Noise
+                    PhysicalKey::Code(KeyCode::KeyN) => {
+                        self.noise_intensity = (self.noise_intensity + 0.005).min(0.1);
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Noise: {:.3}", self.noise_intensity);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyM) => {
+                        self.noise_intensity = (self.noise_intensity - 0.005).max(0.0);
+                        self.update_backdrop_config(cx.renderer);
+                        println!("Noise: {:.3}", self.noise_intensity);
+                    }
+
+                    // Linear color space
+                    PhysicalKey::Code(KeyCode::KeyL) => {
+                        self.linear_space = !self.linear_space;
+                        self.update_backdrop_config(cx.renderer);
+                        println!(
+                            "Linear color space: {} ({})",
+                            self.linear_space,
+                            if self.linear_space {
+                                "prevents dark halos"
+                            } else {
+                                "may show halos around bright objects"
+                            }
+                        );
+                    }
+
+                    // Reduced transparency (accessibility)
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        self.reduced_transparency = !self.reduced_transparency;
+                        self.update_backdrop_config(cx.renderer);
+                        println!(
+                            "Reduced transparency: {} (accessibility mode)",
+                            self.reduced_transparency
+                        );
+                    }
+
+                    // Print full status
+                    PhysicalKey::Code(KeyCode::KeyS) => {
+                        self.print_status();
+                    }
+
+                    _ => {}
                 }
             }
             WindowEvent::Resized(_) => {
-                // Renderer already handled resize above
-                self.rebuild_view_tree();
-            }
-            WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
-
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let time = if self.paused {
-                    self.pause_time
-                } else {
-                    self.start_time.elapsed().as_secs_f32()
-                };
-
-                let (width, height) = renderer.size();
-
-                // Background: Animated procedural content
-                let background = create_background_instances(width, height, time);
-
-                // Foreground: Static panels from ViewTree (with backdrop blur in style)
-                let foreground = self
-                    .view_tree
-                    .as_ref()
-                    .map(|tree| tree.generate_quads())
-                    .unwrap_or_default();
-
-                // Combine all quads - auto-backdrop detection sees the backdrop flag
-                let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
-
-                let clear_color = wgpu::Color {
-                    r: 0.08,
-                    g: 0.08,
-                    b: 0.12,
-                    a: 1.0,
-                };
-
-                // Renderer handles everything: surface, encoding, backdrop detection, present
-                let rendered = renderer
-                    .frame(clear_color, time)
-                    .and_then(|frame| frame.quads(&all_quads).present());
-                if let Err(e) = rendered {
-                    match e {
-                        // Transient: window hidden or surface reconfiguring —
-                        // skip this frame and render on the next redraw.
-                        RenderError::SurfaceOccluded
-                        | RenderError::SurfaceAcquire(
-                            SurfaceFailure::Lost | SurfaceFailure::Outdated,
-                        ) => {}
-                        e => {
-                            eprintln!("Render error: {e}");
-                        }
-                    }
-                }
-
-                // Track frame time
-                let frame_time = frame_start.elapsed().as_secs_f64();
-                if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-                    self.frame_times.pop_front();
-                }
-                self.frame_times.push_back(frame_time);
-                self.frame_count += 1;
-
-                // Print stats every 180 frames (~3 seconds at 60fps)
-                if self.frame_count.is_multiple_of(180) {
-                    let algo = match self.blur_algorithm {
-                        BlurAlgorithm::Gaussian => "Gaussian",
-                        BlurAlgorithm::Kawase => "Kawase",
-                        BlurAlgorithm::DualFilter => "DualFilter",
-                    };
-                    println!(
-                        "FPS: {:.1} | {} | Radius: {:.0} | Vibrancy: {:.1}",
-                        self.avg_fps(),
-                        algo,
-                        self.blur_radius,
-                        self.vibrancy
-                    );
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                // The runner already forwarded the resize to the renderer;
+                // rebuild the view tree for the new dimensions.
+                self.rebuild_view_tree(cx.renderer);
             }
             _ => {}
         }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+
+        // Advance the animation only while running. frame.dt is paced —
+        // already zero across any hidden interval — so this freezes on both
+        // pause and occlusion without special-casing either.
+        if !self.paused {
+            self.anim_time += frame.dt;
+        }
+        let time = self.anim_time;
+        let (width, height) = (frame.width, frame.height);
+
+        // Background: animated procedural content.
+        let background = create_background_instances(width, height, time);
+
+        // Foreground: static panels from the ViewTree (backdrop blur in style).
+        let foreground = self
+            .view_tree
+            .as_ref()
+            .map(|tree| tree.generate_quads())
+            .unwrap_or_default();
+
+        // Combine all quads — auto-backdrop detection sees the backdrop flag.
+        let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
+
+        let clear_color = wgpu::Color {
+            r: 0.08,
+            g: 0.08,
+            b: 0.12,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .quads(&all_quads)
+            .present()?;
+
+        // Track frame time and print stats periodically.
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(frame_time);
+        self.frame_count += 1;
+
+        if self.frame_count.is_multiple_of(180) {
+            let algo = match self.blur_algorithm {
+                BlurAlgorithm::Gaussian => "Gaussian",
+                BlurAlgorithm::Kawase => "Kawase",
+                BlurAlgorithm::DualFilter => "DualFilter",
+            };
+            println!(
+                "FPS: {:.1} | {} | Radius: {:.0} | Vibrancy: {:.1}",
+                self.avg_fps(),
+                algo,
+                self.blur_radius,
+                self.vibrancy
+            );
+        }
+
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = VibrancyApp::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina Visual Vibrancy Demo")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(VibrancyApp::new())
+        .expect("event loop failed");
 }

@@ -28,6 +28,12 @@
 
 // Core modules (always available)
 pub mod api;
+/// Native, occlusion-aware event-loop runner ([`app_loop::AppLoop`]).
+///
+/// Web apps use [`web::LuminaApp`] instead — the browser drives rendering
+/// via `requestAnimationFrame`, not a winit event loop.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod app_loop;
 pub mod backend;
 pub mod compositor;
 pub mod engine;
