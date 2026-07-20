@@ -1,6 +1,8 @@
 # Glitch-Free Reactive Core Plan
 
-**Status: DRAFT — parked until triggered.** Trigger on whichever comes first: (a) lumina-ui's build path starts mixing raw-signal and derived reads in the same build closures (the moment both `viewport()` and a `Computed<SizeClass>` are readable, a diamond is one innocent line away), or (b) the first double-triggered presence/FLIP/spring side effect traced to a glitch run. Nothing currently shipping depends on this.
+**Status: COMPLETE (2026-07-18, branch `reactive-core`).** Implemented as specified: audit recorded below (no consumers rely on nested execution, so phases 2–4 landed as one rewrite commit), `src/api/state.rs` became the `src/api/state/` module (node/signal/computed/effect), all semantics-change tests flipped, new diamond/laziness/re-tracking/cycle/drop tests plus the randomized-DAG proptest are in `state/tests.rs` and `state/proptests.rs`, and lumina-ui's RESPONSIVE_DESIGN.md rebuild-granularity note was updated (lumina-ui 688034c). One deliberate deviation from the Design section: the `ReactiveNode` trait exposes `state`/`set_state`/`for_each_observer` accessors and the mark phase lives in free functions (`mark_dirty`/`mark_check`) rather than a `mark()` method — same algorithm, less duplication across the three node types. The original trigger analysis is kept below for context.
+
+**Original trigger (for the record):** whichever comes first: (a) lumina-ui's build path starts mixing raw-signal and derived reads in the same build closures (the moment both `viewport()` and a `Computed<SizeClass>` are readable, a diamond is one innocent line away), or (b) the first double-triggered presence/FLIP/spring side effect traced to a glitch run.
 
 ## Context
 
@@ -111,6 +113,16 @@ Signal write variants map cleanly:
 | Nested effect runs mid-`set()` | Effects run from the flush queue, still before `set()` returns | Ordering contract preserved; *nesting* is not |
 
 The last row needs a **pre-implementation audit**: grep every `Effect::new`/`Signal::set` consumer (`src/web/bridge.rs`, `src/layout/timer.rs`, `src/math/animation_events.rs`, `src/api/events.rs`, `src/api/view.rs`; lumina-ui `app.rs`, `component.rs` (7 sites), `theme/mod.rs`, `widgets/`) for reliance on *nested* execution order — effect X observing effect Y's writes mid-run. Expected: none, since batching already defers nesting today and nothing may depend on non-batched nesting specifically. Verify, don't assume.
+
+### Audit findings (2026-07-18)
+
+Both repos swept exhaustively; **no SUSPECT sites**. The semantics changes above are unobservable to all current consumers.
+
+**lumina**: `Effect`/`Computed` are instantiated in exactly one place — `state.rs`'s own `#[cfg(test)]` module. Zero production creation sites. The `Effect` in `compositor/render/*` is an unrelated render-plan enum. Apparent usage in `web/bridge.rs`, `api/view.rs`, `api/events.rs`, `layout/timer.rs` is doc examples or tests. The only production signal writes (`math/animation_events.rs` `emit_*` → `set_unchecked`) fire from frame-loop tick code at top level, never inside an effect callback.
+
+**lumina-ui**: zero `Computed`/`memo` sites (so the laziness changes have no consumers). Exactly two production effects, both build effects — `component.rs:162` and `app.rs:1086` — plus five test effects. Every effect callback writes only non-reactive `Cell`/`RefCell` state (`pending_view`, `dirty`, `needs_rebuild`, `first_run`); all 402 `Signal` write sites live in event handlers or per-frame/lifecycle code running from top-level dispatch. The one behavior lumina-ui depends on — top-level `set()` synchronously re-running build effects before returning — is preserved by the rewrite.
+
+Consequence for sequencing: with no external consumers to keep afloat mid-migration, phases 2–4 need no intermediate scaffolding (there is nothing to break between commits); they land as one coherent rewrite commit, with the test suite as the gate.
 
 ## Validation
 
