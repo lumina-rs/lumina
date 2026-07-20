@@ -1277,10 +1277,25 @@ pub struct CompositorResources {
 
     /// Instance buffer for SDF text rendering (separate from raster text buffer).
     ///
-    /// SdfTextInstance is 160 bytes vs TextInstance's 80 bytes, so they need
+    /// SdfTextInstance is 192 bytes vs TextInstance's 80 bytes, so they need
     /// separate buffers to avoid overflow when both are used in the same frame.
     #[cfg(feature = "text-sdf")]
     pub sdf_text_instance_buffer: Option<wgpu::Buffer>,
+
+    /// Instance buffer for SDF text rendered into fade-layer RTTs, appended
+    /// at [`rtt_sdf_text_append_cursor`](Self::rtt_sdf_text_append_cursor) —
+    /// the SDF twin of [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
+    /// The shared [`sdf_text_instance_buffer`](Self::sdf_text_instance_buffer)
+    /// can't serve these passes: it belongs to the clipped path's single
+    /// offset-0 upload, which would clobber appended fade glyphs before the
+    /// deferred RTT passes execute.
+    #[cfg(feature = "text-sdf")]
+    pub rtt_sdf_text_instance_buffer: Option<wgpu::Buffer>,
+
+    /// Per-frame append cursor into
+    /// [`rtt_sdf_text_instance_buffer`](Self::rtt_sdf_text_instance_buffer).
+    #[cfg(feature = "text-sdf")]
+    pub rtt_sdf_text_append_cursor: usize,
 
     // === Feedback effect resources ===
     /// Feedback pipeline for render-to-texture effects (trails, tunnels, warp).
@@ -1361,8 +1376,11 @@ impl CompositorResources {
             self.rtt_text_append_cursor = 0;
         }
         #[cfg(feature = "text-sdf")]
-        if let Some(p) = self.sdf_text_pipeline.as_ref() {
-            p.begin_frame_uniforms();
+        {
+            if let Some(p) = self.sdf_text_pipeline.as_ref() {
+                p.begin_frame_uniforms();
+            }
+            self.rtt_sdf_text_append_cursor = 0;
         }
     }
 

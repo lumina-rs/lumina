@@ -50,6 +50,32 @@ pub(crate) fn scale_plain_glyph(
     }
 }
 
+/// Scales an SDF glyph instance's position and size relative to a text
+/// origin (subtree zoom), mirroring [`scale_plain_glyph`].
+///
+/// `screen_px_range` scales with the glyph: it counts screen pixels per SDF
+/// distance unit, which grows with the rendered size — leaving it fixed would
+/// widen the anti-aliasing ramp under zoom and soften exactly the text the
+/// scalable flag promises stays sharp.
+#[cfg(feature = "text-sdf")]
+#[inline]
+pub(crate) fn scale_sdf_glyph(
+    inst: &crate::backend::buffers::SdfTextInstance,
+    text_scale: f32,
+    origin: [f32; 2],
+) -> crate::backend::buffers::SdfTextInstance {
+    let mut out = *inst;
+    out.position = [
+        origin[0] + (inst.position[0] - origin[0]) * text_scale,
+        origin[1] + (inst.position[1] - origin[1]) * text_scale,
+    ];
+    out.size = [inst.size[0] * text_scale, inst.size[1] * text_scale];
+    out.origin[0] *= text_scale;
+    out.origin[1] *= text_scale;
+    out.origin[2] *= text_scale; // screen_px_range
+    out
+}
+
 /// Scales a styled glyph instance's position and size relative to a text origin.
 #[inline]
 pub(crate) fn scale_styled_glyph(
@@ -716,24 +742,7 @@ fn render_sdf_text(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // SDF glyphs are shaped at a fixed layout size and rescaled to the target
-        // size at render time, so the atlas stays size-independent. Metrics
-        // (font size, line height, and any wrap/ellipsize width) are expressed in
-        // that layout space, then the shared overflow decision is applied.
-        let base_size = 24.0; // Fixed layout size for metric calculation
-        let layout_max_width = text.max_width.map(|w| w * (base_size / text.font_size));
-        let buffer = super::text_helpers::create_buffer_for_overflow(
-            text_renderer,
-            &text.content,
-            base_size,
-            base_size * 1.25,
-            layout_max_width,
-            text.overflow,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
-        );
+        let buffer = super::text_helpers::create_sdf_text_buffer(text_renderer, text);
 
         // Prepare SDF instances at the target font size. Style effects
         // (outline, shadow) map onto the SDF instance's native fields.
