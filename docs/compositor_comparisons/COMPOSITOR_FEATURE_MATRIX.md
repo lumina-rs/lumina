@@ -1,6 +1,6 @@
 # Compositor Feature Matrix
 
-> **Last Updated:** 2026-03-12
+> **Last Updated:** 2026-07-20
 
 Comprehensive comparison of Lumina's compositor capabilities against industry-standard compositing systems.
 
@@ -216,7 +216,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Occlusion culling** | :white_check_mark: | :white_check_mark: | :white_check_mark: | `OcclusionTracker` skips fully occluded layers |
 | **Async rendering** | :x: | :white_check_mark: | :white_check_mark: | Non-blocking render |
 | **Memory budgets** | :x: | :white_check_mark: | :white_check_mark: | Texture/buffer limits |
-| **Profiling hooks** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Timeline overlay in dev-tools |
+| **Profiling hooks** | :white_check_mark: | :white_check_mark: | :white_check_mark: | wgpu-profiler GPU pass timestamps, frame profiler + overlay, devtools wire protocol |
 | **Buffer pooling** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Reusable instance buffers |
 | **Region blur pool** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Texture arrays for per-region blur |
 | **Pipeline pre-warming** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Compile shaders at init, not first use |
@@ -275,12 +275,90 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Per-region blur** | :white_check_mark: | :x: | :x: | :x: | :x: |
 | **SDF text** | :white_check_mark: | :x: | :x: | :x: | :x: |
 | **Text decorations** | :white_check_mark: | :large_orange_diamond: | :large_orange_diamond: | :white_check_mark: | :x: |
+| **GPU pass profiling** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Frame/CPU profiling** | :white_check_mark: | :white_check_mark: | :white_check_mark: | :x: | :x: |
+| **Element inspector** | :white_check_mark: | :x: | :large_orange_diamond: | :large_orange_diamond: | :white_check_mark: |
+| **Render debug overlays** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Time-travel debugging** | :large_orange_diamond: | :white_check_mark: | :x: | :x: | :x: |
+| **Hot reload** | :large_orange_diamond: | :x: | :x: | :white_check_mark: | :x: |
+| **Remote debug protocol** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Web (wasm) deploy** | :white_check_mark: | :large_orange_diamond: | :white_check_mark: | :large_orange_diamond: | :large_orange_diamond: |
+| **Web accessibility** | :white_check_mark: | :x: | :x: | :x: | :x: |
+| **Android deploy** | :x: | :x: | :large_orange_diamond: | :white_check_mark: | :x: |
+| **iOS deploy** | :x: | :x: | :large_orange_diamond: | :white_check_mark: | :x: |
 
 Floem column verified against its main branch, 2026-07-19: no accesskit dependency
 (their issue #8, open since 2023); IME works with an open bug tail (editor
 delete-composed-text unimplemented); gradients only via a raw `peniko::Brush`
 background, no styling props; text shaping is cosmic-text in released 0.2.0,
 parley on main.
+
+Tooling rows surveyed 2026-07-19. What each cell means:
+
+- **GPU pass profiling** — per-pass GPU execution timing via timestamp queries,
+  exposed as an app-facing API. Lumina: `gpu-profiler` feature wrapping
+  wgpu-profiler (`compositor/gpu_timestamps.rs`). No Rust UI framework offers
+  this to applications; Vello integrates wgpu-profiler, but only in its own
+  dev/example harness.
+- **Frame/CPU profiling** — Lumina: `profiler` feature, 300-frame ring buffer
+  with p95 stats, in-engine overlay. Iced: Comet companion app (F12) with
+  presentation metrics (0.14). egui: one-line puffin flamegraph integration.
+- **Element inspector** — runtime widget-tree picking with layout/style data.
+  Lumina: F12 inspector (`tools/inspector.rs`) plus serializable wire protocol.
+  egui: partial — hover-callstack + `inspection` feature, no tree navigation.
+  Slint: partial — element selection/outline lives in the design-time
+  live-preview, not in a running app. Floem: browser-devtools-style Element
+  inspector.
+- **Render debug overlays** — shader-side diagnostics (Lumina: z-index heatmap,
+  render-layer, material-id, SDF wireframe via `DebugOverlayMode`).
+- **Time-travel debugging** — Iced 0.14 replays full application message
+  history. Lumina: partial — physics recorder + timeline scrubber replays
+  animation/spring state, not app state.
+- **Hot reload** — Lumina: partial — theme files only (`tools/hot_reload.rs`).
+  Slint: full live-preview of `.slint` UI without restart.
+- **Remote debug protocol** — Lumina: WebSocket devtools server (lumina-devtools)
+  streaming tree diffs/frame captures/tracing spans, plus an MCP server so AI
+  agents can launch, inspect, drive, and screenshot an app. Nothing comparable
+  exists in the ecosystem.
+
+GPUI (Zed) is not a column here but is the nearest inspector comparator: debug
+builds ship element picking with live style manipulation and jump-to-code, but
+its profiling is CPU task timing only — no GPU timestamps.
+
+Deploy-target rows surveyed 2026-07-20. What each cell means:
+
+- **Web (wasm) deploy** — the browser as a documented, supported target, not
+  "it compiles." Lumina: first-class — bundled fonts, canvas sizing,
+  WebGPU-strict shaders, WebIme, all CI-gated on `wasm32-unknown-unknown`.
+  egui: the only real peer — eframe's web runtime (WebGL2/WebGPU) is a primary
+  deployment story; egui.rs itself runs as wasm. Iced: partial — the README
+  lists "the Web" but the DOM runtime (`iced_web`) was abandoned years ago and
+  what remains is the winit+wgpu path with no dedicated web docs. Slint:
+  partial by their own admission — canvas+WebGL via FemtoVG, Rust only, docs
+  say "currently not recommended for building general-purpose web
+  applications." Floem: experimental, initial support only (their PR #527).
+  Honest caveat in the other direction: egui reaches WebGL2-only browsers;
+  Lumina is WebGPU-only, so egui runs where we don't until WebGPU rollout
+  completes (Firefox stable is still partial).
+- **Web accessibility** — screen-reader support in the browser build. Lumina:
+  ARIA bridge (`a11y/web.rs`), no feature flag needed on wasm. No competitor
+  has any: AccessKit ships no web adapter (egui, Iced inherit that gap), and
+  Slint's docs state screen readers are unavailable in the browser. As far as
+  we can verify, Lumina is the only Rust GPU UI stack with browser
+  accessibility — pair this row with the wasm row; egui passes one, fails the
+  other.
+- **Android / iOS deploy** — Slint is the only framework that genuinely ships
+  mobile: platform guides for both, safe-area + virtual-keyboard insets
+  (improved in 1.15, 2026-02), Rust + C++ on Android, Rust-only on iOS; both
+  ports NLnet-funded. egui: partial — eframe merged Android plumbing
+  (emilk/egui#5318, 2024-12: you thread `AndroidApp` through `NativeOptions`
+  yourself; the example ignores status/navigation bars) and lists mobile in
+  its docs, but iOS as a packaged target is still an open request
+  (emilk/egui#3117). Iced: community scaffolding only (mobile support is
+  iced-rs/iced#302, open since 2020). Floem and GPUI: desktop only. For
+  Lumina the gap is platform integration (safe areas, lifecycle, keyboard
+  insets — WebIme already covers a slice), not rendering: winit is the same
+  windowing layer egui's Android path rides on.
 
 ### Lumina Differentiators
 1. **Backdrop blur**: No other Rust UI framework has this
@@ -293,6 +371,7 @@ parley on main.
 8. **Compositor-first**: Designed as infrastructure for framework authors
 9. **GPU pass profiling**: App-facing per-pass GPU timestamps (no other Rust UI framework has this)
 10. **Agent-drivable devtools**: WebSocket wire protocol + MCP server for automated visual testing
+11. **Accessible web deploy**: first-class wasm target *with* an ARIA bridge and web IME — every competitor fails at least one half
 
 ---
 
@@ -376,6 +455,8 @@ cosmic-text/COLRv1 plans.
 19. **Z-ordering** for layer management
 20. **Occlusion culling** for performance
 21. **SDF text** for resolution-independent rendering
+22. **GPU pass profiling** via wgpu-profiler timestamps (unique among Rust UI frameworks)
+23. **Agent-drivable devtools** — WebSocket protocol + MCP server (unique in the ecosystem)
 
 ### Remaining Gaps for Production Use
 1. **Masks**: Required for reveal animations, profile circles (Phase 1 shape masking done; texture masks remaining)
@@ -398,6 +479,7 @@ cosmic-text/COLRv1 plans.
 3. Multi-window support
 4. Notifications
 5. High contrast mode support
+6. Android/iOS deploy targets (Slint is the only Rust competitor shipping these; the work is platform integration, not rendering)
 
 ---
 
@@ -419,3 +501,24 @@ Substrate comparison sources (section J):
 - [vello_cpu docs](https://docs.rs/vello_cpu/latest/vello_cpu/) / [vello_hybrid docs](https://docs.rs/vello_hybrid/latest/vello_hybrid/)
 - [Vello releases](https://github.com/linebender/vello/releases)
 - [Linebender in 2026 Q1](https://linebender.org/blog/tmil-25/), [December 2025](https://linebender.org/blog/tmil-24/), [July 2025 (vello_cpu benchmarks)](https://linebender.org/blog/tmil-19/)
+
+Tooling row sources:
+
+- [Iced 0.14 release notes (Comet, time travel)](https://github.com/iced-rs/iced/releases)
+- [puffin_egui (egui CPU flamegraphs)](https://github.com/EmbarkStudios/puffin/tree/main/puffin_egui)
+- [Slint 1.13 live-preview](https://slint.dev/blog/slint-1.13-released)
+- [GPUI inspector README](https://github.com/zed-industries/zed/blob/main/crates/inspector_ui/README.md)
+- [wgpu-profiler](https://github.com/Wumpf/wgpu-profiler)
+
+Deploy-target row sources:
+
+- [Slint mobile platform docs](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/general/)
+- [Slint 1.15 release (safe-area/keyboard insets)](https://slint.dev/blog/slint-1.15-released)
+- [Slint web platform docs ("not recommended for general-purpose web applications")](https://docs.slint.dev/latest/docs/slint/guide/platforms/web/)
+- [NLnet: Slint on iOS](https://nlnet.nl/project/SlintiOS/) / [Slint port for Android](https://nlnet.nl/project/SlintAndroid/)
+- [eframe docs (platform list)](https://docs.rs/eframe/latest/eframe/)
+- [eframe Android support PR — emilk/egui#5318](https://github.com/emilk/egui/pull/5318)
+- [egui iOS native target request — emilk/egui#3117](https://github.com/emilk/egui/issues/3117)
+- [Iced mobile support — iced-rs/iced#302](https://github.com/iced-rs/iced/issues/302)
+- [iced_web (abandoned DOM runtime)](https://github.com/iced-rs/iced_web)
+- [Floem initial wasm support — lapce/floem#527](https://github.com/lapce/floem/releases)
