@@ -17,6 +17,11 @@ struct Uniforms {
     viewport_atlas: vec4<f32>,
     // [sdf_range, blend_space (1.0 = raw target, gamma-encode output), pad, pad]
     params: vec4<f32>,
+    // [offset_x, offset_y, pad, pad] — render target origin in content space.
+    // Zero for the main pass; inside a scroll/filter RTT it maps instance
+    // positions (content space) into the target's local space, and maps
+    // fragment positions back for the clip-rect test.
+    viewport_offset: vec4<f32>,
 }
 
 // sRGB encode (IEC 61966-2-1) for raw UNORM targets.
@@ -57,6 +62,7 @@ struct InstanceInput {
     @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, _, _] (UV units)
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1]
     @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
+    @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
 }
 
 // Vertex outputs
@@ -70,6 +76,7 @@ struct VertexOutput {
     @location(5) shadow_offset: vec2<f32>,
     @location(6) screen_px_range: f32,
     @location(7) glyph_uv_bounds: vec4<f32>,
+    @location(8) @interpolate(flat) clip_rect: vec4<f32>,
 }
 
 // Compute median of three values (MSDF reconstruction)
@@ -143,10 +150,12 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
     }
 
-    // Convert to NDC
+    // Convert to NDC. viewport_offset shifts content-space positions into
+    // the render target's local space (zero for the main pass).
+    let view_pos = pixel_pos - uniforms.viewport_offset.xy;
     let ndc = vec2<f32>(
-        (pixel_pos.x / uniforms.viewport_atlas.xy.x) * 2.0 - 1.0,
-        1.0 - (pixel_pos.y / uniforms.viewport_atlas.xy.y) * 2.0
+        (view_pos.x / uniforms.viewport_atlas.xy.x) * 2.0 - 1.0,
+        1.0 - (view_pos.y / uniforms.viewport_atlas.xy.y) * 2.0
     );
 
     // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
@@ -166,12 +175,25 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.shadow_offset = instance.inst_shadow_params.xy;
     out.screen_px_range = screen_px_range;
     out.glyph_uv_bounds = instance.inst_glyph_uv_bounds;
+    out.clip_rect = instance.inst_clip_rect;
 
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Fragment-shader clipping — replaces hardware scissor rects.
+    // clip_position.xy is in render-target pixels; adding viewport_offset
+    // maps it back to content space, where instance clip rects live.
+    // Mirrors the same mapping in text.wgsl. Discard demotes to a helper
+    // invocation (derivatives stay valid), so the textureSample below
+    // remains legal under WebGPU's uniformity analysis.
+    let frag = in.clip_position.xy + uniforms.viewport_offset.xy;
+    let cr = in.clip_rect;
+    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+        discard;
+    }
+
     // Sample MTSDF atlas safely
     let mtsdf = sample_atlas_safe(in.uv, in.glyph_uv_bounds);
 

@@ -735,16 +735,36 @@ fn render_sdf_text(
             text.font_features.as_ref(),
         );
 
-        // Prepare SDF instances at the target font size
-        let instances = text_renderer.prepare_buffer_sdf(
-            &buffer,
-            sdf_atlas,
-            sdf_generator,
-            queue,
-            text.position,
-            text.color.into(),
-            text.font_size, // Target render size
-        );
+        // Prepare SDF instances at the target font size. Style effects
+        // (outline, shadow) map onto the SDF instance's native fields.
+        let instances = if let Some(style) = text.style {
+            text_renderer.prepare_buffer_sdf_styled(
+                &buffer,
+                sdf_atlas,
+                sdf_generator,
+                queue,
+                text.position,
+                style,
+                text.font_size, // Target render size
+            )
+        } else {
+            text_renderer.prepare_buffer_sdf(
+                &buffer,
+                sdf_atlas,
+                sdf_generator,
+                queue,
+                text.position,
+                text.color.into(),
+                text.font_size, // Target render size
+            )
+        };
+
+        // Clip bounds live in logical content space; the fragment shader
+        // compares against physical pixel positions, so scale them up front.
+        let phys_clip = match text.clip_bounds {
+            Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+            None => [0.0, 0.0, 100_000.0, 100_000.0],
+        };
 
         // Apply z_index to each glyph instance (normalized later before GPU upload)
         let z = text.z_index;
@@ -752,11 +772,13 @@ fn render_sdf_text(
             sdf_instances.extend(instances.iter().map(|i| {
                 let mut scaled = i.scaled(scale);
                 scaled.z_index[0] = z;
+                scaled.clip_rect = phys_clip;
                 scaled
             }));
         } else {
             sdf_instances.extend(instances.into_iter().map(|mut i| {
                 i.z_index[0] = z;
+                i.clip_rect = phys_clip;
                 i
             }));
         }
@@ -807,7 +829,7 @@ fn render_sdf_text(
     .with_blend_space(crate::backend::BlendSpace::of_format(
         resources.sdf_pipeline.surface_format(),
     ));
-    sdf_text_pipeline.update_uniforms(queue, &sdf_uniforms);
+    let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(queue, &sdf_uniforms);
 
     // Check buffer capacity, flag growth if overflow
     let instance_count = state.clamp_text_instances(sdf_instances.len(), "sdf");
@@ -848,7 +870,11 @@ fn render_sdf_text(
     });
 
     render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-    render_pass.set_bind_group(0, sdf_text_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        sdf_text_pipeline.uniform_bind_group(),
+        &[sdf_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));

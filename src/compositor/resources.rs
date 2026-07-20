@@ -1360,6 +1360,10 @@ impl CompositorResources {
             }
             self.rtt_text_append_cursor = 0;
         }
+        #[cfg(feature = "text-sdf")]
+        if let Some(p) = self.sdf_text_pipeline.as_ref() {
+            p.begin_frame_uniforms();
+        }
     }
 
     /// Checks if a specific pipeline is available.

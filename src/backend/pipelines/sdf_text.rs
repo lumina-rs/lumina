@@ -16,7 +16,7 @@
 //! | Effects | Limited (raster effects) | Outline, glow, shadow |
 //! | Best for | Body text, fixed-size labels | Headlines, animated text |
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -25,7 +25,7 @@ use crate::backend::buffers::{QuadVertex, SdfTextInstance};
 
 /// Uniform data passed to the SDF text shader.
 ///
-/// Layout: 32 bytes (2x vec4), matching WGSL alignment requirements.
+/// Layout: 48 bytes (3x vec4), matching WGSL alignment requirements.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct SdfTextUniforms {
@@ -33,6 +33,11 @@ pub struct SdfTextUniforms {
     pub viewport_atlas: [f32; 4],
     /// [sdf_range, blend_space (1.0 = raw target, gamma-encode output), pad, pad]
     pub params: [f32; 4],
+    /// [offset_x, offset_y, pad, pad] — the render target's origin in content
+    /// space. Zero for the main pass; inside a scroll/filter RTT it maps
+    /// instance positions (content space) into the target's local space, and
+    /// maps fragment positions back for the clip-rect test.
+    pub viewport_offset: [f32; 4],
 }
 
 impl SdfTextUniforms {
@@ -46,6 +51,7 @@ impl SdfTextUniforms {
                 atlas_size[1],
             ],
             params: [sdf_range, 0.0, 0.0, 0.0],
+            viewport_offset: [0.0; 4],
         }
     }
 
@@ -54,6 +60,13 @@ impl SdfTextUniforms {
     #[must_use]
     pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
         self.params[1] = f32::from(u8::from(!space.is_linear()));
+        self
+    }
+
+    /// Sets the render target's origin in content space (RTT passes).
+    #[must_use]
+    pub fn with_viewport_offset(mut self, offset: [f32; 2]) -> Self {
+        self.viewport_offset = [offset[0], offset[1], 0.0, 0.0];
         self
     }
 }
@@ -83,6 +96,14 @@ pub struct SdfTextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// Alignment of one uniform slot (device minimum, ≥ struct size).
+    uniform_alignment: u32,
+    /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
+    /// [`MAX_UNIFORM_SLOTS`](Self::MAX_UNIFORM_SLOTS).
+    uniform_slot: Cell<u32>,
+    /// Slots written since [`begin_frame_uniforms`](Self::begin_frame_uniforms)
+    /// — the overflow detector.
+    uniform_writes: Cell<u32>,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Cached atlas bind groups keyed by texture view pointer address.
@@ -107,11 +128,15 @@ impl SdfTextPipeline {
                 label: Some("SDF Text Uniform Bind Group Layout"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
+                    // Fragment stage reads viewport_offset for the clip test
+                    // (content-space mapping inside offset RTTs).
                     visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<SdfTextUniforms>() as u64,
+                        ),
                     },
                     count: None,
                 }],
@@ -199,21 +224,33 @@ impl SdfTextPipeline {
             bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
         );
 
-        // Create uniform buffer
+        // Create the slotted uniform buffer: one aligned slot per pass.
+        // The clipped path records SDF text passes at several viewports in
+        // one frame (main scene, scroll RTTs, filter RTTs); buffer writes
+        // are immediate while passes are deferred, so each pass must own a
+        // slot or the last viewport written would win for all of them.
+        let uniform_alignment = device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(std::mem::size_of::<SdfTextUniforms>() as u32);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Text Uniform Buffer"),
-            size: std::mem::size_of::<SdfTextUniforms>() as u64,
+            size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        // Create uniform bind group
+        // Create uniform bind group (dynamic offset selects the slot)
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SDF Text Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniform_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<SdfTextUniforms>() as u64),
+                }),
             }],
         });
 
@@ -233,10 +270,54 @@ impl SdfTextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
+            uniform_alignment,
+            uniform_slot: Cell::new(0),
+            uniform_writes: Cell::new(0),
             atlas_bind_group_layout,
             sampler,
             cached_bind_groups: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Upper bound on SDF text passes per frame (main scene plus every
+    /// scroll/filter/fade RTT that carries scalable text).
+    const MAX_UNIFORM_SLOTS: u32 = 64;
+
+    /// Resets the per-frame overflow counter. Called from
+    /// `CompositorResources::begin_frame`.
+    ///
+    /// Deliberately does NOT reset the slot cursor — passes recorded before
+    /// the terminal render call share the submission with passes recorded
+    /// after it, so the cursor must keep wrapping continuously to keep
+    /// in-flight writes on distinct slots.
+    pub(crate) fn begin_frame_uniforms(&self) {
+        self.uniform_writes.set(0);
+    }
+
+    /// Writes the uniforms into the next dynamic-offset slot of the uniform
+    /// buffer and returns the byte offset render passes bind it at.
+    ///
+    /// Buffer writes are immediate while render passes are deferred, so every
+    /// pass must own a slot: sharing one write would let the last pass's
+    /// values win for all of them.
+    pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &SdfTextUniforms) -> u32 {
+        let writes = self.uniform_writes.get() + 1;
+        self.uniform_writes.set(writes);
+        debug_assert!(
+            writes <= Self::MAX_UNIFORM_SLOTS,
+            "SDF text pipeline uniform slots exhausted: {writes} writes in one frame (budget {}) — \
+             the wrap would clobber an earlier pass's viewport; raise MAX_UNIFORM_SLOTS",
+            Self::MAX_UNIFORM_SLOTS,
+        );
+        let slot = self.uniform_slot.get();
+        let offset = slot * self.uniform_alignment;
+        queue.write_buffer(
+            &self.uniform_buffer,
+            offset as u64,
+            bytemuck::bytes_of(uniforms),
+        );
+        self.uniform_slot.set((slot + 1) % Self::MAX_UNIFORM_SLOTS);
+        offset
     }
 
     /// Creates a bind group for an SDF atlas texture.
@@ -329,11 +410,6 @@ impl SdfTextPipeline {
     pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
         &self.uniform_bind_group
     }
-
-    /// Updates the uniform buffer with new values.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &SdfTextUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
-    }
 }
 
 #[cfg(test)]
@@ -356,13 +432,13 @@ mod tests {
 
     #[test]
     fn sdf_text_uniforms_size() {
-        // Verify uniform struct is 32 bytes (8 x f32, aligned to 16)
-        assert_eq!(std::mem::size_of::<SdfTextUniforms>(), 32);
+        // Verify uniform struct is 48 bytes (12 x f32, aligned to 16)
+        assert_eq!(std::mem::size_of::<SdfTextUniforms>(), 48);
     }
 
     #[test]
     fn sdf_text_instance_size() {
-        // SdfTextInstance should be 160 bytes (was 144, added glyph_uv_bounds)
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 160);
+        // SdfTextInstance should be 192 bytes (was 176, added clip_rect)
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 192);
     }
 }
