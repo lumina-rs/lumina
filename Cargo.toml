@@ -239,8 +239,6 @@ metal = ["wgpu/metal"]
 dx12 = ["wgpu/dx12"]
 # Enable WebGPU backend for web builds
 webgpu = ["wgpu/webgpu"]
-# Enable WebGL2 backend for broader browser compatibility
-webgl = ["wgpu/webgl"]
 # Enable OpenGL ES backend for embedded devices
 gles = ["wgpu/gles"]
 # WASM/Web target support (automatically enabled for wasm32 builds)

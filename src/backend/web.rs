@@ -1,7 +1,10 @@
 //! WASM/Web-specific backend implementation.
 //!
-//! This module provides browser-compatible GPU context using WebGPU/WebGL2.
-//! It integrates with the HTML Canvas element for rendering.
+//! This module provides a browser GPU context using WebGPU. It integrates
+//! with the HTML Canvas element for rendering.
+//!
+//! Browsers without WebGPU fail context creation with
+//! [`WebError::WebGpuUnavailable`].
 //!
 //! # Example
 //!
@@ -46,7 +49,7 @@ impl WebContext {
     /// - No document object is available
     /// - Canvas element not found by ID
     /// - Element is not a canvas
-    /// - No suitable graphics adapter found
+    /// - WebGPU is unavailable in this browser
     /// - Device request fails
     pub async fn from_canvas_id(canvas_id: &str) -> Result<Self, WebError> {
         // Get canvas element from DOM
@@ -70,23 +73,22 @@ impl WebContext {
     ///
     /// Returns [`WebError`] if GPU initialization fails.
     pub async fn from_canvas(canvas: HtmlCanvasElement) -> Result<Self, WebError> {
-        // Create wgpu instance for web (prefer WebGPU, fallback to WebGL2)
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
+        desc.backends = wgpu::Backends::BROWSER_WEBGPU;
         let instance = wgpu::Instance::new(desc);
 
         // Create surface from canvas using SurfaceTarget
         let surface_target = wgpu::SurfaceTarget::Canvas(canvas.clone());
         let surface = instance.create_surface(surface_target)?;
 
-        // Request adapter
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
             })
-            .await?;
+            .await
+            .map_err(|e| WebError::WebGpuUnavailable(e.to_string()))?;
 
         // Request device
         let (device, queue) = adapter
@@ -295,9 +297,12 @@ pub enum WebError {
     #[error("Element is not a canvas element")]
     NotACanvas,
 
-    /// No suitable graphics adapter found.
-    #[error("No suitable graphics adapter found: {0}")]
-    Adapter(#[from] wgpu::RequestAdapterError),
+    /// WebGPU is not available in this browser.
+    #[error(
+        "WebGPU is not available in this browser ({0}). Lumina's web target requires WebGPU: \
+         Chrome/Edge 113+, Safari 26+, or Firefox 141+"
+    )]
+    WebGpuUnavailable(String),
 
     /// Surface creation failed.
     #[error("Surface creation failed: {0}")]
@@ -338,6 +343,10 @@ mod tests {
 
         let err = WebError::NoDocument;
         assert!(err.to_string().contains("document"));
+
+        let err = WebError::WebGpuUnavailable("adapter request failed".to_string());
+        assert!(err.to_string().contains("requires WebGPU"));
+        assert!(err.to_string().contains("adapter request failed"));
     }
 
     #[wasm_bindgen_test]
@@ -373,7 +382,9 @@ mod tests {
             Ok(ctx) => {
                 assert!(ctx.physical_size().0 > 0 || ctx.physical_size().1 > 0 || true);
             }
-            Err(WebError::Adapter(_)) | Err(WebError::Surface(_)) | Err(WebError::Device(_)) => {
+            Err(WebError::WebGpuUnavailable(_))
+            | Err(WebError::Surface(_))
+            | Err(WebError::Device(_)) => {
                 // Expected in headless testing environments without GPU support
             }
             Err(e) => panic!("Unexpected error: {e}"),

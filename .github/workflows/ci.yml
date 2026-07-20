@@ -9,7 +9,7 @@ env:
   CARGO_TERM_COLOR: always
   # All features except the unported Linux DRM stack and the embedded
   # profiles that include it (see the check job).
-  NON_DRM_FEATURES: desktop,a11y,text,default-fonts,blur,svg,platform-trait,serde,testing,hdr,debug-overlay,gpu-profiler,profiler,dev-tools,devtools-server,vulkan,metal,dx12,webgpu,webgl,gles,wasm,text-sdf
+  NON_DRM_FEATURES: desktop,a11y,text,default-fonts,blur,svg,platform-trait,serde,testing,hdr,debug-overlay,gpu-profiler,profiler,dev-tools,devtools-server,vulkan,metal,dx12,webgpu,gles,wasm,text-sdf
 
 # Repo layout: lumina reaches fontdf via `path = "../fontdf"`. Cargo loads
 # path-dependency manifests during resolution even when the dependency is
@@ -131,7 +131,6 @@ jobs:
             lumina
             lumina/examples/web_demo
       - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
-      - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgl
       - name: Install trunk
         run: |
           curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
