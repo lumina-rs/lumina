@@ -90,6 +90,9 @@ mod text_outline;
 #[path = "visual/scalable_text.rs"]
 mod scalable_text;
 
+#[path = "visual/scalable_view_text.rs"]
+mod scalable_view_text;
+
 #[path = "visual/feedback.rs"]
 mod feedback;
 

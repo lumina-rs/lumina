@@ -83,6 +83,7 @@ fn isolation_text_only_no_quads() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -111,6 +112,7 @@ fn isolation_text_only_no_quads() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -139,6 +141,7 @@ fn isolation_text_only_no_quads() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 
@@ -210,6 +213,7 @@ fn isolation_text_with_one_quad() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -238,6 +242,7 @@ fn isolation_text_with_one_quad() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -266,6 +271,7 @@ fn isolation_text_with_one_quad() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 
@@ -346,6 +352,7 @@ fn isolation_text_with_three_quads() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -374,6 +381,7 @@ fn isolation_text_with_three_quads() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         PositionedText {
             view_id: dummy_view_id(),
@@ -402,6 +410,7 @@ fn isolation_text_with_three_quads() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 
@@ -498,6 +507,7 @@ fn golden_text_occluded_by_quad() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     }];
 
     // Scrim quad at z=500 (should occlude the text)
@@ -577,6 +587,7 @@ fn golden_text_above_quad() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     }];
 
     // Scrim quad at z=0 (should be behind the text)
@@ -662,6 +673,7 @@ fn golden_modal_text_layering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // Modal title - should be fully visible above scrim
         PositionedText {
@@ -691,6 +703,7 @@ fn golden_modal_text_layering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // Modal body text
         PositionedText {
@@ -720,6 +733,7 @@ fn golden_modal_text_layering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 
@@ -813,6 +827,7 @@ fn golden_text_same_z_as_quad() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     }];
 
     // Button quad at z=100
@@ -890,6 +905,7 @@ fn golden_complex_z_interleaving() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // z=100 - positioned at (20, 200) which is OUTSIDE all quads
         // Should be visible since no quad covers this position
@@ -920,6 +936,7 @@ fn golden_complex_z_interleaving() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // z=300 - above everything, positioned in blue quad area to test z
         PositionedText {
@@ -949,6 +966,7 @@ fn golden_complex_z_interleaving() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 
@@ -1066,6 +1084,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     }];
 
     let quads = vec![
@@ -1151,6 +1170,7 @@ fn golden_vibrant_text_modal_layering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // Modal title at z=1000 - should be fully visible
         PositionedText {
@@ -1180,6 +1200,7 @@ fn golden_vibrant_text_modal_layering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 

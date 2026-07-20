@@ -1572,6 +1572,10 @@ pub struct SdfTextInstance {
     /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
     /// Padded to vec4 for GPU alignment.
     pub z_index: [f32; 4],
+    /// Clip rectangle [x, y, width, height] in physical pixels for
+    /// fragment-shader clipping (scroll views, Overflow::Hidden). The default
+    /// covers everything (no clipping).
+    pub clip_rect: [f32; 4],
 }
 
 impl SdfTextInstance {
@@ -1652,6 +1656,12 @@ impl SdfTextInstance {
                 offset: 160,
                 shader_location: 13,
             },
+            // clip_rect - location 14
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 176,
+                shader_location: 14,
+            },
         ],
     };
 
@@ -1676,6 +1686,7 @@ impl SdfTextInstance {
             shadow_params: [0.0, 0.0, 0.0, 0.0],
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -1707,6 +1718,7 @@ impl SdfTextInstance {
             shadow_params: [shadow_offset[0], shadow_offset[1], 0.0, 0.0],
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         }
     }
 
@@ -1789,6 +1801,7 @@ impl SdfTextInstance {
             ],
             glyph_uv_bounds: self.glyph_uv_bounds,
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
+            clip_rect: self.clip_rect, // Already in physical pixels
         }
     }
 }
@@ -2174,8 +2187,8 @@ mod tests {
 
     #[test]
     fn sdf_text_instance_size_matches_expected() {
-        // SdfTextInstance: same layout as StyledTextInstance = 176 bytes
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 176);
+        // SdfTextInstance: StyledTextInstance's 176-byte layout + clip_rect
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 192);
     }
 
     #[test]

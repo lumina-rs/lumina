@@ -1391,6 +1391,12 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub scaled_vibrant_text_buffer: Vec<TextInstance>,
 
+    /// Reusable buffer for accumulated SDF (scalable) text instances — the
+    /// clipped path's fourth text lane, mirroring
+    /// [`scaled_text_buffer`](Self::scaled_text_buffer).
+    #[cfg(feature = "text-sdf")]
+    pub scaled_sdf_text_buffer: Vec<crate::backend::buffers::SdfTextInstance>,
+
     /// Stored device reference (for game engine integration)
     pub stored_device: Option<Arc<wgpu::Device>>,
 
@@ -1574,6 +1580,8 @@ impl CompositorState {
             scaled_styled_text_buffer: Vec::with_capacity(256),
             #[cfg(feature = "text")]
             scaled_vibrant_text_buffer: Vec::with_capacity(256),
+            #[cfg(feature = "text-sdf")]
+            scaled_sdf_text_buffer: Vec::with_capacity(256),
             stored_device: None,
             stored_queue: None,
             frame_resources_prepared: false,

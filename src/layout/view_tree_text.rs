@@ -311,6 +311,7 @@ fn generate_text_recursive(
             filter_layer: None,
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
+            scalable: tc.scalable,
         });
     }
 
@@ -671,6 +672,7 @@ fn generate_clipped_text_recursive(
             filter_layer: None,
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
+            scalable: tc.scalable,
         });
     }
 

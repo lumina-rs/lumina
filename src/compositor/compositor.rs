@@ -219,6 +219,10 @@ struct ClippedGroupRange {
     /// Styled (shadow/outline) counterpart to [`filter_text_plain`](Self::filter_text_plain).
     #[cfg(feature = "text")]
     filter_text_styled: ClipGroups,
+    /// SDF (scalable) counterpart to [`filter_text_plain`](Self::filter_text_plain).
+    /// Always empty without the `text-sdf` feature.
+    #[cfg(feature = "text")]
+    filter_text_sdf: ClipGroups,
 }
 
 /// One stratum within a `ClippedGroupRange`. See `ClippedGroupRange::strata`
@@ -531,11 +535,19 @@ struct ClippedTextPlan {
     plain: Vec<Vec<ClipGroups>>,
     /// Styled (shadow/outline) counterpart to [`plain`](Self::plain).
     styled: Vec<Vec<ClipGroups>>,
+    /// SDF (scalable) counterpart to [`plain`](Self::plain). One contiguous
+    /// range per phase band — SDF instances carry their clip in `clip_rect`,
+    /// so no per-clip grouping is needed. Always empty without the
+    /// `text-sdf` feature (scalable text falls back to the raster lanes).
+    sdf: Vec<Vec<ClipGroups>>,
     /// Vibrant-text counterpart to [`plain`](Self::plain).
     vibrant: Vec<Vec<VibrantGroups>>,
     /// Per-scroll-container text, rendered into that container's RTT:
-    /// (container key, per-band groups).
-    scroll: Vec<(String, Vec<(ClipGroups, ClipGroups, VibrantGroups)>)>,
+    /// (container key, per-band `(plain, styled, sdf, vibrant)` groups).
+    scroll: Vec<(
+        String,
+        Vec<(ClipGroups, ClipGroups, ClipGroups, VibrantGroups)>,
+    )>,
 }
 
 impl ClippedTextPlan {
@@ -547,6 +559,7 @@ impl ClippedTextPlan {
         Self {
             plain: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
             styled: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
+            sdf: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
             vibrant: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
             scroll: Vec::new(),
         }
@@ -1002,28 +1015,41 @@ impl Compositor {
 
             // SDF text resources (when feature enabled and text is enabled)
             #[cfg(feature = "text-sdf")]
-            let (sdf_text_pipeline, sdf_atlas, sdf_generator, sdf_text_instance_buffer) =
-                if enable_text {
-                    let sdf_text_pipeline = SdfTextPipeline::new(&device, &queue, surface_format);
-                    let sdf_atlas =
-                        SdfAtlas::new(&device, SdfAtlas::DEFAULT_SIZE, sdf_atlas_max_size);
-                    let sdf_generator = SdfGenerator::new();
-                    // Create SDF text instance buffer (SdfTextInstance is 160 bytes vs TextInstance's 80)
-                    let sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Lumina SDF Text Instance Buffer"),
-                        size: (buffer_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    (
-                        Some(sdf_text_pipeline),
-                        Some(sdf_atlas),
-                        Some(sdf_generator),
-                        Some(sdf_buffer),
-                    )
-                } else {
-                    (None, None, None, None)
-                };
+            let (
+                sdf_text_pipeline,
+                sdf_atlas,
+                sdf_generator,
+                sdf_text_instance_buffer,
+                rtt_sdf_text_instance_buffer,
+            ) = if enable_text {
+                let sdf_text_pipeline = SdfTextPipeline::new(&device, &queue, surface_format);
+                let sdf_atlas = SdfAtlas::new(&device, SdfAtlas::DEFAULT_SIZE, sdf_atlas_max_size);
+                let sdf_generator = SdfGenerator::new();
+                // Create SDF text instance buffer (SdfTextInstance is 192 bytes vs TextInstance's 80)
+                let sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina SDF Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                // Dedicated buffer for fade-layer RTT passes (append cursor
+                // discipline — see the field docs on CompositorResources).
+                let rtt_sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina RTT SDF Text Instance Buffer"),
+                    size: (buffer_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (
+                    Some(sdf_text_pipeline),
+                    Some(sdf_atlas),
+                    Some(sdf_generator),
+                    Some(sdf_buffer),
+                    Some(rtt_sdf_buffer),
+                )
+            } else {
+                (None, None, None, None, None)
+            };
 
             // Feedback resources (trails, tunnels, warp effects)
             let (
@@ -1155,6 +1181,10 @@ impl Compositor {
                 sdf_generator,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_instance_buffer,
+                #[cfg(feature = "text-sdf")]
+                rtt_sdf_text_instance_buffer,
+                #[cfg(feature = "text-sdf")]
+                rtt_sdf_text_append_cursor: 0,
                 feedback_pipeline,
                 feedback_texture_a,
                 feedback_texture_b,
@@ -1344,6 +1374,10 @@ impl Compositor {
                 sdf_generator: None,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_instance_buffer: None,
+                #[cfg(feature = "text-sdf")]
+                rtt_sdf_text_instance_buffer: None,
+                #[cfg(feature = "text-sdf")]
+                rtt_sdf_text_append_cursor: 0,
                 // Feedback not enabled via prewarm_pipelines
                 feedback_pipeline: None,
                 feedback_texture_a: None,
@@ -1671,6 +1705,10 @@ impl Compositor {
             sdf_generator: None,
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            rtt_sdf_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            rtt_sdf_text_append_cursor: 0,
             // Feedback not enabled via from_device
             feedback_pipeline: None,
             feedback_texture_a: None,
@@ -2229,6 +2267,10 @@ impl Compositor {
             sdf_generator: None,
             #[cfg(feature = "text-sdf")]
             sdf_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            rtt_sdf_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            rtt_sdf_text_append_cursor: 0,
             // Feedback not enabled via initialize
             feedback_pipeline: None,
             feedback_texture_a: None,
@@ -5215,6 +5257,8 @@ impl Compositor {
                 filter_text_plain: Vec::new(),
                 #[cfg(feature = "text")]
                 filter_text_styled: Vec::new(),
+                #[cfg(feature = "text")]
+                filter_text_sdf: Vec::new(),
             });
         }
 
@@ -5768,7 +5812,7 @@ impl Compositor {
 
                 // This band's text, into the same RTT.
                 #[cfg(feature = "text")]
-                if let Some((pg, sg, vg)) = container_text_bands.get(band) {
+                if let Some((pg, sg, sdfg, vg)) = container_text_bands.get(band) {
                     let resources = self
                         .resources
                         .as_ref()
@@ -5781,6 +5825,7 @@ impl Compositor {
                         &target.view,
                         pg,
                         sg,
+                        sdfg,
                         self.state.text_buffer_capacity,
                         target.width,
                         target.height,
@@ -5917,6 +5962,7 @@ impl Compositor {
             &scene_view,
             &text_plan.plain[0][0],
             &text_plan.styled[0][0],
+            &text_plan.sdf[0][0],
             &text_plan.vibrant[0][0],
             width,
             height,
@@ -5953,6 +5999,7 @@ impl Compositor {
                 &scene_view,
                 &text_plan.plain[0][band],
                 &text_plan.styled[0][band],
+                &text_plan.sdf[0][band],
                 &text_plan.vibrant[0][band],
                 width,
                 height,
@@ -6052,6 +6099,7 @@ impl Compositor {
                     &scene_view,
                     &text_plan.plain[1 + layer][band],
                     &text_plan.styled[1 + layer][band],
+                    &text_plan.sdf[1 + layer][band],
                     &text_plan.vibrant[1 + layer][band],
                     width,
                     height,
@@ -6086,6 +6134,7 @@ impl Compositor {
                     &scene_view,
                     &text_plan.plain[phase][band],
                     &text_plan.styled[phase][band],
+                    &text_plan.sdf[phase][band],
                     &text_plan.vibrant[phase][band],
                     width,
                     height,
@@ -6287,11 +6336,14 @@ impl Compositor {
         let num_phases = 1 + num_screen_layers + num_overlays;
         let mut phase_plain_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
         let mut phase_styled_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
+        let mut phase_sdf_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
         let mut phase_vibrant_groups: Vec<Vec<VibrantGroups>> = Vec::with_capacity(num_phases);
 
         self.state.scaled_text_buffer.clear();
         self.state.scaled_styled_text_buffer.clear();
         self.state.scaled_vibrant_text_buffer.clear();
+        #[cfg(feature = "text-sdf")]
+        self.state.scaled_sdf_text_buffer.clear();
 
         // Advance text instance cache frame — resets per-frame stats and evicts stale entries.
         // Without this, hit/miss counters accumulate forever and stale entries are never cleaned up.
@@ -6305,10 +6357,16 @@ impl Compositor {
              resources: &mut crate::compositor::resources::CompositorResources,
              queue: &wgpu::Queue,
              scale: f32|
-             -> Result<(ClipGroups, ClipGroups, VibrantGroups), CompositorError> {
+             -> Result<(ClipGroups, ClipGroups, ClipGroups, VibrantGroups), CompositorError> {
                 let mut plain_groups: ClipGroups = Vec::new();
                 let mut styled_groups: ClipGroups = Vec::new();
+                #[cfg_attr(not(feature = "text-sdf"), allow(unused_mut))]
+                let mut sdf_groups: ClipGroups = Vec::new();
                 let mut vibrant_groups: VibrantGroups = Vec::new();
+                #[cfg(feature = "text-sdf")]
+                let sdf_ready = resources.has_sdf_text_support();
+                #[cfg(feature = "text-sdf")]
+                let sdf_start: u32 = state.scaled_sdf_text_buffer.len() as u32;
                 let mut current_plain_clip: Option<Option<[f32; 4]>> = None;
                 let mut current_styled_clip: Option<Option<[f32; 4]>> = None;
                 let mut plain_group_start: u32 = state.scaled_text_buffer.len() as u32;
@@ -6336,6 +6394,20 @@ impl Compositor {
                                 config,
                             ));
                         }
+                        continue;
+                    }
+
+                    // Scalable lane: SDF instances carry their clip in
+                    // clip_rect, so one contiguous range per phase band
+                    // suffices (finalized after the loop). Falls through to
+                    // the raster lanes when SDF resources are unavailable —
+                    // and for styled (shadow/outline) text, whose raster
+                    // stroke is exact where the true-SDF stroke is not.
+                    #[cfg(feature = "text-sdf")]
+                    if sdf_ready && text.scalable && text.style.is_none() {
+                        crate::compositor::render::text_helpers::accumulate_sdf_text_instances(
+                            state, resources, queue, text, scale,
+                        )?;
                         continue;
                     }
 
@@ -6401,16 +6473,25 @@ impl Compositor {
                     }
                 }
 
-                Ok((plain_groups, styled_groups, vibrant_groups))
+                #[cfg(feature = "text-sdf")]
+                {
+                    let sdf_end = state.scaled_sdf_text_buffer.len() as u32;
+                    if sdf_end > sdf_start {
+                        sdf_groups.push((None, sdf_start, sdf_end - sdf_start));
+                    }
+                }
+
+                Ok((plain_groups, styled_groups, sdf_groups, vibrant_groups))
             };
 
         // Phase 0: main (non-scroll) text, one entry per z-band.
         {
             let mut pg_bands = Vec::with_capacity(main_text_bands.len());
             let mut sg_bands = Vec::with_capacity(main_text_bands.len());
+            let mut sdfg_bands = Vec::with_capacity(main_text_bands.len());
             let mut vg_bands = Vec::with_capacity(main_text_bands.len());
             for band_text in &main_text_bands {
-                let (pg, sg, vg) = accumulate_phase(
+                let (pg, sg, sdfg, vg) = accumulate_phase(
                     band_text,
                     &mut self.state,
                     self.resources
@@ -6421,17 +6502,21 @@ impl Compositor {
                 )?;
                 pg_bands.push(pg);
                 sg_bands.push(sg);
+                sdfg_bands.push(sdfg);
                 vg_bands.push(vg);
             }
             phase_plain_groups.push(pg_bands);
             phase_styled_groups.push(sg_bands);
+            phase_sdf_groups.push(sdfg_bands);
             phase_vibrant_groups.push(vg_bands);
         }
 
         // Accumulate scroll container text (per-key, per-band groups for RTT
         // rendering — each container is banded by its own cuts).
-        let mut scroll_text_phases: Vec<(String, Vec<(ClipGroups, ClipGroups, VibrantGroups)>)> =
-            Vec::new();
+        let mut scroll_text_phases: Vec<(
+            String,
+            Vec<(ClipGroups, ClipGroups, ClipGroups, VibrantGroups)>,
+        )> = Vec::new();
         {
             // Group scroll text by container key
             let mut by_key: std::collections::HashMap<String, Vec<_>> =
@@ -6512,7 +6597,7 @@ impl Compositor {
                         t
                     })
                     .collect();
-                let (pg, sg, _vg) = accumulate_phase(
+                let (pg, sg, sdfg, _vg) = accumulate_phase(
                     &shifted,
                     &mut self.state,
                     self.resources
@@ -6534,6 +6619,7 @@ impl Compositor {
                 }
                 group_ranges[gi].filter_text_plain = pg;
                 group_ranges[gi].filter_text_styled = sg;
+                group_ranges[gi].filter_text_sdf = sdfg;
             }
         }
 
@@ -6557,9 +6643,10 @@ impl Compositor {
                 .unwrap_or(&[]);
             let mut pg_bands = Vec::with_capacity(cuts.len() + 1);
             let mut sg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut sdfg_bands = Vec::with_capacity(cuts.len() + 1);
             let mut vg_bands = Vec::with_capacity(cuts.len() + 1);
             for band_text in band_partition(this_text, cuts) {
-                let (pg, sg, vg) = accumulate_phase(
+                let (pg, sg, sdfg, vg) = accumulate_phase(
                     &band_text,
                     &mut self.state,
                     self.resources
@@ -6570,10 +6657,12 @@ impl Compositor {
                 )?;
                 pg_bands.push(pg);
                 sg_bands.push(sg);
+                sdfg_bands.push(sdfg);
                 vg_bands.push(vg);
             }
             phase_plain_groups.push(pg_bands);
             phase_styled_groups.push(sg_bands);
+            phase_sdf_groups.push(sdfg_bands);
             phase_vibrant_groups.push(vg_bands);
         }
 
@@ -6594,9 +6683,10 @@ impl Compositor {
                 .unwrap_or(&[]);
             let mut pg_bands = Vec::with_capacity(cuts.len() + 1);
             let mut sg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut sdfg_bands = Vec::with_capacity(cuts.len() + 1);
             let mut vg_bands = Vec::with_capacity(cuts.len() + 1);
             for band_text in band_partition(this_text, cuts) {
-                let (pg, sg, vg) = accumulate_phase(
+                let (pg, sg, sdfg, vg) = accumulate_phase(
                     &band_text,
                     &mut self.state,
                     self.resources
@@ -6607,10 +6697,12 @@ impl Compositor {
                 )?;
                 pg_bands.push(pg);
                 sg_bands.push(sg);
+                sdfg_bands.push(sdfg);
                 vg_bands.push(vg);
             }
             phase_plain_groups.push(pg_bands);
             phase_styled_groups.push(sg_bands);
+            phase_sdf_groups.push(sdfg_bands);
             phase_vibrant_groups.push(vg_bands);
         }
 
@@ -6619,6 +6711,7 @@ impl Compositor {
         // produced exactly that.
         debug_assert_eq!(phase_plain_groups.len(), num_phases);
         debug_assert_eq!(phase_styled_groups.len(), num_phases);
+        debug_assert_eq!(phase_sdf_groups.len(), num_phases);
         debug_assert_eq!(phase_vibrant_groups.len(), num_phases);
 
         // =====================================================================
@@ -6637,7 +6730,16 @@ impl Compositor {
                 .iter()
                 .map(|i| i.z_index[0])
                 .fold(1.0_f32, f32::max);
-            plain_max.max(styled_max)
+            #[cfg(feature = "text-sdf")]
+            let sdf_max = self
+                .state
+                .scaled_sdf_text_buffer
+                .iter()
+                .map(|i| i.z_index[0])
+                .fold(1.0_f32, f32::max);
+            #[cfg(not(feature = "text-sdf"))]
+            let sdf_max = 1.0_f32;
+            plain_max.max(styled_max).max(sdf_max)
         });
 
         if global_max_z > 0.0 {
@@ -6649,6 +6751,10 @@ impl Compositor {
                 inst.z_index[0] *= z_scale;
             }
             for inst in &mut self.state.scaled_vibrant_text_buffer {
+                inst.z_index[0] *= z_scale;
+            }
+            #[cfg(feature = "text-sdf")]
+            for inst in &mut self.state.scaled_sdf_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
         }
@@ -6698,11 +6804,25 @@ impl Compositor {
                     bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..count]),
                 );
             }
+            #[cfg(feature = "text-sdf")]
+            if !self.state.scaled_sdf_text_buffer.is_empty()
+                && let Some(buf) = resources.sdf_text_instance_buffer.as_ref()
+            {
+                let count = self
+                    .state
+                    .clamp_text_instances(self.state.scaled_sdf_text_buffer.len(), "sdf");
+                queue.write_buffer(
+                    buf,
+                    0,
+                    bytemuck::cast_slice(&self.state.scaled_sdf_text_buffer[..count]),
+                );
+            }
         }
 
         Ok(ClippedTextPlan {
             plain: phase_plain_groups,
             styled: phase_styled_groups,
+            sdf: phase_sdf_groups,
             vibrant: phase_vibrant_groups,
             scroll: scroll_text_phases,
         })
@@ -7262,7 +7382,10 @@ impl Compositor {
                     // Loads over the quad pass; uses a per-layer uniform so the RTT's
                     // viewport doesn't clobber the main text pass's (deferred writes).
                     #[cfg(feature = "text")]
-                    if !gr.filter_text_plain.is_empty() || !gr.filter_text_styled.is_empty() {
+                    if !gr.filter_text_plain.is_empty()
+                        || !gr.filter_text_styled.is_empty()
+                        || !gr.filter_text_sdf.is_empty()
+                    {
                         let resources = self
                             .resources
                             .as_ref()
@@ -7275,6 +7398,7 @@ impl Compositor {
                             &rtt_view,
                             &gr.filter_text_plain,
                             &gr.filter_text_styled,
+                            &gr.filter_text_sdf,
                             self.state.text_buffer_capacity,
                             rtt_w,
                             rtt_h,
@@ -8622,6 +8746,7 @@ impl Compositor {
         _target: &wgpu::TextureView,
         _plain_groups: &[(Option<[f32; 4]>, u32, u32)],
         _styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+        _sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
         _vibrant_groups: &[(u32, u32, crate::compositor::state::VibrantTextConfig)],
         _width: u32,
         _height: u32,
@@ -8642,10 +8767,13 @@ impl Compositor {
         target: &wgpu::TextureView,
         plain_groups: &[(Option<[f32; 4]>, u32, u32)],
         styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+        sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
         vibrant_groups: &[(u32, u32, crate::compositor::state::VibrantTextConfig)],
         width: u32,
         height: u32,
     ) -> Result<(), CompositorError> {
+        #[cfg(not(feature = "text-sdf"))]
+        let _ = sdf_groups; // scalable text fell back to the raster lanes
         let resources = self
             .resources
             .as_ref()
@@ -8843,6 +8971,76 @@ impl Compositor {
                 #[cfg(feature = "gpu-profiler")]
                 if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                     ts.end_query(encoder, query);
+                }
+            }
+        }
+
+        // Draw SDF (scalable) text groups
+        #[cfg(feature = "text-sdf")]
+        if !sdf_groups.is_empty() {
+            let sdf_text_pipeline = resources
+                .sdf_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let sdf_atlas = resources
+                .sdf_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let sdf_instance_buffer = resources
+                .sdf_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+
+            let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+                [width as f32, height as f32],
+                [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+                4.0, // SDF range - should match generator config
+            )
+            .with_blend_space(crate::backend::BlendSpace::of_format(
+                resources.sdf_pipeline.surface_format(),
+            ));
+            let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(&queue, &sdf_uniforms);
+
+            let atlas_bind_group_key =
+                sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
+            if let Some(atlas_bind_group) =
+                sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+            {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Clipped SDF Text Phase"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+                render_pass.set_bind_group(
+                    0,
+                    sdf_text_pipeline.uniform_bind_group(),
+                    &[sdf_uniforms_offset],
+                );
+                render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+                render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+
+                for &(_clip_bounds, start, count) in sdf_groups {
+                    let clamped_start = start.min(buffer_capacity as u32);
+                    let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                    if clamped_count == 0 {
+                        continue;
+                    }
+
+                    render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
                 }
             }
         }
@@ -9067,7 +9265,7 @@ impl Compositor {
                 line_height: item.line_height,
                 color: Color::linear(item.color[0], item.color[1], item.color[2], item.color[3]),
                 max_width: Some(item.width),
-                scalable: false,
+                scalable: item.scalable,
                 style,
                 clip_bounds: item.clip_bounds,
                 vibrant: item.vibrant,
@@ -9559,6 +9757,18 @@ impl Compositor {
                 }));
         }
 
+        // Recreate RTT SDF text buffer
+        #[cfg(feature = "text-sdf")]
+        if resources.rtt_sdf_text_instance_buffer.is_some() {
+            resources.rtt_sdf_text_instance_buffer =
+                Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Lumina RTT SDF Text Instance Buffer"),
+                    size: (new_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+        }
+
         state.text_buffer_capacity = new_capacity;
     }
 
@@ -10008,7 +10218,7 @@ impl Compositor {
                     line_height: p.line_height,
                     color: Color::from_linear_array(p.color),
                     max_width: Some(p.width),
-                    scalable: false,
+                    scalable: p.scalable,
                     style,
                     clip_bounds,
                     vibrant: p.vibrant,
@@ -10213,7 +10423,8 @@ impl Compositor {
         Ok(target_index)
     }
 
-    /// Helper to render a text batch to an RTT target.
+    /// Helper to render a text batch to an RTT target, splitting the batch
+    /// into its raster and SDF (scalable) lanes.
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
     fn render_rtt_text_batch(
@@ -10221,6 +10432,68 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         target_index: usize,
         texts: &[crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        is_first: bool,
+        max_z: f32,
+    ) -> Result<(), CompositorError> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(feature = "text-sdf")]
+        {
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            let (sdf_texts, raster_texts): (Vec<_>, Vec<_>) = texts
+                .iter()
+                .partition(|t| sdf_ready && t.scalable && t.style.is_none());
+            self.render_rtt_raster_text_batch(
+                encoder,
+                target_index,
+                &raster_texts,
+                width,
+                height,
+                is_first,
+                max_z,
+            )?;
+            // The first pass into a fresh RTT clears it; if the raster lane
+            // had nothing to draw, that duty falls to the SDF lane.
+            self.render_rtt_sdf_text_batch(
+                encoder,
+                target_index,
+                &sdf_texts,
+                width,
+                height,
+                is_first && raster_texts.is_empty(),
+                max_z,
+            )
+        }
+        #[cfg(not(feature = "text-sdf"))]
+        {
+            let all: Vec<&crate::compositor::state::QueuedText> = texts.iter().collect();
+            self.render_rtt_raster_text_batch(
+                encoder,
+                target_index,
+                &all,
+                width,
+                height,
+                is_first,
+                max_z,
+            )
+        }
+    }
+
+    /// Raster lane of [`render_rtt_text_batch`](Self::render_rtt_text_batch).
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn render_rtt_raster_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[&crate::compositor::state::QueuedText],
         width: u32,
         height: u32,
         is_first: bool,
@@ -10413,6 +10686,220 @@ impl Compositor {
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?
             .rtt_text_append_cursor = rtt_base + rtt_count;
+
+        Ok(())
+    }
+
+    /// SDF (scalable) lane of [`render_rtt_text_batch`](Self::render_rtt_text_batch).
+    ///
+    /// Mirrors the raster lane: instances append at the dedicated RTT SDF
+    /// buffer's per-frame cursor (an offset-0 write here would clobber an
+    /// earlier fade layer's glyphs before the GPU reads them, and the shared
+    /// SDF buffer belongs to the clipped path's single per-frame upload).
+    #[cfg(feature = "text-sdf")]
+    #[allow(clippy::too_many_arguments)]
+    fn render_rtt_sdf_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        is_first: bool,
+        max_z: f32,
+    ) -> Result<(), CompositorError> {
+        use crate::backend::pipelines::SdfTextUniforms;
+
+        if texts.is_empty() {
+            return Ok(());
+        }
+
+        let queue = self
+            .state
+            .stored_queue
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        // Prepare SDF instances (fade RTTs render at logical resolution, so
+        // no compositor scale is applied — matching the raster lane).
+        let mut sdf_instances = Vec::new();
+        for text in texts {
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources
+                .text_renderer
+                .as_mut()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let sdf_atlas = resources
+                .sdf_atlas
+                .as_mut()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let sdf_generator = resources
+                .sdf_generator
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+
+            let buffer = crate::compositor::render::text_helpers::create_sdf_text_buffer(
+                text_renderer,
+                text,
+            );
+            let instances = text_renderer.prepare_buffer_sdf(
+                &buffer,
+                sdf_atlas,
+                sdf_generator,
+                &queue,
+                text.position,
+                text.color.into(),
+                text.font_size,
+            );
+
+            // Clip bounds arrive already translated to RTT-local space, which
+            // is also this target's pixel space (1x, offset zero).
+            let phys_clip = match text.clip_bounds {
+                Some([x, y, w, h]) => [x, y, w, h],
+                None => [0.0, 0.0, 100_000.0, 100_000.0],
+            };
+            let ts = text.text_scale;
+            let has_ts = (ts - 1.0).abs() >= 0.001;
+            let origin = text.position;
+            sdf_instances.extend(instances.into_iter().map(|mut i| {
+                if has_ts {
+                    i = crate::compositor::render::text::scale_sdf_glyph(&i, ts, origin);
+                }
+                i.z_index[0] = if max_z > 0.0 {
+                    (text.z_index / max_z) * 0.999 + 0.0005
+                } else {
+                    0.5
+                };
+                i.clip_rect = phys_clip;
+                i
+            }));
+        }
+
+        if sdf_instances.is_empty() {
+            return Ok(());
+        }
+
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let sdf_text_pipeline = resources
+            .sdf_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let sdf_atlas = resources
+            .sdf_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let rtt_sdf_instance_buffer = resources
+            .rtt_sdf_text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        // Append after any earlier fade layer's SDF pass this frame,
+        // truncating to what fits and scheduling growth for next frame.
+        let rtt_base = resources.rtt_sdf_text_append_cursor;
+        let rtt_cap = self.state.text_buffer_capacity;
+        let available = rtt_cap.saturating_sub(rtt_base);
+        let rtt_count = if sdf_instances.len() > available {
+            if rtt_cap < self.state.max_text_buffer_capacity {
+                self.state.text_buffer_needs_growth = true;
+                tracing::debug!(
+                    needed = rtt_base + sdf_instances.len(),
+                    capacity = rtt_cap,
+                    buffer = "rtt-sdf",
+                    "Text instance buffer overflow — growth scheduled for next frame"
+                );
+            }
+            available
+        } else {
+            sdf_instances.len()
+        };
+        if rtt_count == 0 {
+            return Ok(());
+        }
+        trace_text_upload(rtt_count as u32, "rtt-sdf");
+        queue.write_buffer(
+            rtt_sdf_instance_buffer,
+            (rtt_base * std::mem::size_of::<crate::backend::buffers::SdfTextInstance>()) as u64,
+            bytemuck::cast_slice(&sdf_instances[..rtt_count]),
+        );
+
+        // Per-pass uniform slot (each fade layer renders at its own size).
+        let sdf_uniforms = SdfTextUniforms::new(
+            [width as f32, height as f32],
+            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+            4.0, // SDF range - should match generator config
+        )
+        .with_blend_space(crate::backend::BlendSpace::of_format(
+            resources.sdf_pipeline.surface_format(),
+        ));
+        let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(&queue, &sdf_uniforms);
+
+        let atlas_bind_group_key =
+            sdf_text_pipeline.ensure_atlas_bind_group_cached(&device, sdf_atlas.texture_view());
+
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            })
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        let target_view = &resources.view_tree_targets.get(target_index).view;
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("RTT SDF Text Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+        render_pass.set_bind_group(
+            0,
+            sdf_text_pipeline.uniform_bind_group(),
+            &[sdf_uniforms_offset],
+        );
+        let Some(atlas_bind_group) =
+            sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+        else {
+            return Ok(());
+        };
+        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, rtt_sdf_instance_buffer.slice(..));
+        render_pass.draw(0..6, rtt_base as u32..(rtt_base + rtt_count) as u32);
+        drop(render_pass);
+        drop(atlas_bind_group); // Ref<'_> guard borrowing self.resources
+
+        // Advance the per-frame cursor past this pass's instances.
+        self.resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?
+            .rtt_sdf_text_append_cursor = rtt_base + rtt_count;
 
         Ok(())
     }
@@ -11197,11 +11684,14 @@ fn render_text_groups_to_target(
     target: &wgpu::TextureView,
     plain_groups: &[(Option<[f32; 4]>, u32, u32)],
     styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+    sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
     buffer_capacity: usize,
     width: u32,
     height: u32,
     viewport_offset: [f32; 2],
 ) -> Result<(), CompositorError> {
+    #[cfg(not(feature = "text-sdf"))]
+    let _ = sdf_groups; // scalable text fell back to the raster lanes
     // Plain text
     if !plain_groups.is_empty() {
         let text_pipeline = resources
@@ -11342,6 +11832,77 @@ fn render_text_groups_to_target(
         }
     }
 
+    // SDF (scalable) text
+    #[cfg(feature = "text-sdf")]
+    if !sdf_groups.is_empty() {
+        let sdf_text_pipeline = resources
+            .sdf_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let sdf_atlas = resources
+            .sdf_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let sdf_instance_buffer = resources
+            .sdf_text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+            [width as f32, height as f32],
+            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+            4.0, // SDF range - should match generator config
+        )
+        .with_blend_space(crate::backend::BlendSpace::of_format(
+            resources.sdf_pipeline.surface_format(),
+        ))
+        .with_viewport_offset(viewport_offset);
+        let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(queue, &sdf_uniforms);
+
+        let atlas_bind_group_key =
+            sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
+        if let Some(atlas_bind_group) =
+            sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Content Layer SDF Text RTT"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+            render_pass.set_bind_group(
+                0,
+                sdf_text_pipeline.uniform_bind_group(),
+                &[sdf_uniforms_offset],
+            );
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+
+            for &(_clip_bounds, start, count) in sdf_groups {
+                let clamped_start = start.min(buffer_capacity as u32);
+                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                if clamped_count == 0 {
+                    continue;
+                }
+
+                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -11372,10 +11933,13 @@ fn render_text_ranges_to_rtt(
     target: &wgpu::TextureView,
     plain_groups: &[(Option<[f32; 4]>, u32, u32)],
     styled_groups: &[(Option<[f32; 4]>, u32, u32)],
+    sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
     buffer_capacity: usize,
     width: u32,
     height: u32,
 ) -> Result<(), CompositorError> {
+    #[cfg(not(feature = "text-sdf"))]
+    let _ = sdf_groups; // scalable text fell back to the raster lanes
     let uniforms = crate::TextUniforms {
         viewport_size: [width as f32, height as f32],
         viewport_offset: [0.0, 0.0],
@@ -11496,6 +12060,76 @@ fn render_text_ranges_to_rtt(
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
 
             for &(_clip, start, count) in styled_groups {
+                let clamped_start = start.min(buffer_capacity as u32);
+                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
+                if clamped_count == 0 {
+                    continue;
+                }
+                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+            }
+        }
+    }
+
+    // SDF (scalable) text. Positions were pre-shifted to RTT-local space, so
+    // the viewport offset stays zero (matching the raster passes above).
+    #[cfg(feature = "text-sdf")]
+    if !sdf_groups.is_empty() {
+        let sdf_text_pipeline = resources
+            .sdf_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let sdf_atlas = resources
+            .sdf_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let sdf_instance_buffer = resources
+            .sdf_text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+            [width as f32, height as f32],
+            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+            4.0, // SDF range - should match generator config
+        )
+        .with_blend_space(crate::backend::BlendSpace::of_format(
+            resources.sdf_pipeline.surface_format(),
+        ));
+        let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(queue, &sdf_uniforms);
+
+        let atlas_bind_group_key =
+            sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
+        if let Some(atlas_bind_group) =
+            sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Layer Filter SDF Text RTT"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+            render_pass.set_bind_group(
+                0,
+                sdf_text_pipeline.uniform_bind_group(),
+                &[sdf_uniforms_offset],
+            );
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+
+            for &(_clip, start, count) in sdf_groups {
                 let clamped_start = start.min(buffer_capacity as u32);
                 let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
                 if clamped_count == 0 {

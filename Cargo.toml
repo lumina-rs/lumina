@@ -364,6 +364,10 @@ name = "compositor_text_demo"
 path = "examples/text/compositor_text_demo.rs"
 
 [[example]]
+name = "scalable_text_demo"
+path = "examples/text/scalable_text_demo.rs"
+
+[[example]]
 name = "ime_demo"
 path = "examples/text/ime_demo.rs"
 

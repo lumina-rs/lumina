@@ -422,6 +422,107 @@ pub(crate) fn create_buffer_for_overflow(
     }
 }
 
+/// Shapes a queued text for the SDF pipeline at its fixed layout size.
+///
+/// SDF glyphs are shaped at a fixed layout size and rescaled to the target
+/// size at render time, so the atlas stays size-independent. Metrics (font
+/// size, line height, and any wrap/ellipsize width) are expressed in that
+/// layout space, then the shared overflow decision is applied.
+#[cfg(feature = "text-sdf")]
+pub(crate) fn create_sdf_text_buffer(
+    text_renderer: &mut crate::text::TextRenderer,
+    text: &QueuedText,
+) -> cosmic_text::Buffer {
+    let base_size = 24.0; // Fixed layout size for metric calculation
+    let layout_max_width = text.max_width.map(|w| w * (base_size / text.font_size));
+    create_buffer_for_overflow(
+        text_renderer,
+        &text.content,
+        base_size,
+        base_size * 1.25,
+        layout_max_width,
+        text.overflow,
+        text.font_family.as_deref(),
+        text.font_weight,
+        text.font_style,
+        text.font_features.as_ref(),
+    )
+}
+
+/// Accumulates SDF (scalable) text instances into the state buffer.
+///
+/// The clipped path's counterpart to [`accumulate_text_instances`]: instances
+/// land in `scaled_sdf_text_buffer` with subtree zoom, compositor scale,
+/// z-index, and physical clip rect applied, ready for the single per-frame
+/// upload. Only plain text reaches this lane — the partition keeps styled
+/// (shadow/outline) text on the raster pipelines, whose stroke is exact.
+///
+/// The text instance cache is deliberately raster-only: scalable text's
+/// primary use is per-frame size animation, where a content-keyed cache
+/// never hits, and static scalable text re-shapes at the same cost the
+/// immediate-mode SDF path already pays. Atlas work is unaffected — glyphs
+/// are cached in the SDF atlas by (font, glyph) regardless of size.
+#[cfg(feature = "text-sdf")]
+pub(crate) fn accumulate_sdf_text_instances(
+    state: &mut CompositorState,
+    resources: &mut CompositorResources,
+    queue: &wgpu::Queue,
+    text: &QueuedText,
+    scale: f32,
+) -> Result<(), CompositorError> {
+    let text_renderer = resources
+        .text_renderer
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let sdf_atlas = resources
+        .sdf_atlas
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let sdf_generator = resources
+        .sdf_generator
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+
+    let buffer = create_sdf_text_buffer(text_renderer, text);
+    let instances = text_renderer.prepare_buffer_sdf(
+        &buffer,
+        sdf_atlas,
+        sdf_generator,
+        queue,
+        text.position,
+        text.color.into(),
+        text.font_size,
+    );
+
+    // Clip bounds live in logical content space; the fragment shader
+    // compares against physical pixel positions, so scale them up front.
+    let phys_clip = match text.clip_bounds {
+        Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+        None => [0.0, 0.0, 100_000.0, 100_000.0],
+    };
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    let origin = text.position;
+    let has_scale = (scale - 1.0).abs() >= 0.001;
+
+    state
+        .scaled_sdf_text_buffer
+        .extend(instances.into_iter().map(|inst| {
+            let mut i = inst;
+            if has_ts {
+                i = super::text::scale_sdf_glyph(&i, ts, origin);
+            }
+            if has_scale {
+                i = i.scaled(scale);
+            }
+            i.z_index[0] = text.z_index;
+            i.clip_rect = phys_clip;
+            i
+        }));
+
+    Ok(())
+}
+
 /// Creates a cosmic-text buffer for a queued text item.
 ///
 /// Thin wrapper over [`create_buffer_for_overflow`] that supplies the item's own

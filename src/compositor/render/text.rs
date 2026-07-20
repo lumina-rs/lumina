@@ -50,6 +50,32 @@ pub(crate) fn scale_plain_glyph(
     }
 }
 
+/// Scales an SDF glyph instance's position and size relative to a text
+/// origin (subtree zoom), mirroring [`scale_plain_glyph`].
+///
+/// `screen_px_range` scales with the glyph: it counts screen pixels per SDF
+/// distance unit, which grows with the rendered size — leaving it fixed would
+/// widen the anti-aliasing ramp under zoom and soften exactly the text the
+/// scalable flag promises stays sharp.
+#[cfg(feature = "text-sdf")]
+#[inline]
+pub(crate) fn scale_sdf_glyph(
+    inst: &crate::backend::buffers::SdfTextInstance,
+    text_scale: f32,
+    origin: [f32; 2],
+) -> crate::backend::buffers::SdfTextInstance {
+    let mut out = *inst;
+    out.position = [
+        origin[0] + (inst.position[0] - origin[0]) * text_scale,
+        origin[1] + (inst.position[1] - origin[1]) * text_scale,
+    ];
+    out.size = [inst.size[0] * text_scale, inst.size[1] * text_scale];
+    out.origin[0] *= text_scale;
+    out.origin[1] *= text_scale;
+    out.origin[2] *= text_scale; // screen_px_range
+    out
+}
+
 /// Scales a styled glyph instance's position and size relative to a text origin.
 #[inline]
 pub(crate) fn scale_styled_glyph(
@@ -129,13 +155,9 @@ pub(super) fn render_queued_text(
     // Take queued text to process (clears the queue)
     let queued = std::mem::take(&mut state.queued_text);
 
-    // First partition: vibrant vs non-vibrant
-    let (vibrant_text, non_vibrant_text): (Vec<_>, Vec<_>) =
-        queued.into_iter().partition(|t| t.vibrant.is_some());
-
-    // Second partition: raster (non-scalable) and SDF (scalable) for non-vibrant
-    let (raster_text, sdf_text): (Vec<_>, Vec<_>) =
-        non_vibrant_text.into_iter().partition(|t| !t.scalable);
+    // Route each item to its pipeline (see partition_queued_text for the
+    // rule, shared with the tests that pin it).
+    let (raster_text, sdf_text, vibrant_text) = partition_queued_text(queued);
 
     // Render raster text (non-scalable, non-vibrant)
     if !raster_text.is_empty() {
@@ -716,26 +738,10 @@ fn render_sdf_text(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // SDF glyphs are shaped at a fixed layout size and rescaled to the target
-        // size at render time, so the atlas stays size-independent. Metrics
-        // (font size, line height, and any wrap/ellipsize width) are expressed in
-        // that layout space, then the shared overflow decision is applied.
-        let base_size = 24.0; // Fixed layout size for metric calculation
-        let layout_max_width = text.max_width.map(|w| w * (base_size / text.font_size));
-        let buffer = super::text_helpers::create_buffer_for_overflow(
-            text_renderer,
-            &text.content,
-            base_size,
-            base_size * 1.25,
-            layout_max_width,
-            text.overflow,
-            text.font_family.as_deref(),
-            text.font_weight,
-            text.font_style,
-            text.font_features.as_ref(),
-        );
+        let buffer = super::text_helpers::create_sdf_text_buffer(text_renderer, text);
 
-        // Prepare SDF instances at the target font size
+        // Prepare SDF instances at the target font size. Only plain text
+        // reaches this pipeline — styled text partitioned to raster above.
         let instances = text_renderer.prepare_buffer_sdf(
             &buffer,
             sdf_atlas,
@@ -746,17 +752,26 @@ fn render_sdf_text(
             text.font_size, // Target render size
         );
 
+        // Clip bounds live in logical content space; the fragment shader
+        // compares against physical pixel positions, so scale them up front.
+        let phys_clip = match text.clip_bounds {
+            Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
+            None => [0.0, 0.0, 100_000.0, 100_000.0],
+        };
+
         // Apply z_index to each glyph instance (normalized later before GPU upload)
         let z = text.z_index;
         if (scale - 1.0).abs() >= 0.001 {
             sdf_instances.extend(instances.iter().map(|i| {
                 let mut scaled = i.scaled(scale);
                 scaled.z_index[0] = z;
+                scaled.clip_rect = phys_clip;
                 scaled
             }));
         } else {
             sdf_instances.extend(instances.into_iter().map(|mut i| {
                 i.z_index[0] = z;
+                i.clip_rect = phys_clip;
                 i
             }));
         }
@@ -807,7 +822,7 @@ fn render_sdf_text(
     .with_blend_space(crate::backend::BlendSpace::of_format(
         resources.sdf_pipeline.surface_format(),
     ));
-    sdf_text_pipeline.update_uniforms(queue, &sdf_uniforms);
+    let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(queue, &sdf_uniforms);
 
     // Check buffer capacity, flag growth if overflow
     let instance_count = state.clamp_text_instances(sdf_instances.len(), "sdf");
@@ -848,7 +863,11 @@ fn render_sdf_text(
     });
 
     render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-    render_pass.set_bind_group(0, sdf_text_pipeline.uniform_bind_group(), &[]);
+    render_pass.set_bind_group(
+        0,
+        sdf_text_pipeline.uniform_bind_group(),
+        &[sdf_uniforms_offset],
+    );
     render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
     render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
     render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
@@ -1066,16 +1085,22 @@ fn render_vibrant_text(
 /// Partitions queued text items into three categories for pipeline routing.
 ///
 /// Returns `(raster, sdf, vibrant)` where:
-/// - `raster`: Non-scalable, non-vibrant text (rendered with TextPipeline/StyledTextPipeline)
-/// - `sdf`: Scalable, non-vibrant text (rendered with SdfTextPipeline)
-/// - `vibrant`: Backdrop-adaptive text (rendered with VibrantTextPipeline)
+/// - `raster`: text rendered with TextPipeline/StyledTextPipeline — everything
+///   that isn't vibrant and doesn't qualify for the SDF lane, including
+///   *styled* scalable text (the raster stroke is exact, while the true-SDF
+///   stroke displaces edges by a fraction of a pixel at typical atlas
+///   resolutions)
+/// - `sdf`: plain scalable, non-vibrant text (rendered with SdfTextPipeline)
+/// - `vibrant`: backdrop-adaptive text (rendered with VibrantTextPipeline)
 #[cfg(feature = "text")]
 pub(crate) fn partition_queued_text(
     queued: Vec<QueuedText>,
 ) -> (Vec<QueuedText>, Vec<QueuedText>, Vec<QueuedText>) {
     let (vibrant, non_vibrant): (Vec<_>, Vec<_>) =
         queued.into_iter().partition(|t| t.vibrant.is_some());
-    let (raster, sdf): (Vec<_>, Vec<_>) = non_vibrant.into_iter().partition(|t| !t.scalable);
+    let (raster, sdf): (Vec<_>, Vec<_>) = non_vibrant
+        .into_iter()
+        .partition(|t| !(t.scalable && t.style.is_none()));
     (raster, sdf, vibrant)
 }
 
@@ -1265,6 +1290,17 @@ mod tests {
         assert!(raster.is_empty());
         assert!(sdf.is_empty());
         assert_eq!(vibrant.len(), 1);
+    }
+
+    #[test]
+    fn partition_style_overrides_scalable() {
+        // Styled + scalable → raster styled pipeline, whose stroke is exact.
+        let mut item = make_queued_text(true, false);
+        item.style = Some(crate::text::TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 1.0));
+        let (raster, sdf, vibrant) = partition_queued_text(vec![item]);
+        assert_eq!(raster.len(), 1);
+        assert!(sdf.is_empty());
+        assert!(vibrant.is_empty());
     }
 
     // ======================================================================
