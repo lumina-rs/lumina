@@ -1537,6 +1537,9 @@ fn positioned_text(
         clip_bounds: None,
         shadow: None,
         outline: None,
+        // Inspector labels are fixed-size debug overlay text — never
+        // SDF-scalable (that path is for animated-size view text).
+        scalable: false,
         vibrant: None,
         font_family: None,
         letter_spacing: 0.0,
