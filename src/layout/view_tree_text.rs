@@ -26,12 +26,19 @@ fn resolve_text_color(
     state: Option<&InteractionContext>,
     inherited: Option<Color>,
 ) -> Color {
-    // 1. Style override (hover/pressed/focused)
+    // 1. The view's own style. With interaction state this is the effective
+    //    style (base + hover/pressed/focused overrides); without it, the
+    //    static style directly — the same precedence either way, so a tree
+    //    renders identically through the animated and non-animated walks.
+    //    (The clipped scene walk always computes the effective style; this
+    //    stateless arm keeps the text-only walk in parity with it.)
     if let Some(state) = state {
         let effective_style = tree.compute_effective_style(view, state);
         if let Some(color) = effective_style.text_color {
             return color;
         }
+    } else if let Some(color) = view.style.text_color {
+        return color;
     }
     // 2. Explicit color on this view's TextContent
     if let Some(color) = tc.color {

@@ -1242,6 +1242,62 @@ fn view_tree_text_positioned_width_matches_content_area() {
 }
 
 #[test]
+fn own_style_text_color_applies_without_interaction_state() {
+    // A view's own Style::text_color must color its own text in the
+    // stateless walk (Frame::view_tree → generate_positioned_text(None)),
+    // exactly as it does in the animated and clipped-scene walks. It ranks
+    // above TextContent::color, matching the effective-style precedence.
+    let styled_only = View::new()
+        .text("styled")
+        .font_size(14.0)
+        .with_style(|s| s.text_color(Color::WHITE));
+    let styled_and_tc = View::new()
+        .text("both")
+        .font_size(14.0)
+        .text_color(Color::srgb(1.0, 0.0, 0.0))
+        .with_style(|s| s.text_color(Color::WHITE));
+    let tc_only = View::new()
+        .text("tc")
+        .font_size(14.0)
+        .text_color(Color::srgb(0.0, 1.0, 0.0));
+    let styled_id = styled_only.id();
+    let both_id = styled_and_tc.id();
+    let tc_id = tc_only.id();
+
+    let root = View::new()
+        .style(Style::new().width(300.0).height(120.0))
+        .child(styled_only)
+        .child(styled_and_tc)
+        .child(tc_only);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(300.0, 120.0, &mut measurer)
+        .unwrap();
+
+    let find = |items: &[PositionedText], id| {
+        items
+            .iter()
+            .find(|t| t.view_id == id)
+            .expect("positioned text")
+            .color
+    };
+
+    let stateless = tree.generate_positioned_text(None);
+    assert_eq!(find(&stateless, styled_id), [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(find(&stateless, both_id), [1.0, 1.0, 1.0, 1.0]);
+    let tc_color = find(&stateless, tc_id);
+    assert!(tc_color[1] > 0.9 && tc_color[0] < 0.1);
+
+    // Parity: the animated walk resolves the same colors.
+    let state = InteractionContext::new();
+    let animated = tree.generate_positioned_text(Some(&state));
+    assert_eq!(find(&animated, styled_id), find(&stateless, styled_id));
+    assert_eq!(find(&animated, both_id), find(&stateless, both_id));
+    assert_eq!(find(&animated, tc_id), find(&stateless, tc_id));
+}
+
+#[test]
 fn text_scalable_flag_reaches_positioned_text() {
     // View::text_scalable() must survive layout and land on PositionedText —
     // the compositor partitions its SDF lane on exactly this field.
