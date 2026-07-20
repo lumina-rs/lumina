@@ -1066,6 +1066,7 @@ fn vibrant_text_renders_inside_cached_container() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     };
     ctx.compositor_mut().queue_positioned_text(&[text]);
 
@@ -1270,6 +1271,7 @@ fn text_renders_inside_cached_container() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     };
 
     let bright_pixels = |pixels: &[u8]| -> usize {

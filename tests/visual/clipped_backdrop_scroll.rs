@@ -210,6 +210,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     };
     harness.compositor_mut().queue_positioned_text(&[text]);
 

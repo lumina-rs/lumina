@@ -302,6 +302,7 @@ mod tests {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         }
     }
 

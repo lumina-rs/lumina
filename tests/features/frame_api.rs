@@ -65,6 +65,7 @@ fn positioned_text_construction() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     };
 
     assert_eq!(text.text, "Hello");
@@ -103,6 +104,7 @@ fn positioned_text_with_offset() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     };
 
     let offset_text = text.with_offset(25.0, 15.0);
@@ -156,6 +158,7 @@ fn golden_positioned_text_only() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     }];
 
     // Queue text (this is what Frame.positioned_text does)
@@ -242,6 +245,7 @@ fn golden_quads_with_positioned_text() {
         filter_layer: None,
         view_key: None,
         edit_info: None,
+        scalable: false,
     }];
 
     // Queue text first (this is what Frame.add_render_data does)
@@ -313,6 +317,7 @@ fn golden_positioned_text_z_ordering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // Foreground label (should be on top)
         PositionedText {
@@ -342,6 +347,7 @@ fn golden_positioned_text_z_ordering() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 
@@ -415,6 +421,7 @@ fn golden_positioned_text_styled() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
         // Text with outline
         PositionedText {
@@ -444,6 +451,7 @@ fn golden_positioned_text_styled() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         },
     ];
 

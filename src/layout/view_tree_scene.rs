@@ -968,6 +968,7 @@ fn generate_clipped_scene_recursive(
             filter_layer: effective_filter.map(FilterRegion::identity),
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
+            scalable: tc.scalable,
         });
     }
 

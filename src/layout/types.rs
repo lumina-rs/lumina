@@ -693,6 +693,12 @@ pub struct PositionedText {
     /// Propagated from [`TextContent::edit_info`] unchanged — geometry is
     /// computed by the compositor using the shaped text buffer.
     pub edit_info: Option<crate::api::text_content::TextEditInfo>,
+    /// Resolution-independent SDF rendering. Propagated from
+    /// [`TextContent::scalable`](crate::api::text_content::TextContent::scalable);
+    /// the compositor routes flagged text through the MTSDF pipeline
+    /// (raster fallback when the `text-sdf` feature or its resources are
+    /// unavailable, and when the text is vibrant — vibrancy wins).
+    pub scalable: bool,
 }
 
 impl PositionedText {
@@ -1131,6 +1137,7 @@ mod tests {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         };
 
         let offset = text.with_offset(50.0, 100.0);

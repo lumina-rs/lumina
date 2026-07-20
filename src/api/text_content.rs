@@ -878,6 +878,17 @@ pub struct TextContent {
     /// using the shaped text buffer. Declared by the widget; geometry
     /// computed at render time using real text metrics.
     pub edit_info: Option<TextEditInfo>,
+    /// Resolution-independent SDF rendering for this text.
+    ///
+    /// When `true`, glyphs are rendered from the MTSDF atlas and stay sharp
+    /// at any size — each glyph is cached once regardless of how many sizes
+    /// it appears at, so animated font sizes cannot exhaust the atlas.
+    /// When `false` (the default), glyphs use the raster atlas, which is
+    /// more memory-efficient for text at a fixed size.
+    ///
+    /// Requires the `text-sdf` feature; without it (or when SDF resources
+    /// are unavailable at runtime) the text falls back to raster rendering.
+    pub scalable: bool,
 }
 
 // =============================================================================
@@ -947,6 +958,7 @@ impl Default for TextContent {
             style: None,
             font_features: None,
             edit_info: None,
+            scalable: false,
         }
     }
 }

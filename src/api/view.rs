@@ -1219,6 +1219,51 @@ impl View {
         self
     }
 
+    /// Enables resolution-independent SDF rendering for this view's text.
+    ///
+    /// When enabled, glyphs are rendered from a Multi-channel Signed Distance
+    /// Field (MTSDF) atlas and stay sharp at any size. Each glyph is cached
+    /// once regardless of size, so this is the right choice for:
+    ///
+    /// - **Animated font sizes** — a pulsing label rasterizes a fresh bitmap
+    ///   set per unique size without this flag, eventually churning the
+    ///   raster atlas; with it, every size reuses the same distance field
+    /// - **Zoom features** for accessibility
+    /// - **Headlines** that appear at many sizes across the app
+    ///
+    /// Leave it off (the default) for static body text: the raster atlas is
+    /// more memory-efficient (~1 MB vs ~16 MB for the SDF atlas) and slightly
+    /// crisper at small fixed sizes it was rasterized for.
+    ///
+    /// # Interactions
+    ///
+    /// - **Vibrant text wins.** Backdrop-adaptive (vibrant) text has no SDF
+    ///   variant; text that is both vibrant and scalable renders through the
+    ///   vibrant raster pipeline and this flag is ignored.
+    /// - **Letter spacing is not applied** to scalable text yet; the SDF
+    ///   shaping path has no tracking support.
+    ///
+    /// # Feature Requirement
+    ///
+    /// Requires the `text-sdf` feature. Without it (or when SDF resources are
+    /// unavailable at runtime) this method still compiles and the text
+    /// gracefully falls back to raster rendering.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Pulsing headline")
+    ///     .text_size(animated_size.get())
+    ///     .text_scalable()
+    /// ```
+    #[inline]
+    pub fn text_scalable(mut self) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.scalable = true;
+        self
+    }
+
     /// Sets OpenType font features for this view's text content.
     ///
     /// Features are applied during text shaping. The font must support

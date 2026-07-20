@@ -1004,6 +1004,7 @@ fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> Positione
         filter_layer: filter.map(|f| f.identity()),
         view_key: None,
         edit_info: None,
+        scalable: false,
     }
 }
 
@@ -1245,6 +1246,7 @@ fn filter_blur_softens_styled_text() {
         filter_layer: filter.map(|f| f.identity()),
         view_key: None,
         edit_info: None,
+        scalable: false,
     };
 
     harness

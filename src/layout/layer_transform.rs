@@ -331,6 +331,7 @@ mod tests {
             filter_layer: None,
             view_key: None,
             edit_info: None,
+            scalable: false,
         };
         t.apply_text(&mut text);
         // pos: (4*2)+10 = 18, (6*2)+5 = 17
