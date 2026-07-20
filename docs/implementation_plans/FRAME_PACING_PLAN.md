@@ -13,8 +13,8 @@ that makes it true:
 
 1. **No render-pacing authority exists in lumina.** `ControlFlow` appears in
    no `src/` file. The only idle-suppression primitive is
-   `ActivityState` (`src/engine/activity.rs`), and only 2 of ~36 examples use
-   it (`view_demo`, `grid_demo`). The rest run `ControlFlow::Poll` plus an
+   `ActivityState` (`src/engine/activity.rs`), and only 1 of ~36 examples uses
+   it (`grid_demo`). The rest run `ControlFlow::Poll` plus an
    unconditional `request_redraw()` at the end of every `RedrawRequested` —
    a full-rate busy loop even when nothing changes.
 2. **Nothing is occlusion-aware.** `WindowEvent::Occluded` is handled nowhere
@@ -289,8 +289,8 @@ extinct, not endangered:
    (`desktop_compositor`, foreign-texture) may keep hand-rolled loops but
    gain `FramePacer` + occlusion handling directly — the primitive is the
    requirement, the runner is the convenience.
-2. `view_demo`/`grid_demo` migrate off hand-wired `ActivityState` to the
-   runner (they shrink the most — they were the diligent ones).
+2. `grid_demo` migrates off hand-wired `ActivityState` to the
+   runner (it shrinks the most — it was the diligent one).
 3. Each migrated example: build + launch spot check (capture script);
    the demos with FPS counters must still hit their visible-state numbers.
 4. Delete the now-dead per-example boilerplate; examples README note.

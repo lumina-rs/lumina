@@ -1,7 +1,11 @@
 //! Text rendering demonstration.
 //!
 //! This example demonstrates Lumina's high-level text API using the
-//! `compositor.text().at().queue()` pattern.
+//! `compositor.text().at().queue()` pattern: wrapping, line height,
+//! letter spacing, and font weights and styles.
+//!
+//! For resolution-independent (SDF) text under animated sizes, see
+//! `scalable_text_demo` and `styled_text_demo --features text-sdf`.
 //!
 //! Controls:
 //! - Q/Escape: Quit
@@ -165,8 +169,6 @@ impl App {
             This enables efficient rendering of thousands of characters\n\
             in a single draw call using instanced rendering.\n\n\
             Features:\n\
-            - Signed Distance Field (SDF) shapes with smooth edges\n\
-            - Real-time Gaussian blur for backdrop effects\n\
             - Native text shaping via cosmic-text\n\
             - Per-glyph positioning for complex scripts\n\
             - Subpixel anti-aliasing";
@@ -273,7 +275,7 @@ impl App {
         // Font style comparison
         compositor
             .text("Normal style")
-            .at(80.0, 790.0)
+            .at(480.0, 590.0)
             .size(20.0)
             .max_width(text_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
@@ -281,7 +283,7 @@ impl App {
 
         compositor
             .text("Italic style — true italic typeface")
-            .at(80.0, 820.0)
+            .at(480.0, 620.0)
             .size(20.0)
             .max_width(text_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
@@ -290,7 +292,7 @@ impl App {
 
         compositor
             .text("Oblique style — slanted variant")
-            .at(80.0, 850.0)
+            .at(480.0, 650.0)
             .size(20.0)
             .max_width(text_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
@@ -299,7 +301,7 @@ impl App {
 
         compositor
             .text("Bold + Italic combined")
-            .at(80.0, 880.0)
+            .at(480.0, 680.0)
             .size(20.0)
             .max_width(text_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))

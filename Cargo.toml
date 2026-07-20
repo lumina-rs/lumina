@@ -352,16 +352,8 @@ name = "styled_text_demo"
 path = "examples/text/styled_text_demo.rs"
 
 [[example]]
-name = "text_transform_demo"
-path = "examples/text/text_transform_demo.rs"
-
-[[example]]
 name = "vibrant_text_demo"
 path = "examples/text/vibrant_text_demo.rs"
-
-[[example]]
-name = "compositor_text_demo"
-path = "examples/text/compositor_text_demo.rs"
 
 [[example]]
 name = "scalable_text_demo"
@@ -385,14 +377,6 @@ name = "material_gallery"
 path = "examples/materials/material_gallery.rs"
 
 [[example]]
-name = "materials_comparison"
-path = "examples/materials/materials_comparison.rs"
-
-[[example]]
-name = "materials_showcase"
-path = "examples/materials/materials_showcase.rs"
-
-[[example]]
 name = "vibrancy_demo"
 path = "examples/materials/vibrancy_demo.rs"
 
@@ -404,10 +388,6 @@ path = "examples/materials/optical_materials_demo.rs"
 [[example]]
 name = "layout_demo"
 path = "examples/layout/layout_demo.rs"
-
-[[example]]
-name = "view_demo"
-path = "examples/layout/view_demo.rs"
 
 [[example]]
 name = "multi_viewtree_demo"
@@ -425,10 +405,6 @@ path = "examples/layout/grid_demo.rs"
 [[example]]
 name = "state_demo"
 path = "examples/state/state_demo.rs"
-
-[[example]]
-name = "state_ui_demo"
-path = "examples/state/state_ui_demo.rs"
 
 [[example]]
 name = "interactive_states_demo"
@@ -458,10 +434,6 @@ path = "examples/performance/debug_overlay_demo.rs"
 required-features = ["debug-overlay", "text"]
 
 # --- Integration ---
-[[example]]
-name = "game_overlay"
-path = "examples/integration/game_overlay.rs"
-
 [[example]]
 name = "game_hud_demo"
 path = "examples/integration/game_hud_demo.rs"
@@ -526,10 +498,6 @@ name = "liquid_glass_demo"
 path = "examples/effects/liquid_glass_demo.rs"
 
 [[example]]
-name = "glass_comparison"
-path = "examples/effects/glass_comparison.rs"
-
-[[example]]
 name = "per_edge_border_demo"
 path = "examples/effects/per_edge_border_demo.rs"
 
@@ -540,10 +508,6 @@ path = "examples/effects/squircle_button_demo.rs"
 [[example]]
 name = "clip_shape_demo"
 path = "examples/effects/clip_shape_demo.rs"
-
-[[example]]
-name = "clipped_overlay_test"
-path = "examples/effects/clipped_overlay_test.rs"
 
 [[example]]
 name = "hdr_demo"

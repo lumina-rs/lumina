@@ -15,7 +15,7 @@
 # Examples:
 #   ./scripts/capture_example.sh hello_lumina
 #   ./scripts/capture_example.sh ripple_demo 3
-#   ./scripts/capture_example.sh glass_comparison 4 /tmp/glass.png
+#   ./scripts/capture_example.sh liquid_glass_demo 4 /tmp/glass.png
 #   ./scripts/capture_example.sh svg_demo 4 /tmp/svg.png svg
 #
 # The script:

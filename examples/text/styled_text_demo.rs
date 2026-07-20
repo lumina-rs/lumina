@@ -6,6 +6,8 @@
 //! - Drop shadows (hard and blurred)
 //! - True italic (font typeface) vs faux italic (geometric skew)
 //! - Rotation transforms
+//! - Non-uniform scale (condensed, extended, tall, squished)
+//! - Animated transforms (pulsing scale, rocking rotation, combined)
 //! - Linear gradients on backgrounds
 //! - SDF text (resolution-independent, sharp at any scale) via `.scalable()`
 //!
@@ -216,6 +218,60 @@ impl App {
             .italic((time * 2.0).sin() * 0.1)
             .queue();
 
+        // Non-uniform scale: glyphs are transformed geometrically, so no
+        // re-rasterization happens per variant.
+        renderer
+            .text("Scale transforms")
+            .at(80.0, 630.0)
+            .size(14.0)
+            .color(Color::srgba(0.6, 0.6, 0.7, 1.0))
+            .queue();
+
+        let scale_samples = [
+            ("Condensed", 0.7, 1.0, 80.0),
+            ("Extended", 1.4, 1.0, 185.0),
+            ("Tall", 1.0, 1.3, 330.0),
+            ("Squished", 1.0, 0.6, 400.0),
+        ];
+        for (text, scale_x, scale_y, x) in scale_samples {
+            renderer
+                .text(text)
+                .at(x, 655.0)
+                .size(20.0)
+                .color(Color::srgba(0.9, 0.9, 1.0, 1.0))
+                .scale(scale_x, scale_y)
+                .queue();
+        }
+
+        // Animated transforms: skew, scale, and rotation all compose.
+        let pulse = 1.0 + (time * 3.0).sin() * 0.2;
+        renderer
+            .text("Pulsing")
+            .at(80.0, 700.0)
+            .size(22.0)
+            .color(Color::srgba(0.4, 0.8, 1.0, 1.0))
+            .scale(pulse, pulse)
+            .queue();
+
+        renderer
+            .text("Rocking")
+            .at(210.0, 700.0)
+            .size(22.0)
+            .color(Color::srgba(1.0, 0.5, 0.8, 1.0))
+            .rotation((time * 1.5).sin() * 0.15)
+            .queue();
+
+        let combo = 1.0 + (time * 2.0).cos() * 0.15;
+        renderer
+            .text("Combined!")
+            .at(350.0, 700.0)
+            .size(22.0)
+            .color(Color::srgba(0.6, 1.0, 0.6, 1.0))
+            .italic((time * 1.5).sin() * 0.2)
+            .scale(combo, combo)
+            .rotation((time * 0.3).sin() * 0.1)
+            .queue();
+
         // Stats line
         let stats_text = format!("Time: {:.1}s", time);
         renderer
@@ -341,7 +397,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window_attrs = WindowAttributes::default()
             .with_title("Lumina Styled Text Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(1000, 600));
+            .with_inner_size(winit::dpi::LogicalSize::new(1000, 860));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();
