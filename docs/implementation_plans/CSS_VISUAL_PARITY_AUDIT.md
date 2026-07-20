@@ -157,7 +157,8 @@ elliptical corner radii, multiple/positioned backgrounds (medium).
 3D **`perspective` + `preserve-3d` + parent→child transform propagation** (the
 documented missing primitive); **wide-gamut/HDR color pipeline** (Display-P3/Rec.2020
 targets + gamut mapping; tone-mapping already exists); `clip-path: path()` / runtime
-SDF; full layered-background model.
+SDF (option space + triggers tracked in `docs/analyses/PATH_GENERALITY.md`); full
+layered-background model.
 
 **Bug to fix regardless of features:** rounded-rect child clipping disappears on the
 **live** render path (`tests/overflow_clip_corner_radius.rs:6–8`). This is a
