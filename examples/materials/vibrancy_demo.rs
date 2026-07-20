@@ -623,16 +623,17 @@ impl ApplicationHandler for VibrancyApp {
                 };
 
                 // Renderer handles everything: surface, encoding, backdrop detection, present
-                if let Err(e) = renderer
+                let rendered = renderer
                     .frame(clear_color, time)
-                    .unwrap()
-                    .quads(&all_quads)
-                    .present()
-                {
+                    .and_then(|frame| frame.quads(&all_quads).present());
+                if let Err(e) = rendered {
                     match e {
-                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
-                            // Surface lost, renderer will reconfigure on next frame
-                        }
+                        // Transient: window hidden or surface reconfiguring —
+                        // skip this frame and render on the next redraw.
+                        RenderError::SurfaceOccluded
+                        | RenderError::SurfaceAcquire(
+                            SurfaceFailure::Lost | SurfaceFailure::Outdated,
+                        ) => {}
                         e => {
                             eprintln!("Render error: {e}");
                         }
