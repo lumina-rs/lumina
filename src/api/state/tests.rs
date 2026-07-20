@@ -883,6 +883,35 @@ fn effect_writing_own_dependency_terminates() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[should_panic(expected = "failed to converge")]
+fn oscillating_effect_pair_hits_wave_backstop() {
+    // Two effects that keep rewriting each other's dependencies with
+    // ever-new values can never settle: each flush wave re-marks the other
+    // effect. (A pair writing *inverted* values converges — `b = !a` and
+    // `a = !b` have a consistent fixed point — so this uses monotone
+    // counters, which cannot.) The wave backstop cuts the flush off: debug
+    // builds flag it here; release builds stop flushing and leave the
+    // effects marked and queued for the next transaction, as documented on
+    // `flush()`.
+    let a = Signal::new(0_i64);
+    let b = Signal::new(0_i64);
+
+    let _ping = Effect::new({
+        let a = a.clone();
+        let b = b.clone();
+        move || b.set(a.get() + 1)
+    });
+    let _pong = Effect::new({
+        let a = a.clone();
+        let b = b.clone();
+        move || a.set(b.get() + 1)
+    });
+
+    a.set(10); // ping → pong → ping → … diverges until the backstop fires
+}
+
+#[cfg(debug_assertions)]
+#[test]
 #[should_panic(expected = "reactive cycle")]
 fn computed_cycle_hits_guard() {
     // Mutually recursive computeds, wired up after both have settled values
