@@ -1242,6 +1242,39 @@ fn view_tree_text_positioned_width_matches_content_area() {
 }
 
 #[test]
+fn text_scalable_flag_reaches_positioned_text() {
+    // View::text_scalable() must survive layout and land on PositionedText —
+    // the compositor partitions its SDF lane on exactly this field.
+    let scalable_label = View::new().text("Sharp").font_size(20.0).text_scalable();
+    let raster_label = View::new().text("Soft").font_size(20.0);
+    let scalable_id = scalable_label.id();
+    let raster_id = raster_label.id();
+
+    let root = View::new()
+        .style(Style::new().width(300.0).height(100.0))
+        .child(scalable_label)
+        .child(raster_label);
+
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(300.0, 100.0, &mut measurer)
+        .unwrap();
+
+    let text_items = tree.generate_positioned_text(None);
+    let scalable = text_items
+        .iter()
+        .find(|t| t.view_id == scalable_id)
+        .expect("scalable label should produce positioned text");
+    let raster = text_items
+        .iter()
+        .find(|t| t.view_id == raster_id)
+        .expect("raster label should produce positioned text");
+
+    assert!(scalable.scalable);
+    assert!(!raster.scalable);
+}
+
+#[test]
 fn view_tree_multiple_buttons_in_row_respect_min_size() {
     // Simulates multiple buttons in an hstack where total min_size exceeds container
     // This is the exact scenario from the bug report

@@ -155,13 +155,9 @@ pub(super) fn render_queued_text(
     // Take queued text to process (clears the queue)
     let queued = std::mem::take(&mut state.queued_text);
 
-    // First partition: vibrant vs non-vibrant
-    let (vibrant_text, non_vibrant_text): (Vec<_>, Vec<_>) =
-        queued.into_iter().partition(|t| t.vibrant.is_some());
-
-    // Second partition: raster (non-scalable) and SDF (scalable) for non-vibrant
-    let (raster_text, sdf_text): (Vec<_>, Vec<_>) =
-        non_vibrant_text.into_iter().partition(|t| !t.scalable);
+    // Route each item to its pipeline (see partition_queued_text for the
+    // rule, shared with the tests that pin it).
+    let (raster_text, sdf_text, vibrant_text) = partition_queued_text(queued);
 
     // Render raster text (non-scalable, non-vibrant)
     if !raster_text.is_empty() {
@@ -744,29 +740,17 @@ fn render_sdf_text(
 
         let buffer = super::text_helpers::create_sdf_text_buffer(text_renderer, text);
 
-        // Prepare SDF instances at the target font size. Style effects
-        // (outline, shadow) map onto the SDF instance's native fields.
-        let instances = if let Some(style) = text.style {
-            text_renderer.prepare_buffer_sdf_styled(
-                &buffer,
-                sdf_atlas,
-                sdf_generator,
-                queue,
-                text.position,
-                style,
-                text.font_size, // Target render size
-            )
-        } else {
-            text_renderer.prepare_buffer_sdf(
-                &buffer,
-                sdf_atlas,
-                sdf_generator,
-                queue,
-                text.position,
-                text.color.into(),
-                text.font_size, // Target render size
-            )
-        };
+        // Prepare SDF instances at the target font size. Only plain text
+        // reaches this pipeline — styled text partitioned to raster above.
+        let instances = text_renderer.prepare_buffer_sdf(
+            &buffer,
+            sdf_atlas,
+            sdf_generator,
+            queue,
+            text.position,
+            text.color.into(),
+            text.font_size, // Target render size
+        );
 
         // Clip bounds live in logical content space; the fragment shader
         // compares against physical pixel positions, so scale them up front.
@@ -1101,16 +1085,22 @@ fn render_vibrant_text(
 /// Partitions queued text items into three categories for pipeline routing.
 ///
 /// Returns `(raster, sdf, vibrant)` where:
-/// - `raster`: Non-scalable, non-vibrant text (rendered with TextPipeline/StyledTextPipeline)
-/// - `sdf`: Scalable, non-vibrant text (rendered with SdfTextPipeline)
-/// - `vibrant`: Backdrop-adaptive text (rendered with VibrantTextPipeline)
+/// - `raster`: text rendered with TextPipeline/StyledTextPipeline — everything
+///   that isn't vibrant and doesn't qualify for the SDF lane, including
+///   *styled* scalable text (the raster stroke is exact, while the true-SDF
+///   stroke displaces edges by a fraction of a pixel at typical atlas
+///   resolutions)
+/// - `sdf`: plain scalable, non-vibrant text (rendered with SdfTextPipeline)
+/// - `vibrant`: backdrop-adaptive text (rendered with VibrantTextPipeline)
 #[cfg(feature = "text")]
 pub(crate) fn partition_queued_text(
     queued: Vec<QueuedText>,
 ) -> (Vec<QueuedText>, Vec<QueuedText>, Vec<QueuedText>) {
     let (vibrant, non_vibrant): (Vec<_>, Vec<_>) =
         queued.into_iter().partition(|t| t.vibrant.is_some());
-    let (raster, sdf): (Vec<_>, Vec<_>) = non_vibrant.into_iter().partition(|t| !t.scalable);
+    let (raster, sdf): (Vec<_>, Vec<_>) = non_vibrant
+        .into_iter()
+        .partition(|t| !(t.scalable && t.style.is_none()));
     (raster, sdf, vibrant)
 }
 
@@ -1300,6 +1290,17 @@ mod tests {
         assert!(raster.is_empty());
         assert!(sdf.is_empty());
         assert_eq!(vibrant.len(), 1);
+    }
+
+    #[test]
+    fn partition_style_overrides_scalable() {
+        // Styled + scalable → raster styled pipeline, whose stroke is exact.
+        let mut item = make_queued_text(true, false);
+        item.style = Some(crate::text::TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 1.0));
+        let (raster, sdf, vibrant) = partition_queued_text(vec![item]);
+        assert_eq!(raster.len(), 1);
+        assert!(sdf.is_empty());
+        assert!(vibrant.is_empty());
     }
 
     // ======================================================================

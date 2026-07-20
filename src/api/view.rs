@@ -1240,6 +1240,10 @@ impl View {
     /// - **Vibrant text wins.** Backdrop-adaptive (vibrant) text has no SDF
     ///   variant; text that is both vibrant and scalable renders through the
     ///   vibrant raster pipeline and this flag is ignored.
+    /// - **Styled text wins.** Text with a shadow or outline renders through
+    ///   the raster styled pipeline, whose stroke is exact — the true-SDF
+    ///   stroke displaces edges by a fraction of a pixel at typical atlas
+    ///   resolutions and is not yet at parity.
     /// - **Letter spacing is not applied** to scalable text yet; the SDF
     ///   shaping path has no tracking support.
     ///

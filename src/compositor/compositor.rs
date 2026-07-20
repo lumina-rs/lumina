@@ -6400,9 +6400,11 @@ impl Compositor {
                     // Scalable lane: SDF instances carry their clip in
                     // clip_rect, so one contiguous range per phase band
                     // suffices (finalized after the loop). Falls through to
-                    // the raster lanes when SDF resources are unavailable.
+                    // the raster lanes when SDF resources are unavailable —
+                    // and for styled (shadow/outline) text, whose raster
+                    // stroke is exact where the true-SDF stroke is not.
                     #[cfg(feature = "text-sdf")]
-                    if sdf_ready && text.scalable {
+                    if sdf_ready && text.scalable && text.style.is_none() {
                         crate::compositor::render::text_helpers::accumulate_sdf_text_instances(
                             state, resources, queue, text, scale,
                         )?;
@@ -10445,8 +10447,9 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .is_some_and(|r| r.has_sdf_text_support());
-            let (sdf_texts, raster_texts): (Vec<_>, Vec<_>) =
-                texts.iter().partition(|t| sdf_ready && t.scalable);
+            let (sdf_texts, raster_texts): (Vec<_>, Vec<_>) = texts
+                .iter()
+                .partition(|t| sdf_ready && t.scalable && t.style.is_none());
             self.render_rtt_raster_text_batch(
                 encoder,
                 target_index,
@@ -10742,27 +10745,15 @@ impl Compositor {
                 text_renderer,
                 text,
             );
-            let instances = if let Some(style) = text.style {
-                text_renderer.prepare_buffer_sdf_styled(
-                    &buffer,
-                    sdf_atlas,
-                    sdf_generator,
-                    &queue,
-                    text.position,
-                    style,
-                    text.font_size,
-                )
-            } else {
-                text_renderer.prepare_buffer_sdf(
-                    &buffer,
-                    sdf_atlas,
-                    sdf_generator,
-                    &queue,
-                    text.position,
-                    text.color.into(),
-                    text.font_size,
-                )
-            };
+            let instances = text_renderer.prepare_buffer_sdf(
+                &buffer,
+                sdf_atlas,
+                sdf_generator,
+                &queue,
+                text.position,
+                text.color.into(),
+                text.font_size,
+            );
 
             // Clip bounds arrive already translated to RTT-local space, which
             // is also this target's pixel space (1x, offset zero).

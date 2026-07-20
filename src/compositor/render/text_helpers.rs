@@ -454,8 +454,8 @@ pub(crate) fn create_sdf_text_buffer(
 /// The clipped path's counterpart to [`accumulate_text_instances`]: instances
 /// land in `scaled_sdf_text_buffer` with subtree zoom, compositor scale,
 /// z-index, and physical clip rect applied, ready for the single per-frame
-/// upload. Style effects (outline, shadow) map onto the SDF instance's
-/// native fields.
+/// upload. Only plain text reaches this lane — the partition keeps styled
+/// (shadow/outline) text on the raster pipelines, whose stroke is exact.
 ///
 /// The text instance cache is deliberately raster-only: scalable text's
 /// primary use is per-frame size animation, where a content-keyed cache
@@ -484,27 +484,15 @@ pub(crate) fn accumulate_sdf_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let buffer = create_sdf_text_buffer(text_renderer, text);
-    let instances = if let Some(style) = text.style {
-        text_renderer.prepare_buffer_sdf_styled(
-            &buffer,
-            sdf_atlas,
-            sdf_generator,
-            queue,
-            text.position,
-            style,
-            text.font_size,
-        )
-    } else {
-        text_renderer.prepare_buffer_sdf(
-            &buffer,
-            sdf_atlas,
-            sdf_generator,
-            queue,
-            text.position,
-            text.color.into(),
-            text.font_size,
-        )
-    };
+    let instances = text_renderer.prepare_buffer_sdf(
+        &buffer,
+        sdf_atlas,
+        sdf_generator,
+        queue,
+        text.position,
+        text.color.into(),
+        text.font_size,
+    );
 
     // Clip bounds live in logical content space; the fragment shader
     // compares against physical pixel positions, so scale them up front.

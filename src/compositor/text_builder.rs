@@ -189,6 +189,12 @@ impl<'c> TextBuilder<'c> {
     /// but only caches each glyph once regardless of size. Use `.scalable()`
     /// for text that changes size, and leave it off for static body text.
     ///
+    /// # Interactions
+    ///
+    /// Vibrant and styled (shadow/outline) text render through their raster
+    /// pipelines and ignore this flag: vibrancy has no SDF variant, and the
+    /// raster stroke is exact where the true-SDF stroke is not.
+    ///
     /// # Feature Requirement
     ///
     /// Requires the `text-sdf` feature to be enabled. If not enabled, this

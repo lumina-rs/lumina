@@ -519,7 +519,7 @@ fn compositor_queue_positioned_text() {
             filter_layer: None,
             view_key: None,
             edit_info: None,
-            scalable: false,
+            scalable: true,
         },
     ];
 
@@ -545,7 +545,10 @@ fn compositor_queue_positioned_text() {
     assert_eq!(queued[1].line_height, 18.0);
     assert_eq!(queued[1].color, Color::linear(0.0, 1.0, 0.0, 0.8));
     assert_eq!(queued[1].max_width, Some(200.0));
-    assert!(!queued[1].scalable);
+    assert!(
+        queued[1].scalable,
+        "PositionedText::scalable must survive into QueuedText"
+    );
 }
 
 #[cfg(feature = "text")]
