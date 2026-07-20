@@ -371,8 +371,10 @@ Features you won't find elsewhere:
 | **TextureArray** | Render 256+ different textures with ONE bind group switch—games need this for icons/tiles |
 | **StreamingTexture** | Double-buffered 4K textures at 144Hz without stalls—critical for video/camera feeds |
 | **TextureStagingBuffer** | Non-blocking texture uploads—load in background, copy on GPU timeline |
-| **Unified blur pipeline** | Same Gaussian blur API works on NVIDIA, AMD, Intel, Apple Silicon, and WebGL |
+| **Unified blur pipeline** | Same Gaussian blur API works on NVIDIA, AMD, Intel, Apple Silicon, and WebGPU |
 | **SDF shapes + textures** | Combine crisp vector shapes with texture blending in one draw call |
+| **GPU pass profiling** | Per-pass GPU timestamps as an app-facing API—no other Rust UI framework exposes this |
+| **Agent-drivable devtools** | MCP server: AI agents launch, inspect, drive, and screenshot your app for automated visual QA |
 
 ### Planned Exclusive Features
 
@@ -401,7 +403,7 @@ Advanced capabilities we're working on that others don't have:
 | Phase 8.5 | IME & International Input | ✅ Complete |
 | Phase 9 | DRM/KMS (Embedded/Kiosk) | ✅ Complete |
 | Phase 10 | Desktop Integration | ✅ Complete |
-| Phase 11 | Developer Tooling | Planned |
+| Phase 11 | Developer Tooling | 🔄 In Progress |
 | Phase 12 | Game Engine Integration | Planned |
 | Phase 13 | Embedded Optimization | Planned |
 
@@ -420,11 +422,14 @@ Advanced capabilities we're working on that others don't have:
 - **DRM/KMS** direct rendering for embedded and kiosk (Linux)
 - **Desktop integration** — file dialogs, system tray, menus, clipboard, keyboard shortcuts
 - **IME support** — ImeEvent, winit/web bridges, preedit styling for CJK and international input
+- **GPU profiling** — per-pass GPU timestamps (wgpu-profiler), frame profiler with rolling p95 stats and in-engine overlay
+- **Visual debugging** — F12 element inspector, z-index/layer/material/wireframe debug overlays, theme hot reload, animation timeline scrubber
+- **Devtools protocol** — WebSocket server streaming widget trees, frame captures, and tracing spans; MCP server (`lumina-devtools`) lets AI agents launch, inspect, drive, and screenshot apps
 
 ### What's Next
 
-- **Hot reload** for rapid UI iteration
-- **Visual inspector** for debugging layouts and render passes
+- **Inspector redesign** — tree navigation and a rich panel in lumina-ui (today's inspector is single-element)
+- **Hot reload beyond themes** — today only theme files reload live
 - **Game engine integration** — Bevy overlay, shared wgpu context
 
 ## How Lumina Fits In
