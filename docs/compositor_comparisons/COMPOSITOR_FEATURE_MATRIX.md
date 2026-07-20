@@ -291,6 +291,64 @@ parley on main.
 6. **SDF text**: Resolution-independent text that stays sharp at any size
 7. **Full IME**: Complete CJK input with preedit styling
 8. **Compositor-first**: Designed as infrastructure for framework authors
+9. **GPU pass profiling**: App-facing per-pass GPU timestamps (no other Rust UI framework has this)
+10. **Agent-drivable devtools**: WebSocket wire protocol + MCP server for automated visual testing
+
+---
+
+## J. Substrate Comparison: SDF Quads vs Vello Sparse Strips
+
+Surveyed 2026-07-20. Vello's sparse-strips renderers are the most credible
+alternative substrate to SDF-quad compositing in the Rust ecosystem — not
+because they do what Lumina does, but because they solve the one problem SDF
+quads structurally can't: arbitrary vector paths with analytic antialiasing,
+on everything from no-GPU hardware to WebGL2.
+
+**The architecture.** Sparse strips (vello#670, Stampfl's master's thesis)
+flatten and bin paths into 4×4 tiles, sort them, and merge them into *strips*:
+a run-length-compressed rendering that stores antialiased alpha only at path
+boundaries while solid interiors become sparse fill spans. Memory scales with
+boundary length, not bounding-box area, and the strip IR is backend-neutral —
+three renderers share one geometry core:
+
+| Renderer | Execution | Requirements | Status (2026-07) |
+|----------|-----------|--------------|------------------|
+| `vello_cpu` | All CPU; SSE/AVX, NEON, WASM SIMD; u8 + f32 pipelines; optional multithreading | None | 0.0.9 — "ready for production use cases"; filters experimental; API unstable |
+| `vello_hybrid` | CPU strip generation, GPU fragment-shader compositing | WebGL2 or wgpu (no compute shaders) | 0.0.9 — "roughly beta quality"; perf work ongoing |
+| `vello` classic | Full GPU compute pipeline | WebGPU-class compute; wgpu 29 | 0.9.0 — maintained; converging onto the strip IR (compute-shader strip generation in progress) |
+
+On Linebender's Blend2D benchmark fork, `vello_cpu` places second to Blend2D
+in many tests, often beating Skia and Cairo — remarkable for pure Rust.
+Momentum signals: Google Fonts funding, releases every ~6–10 weeks, Glifo
+split out as a renderer-independent glyph library, and adoption through two
+abstraction layers (Masonry/Xilem via `imaging` runs GPU-optional on
+`vello_cpu`; Blitz supports the sparse-strips backends).
+
+**Opposite bets.** Lumina's SDF quads bet that UI is overwhelmingly analytic
+shapes: one instanced draw call, 140 bytes/element, zero CPU geometry per
+frame, free shape animation (a corner radius is a uniform, not a re-flatten).
+Cost: anything outside the five SDFs — arbitrary Béziers, SVG icons, dashed
+strokes, `clip-path: path(...)` — is outside the substrate. Sparse strips bet
+on generality: any path, exact fill rules, best-in-class AA. Cost: CPU-side
+flattening/strip generation whenever geometry changes, and per-frame cost
+scales with path complexity rather than instance count.
+
+**Why this is not (yet) an existential threat.** Vello is a renderer, not a
+compositor. Backdrop blur, materials, damage tracking, blit-scrolling,
+color-space-correct compositing, spring-driven per-view transforms,
+accessibility bridging — all out of scope for every Vello tier; its filters
+are experimental and per-layer, not backdrop-sampling. A framework adopting
+`vello_hybrid` still has to build everything in Lumina's compositor layer.
+The bets also compose: strip output is "spans + alpha strips," which could
+feed Lumina as a vector-path lane (the polygon-buffer / color-glyph-lane
+pattern) when CSS parity demands `clip-path: path()` or SVG. The honest gap
+in the other direction: `vello_cpu` gives the ecosystem a no-GPU fallback
+story that Lumina currently has no answer to.
+
+**Watch items:** GPU-compute strip generation landing (removes hybrid's CPU
+geometry cost, unifies the tiers); API stabilization past 0.0.x; filters
+leaving experimental; Glifo as a shared glyph-rendering comparator for our
+cosmic-text/COLRv1 plans.
 
 ---
 
@@ -354,3 +412,10 @@ parley on main.
 - [egui GitHub](https://github.com/emilk/egui)
 - [Slint](https://slint-ui.com/)
 - [Floem GitHub](https://github.com/lapce/floem)
+
+Substrate comparison sources (section J):
+
+- [Sparse strip path rendering — vello#670](https://github.com/linebender/vello/issues/670)
+- [vello_cpu docs](https://docs.rs/vello_cpu/latest/vello_cpu/) / [vello_hybrid docs](https://docs.rs/vello_hybrid/latest/vello_hybrid/)
+- [Vello releases](https://github.com/linebender/vello/releases)
+- [Linebender in 2026 Q1](https://linebender.org/blog/tmil-25/), [December 2025](https://linebender.org/blog/tmil-24/), [July 2025 (vello_cpu benchmarks)](https://linebender.org/blog/tmil-19/)
