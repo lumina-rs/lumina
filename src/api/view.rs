@@ -445,9 +445,12 @@ pub struct View {
     /// configure keyboards, assistive typing, and password isolation.
     pub(crate) ime_content: Option<crate::api::ime::ImeContentType>,
 
-    /// User-defined extension data. Lumina does not interpret this.
-    /// Libraries like lumina-ui use this to attach component-specific metadata.
-    pub(crate) user_data: Option<Box<dyn Any>>,
+    /// User-defined extension data, one entry per type. Lumina does not
+    /// interpret this. Libraries like lumina-ui use it to attach
+    /// component-specific registrations; independent subsystems (a tooltip,
+    /// a back handler) can coexist on one view because entries are keyed by
+    /// type. Boxed Vec so the common no-data view pays one pointer.
+    pub(crate) user_data: Option<Box<Vec<Box<dyn Any>>>>,
 
     // === Drag and Drop ===
     /// Drag-and-drop configuration (None for most views to save memory).
@@ -2314,8 +2317,10 @@ impl View {
     /// Attaches arbitrary typed data to this view.
     ///
     /// The data can be retrieved via [`ViewTree::query_user_data`] during
-    /// rendering. Only one piece of user data can be attached; subsequent
-    /// calls replace previous data.
+    /// rendering. Entries are keyed by type: attaching a value of a type
+    /// already present replaces that entry, while values of different types
+    /// coexist — independent subsystems can each attach their own
+    /// registration to the same view.
     ///
     /// This accepts any `'static` type, including `Signal<T>` and other
     /// non-thread-safe types (View itself is not thread-safe due to closures).
@@ -2337,14 +2342,21 @@ impl View {
     /// ```
     #[inline]
     pub fn user_data<T: Any + 'static>(mut self, data: T) -> Self {
-        self.user_data = Some(Box::new(data));
+        let entries = self.user_data.get_or_insert_with(Default::default);
+        match entries.iter_mut().find(|e| e.as_ref().is::<T>()) {
+            Some(entry) => *entry = Box::new(data),
+            None => entries.push(Box::new(data)),
+        }
         self
     }
 
-    /// Returns a reference to the attached user data, if it matches type T.
+    /// Returns a reference to the attached user data entry of type T, if any.
     #[inline]
     pub fn get_user_data<T: 'static>(&self) -> Option<&T> {
-        self.user_data.as_ref()?.downcast_ref()
+        self.user_data
+            .as_ref()?
+            .iter()
+            .find_map(|e| e.downcast_ref())
     }
 
     // === Drag and Drop ===
@@ -3555,15 +3567,15 @@ mod tests {
     }
 
     #[test]
-    fn view_user_data_different_type_replaces() {
+    fn view_user_data_different_types_coexist() {
         let view = View::new()
             .user_data(42u32)
-            .user_data("now a string".to_string());
+            .user_data("also a string".to_string());
 
-        assert!(view.get_user_data::<u32>().is_none());
+        assert_eq!(view.get_user_data::<u32>(), Some(&42));
         assert_eq!(
             view.get_user_data::<String>(),
-            Some(&"now a string".to_string())
+            Some(&"also a string".to_string())
         );
     }
 
