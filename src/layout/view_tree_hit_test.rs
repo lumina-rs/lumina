@@ -897,6 +897,32 @@ mod tests {
     }
 
     #[test]
+    fn hit_testable_marker_makes_a_bare_keyed_view_a_hit_target() {
+        // A keyed view with no handler/style/data/drag is NOT a hit target...
+        let plain = View::new()
+            .key("surface")
+            .style(Style::new().width(100.0).height(50.0));
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(plain);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        assert_eq!(interactive_key_at(&tree, 50.0, 25.0), None);
+
+        // ...but the same view opts in with .hit_testable(), no no-op style needed.
+        let surface = View::new()
+            .key("surface")
+            .hit_testable()
+            .style(Style::new().width(100.0).height(50.0));
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(surface);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        assert_eq!(interactive_key_at(&tree, 50.0, 25.0), Some("surface"));
+    }
+
+    #[test]
     fn interactive_view_at_bubbles_to_parent_button() {
         let label = View::new().style(Style::new().width(80.0).height(20.0));
 

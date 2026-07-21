@@ -454,6 +454,14 @@ pub struct View {
     /// Contains drag source and/or drop target registrations.
     pub(crate) drag: Option<Box<crate::api::drag::DragConfig>>,
 
+    /// Explicit hit-test opt-in. Marks this view as an interaction target even
+    /// when it declares no interactive styles, handlers, user data, or drag —
+    /// for views that drive their own interaction (e.g. ripples resolved
+    /// through [`InteractionContext`](crate::layout::InteractionContext) by
+    /// key) and would otherwise be invisible to `is_interactive()` hit-test
+    /// bubbling. Set by [`hit_testable`](Self::hit_testable).
+    pub(crate) hit_testable: bool,
+
     /// Continuous animation for this view (None for most views to save memory).
     /// Evaluated during quad generation each frame without view rebuilds.
     pub(crate) animation: Option<ContinuousAnimation>,
@@ -503,6 +511,7 @@ impl View {
             foreign_texture_id: None,
             collection_tag: false,
             presence: None,
+            hit_testable: false,
         }
     }
 
@@ -1014,7 +1023,9 @@ impl View {
     ///
     /// A view is interactive if it has:
     /// - Interactive styles (hover_style, pressed_style, etc.), OR
-    /// - User data (e.g., tooltip/dropdown registrations that need hover tracking)
+    /// - Event handlers or drag configuration, OR
+    /// - User data (e.g., tooltip/dropdown registrations that need hover tracking), OR
+    /// - An explicit [`hit_testable`](Self::hit_testable) opt-in.
     ///
     /// This affects hover tracking, pressed state tracking, and event dispatch
     /// (clicks on child elements bubble up to the nearest interactive ancestor).
@@ -1024,6 +1035,29 @@ impl View {
             || self.handlers.is_some()
             || self.user_data.is_some()
             || self.drag.is_some()
+            || self.hit_testable
+    }
+
+    /// Marks this view as a hit-test target for the app's own interaction logic,
+    /// without attaching any interactive style, handler, user data, or drag.
+    ///
+    /// A view participates in hit-test bubbling (so the hit-test layer's
+    /// `interactive_key_at` can resolve to its key) only when
+    /// [`is_interactive`](Self::is_interactive) is true.
+    /// Use this when a keyed view drives its own interaction — e.g. a ripple
+    /// surface fed through [`InteractionContext`](crate::layout::InteractionContext)
+    /// — instead of the no-op `hover_style(StyleOverride::new())` that would
+    /// otherwise be needed to flip that flag.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new().key("card").hit_testable() // clicks here resolve to "card"
+    /// ```
+    #[inline]
+    pub fn hit_testable(mut self) -> Self {
+        self.hit_testable = true;
+        self
     }
 
     /// Returns true if this view has a scroll handler.

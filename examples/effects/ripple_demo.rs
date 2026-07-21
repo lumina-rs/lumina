@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, InteractionContext, JustifyContent, StyleOverride, View, ViewTree,
+    AlignItems, Color, InteractionContext, JustifyContent, View, ViewTree,
 };
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -222,7 +222,7 @@ fn build_effect_colors(
 fn build_card(config: &CardConfig, theme: &Theme, width: f32, height: f32) -> View {
     let mut card = View::new()
         .key(config.key)
-        .hover_style(StyleOverride::new()) // make view interactive for hit testing
+        .hit_testable() // participate in hit testing without a no-op style override
         .with_style(|s| {
             s.width(width)
                 .height(height)
