@@ -10,16 +10,12 @@
 //! Controls:
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::Quad;
 use lumina::api::Color;
-use lumina::{Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let mut quads = Vec::new();
@@ -116,117 +112,60 @@ fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
     quads
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+#[derive(Default)]
+struct HelloApp {
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen while the window is hidden.
+    anim_time: f32,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - Hello")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 600)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        // Renderer handles ALL GPU initialization - device, queue, surface, compositor
-        // Scale factor is automatically extracted from the window for HiDPI support
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for HelloApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} - Hello", lumina::VERSION);
         println!("Press Q or Escape to quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
+    // Cards bob and rotate continuously; redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
-                let (w, h) = renderer.size();
-                let time = self.start_time.elapsed().as_secs_f32();
-                let quads = create_quads(w, h, time);
-
-                // That's it! One call to render everything.
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.05,
-                            g: 0.05,
-                            b: 0.08,
-                            a: 1.0,
-                        },
-                        time,
-                    )
-                    .map(|frame| frame.quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.anim_time += frame.dt;
+        let quads = create_quads(frame.width, frame.height, self.anim_time);
+
+        // That's it! One call to render everything.
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
+                },
+                self.anim_time,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Hello")
+        .size(800, 600)
+        .run(HelloApp::default())
+        .expect("event loop failed");
 }

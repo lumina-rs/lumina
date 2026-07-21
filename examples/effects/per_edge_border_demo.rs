@@ -11,15 +11,12 @@
 //!
 //! Run with: cargo run --example per_edge_border_demo
 
-use std::sync::Arc;
-
+use lumina::Quad;
 use lumina::api::Color;
-use lumina::{Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
     let accent = Color::srgba(0.25, 0.48, 0.85, 1.0);
@@ -150,100 +147,49 @@ fn create_quads(w: f32, _h: f32) -> Vec<Quad> {
     quads
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-}
+/// Static demo — no per-frame animation, so the runner renders once and
+/// then idles until an event arrives.
+struct PerEdgeBorderApp;
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina — Per-Edge Border Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 380)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-
+impl App for PerEdgeBorderApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Per-Edge Border Demo");
         println!("Press Q or Escape to quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let (w, h) = renderer.size();
-                let quads = create_quads(w, h);
-
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.95,
-                            g: 0.95,
-                            b: 0.97,
-                            a: 1.0,
-                        },
-                        0.0,
-                    )
-                    .map(|frame| frame.quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-            }
-            _ => {}
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let quads = create_quads(frame.width, frame.height);
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.95,
+                    g: 0.95,
+                    b: 0.97,
+                    a: 1.0,
+                },
+                0.0,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina — Per-Edge Border Demo")
+        .size(800, 380)
+        .run(PerEdgeBorderApp)
+        .expect("event loop failed");
 }
