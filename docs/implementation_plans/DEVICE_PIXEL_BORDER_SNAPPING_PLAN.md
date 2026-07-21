@@ -1,215 +1,197 @@
-# Device-Pixel Border Snapping Plan
+# Device-Pixel Snapping Plan (Crisp 1× UI)
 
 > **Status:** PROPOSED
 >
-> **Problem:** A thin border's rendered coverage depends on where its edge falls
-> relative to the device-pixel grid. The conserved-partition coverage fix
-> (`c616529`, `sdf.wgsl` border branch) made a *grid-aligned* hairline reach full
-> opacity, but a border that *straddles* a pixel boundary still splits across two
-> pixels at ~half coverage each. On a 1×-density display a 1px border therefore
-> saturates on the sides that happen to align and washes out on the sides that
-> straddle — the residual of the "washed-out edges, saturated corners" fringe
-> first reported on lumina-builder's outlined buttons. Browsers avoid this by
-> snapping border-box geometry to the device-pixel grid so every straight edge
-> lands on a whole pixel. Lumina does no such snapping: quad geometry is emitted
-> in logical pixels and rasterized wherever the projection places it.
+> **Goal:** Crisp UI at 1× density is a first-class Lumina target, not polish.
+> Cheap embedded and low-end devices — the $8-SoC class — routinely ship 1×
+> panels, and there is no fallback: Lumina is GPU-only and consumer-quality by
+> decision. A 1px border, a 1px divider, a hairline separator must render as a
+> crisp, fully-opaque, one-device-pixel line, the way it does in a browser.
 >
-> **Scope of impact — read before prioritising:** this only bites at
-> `border_width × scale ≲ 1.5` **device** pixels. On the 2× displays that are
-> Lumina's primary targets (Retina, most Steam Deck-class panels) a 1px CSS
-> border is already 2 device px, where the coverage fix alone is perfectly
-> uniform. This plan matters for 1× external monitors and for sub-pixel
-> (`0.5px`) hairlines. It is a polish primitive, not a correctness gap.
+> **Problem:** Lumina emits box geometry in logical pixels and rasterizes it
+> wherever the projection lands it — no device-pixel snapping. So a 1px edge at a
+> fractional device position splits across two pixels at partial coverage: washed
+> out, and non-uniform around a perimeter (the "grey edges, saturated corners"
+> fringe reported on lumina-builder's outlined buttons). The conserved-partition
+> coverage fix (`c616529`) made a *grid-aligned* hairline saturate; this plan
+> makes edges *land* on the grid so they always do. At 1× the artifact is a full
+> visible pixel, so this is a correctness gap for the 1× target, not a nicety.
+>
+> **The hard constraint:** 240 Hz sub-pixel-smooth animation is equally
+> non-negotiable, and it collides head-on with snapping. Naive snapping quantises
+> a sliding element's position to whole device pixels → 1px judder, worst exactly
+> at 1×. The plan's spine is resolving that collision: **snap settled layout,
+> leave animation sub-pixel.**
+
+---
+
+## The Collision, Concretely (verified)
+
+Scene generation bakes animated offsets *into* the quad position. In
+`view_tree_render.rs`:
+
+- Line 216–219: the **settled layout rect** — `x = parent_x + layout.location.x
+  * accumulated_scale`, etc. This is what should snap.
+- Line 224–238: the **render transform** (FLIP/presence/zoom offset+scale) is
+  applied on top, producing the final `tx, ty, tw, th` stored in
+  `QuadInstance.position`/`size`.
+- Line 251–258: **scroll offset** is likewise added for children.
+
+So by the time geometry reaches `QuadInstance` (`buffers.rs:640`, logical px) —
+and certainly by the time it reaches the vertex shader — the animated offset is
+summed into one position. **A snap applied there cannot distinguish "this box is
+laid out at x=100.4" from "this box is at x=100 and sliding through +0.4 this
+frame."** Snapping the sum quantises the slide.
+
+**Therefore the snap must happen at line ~216, on the settled layout rect,
+before the transform/scroll offsets of 224/251 are applied.** The vertex shader —
+where `frame.scale` is conveniently already a uniform (`sdf.wgsl:222`) — is the
+wrong place: it is downstream of the bake. This is the central design finding and
+it dictates the whole approach.
+
+### What this buys
+
+- A scrolling list: each row's layout rect snaps crisp; the scroll offset slides
+  all rows smoothly and unsnapped → rows stay pixel-crisp *and* scroll is smooth.
+- A FLIP / slide-in: driven by the render-transform offset (unsnapped) over a
+  snapped base → smooth.
+- A static bordered button: identity transform → snapped → crisp at 1×.
+- The only casualty is an animation that drives `layout.location` itself (rare;
+  most motion is offset/transform-based). Those quantise — acceptable, and
+  documented, not hidden.
 
 ---
 
 ## Design Principles
 
-1. **Snap in device space, store in logical space.** The grid a border must land
-   on is the *device*-pixel grid. Snapping is `round(logical × scale) / scale`.
-   The scale factor is the only new input.
-2. **Keep scene generation scale-agnostic.** `generate_clipped_scene_*`
-   (`view_tree.rs:3025`) currently emits pure logical geometry and is
-   DPI-independent — the scene fragment cache is keyed on that logical geometry
-   and stays valid across a `ScaleFactorChanged` event. Snapping must not make a
-   cached quad's *stored* position depend on DPI, or every monitor move
-   invalidates every cache. This is the single biggest constraint.
-3. **Consistency over local crispness.** A crisp border that sits half a pixel
-   off from the fill it wraps or the box beside it trades a fringe for a seam.
-   Whatever snaps the border must keep the border, its own fill, its children,
-   and its neighbours on the same grid. This is *why* browsers snap at layout
-   time rather than per-primitive.
-4. **No new per-instance buffer data if avoidable.** `frame.scale` is already a
-   fragment/vertex uniform (`sdf.wgsl:222`); the border width lives on the shared
-   `QuadMaterial` (`materials.rs:233`). Prefer deriving snapped values from what
-   the shader already has.
+1. **Snap settled layout, not animated offsets.** The one rule everything else
+   serves. Snap at `view_tree_render.rs:216`; apply 224/251 offsets on top.
+2. **Snap edges, not boxes, so shared edges stay shared.** Round each edge
+   *coordinate* in device space — `x_dev = round(x_logical × scale)` — and derive
+   size from snapped edges (`w = x_right_snapped − x_left_snapped`). Two boxes
+   sharing a logical edge then snap to the *same* device edge: no seams. This is
+   the property a border-only snap can't provide, and at 1× a seam is a whole
+   visible pixel — which is why the snap must be **consistent across all
+   axis-aligned boxes**, not scoped to bordered ones.
+3. **Snap in device space, store logical.** `x_snapped_logical = round(x_logical
+   × scale) / scale`. `scale` = `tree.scale_factor()` (`view_tree_winit.rs:185`),
+   reachable inside `view_tree_render` with **no signature change** (the render
+   fns already hold `tree`).
+4. **Integer scales are exact; fractional scales are honest.** At scale ∈ {1,2,3}
+   snapping is exact and seam-free. Fractional UI scale (e.g. 1.5) snaps to the
+   real device grid — still crisp per-edge, and the shared-edge rule still holds.
+5. **Gate to the snappable case.** Axis-aligned, no active rotation, no
+   perspective, no non-integer-animated zoom. Rotated/perspective borders keep
+   the conserved-partition coverage and do not snap (no axis-aligned grid).
 
 ---
 
-## Current State (verified)
+## Cache Interaction
 
-- `QuadInstance.position` / `size` / `radii` are **logical pixels**
-  (`buffers.rs:640`). Logical→physical happens in the vertex shader:
-  `ndc = ((world_pos − viewport_offset) / viewport_size)` (`sdf.wgsl:454`), with
-  `local_pos = (vertex.position − origin) × expanded_size` also logical
-  (`sdf.wgsl:476`). So the SDF `dist` is in **logical** units and
-  `fwidth(dist) ≈ 1/scale`; `aa_width = max(fwidth, 0.5)` (`sdf.wgsl:1904`) is
-  therefore `0.5` logical px = 1 device px at 2×.
-- The vertex shader already receives `frame.scale` — "Display scale factor
-  (logical px → physical px)" (`sdf.wgsl:222`).
-- The border is composited in the fragment branch at `sdf.wgsl:2101` as the
-  conserved partition `outer_cov − inner_cov`, `px = max(fwidth(dist), 0.5)`.
-- Scene generation does **not** take a scale factor; `scale_factor` lives on
-  `ViewTree` (`view_tree.rs:268`) and is consumed downstream. There is **no
-  existing quad pixel-snapping** anywhere (text glyph snapping is separate and
-  lives in the atlas path).
+The scene-fragment cache keys on logical geometry (`view_tree.rs:3025`,
+scale-agnostic today). Snapping at scene-gen makes a cached fragment's snapped
+positions **device-specific**: correct for the current scale, stale if scale
+changes. Resolution: treat `scale_factor` as a cache-epoch input — a
+`ScaleFactorChanged` (`view_tree_winit.rs:419`) invalidates the scene cache, one
+full rebuild. Scale changes are rare (monitor move, settings toggle), so a
+one-frame rebuild is an acceptable price for correctness. Do **not** try to keep
+snapped positions in the cache across scale changes.
 
 ---
 
-## Approaches Considered
+## Phased Implementation
 
-### A. Fragment-only border-width quantisation *(rejected as a standalone fix)*
+### Phase 1 — Snap the settled layout rect
 
-Snap only the width in the fragment:
-`bw = max(round(mat.border_width × frame.scale), 1.0) / frame.scale`. Zero buffer
-changes, purely local. **But** the swing is driven by the *edge position*
-straddling the grid, not the width — quantising the width alone leaves a
-straddling 1px border split across two pixels. It does not fix the residual.
-Keep the idea only as a companion (guarantee ≥1 device px) to position snapping.
+**1a.** In `view_tree_render.rs`, immediately after computing `x, y, width,
+height` (line 216–219) and **before** the render-transform block (224), snap in
+device space using `tree.scale_factor()`:
+- Compute device edges `left = round(x·s)`, `top = round(y·s)`,
+  `right = round((x+width)·s)`, `bottom = round((y+height)·s)`.
+- Store back logical: `x = left/s`, `y = top/s`, `width = (right−left)/s`,
+  `height = (bottom−top)/s`.
+- Guard `right>left`, `bottom>top` (never collapse a box to zero).
+- Gate on `s > 0`, axis-aligned, identity rotation, no perspective. Skip when a
+  render transform with non-identity scale is active *and animating* (zoom) —
+  snap the pre-zoom rect, let the zoom scale ride on top like the offset.
 
-### B. Vertex-shader outer-edge snapping *(viable, seam risk)*
+**1b.** Re-derive corner radii against the snapped size (they flow through the
+existing overlap-normalisation downstream; feed snapped `width/height`).
 
-In `vs_main`, for a bordered instance, snap the quad's outer rect to the device
-grid using `frame.scale` before computing `world_pos`: snap the two opposite
-corners `p → round(p × scale) / scale`, derive the snapped `expanded_size`, and
-let `local_pos`/`half_size` follow. Companion width quantisation in the fragment.
+**1c.** Companion **border-width quantisation** in the fragment border branch
+(`sdf.wgsl:2101`): `bw = max(round(mat.border_width × frame.scale), 1.0) /
+frame.scale`, feed `bw` into `inner_dist`. Guarantees a snapped edge carries a
+whole-device-pixel band (never sub-pixel, never zero) without touching the
+conserved-partition coverage math. WebGPU-safe (arithmetic on an existing
+uniform; no new `textureSample` flow, no bindings).
 
-- **Pros:** scene generation stays scale-agnostic (principle 2 fully satisfied —
-  snapping reads the live `frame.scale` uniform, nothing cached depends on DPI);
-  no new per-instance data; naturally per-frame-correct across DPI changes.
-- **Cons:** snapping *only bordered* quads shifts a bordered box's outer edge by
-  up to ½ device px relative to its non-bordered fill siblings, its children, and
-  adjacent boxes → potential ½px seams (principle 3). Rounded-corner radii must
-  be re-derived from the snapped size or the arc detaches from the snapped edge.
-  Rotated/scaled instances (`instance.scale`, quaternion rotation) have no
-  axis-aligned grid to snap to — snapping must be gated to the unrotated,
-  unscaled, axis-aligned case and skipped otherwise.
+### Phase 2 — Cache epoch on scale change
 
-### C. Layout-time device-pixel snapping of all box geometry *(browser parity)*
+Add `scale_factor` to the scene-cache invalidation trigger; on
+`ScaleFactorChanged`, drop the scene cache. Verify a scale change followed by a
+rebuild produces crisp geometry at the new scale (no stale snapped positions).
 
-Snap **every** box's outer rect (not just bordered ones) to the device grid at
-the point geometry is finalised, so borders, fills, children, and neighbours all
-share one grid — exactly what CSS "device pixel snapping" does.
+### Phase 3 — Tests
 
-- **Pros:** correct by construction, no seams, benefits crisp fills/1px
-  separators/hairline dividers too, not just `border`.
-- **Cons:** the largest change. Requires the scale factor at snap time, which
-  fights principle 2 unless snapping is applied *after* the cache read (snap the
-  final composited quad list, not the cached fragments). Must preserve layout
-  invariants (a snapped child must stay within its snapped parent; cumulative
-  rounding down a deep tree must not drift). Sub-pixel layout tests and ~all
-  goldens shift.
+Render the harness at explicit scales via `HeadlessConfig` (1.0 for the real 1×
+straddle; 2.0/3.0 for integer-scale correctness).
 
----
+- **Crispness (the residual the coverage fix can't reach):** a 1px border at a
+  half-pixel logical offset (`left: 20.5`) at scale 1.0 — straight-edge peak must
+  reach full opacity (byte ≥ 250). Fails today (straddling edge ~byte 180),
+  passes once snapped.
+- **No seam:** two boxes sharing a logical edge at a fractional offset — assert
+  zero gap and zero double-coverage at the shared device edge (the property
+  border-only snapping fails).
+- **Animation stays sub-pixel smooth:** a box translated by a render-transform
+  offset stepped in 0.1px increments across a device pixel — assert its rendered
+  centroid moves monotonically and sub-pixel between frames (i.e. the snap did
+  **not** quantise the slide). This is the regression guard for the hard
+  constraint; it must fail a naive "snap final position" implementation.
+- **Scroll stays smooth:** rows crisp, scroll offset sub-pixel — combined check.
+- **Rotated bypass:** a rotated bordered card golden is unchanged (snap skipped).
+- **Integer-scale correctness:** the `border_coverage` scenarios at 2.0/3.0 stay
+  uniform and crisp.
 
-## Recommendation
+### Phase 4 — Goldens
 
-Two-phase, stop after Phase 1 unless 1× crispness becomes a stated priority:
-
-- **Phase 1 — Vertex outer-edge snapping + width quantisation (Approach B),
-  gated to axis-aligned unrotated bordered quads.** This is the smallest change
-  that removes the *reported* residual (thin-border swing) and, because it reads
-  `frame.scale` live, needs no scene-gen or cache changes. Accept the ½px
-  seam risk as bounded: it only appears where a snapped bordered box abuts an
-  unsnapped sibling at a sub-device-pixel offset, and only at 1×. Measure it
-  (Phase 1c) before deciding whether Phase 2 is warranted.
-- **Phase 2 — Layout-time snapping of all axis-aligned box geometry (Approach C),
-  applied post-cache in the compositor** — only if Phase 1's seams prove
-  visible or a broader "crisp 1× UI" goal appears. Larger, goldens-wide, so it
-  gets its own go/no-go.
+Regenerate affected goldens at 1× (expect broad but improving churn — crisper
+edges everywhere). Review before/after per the golden discipline; each must be
+crisper with no seams or corner artifacts. WASM build clean.
 
 ---
 
-## Phase 1 — Vertex-Side Border Snapping
+## Completion Criteria
 
-**1a. Snap helper in the vertex shader.** In `vs_main` (`sdf.wgsl:399`), after
-computing the instance's logical outer rect but before `world_pos`, add a
-branch taken only when the instance is a bordered, axis-aligned, unrotated,
-unit-scaled RoundedRect (guard on `mat.border_width > 0`, identity
-`instance.rotation`, `instance.scale.xy == 1`, shape_type 0). Snap the outer
-min/max corners to the device grid:
-`snapped = round(corner × frame.scale) / frame.scale`. Recompute
-`expanded_size` from the snapped corners so `local_pos`/`half_size`
-(`sdf.wgsl:476`) inherit the snap. Re-derive corner radii against the snapped
-half-size (they are already clamped by the overlap rule downstream; feed the
-snapped size in).
-
-**1b. Companion width quantisation in the fragment.** In the border branch
-(`sdf.wgsl:2101`), replace the raw `mat.border_width` with
-`bw = max(round(mat.border_width × frame.scale), 1.0) / frame.scale` so a snapped
-edge carries a whole-device-pixel band (never sub-pixel, never zero). Feed `bw`
-into `inner_dist = dist + bw`. Leave the conserved-partition coverage math as-is.
-
-**1c. Behavioural test — the straddle case the coverage fix can't reach.** Extend
-`tests/visual/border_coverage.rs`: render a 1px border at a **deliberately
-half-pixel** logical offset (e.g. `left: 20.5`) at `scale = 1.0`, and assert the
-straight-edge peak reaches full opacity (byte ≥ 250) — this *fails today* (the
-straddling edge sits near byte 180) and passes once snapping lands. Render the
-harness at `scale = 1.0` via `HeadlessConfig` so 1 logical px = 1 device px and
-the straddle is real. Pair with a `scale = 2.0` variant asserting the snap is a
-no-op where the coverage fix already suffices (guards against over-snapping).
-
-**1d. Seam probe.** Render a snapped bordered box flush against an unsnapped
-filled sibling sharing an edge at a half-pixel offset; assert the seam gap at the
-shared edge is ≤ 1 device px of ≤ ~50% coverage (quantify the accepted artifact
-rather than pretend it's zero — principle 3, honest completion criteria).
-
-**1e. Golden + WASM.** Regenerate the `border_coverage` golden at 1×; confirm the
-snap is WebGPU-safe (only `round`/arithmetic on an existing uniform, no new
-`textureSample` control flow, no new bindings).
-
-### Phase 1 completion criteria
-
-- The `left: 20.5` straddle test reaches full-opacity uniform edges at 1×.
-- The `scale = 2.0` no-op test confirms no regression where the fix already won.
-- The seam probe quantifies the residual ½px artifact; it is documented, not
-  hidden.
-- Rotated/scaled/non-rect instances demonstrably bypass snapping (a rotated
-  bordered card golden is unchanged).
-- Full visual suite green; WASM build clean.
-
----
-
-## Phase 2 — Layout-Time Snapping (deferred; go/no-go after Phase 1c–1d)
-
-Only if seams from Phase 1 are visible or a "crisp 1× UI" goal is set. Snap the
-**final** composited axis-aligned quad list to the device grid in the compositor,
-*after* the scene-fragment cache is read (so cached logical fragments stay
-DPI-independent — principle 2). Snap outer rects consistently for bordered and
-unbordered boxes alike so borders, fills, and neighbours share one grid.
-Constraints to design against: snapped children must not escape snapped parents;
-guard cumulative rounding drift in deep trees; gate to axis-aligned instances as
-in Phase 1. Expect broad golden churn — its own plan, its own baseline review.
+1. A 1px border/divider at any fractional logical position renders as a crisp,
+   full-opacity, one-device-pixel line at scale 1.0.
+2. Adjacent and nested boxes share device edges — no seams — at 1× and at
+   fractional scale.
+3. Transform- and scroll-driven animation remains sub-pixel smooth at 1×
+   (the animation test is green); only `layout.location`-driven motion quantises,
+   and that is documented.
+4. Rotated/perspective borders are unaffected (still conserved-partition).
+5. Scale change invalidates and rebuilds crisply; no stale snapped positions.
+6. Full visual suite green at 1× and 2×; WASM clean.
 
 ---
 
 ## Non-Goals
 
-- Rotated, scaled, or perspective-transformed borders — no axis-aligned grid to
-  snap to; they keep the conserved-partition coverage as-is.
-- Text/glyph snapping — a separate concern in the atlas path, out of scope.
-- Changing the conserved-partition coverage math (`c616529`) — this plan is
-  strictly additive: it improves *where the edge lands*, not *how coverage is
-  computed once it lands*.
+- Rotated/scaled/perspective geometry snapping — no axis-aligned grid.
+- Text/glyph snapping — separate atlas-path concern.
+- Changing the conserved-partition coverage math (`c616529`) — additive: this
+  fixes *where the edge lands*, that fixed *coverage once it lands*.
 
 ## References
 
-- Coverage fix that this builds on: `c616529`
-  (`fix(sdf): conserved-partition border coverage so hairline strokes saturate`).
+- Coverage fix this builds on: `c616529`.
+- Settled-rect vs baked offset: `src/layout/view_tree_render.rs:216` (layout),
+  `:224` (render transform), `:251` (scroll).
+- `QuadInstance` logical geometry: `src/backend/buffers.rs:640`.
+- `frame.scale` uniform / vertex space: `src/backend/shaders/sdf.wgsl:222`, `:476`.
 - Border compositing: `src/backend/shaders/sdf.wgsl:2101`.
-- Vertex geometry / `frame.scale`: `src/backend/shaders/sdf.wgsl:222`, `:399`,
-  `:476`.
-- Scale-agnostic scene generation: `src/layout/view_tree.rs:3025`,
-  `scale_factor` at `:268`.
-- Border tests + goldens: `tests/visual/border_coverage.rs`,
+- Scale factor: `src/layout/view_tree_winit.rs:185`, `:419` (ScaleFactorChanged).
+- Scale-agnostic scene cache: `src/layout/view_tree.rs:3025`, `:268`.
+- Border tests/goldens: `tests/visual/border_coverage.rs`,
   `tests/golden/border_coverage/`.
