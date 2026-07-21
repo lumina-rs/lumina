@@ -814,7 +814,7 @@ voice; no as-built code or test backs them — treat each as unknown until verif
    effect renders without its backdrop (`tracing::warn!` in the dispatch arm). The design
    ordering — backdrop resolves first, then the element + that result is the filter input — is
    specified in §5.5 but unbuilt. The largest capability gap left: frosted glass *plus* a
-   content filter.
+   content filter. → **Promoted to `FILTER_OVER_BACKDROP_PLAN.md` (2026-07-21).**
 2. **Alpha-mask-arm text.** Text in an `overflow:hidden` + rounded container clips to the
    bounding rect only; glyphs reaching a corner overflow the arc. Two sized options above
    (text-in-filter block); (B) fragment shape-clip likely right for the common case. No current

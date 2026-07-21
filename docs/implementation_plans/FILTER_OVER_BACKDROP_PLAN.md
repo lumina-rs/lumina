@@ -1,0 +1,184 @@
+# Filter Over Backdrop
+
+> **Status:** NOT STARTED
+> **Created:** 2026-07-21
+> **Repos touched:** `lumina` only
+> **Promotes:** `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §7.3 item 1
+> (the largest capability gap that plan left: frosted glass *plus* a content
+> filter). The design ordering was specified in that plan's §5.5 but never
+> built; this plan builds it.
+
+## Problem — the concrete mechanism
+
+The broken case is a **single isolation group that carries both a
+`FilterChain` and backdrop regions** — a filtered element whose subtree uses
+backdrop blur. (Two *sibling* elements — a filtered view merely overlapping
+a separate glass view — already compose correctly via group paint order;
+that is not this plan.)
+
+What happens today, traced through `render_clipped_quad_groups`
+(`compositor.rs:6836`):
+
+1. Group conversion builds the backdrop strata and regions correctly
+   (`compositor.rs:5170–5218`), and the once-per-frame
+   `prepare_region_uniforms` call even allocates `RegionIndex` slots for
+   them (`:5465–5514`) — but with screen-space uniforms only.
+2. The filter arm takes dispatch precedence over every other arm
+   (`:7160`, `:7166–7168`), emits
+   `tracing::warn!("layer filter over a backdrop region is not supported
+   yet (§5.5)…")` at `:7206–7211`, and renders the **whole content range in
+   one RTT pass, ignoring the strata** (`:7369–7370`).
+3. `run_backdrop_sub_pass` never runs for those regions. The glass quad
+   renders as its bare SDF fill over a *transparent* RTT — inside an
+   isolation layer there is no scene behind it to blur even if it tried.
+4. The strata and their pre-allocated region indexes ride along as dead
+   data.
+
+Separately, the **cross-frame cache is structurally wrong** for this case:
+`layer_filter_cache_key` (`compositor.rs:414–440`) fingerprints only the
+subtree's own content. A backdrop-dependent layer's correct output depends
+on the scene behind it, which the key never sees — a cached hit would serve
+a stale backdrop forever.
+
+## The specified semantics (LAYER plan §5.5, now normative)
+
+> An element's backdrop effect resolves into its backdrop first; the
+> element + content (including that result) is the `filter` input.
+
+Concretely, inside the filter layer's RTT: for each stratum, content below
+the backdrop boundary renders first; the backdrop sub-pass blits the
+**already-composed scene behind the layer** (paint order guarantees
+everything beneath the group is in `clipped_scene_target` by dispatch
+time — §7 of the pipeline survey), blurs it, and composites the glass
+result **into the filter RTT**; the glass quad's own SDF (border,
+glass_fill) then renders in the next stratum on top of it — exactly the
+stratum contract the stencil and plain arms already implement
+(`:8460–8592`). Only then does the filter chain run over the RTT. A
+`filter: blur()` on a frosted-glass card therefore blurs the frost itself,
+matching CSS (`backdrop-filter` resolves before the ancestor `filter`
+sees the element).
+
+## Architecture decisions
+
+1. **New composite target variant: `BackdropCompositeTarget::FilterRtt`.**
+   `run_backdrop_sub_pass` (`backdrop_subpass.rs:301`) already dispatches on
+   a target enum; `AlphaMaskRtt` + `RttCoordinateTransform`
+   (`backdrop_subpass.rs:71–76, 196–216`) is the plumbing precedent. The
+   filter variant differs in two ways: origin = the **padded layer origin**
+   (element box minus `chain.spatial_padding()`), and scale is exactly 1:1 —
+   the filter RTT is exact-size, unlike the pow2 alpha-mask pool, so no
+   scale term. The blit **source** is unchanged (`clipped_scene_target`
+   sub-rect, blur-padded AABB); only the composite destination and its
+   coordinate transform are new.
+
+2. **The filter arm's Pass 1 becomes per-stratum.** Replace the single
+   `content_start()..content_count()` draw (`:7369–7370`) with the stratum
+   loop shape from the plain arm (`:8540–8591`): draw stratum content into
+   the RTT with `viewport_offset`, run the backdrop sub-pass targeting
+   `FilterRtt`, repeat. Groups with a single stratum and no regions (the
+   overwhelmingly common case) take the exact current single-pass path —
+   this must be a structural no-op for them.
+
+3. **Region uniforms join the existing single upfront call.**
+   `prepare_region_uniforms` runs **exactly once per frame**
+   (`compositor.rs:5436–5447`; rationale in `backdrop_subpass.rs:16–28` —
+   immediate `write_buffer` vs deferred passes). It already iterates filter
+   groups and already applies an `rtt_transform` for `has_alpha_mask`
+   groups (`:5480–5493`); teach it to apply the filter-RTT transform for
+   regions belonging to filtered groups. No second prep call, ever.
+
+4. **Backdrop-dependent layers don't cache (v1).** When
+   `gr.has_backdrop()`, set `filter_cache_key = None`: the layer re-renders
+   and re-filters every frame, like every other backdrop surface in the
+   engine. Correctness first; a scene-region fingerprint or damage-driven
+   invalidation is a named follow-up, not a silent assumption. The
+   `LayerFilterCache` retirement path (`end_frame(frame, 4)`) needs no
+   change — keyless groups simply never enter it.
+
+5. **Drop the warn, keep a narrower one.** The `:7206–7211` warn dies with
+   the gap. What remains logged: adaptive vibrancy inside the clipped
+   sub-pass is unsupported (`backdrop_subpass.rs:30–35`) — a filtered glass
+   element using *adaptive* vibrancy stays a logged sub-gap (see Out of
+   scope).
+
+## Reuse map
+
+| Need | Reuse | New |
+|---|---|---|
+| Strata + regions on filter groups | built by group conversion (`:5170–5218`) — currently dead in the filter arm | consume them |
+| Region uniform slots | upfront `prepare_region_uniforms` (`:5436–5524`) | filter-RTT transform arm |
+| Blit → blur → composite | `run_backdrop_sub_pass` (`backdrop_subpass.rs:301`) | `FilterRtt` target variant |
+| RTT coordinate transform | `RttCoordinateTransform` (alpha-mask arm) | 1:1-scale construction |
+| Stratum interleave loop | plain/stencil arms (`:8460–8592`) | adopt in filter Pass 1 |
+| Region blur pool | `region_blur_pool.rs` (8 slots, bucketed) | none — existing budget |
+
+## Slices
+
+Each slice compiles clean, existing golden suite passes, one commit; slice
+N's completion hash lands in slice N+1's commit (house workflow).
+
+- [ ] **Slice 1 — `FilterRtt` target variant + transform, dead code.**
+  `BackdropCompositeTarget::FilterRtt` in `backdrop_subpass.rs` with 1:1
+  `RttCoordinateTransform` from a padded layer origin. Unit tests for the
+  coordinate math (screen region → filter-RTT space, including the
+  padding offset and HiDPI physical-pixel scale). No caller yet.
+- [ ] **Slice 2 — uniform prep + cache opt-out.** `prepare_region_uniforms`
+  applies the filter-RTT transform for filtered groups' regions;
+  `filter_cache_key = None` when `gr.has_backdrop()`. Behavioral test:
+  a filtered+backdrop group never produces a cache entry; a plain filtered
+  group still hits its cache (existing tests keep passing).
+- [ ] **Slice 3 — per-stratum filter Pass 1, warn removed.** The stratum
+  loop in the filter arm; single-stratum groups verified byte-identical
+  (existing filter goldens unchanged — the structural-no-op proof).
+  Golden: checkerboard scene → one group carrying `glass_clear()` backdrop
+  **and** `filter: blur(4px)` — frost visibly present *and* blurred; a
+  control group with backdrop only beside it for comparison. Include text
+  beneath the glass (render fixtures carry text — fixture rule).
+- [ ] **Slice 4 — ordering + z-band pins.** Golden with two strata (glass
+  card stacked over content inside the same filtered group) proving
+  content→backdrop→content interleave inside the RTT; behavioral test that
+  the composite stays at the group's paint-order position across z-bands
+  (a lifted filter layer still occludes lower text bands — `z_band`
+  contract, `:5222–5238`).
+- [ ] **Slice 5 — scroll-subtree filtered glass.** Scroll-internal backdrop
+  regions are pre-shifted into RTT space (`:5399–5434`) and their sub-pass
+  source is the scroll RTT, not the scene. Wire source selection to follow
+  where the group's content renders; golden inside a scroll container.
+  *Decision gate at slice time:* if the source plumbing proves to need more
+  than the transform threading above, stop, present the evidence, and
+  decide promotion-vs-logged-deferral explicitly — do not absorb a
+  half-built third coordinate space silently.
+
+## Hard constraints (from the pipeline survey — violate none)
+
+- `prepare_region_uniforms` **once per frame**; new uniforms join that call.
+- No new raw writes to shared per-frame `InstanceBuffer`s — the filter RTT
+  pass draws already-uploaded ranges; the sub-pass uses its own buffers.
+- **Fresh bind groups** for any pooled/recycled texture view the new path
+  samples — the blit bind-group cache keys on view stack addresses and
+  serves stale groups on pool reuse (known Phase-C hazard; cache cleared at
+  `:6218–6228`).
+- Per-RTT uniform slices so multiple filtered groups coexist under deferred
+  writes (`:7326–7334` pattern).
+- Premultiplied-alpha discipline through blur and composite (§5.5/§5.8 —
+  non-negotiable).
+- Pool budgets hold: 12 filtered groups/frame, 8 region-blur slots; a
+  filtered glass card consumes one of each, no new pools.
+
+## Out of scope (tracked, not silently dropped)
+
+- **Filter nesting composition** — §7.3 item 5. Nested filters split into
+  independent sibling layers (`view_tree_scene.rs:700–713`, pinned by
+  `nested_filter_splits_into_independent_sibling_layers`). It shares a
+  missing primitive with this plan — *compositing an already-resolved layer
+  into a filter RTT before the chain runs* — and the `FilterRtt` composite
+  built here is deliberately the first half of that primitive. Closing
+  nesting additionally needs the §5.4 depth-stack walk; it stays its own
+  future plan, now cheaper.
+- **Vibrant text inside filters** — §7.3 item 3; samples the live backdrop,
+  stays unfiltered and logged.
+- **Adaptive vibrancy in the clipped sub-pass** — pre-existing sub-gap
+  (`backdrop_subpass.rs:30–35`), orthogonal to this plan.
+- **Backdrop-dependent filter caching** — decision 4's follow-up; needs a
+  scene-region fingerprint or damage signal. Named here so it survives as
+  more than a session memory.

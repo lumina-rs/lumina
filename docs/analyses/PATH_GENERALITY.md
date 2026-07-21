@@ -66,6 +66,7 @@ criterion.
 | Node-graph connectors need Bézier curves; punted to line/polyline | `USER_STORY_API_AUDIT.md` §3 | 2026-05 |
 | Vector-path lane named as the composition point with sparse strips | `COMPOSITOR_FEATURE_MATRIX.md` §J | 2026-07-20 |
 | COLRv1 emoji are vector paths; plan rasterizes CPU-side to atlas | `COLOR_EMOJI_PLAN.md` | 2026-07 |
+| Tidepool ecosystem demo needs **animated curved fills** (morphing closed contours: fish silhouettes, kelp fronds) + stroked curves; forced into stylized-geometric art direction without them. Note: this is near-tier *animation* demand for *fill* capability — candidate 2 with winding-over-curves fits; the bake lane (candidate 1) does not, since the contours morph every frame | Tidepool demo design session | 2026-07-21 |
 
 ## Candidate architectures (GPU tier only)
 
