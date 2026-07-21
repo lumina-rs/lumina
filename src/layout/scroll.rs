@@ -1349,6 +1349,121 @@ mod tests {
     }
 
     // =========================================================================
+    // Horizontal axis (mirrors the vertical apply/glow/velocity coverage above;
+    // these paths — apply_event_horizontal, apply_event, set_velocity_x,
+    // glow_horizontal — otherwise had no tests)
+    // =========================================================================
+
+    #[test]
+    fn apply_event_horizontal_scrolls_from_plain_wheel_delta_y() {
+        // A plain mouse wheel reports only delta_y. A horizontal container must
+        // still scroll from it — the unique fallback in apply_event_horizontal.
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        // delta_x = 0, delta_y = -100 (wheel toward content end). The larger
+        // magnitude axis (delta_y) drives horizontal motion: apply_delta(+100).
+        let wheel = ScrollEvent::new(0.0, 0.0, 0.0, -100.0);
+        scroll.apply_event_horizontal(&wheel);
+        assert!(
+            (scroll.offset_x() - 100.0).abs() < 0.01,
+            "plain wheel delta_y should scroll the horizontal container, got {}",
+            scroll.offset_x()
+        );
+        // The vertical axis is untouched by the horizontal-only path.
+        assert_eq!(scroll.offset(), 0.0);
+    }
+
+    #[test]
+    fn apply_event_horizontal_uses_the_larger_magnitude_axis() {
+        // delta_x wins when its magnitude is larger, even with a competing
+        // delta_y of the opposite sign — the chosen axis is visible in the sign.
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        // |delta_x| > |delta_y|: uses delta_x = -100 → apply_delta(+100).
+        // If delta_y (+20) were chosen instead, offset would clamp to 0.
+        scroll.apply_event_horizontal(&ScrollEvent::new(0.0, 0.0, -100.0, 20.0));
+        assert!(
+            (scroll.offset_x() - 100.0).abs() < 0.01,
+            "delta_x should win when larger, got {}",
+            scroll.offset_x()
+        );
+
+        // |delta_y| > |delta_x|: uses delta_y = -100 → apply_delta(+100). If
+        // delta_x (+20) were chosen, offset would clamp to 0 instead of moving.
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        scroll.apply_event_horizontal(&ScrollEvent::new(0.0, 0.0, 20.0, -100.0));
+        assert!(
+            (scroll.offset_x() - 100.0).abs() < 0.01,
+            "delta_y should win when larger, got {}",
+            scroll.offset_x()
+        );
+    }
+
+    #[test]
+    fn apply_event_scrolls_both_axes() {
+        // The combined dispatcher moves horizontal by -delta_x and vertical by
+        // -scroll_up_amount() (= -delta_y), independently.
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Clamp);
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        scroll.set_vertical_bounds(1000.0, 300.0);
+        scroll.apply_event(&ScrollEvent::new(0.0, 0.0, -50.0, -70.0));
+        assert!(
+            (scroll.offset_x() - 50.0).abs() < 0.01,
+            "horizontal should move by -delta_x, got {}",
+            scroll.offset_x()
+        );
+        assert!(
+            (scroll.offset() - 70.0).abs() < 0.01,
+            "vertical should move by -delta_y, got {}",
+            scroll.offset()
+        );
+    }
+
+    #[test]
+    fn set_velocity_x_drives_horizontal_momentum() {
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Clamp)
+            .with_manual_clock();
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        scroll.set_velocity_x(600.0);
+        // Momentum only integrates once past the input grace period (50ms).
+        scroll.advance_time(0.06);
+        for _ in 0..20 {
+            scroll.tick(0.016);
+        }
+        assert!(
+            scroll.offset_x() > 0.0,
+            "horizontal velocity should carry the offset, got {}",
+            scroll.offset_x()
+        );
+        // Momentum on one axis leaves the other inert.
+        assert_eq!(scroll.offset(), 0.0);
+    }
+
+    #[test]
+    fn glow_horizontal_tracks_left_edge_overscroll() {
+        let mut scroll = Scroller::new().with_overscroll(OverscrollMode::Glow);
+        scroll.set_horizontal_bounds(1000.0, 300.0);
+        // No overscroll yet — both edges dark.
+        let (left, right) = scroll.glow_horizontal();
+        assert!(left < 0.01 && right < 0.01, "glow should start at zero");
+
+        // Push past the left edge; the offset clamps to 0 but the glow lights.
+        scroll.apply_delta_x(-60.0, false, ScrollPhase::Unknown);
+        let (left, _) = scroll.glow_horizontal();
+        assert!(
+            left > 0.0,
+            "overscrolling left should light the glow, got {left}"
+        );
+        assert!(
+            scroll.offset_x().abs() < 0.01,
+            "glow mode still clamps the offset, got {}",
+            scroll.offset_x()
+        );
+    }
+
+    // =========================================================================
     // Rubber-band formula
     // =========================================================================
 

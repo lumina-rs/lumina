@@ -5123,6 +5123,222 @@ mod drag_drop_tests {
     }
 }
 
+// ==========================================================================
+// Pointer-cancel Tests
+// ==========================================================================
+//
+// PointerEventKind::Cancel is the touch-cancel primitive (system takes the
+// touch, or a scroll container steals the gesture). handle_pointer_cancel had
+// no tests despite carrying real cleanup logic: route to the gesture owner,
+// clear press feedback, suppress click synthesis, and turn an in-flight drag
+// into an escape-without-drop.
+
+mod pointer_cancel_tests {
+    use super::*;
+    use crate::api::drag::{DragData, DragState, accepts};
+    use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn pointer_at(x: f32, y: f32) -> PointerEvent {
+        PointerEvent {
+            x,
+            y,
+            local_x: x,
+            local_y: y,
+            button: 0,
+            click_count: 1,
+            pointer_type: PointerType::Mouse,
+            modifiers: Modifiers::default(),
+            buttons_down: 1,
+            view_width: 0.0,
+            view_height: 0.0,
+            parent_width: 0.0,
+            parent_height: 0.0,
+        }
+    }
+
+    #[test]
+    fn cancel_clears_press_feedback_and_capture() {
+        let btn = View::new()
+            .key("btn")
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(|_| EventResult::Consume)
+            .style(Style::new().width(100.0).height(100.0));
+        let root = View::new()
+            .style(Style::new().width(100.0).height(100.0))
+            .child(btn);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(100.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Down);
+        assert!(
+            state.is_pressed("btn"),
+            "press feedback should be set on down"
+        );
+        assert!(tree.captured_view.is_some());
+        assert!(tree.pointer_down_view.is_some());
+
+        let handled =
+            tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Cancel);
+        assert!(handled, "cancel of a live gesture is handled");
+        assert!(!state.is_pressed("btn"), "cancel clears press feedback");
+        assert!(tree.captured_view.is_none(), "cancel releases capture");
+        assert!(
+            tree.pointer_down_view.is_none(),
+            "cancel clears the down view"
+        );
+    }
+
+    #[test]
+    fn cancel_does_not_synthesize_click() {
+        let clicked = Rc::new(Cell::new(false));
+        let clicked_clone = clicked.clone();
+        let btn = View::new()
+            .key("btn")
+            .on_click(move || clicked_clone.set(true))
+            .style(Style::new().width(100.0).height(100.0));
+        let root = View::new()
+            .style(Style::new().width(100.0).height(100.0))
+            .child(btn);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(100.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Cancel);
+
+        assert!(
+            !clicked.get(),
+            "cancel must not synthesize a click the way a release would"
+        );
+    }
+
+    #[test]
+    fn cancel_routes_to_captured_view_not_pointer_position() {
+        // The gesture owner (captured view A) receives the cancel even when the
+        // event's coordinates fall over a different view B — cancel routes to
+        // whoever holds the gesture, never to what's under the pointer.
+        let a_got = Rc::new(Cell::new(false));
+        let b_got = Rc::new(Cell::new(false));
+        let a_clone = a_got.clone();
+        let b_clone = b_got.clone();
+
+        let view_a = View::new()
+            .key("a")
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_up(move |_| {
+                a_clone.set(true);
+                EventResult::Consume
+            })
+            .style(Style::new().width(100.0).height(100.0));
+        let view_b = View::new()
+            .key("b")
+            .on_pointer_up(move |_| {
+                b_clone.set(true);
+                EventResult::Consume
+            })
+            .style(Style::new().width(100.0).height(100.0));
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .flex_direction(crate::api::FlexDirection::Row),
+            )
+            .children([view_a, view_b]);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Press A (captures), then cancel with coordinates over B.
+        tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Down);
+        assert!(tree.captured_view.is_some());
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_at(150.0, 50.0),
+            PointerEventKind::Cancel,
+        );
+
+        assert!(a_got.get(), "the captured view receives the cancel");
+        assert!(!b_got.get(), "the view under the pointer must not");
+    }
+
+    #[test]
+    fn cancel_with_active_drag_escapes_without_drop() {
+        let dropped = Rc::new(Cell::new(false));
+        let dropped_clone = dropped.clone();
+
+        let source = View::new()
+            .key("source")
+            .draggable(DragData::new(42u32))
+            .style(Style::new().width(100.0).height(100.0));
+        let target = View::new()
+            .key("target")
+            .drop_target(accepts::<u32>())
+            .on_drop(move |_data, _x, _y| {
+                dropped_clone.set(true);
+                EventResult::Consume
+            })
+            .style(Style::new().width(100.0).height(100.0));
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .flex_direction(crate::api::FlexDirection::Row),
+            )
+            .children([source, target]);
+
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(200.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // Start the drag and hover the drop target.
+        tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Down);
+        tree.handle_pointer_event(&mut state, pointer_at(56.0, 50.0), PointerEventKind::Move);
+        tree.handle_pointer_event(&mut state, pointer_at(150.0, 50.0), PointerEventKind::Move);
+        assert_eq!(tree.drag_phase(), DragState::Active);
+        assert!(state.is_drag_over("target"));
+
+        // Cancel must abort exactly like Escape: no drop delivered.
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_at(150.0, 50.0),
+            PointerEventKind::Cancel,
+        );
+
+        assert!(!dropped.get(), "cancel drops nothing");
+        assert_eq!(tree.drag_phase(), DragState::Idle);
+        assert!(tree.captured_view.is_none());
+        assert!(
+            state.drag_over().is_none(),
+            "cancel clears the drag-over target"
+        );
+    }
+
+    #[test]
+    fn cancel_with_no_gesture_is_a_noop() {
+        let root = View::new()
+            .key("root")
+            .style(Style::new().width(100.0).height(100.0));
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(100.0, 100.0).unwrap();
+        let mut state = InteractionContext::new();
+
+        // No press in flight: cancel is inert and reports unhandled.
+        let handled =
+            tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Cancel);
+        assert!(!handled, "cancel with nothing to cancel is unhandled");
+        assert!(tree.captured_view.is_none());
+        assert!(tree.pointer_down_view.is_none());
+    }
+}
+
 // === Value Spring Layout Override Tests ===
 
 #[test]
