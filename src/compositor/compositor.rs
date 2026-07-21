@@ -5109,6 +5109,9 @@ impl Compositor {
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
+        // Consume `converted_groups` by value (its last use): the group
+        // metadata is moved into each `ClippedGroupRange` rather than cloned a
+        // second time. The earlier stencil and max_z passes borrowed it above.
         for (
             clip_rect,
             clip_shapes,
@@ -5119,7 +5122,7 @@ impl Compositor {
             scroll_key,
             filter,
             filter_cache_key,
-        ) in &converted_groups
+        ) in converted_groups
         {
             // Skip truly-empty groups — but a filtered group with no quads of its
             // own is not empty: it may carry text routed into its layer RTT (a
@@ -5225,7 +5228,7 @@ impl Compositor {
             // the unbanded renderer drew it.
             let z_band = {
                 let cuts =
-                    phase_cuts.for_group(*overlay_index, *screen_layer, scroll_key.as_deref());
+                    phase_cuts.for_group(overlay_index, screen_layer, scroll_key.as_deref());
                 let min_z = instances
                     .iter()
                     .map(|q| q.position[2])
@@ -5238,18 +5241,18 @@ impl Compositor {
             };
 
             group_ranges.push(ClippedGroupRange {
-                clip_rect: *clip_rect,
+                clip_rect,
                 has_stencil,
                 has_alpha_mask: alpha_mask.is_some(),
-                alpha_mask: alpha_mask.clone(),
-                filter: filter.clone(),
-                filter_cache_key: *filter_cache_key,
+                alpha_mask,
+                filter,
+                filter_cache_key,
                 stencil_start,
                 stencil_count,
                 strata,
-                overlay_index: *overlay_index,
-                screen_layer: *screen_layer,
-                scroll_container_key: scroll_key.clone(),
+                overlay_index,
+                screen_layer,
+                scroll_container_key: scroll_key,
                 z_band,
                 // Filled by the filtered-text phase below (matched to this group
                 // by filter identity); empty for non-filtered groups.
