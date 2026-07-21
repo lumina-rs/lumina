@@ -7048,15 +7048,21 @@ impl Compositor {
             if !coalesced_masks.is_empty()
                 && let Some(resources) = self.resources.as_mut()
             {
-                let mat_sync = resources.materials.sync(&device, &queue);
-                let _ = resources.gradients.sync(&device, &queue);
-                let poly_sync = resources.polygons.sync(&device, &queue);
-                let any_rebuild = mat_sync
-                    .as_ref()
-                    .is_ok_and(|s| s.needs_bind_group_rebuild())
-                    || poly_sync
-                        .as_ref()
-                        .is_ok_and(|s| s.needs_bind_group_rebuild());
+                let mat_sync = resources
+                    .materials
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let grad_sync = resources
+                    .gradients
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let poly_sync = resources
+                    .polygons
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let any_rebuild = mat_sync.needs_bind_group_rebuild()
+                    || grad_sync.needs_bind_group_rebuild()
+                    || poly_sync.needs_bind_group_rebuild();
                 if any_rebuild {
                     resources.materials_gradients_bind_group = resources
                         .sdf_pipeline
