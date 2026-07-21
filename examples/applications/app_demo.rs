@@ -654,23 +654,18 @@ impl App {
             .render(
                 &gpu.device,
                 &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
+                RenderRequest::new(
+                    &mut encoder,
+                    &view,
+                    &quads,
+                    wgpu::Color {
                         r: theme.bg.r as f64,
                         g: theme.bg.g as f64,
                         b: theme.bg.b as f64,
                         a: 1.0,
                     },
                     time,
-                    damage: None,
-                    texture: None,
-                    textures: None,
-                    backdrop: None,
-                    cursor: None,
-                },
+                ),
             )
             .expect("render failed");
 

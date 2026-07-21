@@ -734,19 +734,11 @@ impl ApplicationHandler for GameHudApp {
                         &gpu.device,
                         &gpu.queue,
                         RenderRequest {
-                            encoder: &mut encoder,
-                            output: &view,
-                            quads: &background,
-                            clear_color,
-                            time,
-                            damage: None,
-                            texture: None,
-                            textures: None,
                             backdrop: Some(BackdropRequest {
                                 regions: &regions,
                                 foreground: &foreground,
                             }),
-                            cursor: None,
+                            ..RenderRequest::new(&mut encoder, &view, &background, clear_color, time)
                         },
                     )
                     .expect("render failed");

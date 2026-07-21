@@ -422,18 +422,7 @@ impl BenchmarkApp {
             .render(
                 &gpu.device,
                 &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &instances,
-                    clear_color,
-                    time,
-                    damage: None,
-                    texture: None,
-                    textures: None,
-                    backdrop: None,
-                    cursor: None,
-                },
+                RenderRequest::new(&mut encoder, &view, &instances, clear_color, time),
             )
             .expect("render failed");
 

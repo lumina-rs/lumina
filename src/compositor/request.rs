@@ -251,6 +251,40 @@ pub struct BackdropRequest<'a> {
 }
 
 impl<'a> RenderRequest<'a> {
+    /// Creates a request from the required fields, with every optional
+    /// (`damage`, `texture`, `textures`, `backdrop`, `cursor`) defaulting to
+    /// `None`. `RenderRequest` can't derive `Default` — `encoder` and `output`
+    /// are references with no default — so this is the equivalent base.
+    ///
+    /// To set an optional, use struct-update from here:
+    ///
+    /// ```ignore
+    /// RenderRequest {
+    ///     cursor: Some(&cursor),
+    ///     ..RenderRequest::new(&mut encoder, &view, &quads, clear_color, time)
+    /// }
+    /// ```
+    pub fn new(
+        encoder: &'a mut wgpu::CommandEncoder,
+        output: &'a wgpu::TextureView,
+        quads: &'a [Quad],
+        clear_color: wgpu::Color,
+        time: f32,
+    ) -> Self {
+        Self {
+            encoder,
+            output,
+            quads,
+            clear_color,
+            time,
+            damage: None,
+            texture: None,
+            textures: None,
+            backdrop: None,
+            cursor: None,
+        }
+    }
+
     /// Returns true if this request needs backdrop blur processing.
     ///
     /// A request needs backdrop processing if it has a backdrop with

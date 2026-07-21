@@ -324,23 +324,18 @@ impl App {
             .render(
                 &gpu.device,
                 &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
+                RenderRequest::new(
+                    &mut encoder,
+                    &view,
+                    &quads,
+                    wgpu::Color {
                         r: 0.05,
                         g: 0.05,
                         b: 0.08,
                         a: 1.0,
                     },
                     time,
-                    damage: None,
-                    texture: None,
-                    textures: None,
-                    backdrop: None,
-                    cursor: None,
-                },
+                ),
             )
             .map_err(RenderError::Compositor)?;
 

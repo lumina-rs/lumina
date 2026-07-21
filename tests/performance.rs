@@ -176,18 +176,7 @@ fn no_memory_leaks_on_repeated_renders() {
         let _ = compositor.render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &quads,
-                clear_color: wgpu::Color::BLACK,
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+            RenderRequest::new(&mut encoder, &view, &quads, wgpu::Color::BLACK, 0.0),
         );
 
         ctx.queue().submit(std::iter::once(encoder.finish()));
