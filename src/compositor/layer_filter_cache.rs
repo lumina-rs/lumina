@@ -16,7 +16,7 @@
 //! self-contained validity key: it changes exactly when the blurred result would. No
 //! scene-cache key or dirty-signal bridge is needed — the isolation tag already put
 //! the whole subtree in one place. The compositor computes the key
-//! ([`layer_filter_cache_key`](super::compositor::layer_filter_cache_key)); this
+//! ([`layer_filter_cache_key`](super::clip_planning::layer_filter_cache_key)); this
 //! module just maps it to a texture.
 //!
 //! # Recycling
