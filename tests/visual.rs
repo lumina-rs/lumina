@@ -173,3 +173,6 @@ mod layer_filter;
 
 #[path = "visual/grid.rs"]
 mod grid;
+
+#[path = "visual/border_coverage.rs"]
+mod border_coverage;

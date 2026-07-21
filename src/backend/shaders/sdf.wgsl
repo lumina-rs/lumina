@@ -2099,14 +2099,31 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     var final_color = fill_color;
 
     if mat.border_width > 0.0 {
-        // Border is rendered at the edge of the shape
+        // Conserved partitioned coverage. The shape's coverage splits into the
+        // border annulus and the inner fill, so the two never double-count and
+        // the border reaches full opacity when it lands on the pixel grid.
+        //
+        // The old `outer_coverage * inner_coverage` product could not: for a
+        // hairline border (width <= the AA footprint) both factors sit below
+        // 1.0 at the band centre, capping alpha near 0.7 — the stroke stayed
+        // semi-transparent, desaturating toward the background, and its peak
+        // swung with each side's sub-pixel alignment. Around a rounded corner
+        // that swing read as an amber "fringe" where the straight edges looked
+        // washed-out grey (an accent-coloured 1px border on white).
+        //
+        // Coverage here is an analytic one-pixel box filter (linear ramp of
+        // full width `px`, floored for high-refresh stability) rather than the
+        // two-pixel-wide smoothstep — tight enough that a grid-aligned hairline
+        // covers a whole pixel, and graceful (0.5 + 0.5) when it straddles.
         let inner_dist = dist + mat.border_width;
-        let border_alpha = (1.0 - smoothstep(-aa_width, aa_width, dist)) *
-                          smoothstep(-aa_width, aa_width, inner_dist);
+        let px = max(fwidth(dist), 0.5);
+        let outer_cov = clamp(0.5 - dist / px, 0.0, 1.0);       // inside the shape
+        let inner_cov = clamp(0.5 - inner_dist / px, 0.0, 1.0); // inside the fill
+        let border_alpha = outer_cov - inner_cov;               // the annulus, always >= 0
 
-        // Blend border color over fill color
+        // Blend border color over the (inner) fill.
         let border_contribution = vec4<f32>(mat.border_color.rgb, mat.border_color.a * border_alpha);
-        let fill_contribution = vec4<f32>(fill_color.rgb, fill_color.a * shape_alpha * (1.0 - border_alpha));
+        let fill_contribution = vec4<f32>(fill_color.rgb, fill_color.a * inner_cov);
 
         final_color = blend_over(fill_contribution, border_contribution);
     } else {
