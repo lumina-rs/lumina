@@ -1,6 +1,6 @@
 # Frame Pacing Plan: FramePacer, Compositor Runner, Occlusion-Aware Idle
 
-**Status:** Phases 1–2 complete (FramePacer, AppLoop runner, vibrancy+backdrop ported); Phases 3–5 not started
+**Status:** COMPLETE. All 5 phases landed — FramePacer (`src/engine/pacer.rs`), the native `AppLoop` runner (`src/app_loop.rs`), lumina-ui `RunnerState` adoption (lumina-ui `src/app.rs`), the full example sweep (busy-poll extinct except the documented `benchmark` exception), and the docs pass.
 **Created:** 2026-07-20
 **Depends on:** nothing (61b9fc2 — the `frame().unwrap()` panic fix — already merged)
 
@@ -317,14 +317,18 @@ extinct, not endangered:
    the demos with FPS counters must still hit their visible-state numbers.
 4. Delete the now-dead per-example boilerplate; examples README note.
 
-### Phase 5 — Truth in docs
+### Phase 5 — Truth in docs (DONE)
 
-1. Rewrite the `PresentationMode::Mailbox` idle-suppression comment to
-   describe the actual mechanism (pacer + runner), not an aspiration.
-2. CLAUDE.md: examples section points at `AppLoop`; the WASM init lore moves
-   from "rules you must follow" to "the runner does this; here's why".
-3. README/devtools: idle & occlusion behavior is now a listed capability
-   (SteamOS/battery story).
+1. Rewrote the `PresentationMode::Mailbox` idle-suppression comment to
+   describe the actual mechanism (FramePacer + app_loop runner), not an
+   aspiration. (`src/backend/renderer.rs`)
+2. CLAUDE.md gained an "Event Loop & Frame Pacing" section pointing native
+   examples at `AppLoop`. **Correction to the original item 2:** the WASM
+   init lore does *not* move into the runner — `AppLoop` is native-only (the
+   web path is `LuminaApp` + rAF, no winit loop), so the WASM section stays
+   as-is and the new section cross-references it.
+3. README: occlusion-aware zero-power idle is now a listed capability under
+   the Linux/SteamOS section (battery story).
 
 ## Test Matrix
 

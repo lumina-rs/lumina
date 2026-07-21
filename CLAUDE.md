@@ -100,6 +100,29 @@ Lumina is a **compositor**, not a widget toolkit. It's the shared rendering foun
 └─────────────────────────────────────────────────────────────┘
 ```
 
+### Event Loop & Frame Pacing
+
+**Native examples should use the `app_loop::AppLoop` runner, not a
+hand-rolled `winit` `ApplicationHandler`.** Implement the `app_loop::App`
+trait (`on_ready`/`is_animating`/`on_event`/`render`) and the runner owns the
+window, `Renderer`, event loop, and a `FramePacer`. This makes rendering
+occlusion-aware and idle-suppressed by construction: the loop sleeps
+(`ControlFlow::Wait`) when no frame is owed and stops rendering entirely
+while the window is hidden — no `ControlFlow::Poll` + unconditional
+`request_redraw()` busy loop. Time-driven demos return `is_animating() =
+true` and advance their own clock by the paced `FrameCx::dt` (zero across
+hidden intervals, so animation freezes and resumes in place).
+
+`AppLoop` is native-only. It does not fit apps that drive the `Compositor`
+directly (they own their loop and adopt `FramePacer` via
+`observe_window_event`/`observe_frame_result`/`decide`), and the web target
+does not use a `winit` event loop at all — it runs on `LuminaApp` +
+`requestAnimationFrame` (see the WASM section). The cross-platform pacing
+primitive underneath both is `FramePacer` (`src/engine/pacer.rs`); `AppLoop`
+is the native convenience wrapper around it. `benchmark` deliberately keeps
+`ControlFlow::Poll` — a throughput harness must render continuously
+regardless of visibility.
+
 ### Shader Architecture
 
 All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/shaders/`.

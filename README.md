@@ -63,6 +63,7 @@ When you build on Lumina, UI rendering becomes a solved problem. You don't debug
 Lumina targets Linux/Vulkan as its *primary* platform:
 
 - **SteamOS/Steam Deck optimized** — efficient GPU usage for battery life, consistent frame times
+- **Occlusion-aware, zero-power idle** — the frame pacer sleeps the event loop when nothing changed and stops rendering entirely while the window is hidden, on macOS/Wayland/Windows alike; a static UI draws no frames, an animation resumes in place after being covered
 - **Wayland-ready architecture** — no X11 assumptions baked in
 - **DRM/KMS planned** for embedded and kiosk deployments (Phase 9)
 - **Tested on real Linux hardware**, not just CI containers

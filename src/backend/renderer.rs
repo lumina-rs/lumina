@@ -155,7 +155,12 @@ pub enum PresentationMode {
     Vsync,
     /// Mailbox - latest frame presented at vsync, old frames discarded.
     /// No tearing, no queue blocking, lowest latency among vsync'd modes.
-    /// Combined with idle suppression (ControlFlow::Wait), there is no power waste.
+    ///
+    /// Pair it with idle suppression for zero-power idle: drive the event
+    /// loop through a [`FramePacer`](crate::FramePacer) so it sets
+    /// `ControlFlow::Wait` (and stops rendering entirely while the window
+    /// is hidden) whenever no frame is owed. The [`app_loop`](crate::app_loop)
+    /// runner does this for you; hand-rolled loops call `pacer.decide()`.
     #[default]
     Mailbox,
     /// Immediate - uncapped framerate with possible tearing (lowest latency).
