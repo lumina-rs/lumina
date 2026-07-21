@@ -167,7 +167,8 @@ fn interior_fill_card_with_specular_not_elided() {
     let material = Material::new()
         .specular(0.8, 32.0)
         .light_position(0.3, 0.3)
-        .build();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync");

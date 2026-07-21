@@ -1292,7 +1292,7 @@ fn golden_liquid_glass_no_displacement() {
         .vibrancy(1.0) // neutral
         .brightness(0.0); // neutral - this should trigger simple blit path
     config.tint = Color::WHITE;
-    let material = Material::new().backdrop_blur(config).build();
+    let material = Material::new().backdrop_blur(config).build().unwrap();
     let mat_id = harness
         .materials_mut()
         .expect("materials")

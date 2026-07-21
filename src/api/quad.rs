@@ -1309,7 +1309,7 @@ mod tests {
         let material = quad.to_material();
         // Default material should have zero shadow, border, etc.
         assert!(material.shadows().is_empty());
-        assert!((material.build().border_width - 0.0).abs() < 0.001);
+        assert!((material.build().unwrap().border_width - 0.0).abs() < 0.001);
     }
 
     #[test]
@@ -1325,7 +1325,7 @@ mod tests {
     fn test_quad_to_material_with_border() {
         let quad = Quad::new().border(3.0, Color::WHITE);
         let material = quad.to_material();
-        assert!((material.build().border_width - 3.0).abs() < 0.001);
+        assert!((material.build().unwrap().border_width - 3.0).abs() < 0.001);
     }
 
     #[test]
@@ -1333,13 +1333,13 @@ mod tests {
         let quad = Quad::new().skew(0.3);
         let material = quad.to_material();
         // skew is a [f32; 2] array - skew_x goes in first element
-        assert!((material.build().skew[0] - 0.3).abs() < 0.001);
+        assert!((material.build().unwrap().skew[0] - 0.3).abs() < 0.001);
     }
 
     #[test]
     fn test_quad_to_material_with_distortion() {
         let quad = Quad::new().distortion(0.05);
         let material = quad.to_material();
-        assert!((material.build().distortion - 0.05).abs() < 0.001);
+        assert!((material.build().unwrap().distortion - 0.05).abs() < 0.001);
     }
 }

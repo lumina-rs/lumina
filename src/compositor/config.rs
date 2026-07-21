@@ -1193,7 +1193,7 @@ mod tests {
                     brightness: 0.1,
                     ..Default::default()
                 };
-                let quad_material = Material::new().backdrop_blur(input).build();
+                let quad_material = Material::new().backdrop_blur(input).build().unwrap();
                 let output = BackdropConfig::from_material(&quad_material);
                 assert_eq!(
                     output.algorithm, algorithm,
@@ -1232,7 +1232,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let quad = Material::new().backdrop_blur(input.clone()).build();
+        let quad = Material::new().backdrop_blur(input.clone()).build().unwrap();
         let output = BackdropConfig::from_material(&quad);
 
         assert!(
@@ -1262,7 +1262,7 @@ mod tests {
         // stay false.
         let plain = Material::new()
             .backdrop_blur(BackdropConfig::default())
-            .build();
+            .build().unwrap();
         let output = BackdropConfig::from_material(&plain);
         assert!(output.adaptive.is_none());
         assert!(
