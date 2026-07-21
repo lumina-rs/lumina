@@ -794,22 +794,6 @@ fn translate_for_target<'a>(
     }
 }
 
-/// Subtracts an origin from a `[x, y, w, h]` rect, clamping at zero so the
-/// returned rect stays inside the target's coordinate space. Width and height
-/// are unchanged — only the position is translated.
-///
-/// Used by `ScrollRtt` (Slice 9) and tested below.
-#[allow(dead_code)]
-fn subtract_origin(rect: [u32; 4], origin: (u32, u32)) -> [u32; 4] {
-    let (ox, oy) = origin;
-    [
-        rect[0].saturating_sub(ox),
-        rect[1].saturating_sub(oy),
-        rect[2],
-        rect[3],
-    ]
-}
-
 /// Translates a rect by subtracting `origin`, then scales by `pool_scale`.
 /// Used for alpha-mask RTT targets where pool textures are power-of-2 rounded
 /// and larger than the mask dimensions.
@@ -846,19 +830,6 @@ fn intersect_scissor(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn subtract_origin_translates_position() {
-        assert_eq!(
-            subtract_origin([100, 50, 200, 80], (40, 20)),
-            [60, 30, 200, 80]
-        );
-    }
-
-    #[test]
-    fn subtract_origin_clamps_at_zero() {
-        assert_eq!(subtract_origin([10, 5, 200, 80], (40, 20)), [0, 0, 200, 80]);
-    }
 
     #[test]
     fn intersect_scissor_full_overlap() {
