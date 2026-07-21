@@ -716,20 +716,15 @@ impl RenderTargetManager {
             self.pool.release(old_blur_b);
         }
 
-        // Resize depth/stencil buffer if it exists and dimensions changed
-        if let Some(ref ds) = self.depth_stencil
+        // Resize depth/stencil buffer if it exists and dimensions changed.
+        // Recreates the texture in place via the buffer's own infallible
+        // `resize` (preserving its mode) rather than rebuilding through the
+        // fallible `new` and swallowing the result — which silently dropped
+        // the buffer, disabling z-ordering, if `new` ever returned an error.
+        if let Some(ds) = self.depth_stencil.as_mut()
             && (ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1)
         {
-            let mode = ds.mode;
-            // Mode is from existing buffer, guaranteed non-None
-            self.depth_stencil = DepthStencilBuffer::new(
-                device,
-                new_scene_bucket.0,
-                new_scene_bucket.1,
-                mode,
-                Some("Depth/Stencil Buffer"),
-            )
-            .ok();
+            ds.resize(device, new_scene_bucket.0, new_scene_bucket.1);
         }
 
         // Resize normal target if it exists and dimensions changed
@@ -831,16 +826,23 @@ impl RenderTargetManager {
                     return; // Already have the right buffer
                 }
 
-                // Create new buffer at scene dimensions (bucket-rounded)
-                // Mode is guaranteed non-None (handled in first match arm)
-                self.depth_stencil = DepthStencilBuffer::new(
+                // Create new buffer at scene dimensions (bucket-rounded). `mode` is
+                // non-None here (the `None` arm returned above), so `new` cannot fail;
+                // surface a broken invariant in tests rather than silently nulling the
+                // buffer, which would disable z-ordering at runtime with no trace.
+                self.depth_stencil = match DepthStencilBuffer::new(
                     device,
                     self.scene.width,
                     self.scene.height,
                     mode,
                     Some("Depth/Stencil Buffer"),
-                )
-                .ok();
+                ) {
+                    Ok(ds) => Some(ds),
+                    Err(_) => {
+                        debug_assert!(false, "non-None depth/stencil mode must build");
+                        None
+                    }
+                };
             }
         }
     }
