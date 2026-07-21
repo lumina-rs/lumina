@@ -20,15 +20,11 @@
 //! - Space: pause/resume the pulse
 //! - Q/Escape: quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use lumina::{Color, Renderer, View, ViewTree};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{Color, View, ViewTree};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const BG: Color = Color::rgb(18, 18, 26);
 const CARD: Color = Color::rgb(28, 28, 40);
@@ -81,80 +77,16 @@ fn build_ui(width: f32, height: f32, font_size: f32) -> View {
         .child(row("SCALABLE — one MTSDF glyph, any size", scalable))
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
-    paused_at: Option<f32>,
+#[derive(Default)]
+struct ScalableTextApp {
+    /// Pulse clock in visible seconds, advanced by the paced frame delta —
+    /// frozen while the window is hidden and (separately) while paused.
+    anim_time: f32,
+    paused: bool,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
-            paused_at: None,
-        }
-    }
-
-    fn render(&mut self) {
-        let Some(ref mut renderer) = self.renderer else {
-            return;
-        };
-
-        let (w, h) = renderer.size();
-        let time = self
-            .paused_at
-            .unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
-
-        // Pulse between 14px and 58px. Raster text rasterizes a fresh bitmap
-        // set at nearly every frame of this sweep; SDF text never does.
-        let font_size = 36.0 + 22.0 * (time * 1.2).sin();
-
-        let ui = build_ui(w, h, font_size);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        let clear_color = wgpu::Color {
-            r: 0.018,
-            g: 0.018,
-            b: 0.035,
-            a: 1.0,
-        };
-        // frame().view_tree() renders through the clipped path — the same
-        // route widget toolkits take, which is where the scalable lane lives.
-        let result = renderer
-            .frame(clear_color, time)
-            .map(|frame| frame.view_tree(&mut tree).present());
-        match result {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!("Render error: {e}"),
-            Err(e) => eprintln!("Frame error: {e}"),
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Scalable Text Demo — raster vs MTSDF")
-            .with_inner_size(winit::dpi::LogicalSize::new(720, 480));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for ScalableTextApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina Scalable Text Demo");
         println!("=========================");
         println!();
@@ -166,55 +98,62 @@ impl ApplicationHandler for App {
         }
         println!();
         println!("Space: pause/resume    Q/Escape: quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+    // The font size pulses continuously; redraw every visible frame while
+    // running, and idle when paused. Occlusion still stops rendering.
+    fn is_animating(&self) -> bool {
+        !self.paused
+    }
 
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => event_loop.exit(),
-                    PhysicalKey::Code(KeyCode::Space) => {
-                        self.paused_at = match self.paused_at {
-                            // Resume where the pulse left off.
-                            Some(at) => {
-                                self.start_time = Instant::now()
-                                    - std::time::Duration::from_secs_f32(at.max(0.0));
-                                None
-                            }
-                            None => Some(self.start_time.elapsed().as_secs_f32()),
-                        };
-                    }
-                    _ => {}
-                }
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
+                PhysicalKey::Code(KeyCode::Space) => self.paused = !self.paused,
+                _ => {}
             }
-
-            WindowEvent::Resized(size) => {
-                if let Some(ref mut renderer) = self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
-
-            _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // frame.dt is paced (already zero across any hidden interval), so
+        // gating on `paused` freezes the pulse on both pause and occlusion.
+        if !self.paused {
+            self.anim_time += frame.dt;
         }
+        let time = self.anim_time;
+
+        // Pulse between 14px and 58px. Raster text rasterizes a fresh bitmap
+        // set at nearly every frame of this sweep; SDF text never does.
+        let font_size = 36.0 + 22.0 * (time * 1.2).sin();
+
+        let ui = build_ui(frame.width, frame.height, font_size);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+
+        let clear_color = wgpu::Color {
+            r: 0.018,
+            g: 0.018,
+            b: 0.035,
+            a: 1.0,
+        };
+        // frame().view_tree() renders through the clipped path — the same
+        // route widget toolkits take, which is where the scalable lane lives.
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .view_tree(&mut tree)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop error");
+    AppLoop::new("Lumina Scalable Text Demo — raster vs MTSDF")
+        .size(720, 480)
+        .run(ScalableTextApp::default())
+        .expect("event loop failed");
 }

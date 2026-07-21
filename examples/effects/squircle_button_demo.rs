@@ -34,20 +34,17 @@
 //!   Q/Escape    - Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::{AlignItems, JustifyContent};
-use lumina::backend::Renderer;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::BackdropConfig;
 use lumina::layout::ViewTree;
 use lumina::{Color, DisplacementShape, LightingMode, Material, Quad, View};
 
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1200;
 const WINDOW_HEIGHT: u32 = 800;
@@ -416,53 +413,30 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 // Application State
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct SquircleApp {
     settings: ButtonSettings,
-    start_time: Instant,
+    /// Animation clock in visible seconds — advanced by the paced frame
+    /// delta, so it freezes automatically while the window is hidden and
+    /// (separately) while the user pauses.
+    anim_time: f32,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
-    pause_time: f32,
     cursor_pos: (f32, f32),
     // Preview button bounds for click detection: [(x, y, w, h, shape), ...]
     preview_bounds: Vec<(f32, f32, f32, f32, DisplacementShape)>,
 }
 
-impl App {
+impl SquircleApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             settings: ButtonSettings::default(),
-            start_time: Instant::now(),
+            anim_time: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             paused: false,
-            pause_time: 0.0,
             cursor_pos: (0.0, 0.0),
             preview_bounds: Vec::new(),
-        }
-    }
-
-    fn get_time(&self) -> f32 {
-        if self.paused {
-            self.pause_time
-        } else {
-            self.start_time.elapsed().as_secs_f32()
-        }
-    }
-
-    fn toggle_pause(&mut self) {
-        if self.paused {
-            let elapsed_since_pause = self.pause_time;
-            self.start_time =
-                Instant::now() - std::time::Duration::from_secs_f32(elapsed_since_pause);
-            self.paused = false;
-        } else {
-            self.pause_time = self.start_time.elapsed().as_secs_f32();
-            self.paused = true;
         }
     }
 
@@ -565,90 +539,6 @@ impl App {
         println!("================\n");
     }
 
-    fn render(&mut self) {
-        let frame_start = Instant::now();
-        let time = self.get_time();
-
-        // Get size first before mutable borrow
-        let (w, h) = if let Some(renderer) = &self.renderer {
-            renderer.size()
-        } else {
-            return;
-        };
-
-        // Update preview button bounds (no borrow conflict now)
-        self.update_preview_bounds(w, h);
-
-        // Build animated background quads
-        let background_quads = build_background_quads(w, h, time);
-
-        // Build UI with ViewTree
-        let ui = build_ui(&self.settings, w, h);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        // Now get mutable borrow for the rest
-        let renderer = self.renderer.as_mut().unwrap();
-
-        // Layout with text measurement
-        let text_renderer = renderer
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
-            .expect("layout computation failed");
-
-        // Generate quads and text from ViewTree
-        let ui_quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text(None);
-
-        // Queue positioned text
-        renderer
-            .compositor_mut()
-            .queue_positioned_text(&positioned_text);
-
-        // Combine background and UI quads
-        let mut all_quads = background_quads;
-        all_quads.extend(ui_quads);
-
-        // Render frame
-        let clear_color = wgpu::Color {
-            r: 0.08,
-            g: 0.08,
-            b: 0.12,
-            a: 1.0,
-        };
-
-        let frame = match renderer.frame(clear_color, time) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("Frame error: {:?}", e);
-                return;
-            }
-        };
-
-        if let Err(e) = frame.quads(&all_quads).present() {
-            eprintln!("Present error: {:?}", e);
-        }
-
-        // Track frame time
-        let frame_time = frame_start.elapsed().as_secs_f64();
-        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-            self.frame_times.pop_front();
-        }
-        self.frame_times.push_back(frame_time);
-        self.frame_count += 1;
-
-        // Print FPS periodically
-        if self.frame_count.is_multiple_of(300) {
-            println!(
-                "FPS: {:.1} | {} | Smoothing: {:.2}",
-                self.avg_fps(),
-                self.settings.displacement_name(),
-                self.settings.corner_smoothing,
-            );
-        }
-    }
-
     /// Update preview button bounds based on layout
     fn update_preview_bounds(&mut self, w: f32, h: f32) {
         self.preview_bounds.clear();
@@ -682,27 +572,8 @@ impl App {
 // Event Handling
 // ============================================================================
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Interactive Squircle Button Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for SquircleApp {
+    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
         println!("\n==========================================");
         println!("   Lumina Interactive Squircle Button Demo");
         println!("==========================================\n");
@@ -714,37 +585,34 @@ impl ApplicationHandler for App {
 
         Self::print_help();
         self.print_status();
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    // Background shapes drift continuously; redraw every visible frame while
+    // running, and idle while paused (occlusion still stops rendering).
+    fn is_animating(&self) -> bool {
+        !self.paused
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    self.cursor_pos = renderer.to_logical(position.x as f32, position.y as f32);
-                }
+                self.cursor_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 use winit::event::{ElementState, MouseButton};
-                if state == ElementState::Pressed && button == MouseButton::Left {
+                if *state == ElementState::Pressed && *button == MouseButton::Left {
                     let (x, y) = self.cursor_pos;
                     self.handle_click(x, y);
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyQ) | PhysicalKey::Code(KeyCode::Escape) => {
-                        event_loop.exit();
+                        cx.exit();
                     }
                     PhysicalKey::Code(KeyCode::Space) => {
-                        self.toggle_pause();
+                        self.paused = !self.paused;
                         println!(
                             "Animation {}",
                             if self.paused { "PAUSED" } else { "RESUMED" }
@@ -894,26 +762,95 @@ impl ApplicationHandler for App {
                     _ => {}
                 }
             }
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
             _ => {}
         }
+    }
 
-        if let Some(window) = &self.window {
-            window.request_redraw();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+
+        // Advance the animation only while running. frame.dt is paced —
+        // already zero across any hidden interval — so this freezes on both
+        // pause and occlusion without special-casing either.
+        if !self.paused {
+            self.anim_time += frame.dt;
         }
+        let time = self.anim_time;
+        let (w, h) = (frame.width, frame.height);
+
+        // Update preview button bounds (no borrow conflict now)
+        self.update_preview_bounds(w, h);
+
+        // Build animated background quads
+        let background_quads = build_background_quads(w, h, time);
+
+        // Build UI with ViewTree
+        let ui = build_ui(&self.settings, w, h);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+
+        let renderer = &mut *frame.renderer;
+
+        // Layout with text measurement
+        let text_renderer = renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("compositor should have text support");
+        tree.compute_layout_with_text(w, h, text_renderer)
+            .expect("layout computation failed");
+
+        // Generate quads and text from ViewTree
+        let ui_quads = tree.generate_quads();
+        let positioned_text = tree.generate_positioned_text(None);
+
+        // Queue positioned text
+        renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
+
+        // Combine background and UI quads
+        let mut all_quads = background_quads;
+        all_quads.extend(ui_quads);
+
+        // Render frame
+        let clear_color = wgpu::Color {
+            r: 0.08,
+            g: 0.08,
+            b: 0.12,
+            a: 1.0,
+        };
+
+        renderer
+            .frame(clear_color, time)?
+            .quads(&all_quads)
+            .present()?;
+
+        // Track frame time
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(frame_time);
+        self.frame_count += 1;
+
+        // Print FPS periodically
+        if self.frame_count.is_multiple_of(300) {
+            println!(
+                "FPS: {:.1} | {} | Smoothing: {:.2}",
+                self.avg_fps(),
+                self.settings.displacement_name(),
+                self.settings.corner_smoothing,
+            );
+        }
+
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("Event loop error: {e}");
-    }
+    AppLoop::new("Lumina - Interactive Squircle Button Demo")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(SquircleApp::new())
+        .expect("event loop failed");
 }

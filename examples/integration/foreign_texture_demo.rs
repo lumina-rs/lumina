@@ -29,12 +29,11 @@
 use std::sync::Arc;
 
 use lumina::api::Color;
-use lumina::{ForeignTextureId, Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{ForeignTextureId, Quad};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Simulates a foreign renderer (e.g., a web engine or terminal).
 ///
@@ -207,51 +206,17 @@ fn create_shell_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
     quads
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+#[derive(Default)]
+struct ForeignTextureApp {
     foreign_renderer: Option<ForeignRenderer>,
     foreign_id: Option<ForeignTextureId>,
-    start_time: std::time::Instant,
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen while the window is hidden.
+    anim_time: f32,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            foreign_renderer: None,
-            foreign_id: None,
-            start_time: std::time::Instant::now(),
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - Foreign Texture Compositing")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 600)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
+impl App for ForeignTextureApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         // === Foreign texture setup ===
         // Step 1: Query the format the foreign texture must use
         let format = renderer.render_target_format();
@@ -307,38 +272,41 @@ impl ApplicationHandler for App {
         );
         println!("Press Q or Escape to quit");
 
-        self.window = Some(window);
-        self.renderer = Some(renderer);
         self.foreign_renderer = Some(foreign);
         self.foreign_id = Some(foreign_id);
-        self.start_time = std::time::Instant::now();
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    // Foreign content and the status pulse animate continuously; redraw
+    // every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
+                    cx.exit();
                 }
             }
-            WindowEvent::Resized(size) => {
-                if let (Some(renderer), Some(foreign), Some(foreign_id)) = (
-                    &mut self.renderer,
-                    &mut self.foreign_renderer,
-                    self.foreign_id,
-                ) {
-                    renderer.resize(size.width, size.height);
-                    let format = renderer.render_target_format();
-                    let device = renderer.device_arc();
+            WindowEvent::Resized(_) => {
+                // The runner already forwarded the resize to the renderer;
+                // recreate the foreign texture to match the new physical
+                // viewport and re-register it.
+                if let (Some(foreign), Some(foreign_id)) =
+                    (&mut self.foreign_renderer, self.foreign_id)
+                {
+                    let format = cx.renderer.render_target_format();
+                    let device = cx.renderer.device_arc();
 
                     // Recompute viewport in logical and physical pixels
-                    let (lw, lh) = renderer.size();
+                    let (lw, lh) = cx.renderer.size();
                     let padding = 10.0;
                     let vp_lw = (lw - padding * 2.0).max(1.0);
                     let vp_lh = (lh - TOOLBAR_HEIGHT - STATUS_HEIGHT - padding * 2.0).max(1.0);
 
-                    let (pw, _ph) = renderer.physical_size();
+                    let (pw, _ph) = cx.renderer.physical_size();
                     let scale = pw as f32 / lw;
                     let vp_pw = ((vp_lw * scale) as u32).max(1);
                     let vp_ph = ((vp_lh * scale) as u32).max(1);
@@ -347,7 +315,7 @@ impl ApplicationHandler for App {
                     foreign.resize(&device, vp_pw, vp_ph, format);
 
                     // Update registration with new view
-                    let _ = renderer.update_foreign_texture(
+                    let _ = cx.renderer.update_foreign_texture(
                         foreign_id,
                         foreign.view.clone(),
                         (vp_pw, vp_ph),
@@ -355,7 +323,7 @@ impl ApplicationHandler for App {
                     );
 
                     // Update logical dest rect
-                    renderer.set_foreign_texture_dest(
+                    cx.renderer.set_foreign_texture_dest(
                         foreign_id,
                         [padding, TOOLBAR_HEIGHT + padding, vp_lw, vp_lh],
                         1.0,
@@ -363,55 +331,46 @@ impl ApplicationHandler for App {
                     );
                 }
             }
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-                let Some(foreign) = &mut self.foreign_renderer else {
-                    return;
-                };
-
-                let time = self.start_time.elapsed().as_secs_f32();
-                foreign.time = time;
-
-                // Foreign renderer produces its content
-                let foreign_cmds = foreign.render(renderer.device(), renderer.queue());
-                renderer.queue().submit(std::iter::once(foreign_cmds));
-
-                // Lumina renders the shell + composites the foreign texture
-                let (w, h) = renderer.size();
-                let quads = create_shell_quads(w, h, time);
-
-                if let Err(e) = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.08,
-                            g: 0.08,
-                            b: 0.12,
-                            a: 1.0,
-                        },
-                        time,
-                    )
-                    .map(|f| f.quads(&quads).present())
-                {
-                    eprintln!("Render error: {e}");
-                }
-            }
             _ => {}
         }
+    }
 
-        if let Some(window) = &self.window {
-            window.request_redraw();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+
+        // Foreign renderer produces its content into the shared texture.
+        if let Some(foreign) = &mut self.foreign_renderer {
+            foreign.time = time;
+            let foreign_cmds = foreign.render(frame.renderer.device(), frame.renderer.queue());
+            frame.renderer.queue().submit(std::iter::once(foreign_cmds));
         }
+
+        // Lumina renders the shell + composites the foreign texture
+        let quads = create_shell_quads(frame.width, frame.height, time);
+
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.08,
+                    g: 0.08,
+                    b: 0.12,
+                    a: 1.0,
+                },
+                time,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop error");
+    AppLoop::new("Lumina - Foreign Texture Compositing")
+        .size(800, 600)
+        .run(ForeignTextureApp::default())
+        .expect("event loop failed");
 }

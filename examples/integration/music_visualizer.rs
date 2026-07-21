@@ -27,7 +27,8 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
@@ -36,7 +37,10 @@ use lumina::compositor::{
 };
 use lumina::engine::Engine;
 use lumina::math::spring_step;
-use lumina::{CLASSIC_STAR_RATIO, Quad, Rotation3D, Shape, Style, TriangleDirection};
+use lumina::{
+    CLASSIC_STAR_RATIO, DecideInputs, FramePacer, Pace, Quad, Rotation3D, Shape, Style,
+    TriangleDirection,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -760,6 +764,7 @@ struct VisualizerApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
+    pacer: Option<FramePacer>,
     engine: Engine,
 
     audio: AudioSimulator,
@@ -782,7 +787,11 @@ struct VisualizerApp {
     feedback_mode: FeedbackMode,
     paused: bool,
     pause_time: f32,
-    start_time: Instant,
+    /// Accumulated seconds the user has spent paused, subtracted from the
+    /// pacer's visible clock to yield the playing timeline. The pacer
+    /// freezes while the window is hidden; this offset freezes while the
+    /// user has hit Space.
+    time_offset: f32,
 
     // FPS tracking
     frame_count: u64,
@@ -798,6 +807,7 @@ impl VisualizerApp {
             window: None,
             gpu: None,
             compositor: None,
+            pacer: None,
             engine: Engine::new(240),
             audio: AudioSimulator::new(),
             far_particles: Vec::new(),
@@ -815,7 +825,7 @@ impl VisualizerApp {
             feedback_mode: FeedbackMode::Off,
             paused: false,
             pause_time: 0.0,
-            start_time: Instant::now(),
+            time_offset: 0.0,
             frame_count: 0,
             fps_frame_count: 0,
             fps_timer: 0.0,
@@ -1349,12 +1359,27 @@ impl VisualizerApp {
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
+    /// The pacer's raw visible-seconds clock, frozen while the window is
+    /// hidden. Zero until the pacer exists.
+    fn pacer_seconds(&self, now: Instant) -> f32 {
+        self.pacer.as_ref().map_or(0.0, |p| p.time(now))
+    }
+
+    /// The playing timeline: pacer visible-time minus the paused offset,
+    /// or the frozen snapshot while the user has paused.
+    fn visible_time(&self, now: Instant) -> f32 {
+        if self.paused {
+            self.pause_time
+        } else {
+            self.pacer_seconds(now) - self.time_offset
+        }
+    }
+
+    fn render(&mut self, now: Instant) -> Result<(), RenderError> {
         if self.gpu.is_none() || self.compositor.is_none() {
             return Ok(());
         }
 
-        let now = Instant::now();
         let frame_dt = now.duration_since(self.last_frame_time).as_secs_f32();
         self.last_frame_time = now;
 
@@ -1362,11 +1387,17 @@ impl VisualizerApp {
             self.update_fps(frame_dt);
         }
 
-        let time = if self.paused {
-            self.pause_time
-        } else {
-            self.start_time.elapsed().as_secs_f32()
-        };
+        let time = self.visible_time(now);
+
+        // A reveal after the window was hidden must not step the whole
+        // hidden interval as one giant physics dt.
+        if self
+            .pacer
+            .as_mut()
+            .is_some_and(FramePacer::take_resume_pending)
+        {
+            self.engine.reset_after_idle();
+        }
 
         let (width, height) = self.compositor.as_ref().unwrap().logical_size();
 
@@ -1536,7 +1567,8 @@ impl ApplicationHandler for VisualizerApp {
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.compositor = Some(compositor);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
+        self.time_offset = 0.0;
         self.last_frame_time = Instant::now();
         self.engine.reset();
 
@@ -1560,6 +1592,11 @@ impl ApplicationHandler for VisualizerApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 println!(); // Clear FPS line
@@ -1574,12 +1611,15 @@ impl ApplicationHandler for VisualizerApp {
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
                             self.paused = !self.paused;
+                            let raw = self.pacer_seconds(now);
                             if self.paused {
-                                self.pause_time = self.start_time.elapsed().as_secs_f32();
+                                // Snapshot the playing timeline so it freezes.
+                                self.pause_time = raw - self.time_offset;
                                 println!("\n⏸ Paused");
                             } else {
-                                self.start_time = Instant::now()
-                                    - std::time::Duration::from_secs_f32(self.pause_time);
+                                // Fold the paused interval into the offset so
+                                // the timeline resumes where it stopped.
+                                self.time_offset = raw - self.pause_time;
                                 println!("\n▶ Playing");
                             }
                         }
@@ -1638,8 +1678,8 @@ impl ApplicationHandler for VisualizerApp {
                         PhysicalKey::Code(KeyCode::KeyF) => {
                             self.feedback_mode = self.feedback_mode.next();
                             // Update feedback on compositor
+                            let time = self.visible_time(now);
                             if let Some(compositor) = &mut self.compositor {
-                                let time = self.start_time.elapsed().as_secs_f32();
                                 if let Some(config) = self.feedback_mode.to_config(time) {
                                     let _ = compositor.enable_feedback(config);
                                 } else {
@@ -1661,7 +1701,11 @@ impl ApplicationHandler for VisualizerApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
+                let result = self.render(now);
+                if let Some(pacer) = self.pacer.as_mut() {
+                    pacer.observe_frame_result(&result, now);
+                }
+                if let Err(e) = result {
                     match e {
                         RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
                             if let Some(gpu) = &mut self.gpu {
@@ -1669,15 +1713,37 @@ impl ApplicationHandler for VisualizerApp {
                                 gpu.resize(w, h);
                             }
                         }
-                        RenderError::SurfaceOccluded => {}
+                        // Occlusion/timeout is how a hidden window is inferred;
+                        // the pacer has already recorded it. Not an error.
+                        RenderError::SurfaceOccluded
+                        | RenderError::SurfaceAcquire(SurfaceFailure::Timeout) => {}
                         _ => eprintln!("\nRender error: {e}"),
                     }
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // The visualizer animates continuously while playing; a paused clock
+        // has nothing to redraw and lets the loop idle until the next event.
+        let has_continuous = !self.paused;
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -1716,7 +1782,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 fn main() {
     tracing_subscriber::fmt::init();
     let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = VisualizerApp::new();
     event_loop.run_app(&mut app).unwrap();
 }

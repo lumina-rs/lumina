@@ -14,10 +14,12 @@
 //! - Q/Escape: Quit
 
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::api::Color;
-use lumina::{Renderer, Role, Style, View, ViewTree};
+use lumina::backend::{RenderError, SurfaceFailure};
+use lumina::{DecideInputs, FramePacer, Pace, Renderer, Role, Style, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -111,7 +113,11 @@ struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
     view_tree: Option<ViewTree>,
-    start_time: Instant,
+    /// Occlusion-aware pacer. This demo keeps its own `ApplicationHandler`
+    /// because AccessKit needs the window created invisible (see `resumed`),
+    /// which `AppLoop` cannot do — so it drives `FramePacer` directly to get
+    /// the same idle suppression and hidden-window gating.
+    pacer: Option<FramePacer>,
 }
 
 impl App {
@@ -120,7 +126,7 @@ impl App {
             window: None,
             renderer: None,
             view_tree: None,
-            start_time: Instant::now(),
+            pacer: None,
         }
     }
 }
@@ -158,7 +164,7 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.view_tree = Some(view_tree);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("Lumina A11y Demo");
         println!("Open Accessibility Inspector or a screen reader to see the view tree.");
@@ -166,9 +172,16 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let (Some(renderer), Some(tree)) = (&mut self.renderer, &mut self.view_tree) else {
+        let now = Instant::now();
+        let (Some(renderer), Some(tree), Some(pacer)) =
+            (&mut self.renderer, &mut self.view_tree, &mut self.pacer)
+        else {
             return;
         };
+
+        // Feed the pacer first: it tracks occlusion, latches frames for
+        // resizes, and treats input as reveal evidence.
+        pacer.observe_window_event(&event, now);
 
         match &event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -187,39 +200,58 @@ impl ApplicationHandler for App {
         renderer.dispatch_event(tree, &event);
 
         if matches!(event, WindowEvent::RedrawRequested) {
-            let time = self.start_time.elapsed().as_secs_f32();
+            // Visible-time clock: frozen across any interval the window was
+            // hidden, so nothing lurches on reveal.
+            let time = pacer.time(now);
 
-            let result = renderer
-                .frame(
-                    wgpu::Color {
-                        r: 0.05,
-                        g: 0.05,
-                        b: 0.08,
-                        a: 1.0,
-                    },
-                    time,
-                )
-                .map(|frame| {
-                    frame
-                        .animated_view_tree(tree) // Pushes a11y tree automatically
-                        .present()
-                });
+            let acquire = renderer.frame(
+                wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
+                },
+                time,
+            );
 
-            match result {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => eprintln!("Render error: {e}"),
+            // The acquire outcome is how the pacer infers a hidden window on
+            // platforms without an occlusion event (macOS reports a timeout).
+            pacer.observe_frame_result(&acquire, now);
+
+            match acquire {
+                Ok(frame) => {
+                    if let Err(e) = frame.animated_view_tree(tree).present() {
+                        // `animated_view_tree` pushes the a11y tree automatically.
+                        eprintln!("Render error: {e}");
+                    }
+                }
+                // Expected while hidden — the pacer already recorded it; a
+                // probe frame retries the acquire. Real failures still print.
+                Err(RenderError::SurfaceOccluded)
+                | Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout)) => {}
                 Err(e) => eprintln!("Frame error: {e}"),
-            }
-
-            if let Some(window) = &self.window {
-                window.request_redraw();
             }
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(window), Some(pacer)) = (&self.window, &mut self.pacer) else {
+            return;
+        };
+        // Input-driven demo: no continuous animation. The pacer renders on
+        // latched input/resize/reveal and otherwise sleeps.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: false,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -227,7 +259,7 @@ impl ApplicationHandler for App {
 fn main() {
     tracing_subscriber::fmt::init();
     let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App::new();
     event_loop.run_app(&mut app).unwrap();
 }

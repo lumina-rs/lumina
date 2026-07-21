@@ -17,17 +17,12 @@
 //! - 1-4: Switch demo mode
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
 use lumina::api::Color;
-use lumina::backend::{RenderError, SurfaceFailure};
-use lumina::{Quad, Renderer, TextureId, TextureOptions};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{Quad, TextureId, TextureOptions};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Demo Mode
@@ -60,10 +55,10 @@ impl DemoMode {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+struct TextureApp {
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta only while animation is enabled — frozen while paused or hidden.
+    anim_time: f32,
     demo_mode: DemoMode,
     animated: bool,
     // Texture IDs
@@ -76,12 +71,10 @@ struct App {
     spectrogram_column: u32,
 }
 
-impl App {
+impl TextureApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
             demo_mode: DemoMode::BlendLevels,
             animated: true,
             checkerboard: None,
@@ -93,11 +86,7 @@ impl App {
         }
     }
 
-    fn create_textures(&mut self) {
-        let Some(ref mut renderer) = self.renderer else {
-            return;
-        };
-
+    fn create_textures(&mut self, renderer: &mut lumina::Renderer) {
         // Checkerboard pattern (64x64)
         self.checkerboard = renderer.create_procedural_texture(
             64,
@@ -153,10 +142,7 @@ impl App {
             renderer.load_rgba_texture(256, 256, &gradient_pixels, Some("Non-Mipmapped Gradient"));
     }
 
-    fn update_noise(&self, time: f32) {
-        let Some(ref renderer) = self.renderer else {
-            return;
-        };
+    fn update_noise(&self, renderer: &lumina::Renderer, time: f32) {
         let Some(noise_id) = self.noise else { return };
 
         // Animated plasma-like noise
@@ -179,10 +165,7 @@ impl App {
             });
     }
 
-    fn update_spectrogram(&mut self, time: f32) {
-        let Some(ref renderer) = self.renderer else {
-            return;
-        };
+    fn update_spectrogram(&mut self, renderer: &lumina::Renderer, time: f32) {
         let Some(spec_id) = self.spectrogram else {
             return;
         };
@@ -342,24 +325,96 @@ impl App {
 
         quads
     }
+}
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let time = self.start_time.elapsed().as_secs_f32();
+impl App for TextureApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        // Create all demo textures
+        self.create_textures(renderer);
+
+        println!("Lumina v{} - Texture Demo", lumina::VERSION);
+        println!();
+        println!("Demonstrating texture features:");
+        println!("  - Procedural texture generation");
+        println!("  - Real-time texture updates (~30-80us per frame)");
+        println!("  - Partial region updates (spectrogram scrolling)");
+        println!("  - Mipmapping for quality at all scales");
+        println!("  - Texture blending with vector graphics");
+        println!();
+        println!("Controls:");
+        println!("  1 - Blend Levels (checkerboard + blue)");
+        println!("  2 - Animated Noise (procedural update)");
+        println!("  3 - Spectrogram (partial updates)");
+        println!("  4 - Mipmaps (size comparison)");
+        println!("  Space - Toggle animation");
+        println!("  Q/Escape - Quit");
+        println!();
+        println!("Current mode: {}", self.demo_mode.name());
+        Ok(())
+    }
+
+    // Continuous redraw only for the modes that stream texture data, and
+    // only while animation is enabled; static modes idle after one frame.
+    fn is_animating(&self) -> bool {
+        self.animated
+            && matches!(
+                self.demo_mode,
+                DemoMode::AnimatedNoise | DemoMode::Spectrogram
+            )
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
+                    cx.exit();
+                }
+                PhysicalKey::Code(KeyCode::Space) => {
+                    self.animated = !self.animated;
+                    println!("Animation: {}", if self.animated { "ON" } else { "OFF" });
+                }
+                PhysicalKey::Code(KeyCode::Digit1) => {
+                    self.demo_mode = DemoMode::BlendLevels;
+                    println!("Mode: {}", self.demo_mode.name());
+                }
+                PhysicalKey::Code(KeyCode::Digit2) => {
+                    self.demo_mode = DemoMode::AnimatedNoise;
+                    println!("Mode: {}", self.demo_mode.name());
+                }
+                PhysicalKey::Code(KeyCode::Digit3) => {
+                    self.demo_mode = DemoMode::Spectrogram;
+                    self.spectrogram_column = 0; // Reset
+                    println!("Mode: {}", self.demo_mode.name());
+                }
+                PhysicalKey::Code(KeyCode::Digit4) => {
+                    self.demo_mode = DemoMode::Mipmaps;
+                    println!("Mode: {}", self.demo_mode.name());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Advance the animation clock only while enabled, so pausing (and
+        // window occlusion) truly freezes the streamed textures.
+        if self.animated {
+            self.anim_time += frame.dt;
+        }
+        let time = self.anim_time;
 
         // Update animated textures if enabled
         if self.animated {
             match self.demo_mode {
-                DemoMode::AnimatedNoise => self.update_noise(time),
-                DemoMode::Spectrogram => self.update_spectrogram(time),
+                DemoMode::AnimatedNoise => self.update_noise(frame.renderer, time),
+                DemoMode::Spectrogram => self.update_spectrogram(frame.renderer, time),
                 _ => {}
             }
         }
 
-        // Get logical size first (short borrow of renderer)
-        let (w, h) = match self.renderer {
-            Some(ref renderer) => renderer.size(),
-            None => return Ok(()),
-        };
+        let (w, h) = (frame.width, frame.height);
 
         // Create quads based on mode (borrows self immutably - no renderer conflict)
         let mut quads = match self.demo_mode {
@@ -394,139 +449,20 @@ impl App {
             a: 1.0,
         };
 
-        // Now borrow renderer mutably for rendering
-        let renderer = self.renderer.as_mut().unwrap();
-
         // Use with_texture_id for deferred bind group lookup (avoids borrow conflict)
-        let mut frame = renderer.frame(clear_color, time)?;
+        let mut chain = frame.renderer.frame(clear_color, time)?;
         if let Some(id) = texture_id {
-            frame = frame.with_texture_id(id);
+            chain = chain.with_texture_id(id);
         }
-        frame.quads(&quads).present()?;
+        chain.quads(&quads).present()?;
         Ok(())
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Texture Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(800, 500));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        // Create renderer - it handles GPU setup and texture management
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
-        // Create all demo textures
-        self.create_textures();
-
-        println!("Lumina v{} - Texture Demo", lumina::VERSION);
-        println!();
-        println!("Demonstrating texture features:");
-        println!("  - Procedural texture generation");
-        println!("  - Real-time texture updates (~30-80us per frame)");
-        println!("  - Partial region updates (spectrogram scrolling)");
-        println!("  - Mipmapping for quality at all scales");
-        println!("  - Texture blending with vector graphics");
-        println!();
-        println!("Controls:");
-        println!("  1 - Blend Levels (checkerboard + blue)");
-        println!("  2 - Animated Noise (procedural update)");
-        println!("  3 - Spectrogram (partial updates)");
-        println!("  4 - Mipmaps (size comparison)");
-        println!("  Space - Toggle animation");
-        println!("  Q/Escape - Quit");
-        println!();
-        println!("Current mode: {}", self.demo_mode.name());
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                        event_loop.exit();
-                    }
-                    PhysicalKey::Code(KeyCode::Space) => {
-                        self.animated = !self.animated;
-                        println!("Animation: {}", if self.animated { "ON" } else { "OFF" });
-                    }
-                    PhysicalKey::Code(KeyCode::Digit1) => {
-                        self.demo_mode = DemoMode::BlendLevels;
-                        println!("Mode: {}", self.demo_mode.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2) => {
-                        self.demo_mode = DemoMode::AnimatedNoise;
-                        println!("Mode: {}", self.demo_mode.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit3) => {
-                        self.demo_mode = DemoMode::Spectrogram;
-                        self.spectrogram_column = 0; // Reset
-                        println!("Mode: {}", self.demo_mode.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit4) => {
-                        self.demo_mode = DemoMode::Mipmaps;
-                        println!("Mode: {}", self.demo_mode.name());
-                    }
-                    _ => {}
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                match self.render() {
-                    Ok(()) => {}
-                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost)) => {
-                        // Surface lost, renderer will reconfigure on next frame
-                    }
-                    Err(e) => {
-                        eprintln!("Render error: {e}");
-                    }
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Texture Demo")
+        .size(800, 500)
+        .run(TextureApp::new())
+        .expect("event loop failed");
 }

@@ -20,17 +20,15 @@
 //! - **Q/Escape**: Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::api::Color;
-use lumina::{CursorPosition, Material, Quad, Renderer};
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{CursorPosition, Material, Quad};
 
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1200;
 const WINDOW_HEIGHT: u32 = 800;
@@ -92,11 +90,12 @@ fn create_presets() -> Vec<PresetInfo> {
 // Application State
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+struct OpticalMaterialsApp {
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen automatically while the window is hidden.
+    anim_time: f32,
     frame_times: VecDeque<f64>,
+    frame_count: u64,
     cursor_pos: (f32, f32),
     selected_preset: usize,
     presets: Vec<PresetInfo>,
@@ -105,13 +104,12 @@ struct App {
     selected_material_ids: Vec<u32>,
 }
 
-impl App {
+impl OpticalMaterialsApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
+            frame_count: 0,
             cursor_pos: (0.0, 0.0),
             selected_preset: 0,
             presets: create_presets(),
@@ -233,28 +231,8 @@ impl App {
 // Event Handling
 // ============================================================================
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Optical Materials Demo - Lumina")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        // Renderer handles ALL GPU initialization automatically
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
+impl App for OpticalMaterialsApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         // Register material presets with the renderer's internal compositor
         for preset in &mut self.presets {
             let material = (preset.create)().build();
@@ -278,44 +256,45 @@ impl ApplicationHandler for App {
             self.selected_material_ids.push(id);
         }
 
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
         println!("Lumina v{} - Optical Materials Demo", lumina::VERSION);
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+    // The background shapes drift continuously, so redraw every visible
+    // frame; occlusion still stops rendering while the window is hidden.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == winit::event::ElementState::Pressed {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Space) => {
-                            self.animating = !self.animating;
-                        }
-                        PhysicalKey::Code(KeyCode::Digit1) => self.selected_preset = 0,
-                        PhysicalKey::Code(KeyCode::Digit2) => self.selected_preset = 1,
-                        PhysicalKey::Code(KeyCode::Digit3) => self.selected_preset = 2,
-                        PhysicalKey::Code(KeyCode::Digit4) => self.selected_preset = 3,
-                        PhysicalKey::Code(KeyCode::Digit5) => self.selected_preset = 4,
-                        PhysicalKey::Code(KeyCode::Digit6) => self.selected_preset = 5,
-                        PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            if self.selected_preset > 0 {
-                                self.selected_preset -= 1;
-                            }
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            if self.selected_preset < self.presets.len() - 1 {
-                                self.selected_preset += 1;
-                            }
-                        }
-                        _ => {}
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == winit::event::ElementState::Pressed =>
+            {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                        cx.exit();
                     }
+                    PhysicalKey::Code(KeyCode::Space) => {
+                        self.animating = !self.animating;
+                    }
+                    PhysicalKey::Code(KeyCode::Digit1) => self.selected_preset = 0,
+                    PhysicalKey::Code(KeyCode::Digit2) => self.selected_preset = 1,
+                    PhysicalKey::Code(KeyCode::Digit3) => self.selected_preset = 2,
+                    PhysicalKey::Code(KeyCode::Digit4) => self.selected_preset = 3,
+                    PhysicalKey::Code(KeyCode::Digit5) => self.selected_preset = 4,
+                    PhysicalKey::Code(KeyCode::Digit6) => self.selected_preset = 5,
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        if self.selected_preset > 0 {
+                            self.selected_preset -= 1;
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        if self.selected_preset < self.presets.len() - 1 {
+                            self.selected_preset += 1;
+                        }
+                    }
+                    _ => {}
                 }
             }
 
@@ -323,72 +302,58 @@ impl ApplicationHandler for App {
                 self.cursor_pos = (position.x as f32, position.y as f32);
             }
 
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-
-            WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
-
-                // Get renderer size before any mutable borrows
-                let Some((width, height)) = self.renderer.as_ref().map(|r| r.size()) else {
-                    return;
-                };
-                let time = self.start_time.elapsed().as_secs_f32();
-
-                // Build all quads first (immutable borrows of self)
-                let mut quads = self.create_background_quads(width, height, time);
-                quads.push(self.create_main_panel_quad());
-                quads.extend(self.create_small_samples());
-
-                // Cursor position for dynamic lighting
-                let cursor = CursorPosition::at(self.cursor_pos.0, self.cursor_pos.1);
-
-                let clear_color = wgpu::Color {
-                    r: 0.02,
-                    g: 0.06,
-                    b: 0.12,
-                    a: 1.0,
-                };
-
-                // Now borrow renderer mutably for rendering
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                // Simple high-level render call!
-                let result = renderer
-                    .frame(clear_color, time)
-                    .map(|frame| frame.cursor(&cursor).quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                // Track frame time and update FPS
-                let frame_time = frame_start.elapsed().as_secs_f64();
-                self.frame_times.push_back(frame_time);
-                if self.frame_times.len() > FPS_SAMPLE_COUNT {
-                    self.frame_times.pop_front();
-                }
-
-                if let Some(window) = &self.window {
-                    let fps = self.calculate_fps();
-                    let preset = &self.presets[self.selected_preset];
-                    window.set_title(&format!(
-                        "Optical Materials - {} | {:.0} FPS | Move cursor for lighting",
-                        preset.name, fps
-                    ));
-                    window.request_redraw();
-                }
-            }
-
             _ => {}
         }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+        let (width, height) = (frame.width, frame.height);
+
+        // Build all quads first (immutable borrows of self)
+        let mut quads = self.create_background_quads(width, height, time);
+        quads.push(self.create_main_panel_quad());
+        quads.extend(self.create_small_samples());
+
+        // Cursor position for dynamic lighting
+        let cursor = CursorPosition::at(self.cursor_pos.0, self.cursor_pos.1);
+
+        let clear_color = wgpu::Color {
+            r: 0.02,
+            g: 0.06,
+            b: 0.12,
+            a: 1.0,
+        };
+
+        // Simple high-level render call!
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .cursor(&cursor)
+            .quads(&quads)
+            .present()?;
+
+        // Track frame time and report FPS periodically (the window title is
+        // owned by the runner, so stats go to stdout).
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        self.frame_times.push_back(frame_time);
+        if self.frame_times.len() > FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_count += 1;
+        if self.frame_count.is_multiple_of(180) {
+            let preset = &self.presets[self.selected_preset];
+            println!(
+                "Optical Materials - {} | {:.0} FPS | Move cursor for lighting",
+                preset.name,
+                self.calculate_fps()
+            );
+        }
+
+        Ok(())
     }
 }
 
@@ -439,9 +404,8 @@ fn main() {
     println!("  Q/Escape   - Quit");
     println!();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Optical Materials Demo - Lumina")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(OpticalMaterialsApp::new())
+        .expect("event loop failed");
 }

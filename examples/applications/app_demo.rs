@@ -46,11 +46,15 @@
 //! - Press Q/Escape to quit
 
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{Compositor, CompositorBuilder, RenderRequest};
-use lumina::{AlignItems, Color, Computed, JustifyContent, Signal, View, ViewTree};
+use lumina::{
+    AlignItems, Color, Computed, DecideInputs, FramePacer, JustifyContent, Pace, Signal, View,
+    ViewTree,
+};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -499,6 +503,7 @@ struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
+    pacer: Option<FramePacer>,
     state: AppState,
     start_time: Instant,
     mouse_pos: (f32, f32),
@@ -512,6 +517,7 @@ impl App {
             window: None,
             gpu: None,
             compositor: None,
+            pacer: None,
             state: AppState::new(),
             start_time: Instant::now(),
             mouse_pos: (0.0, 0.0),
@@ -709,6 +715,7 @@ impl ApplicationHandler for App {
         self.compositor = Some(compositor);
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.pacer = Some(FramePacer::new(Instant::now()));
         self.start_time = Instant::now();
 
         println!("Lumina App Demo - Task Manager");
@@ -733,6 +740,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
@@ -773,13 +785,14 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render()
+                let result = self.render();
+                if let Some(pacer) = self.pacer.as_mut() {
+                    pacer.observe_frame_result(&result, now);
+                }
+                if let Err(e) = &result
                     && !matches!(e, RenderError::SurfaceOccluded)
                 {
                     eprintln!("Render error: {e}");
-                }
-                if let Some(ref window) = self.window {
-                    window.request_redraw();
                 }
             }
 
@@ -787,9 +800,24 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // Input-driven task manager: no continuous animation, so the pacer
+        // sleeps until an event (or a hidden-window probe) needs a frame.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: false,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -800,7 +828,7 @@ impl ApplicationHandler for App {
 
 fn main() {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("Event loop error");

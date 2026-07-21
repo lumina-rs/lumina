@@ -10,15 +10,11 @@
 //! Controls:
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use lumina::{AlignItems, Color, JustifyContent, Overflow, Renderer, Shape, View, ViewTree};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{AlignItems, Color, JustifyContent, Overflow, Shape, View, ViewTree};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Theme
@@ -315,110 +311,53 @@ fn build_ui(w: f32, h: f32) -> View {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
-}
+/// Static demo — the clipped shapes don't animate, so the runner renders
+/// once and then idles until an event arrives.
+struct ClipShapeApp;
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let attrs = WindowAttributes::default()
-            .with_title("Lumina - Clip Shape Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(1000, 600));
-
-        let window = Arc::new(event_loop.create_window(attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for ClipShapeApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina Clip Shape Demo");
         println!("======================");
         println!("Demonstrates path-based clipping with GPU stencil buffer.");
         println!();
         println!("Press Q or Escape to quit.");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
-                }
-            }
-
-            WindowEvent::Resized(size) => {
-                if let Some(ref mut renderer) = self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-
-            WindowEvent::RedrawRequested => {
-                let Some(ref mut renderer) = self.renderer else {
-                    return;
-                };
-
-                let (w, h) = renderer.size();
-                let time = self.start_time.elapsed().as_secs_f32();
-
-                // Build and layout the view tree
-                let ui = build_ui(w, h);
-                let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-                // Layout with text measurement
-                renderer
-                    .layout_view_tree(&mut tree, w, h)
-                    .expect("layout failed");
-
-                // Render using the clipped path (stencil + scissor)
-                let clear_color = wgpu::Color {
-                    r: 0.07,
-                    g: 0.07,
-                    b: 0.10,
-                    a: 1.0,
-                };
-
-                let result = renderer
-                    .frame(clear_color, time)
-                    .map(|frame| frame.animated_clipped_view_tree(&mut tree, 0.0).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-            }
-
-            _ => {}
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let (w, h) = (frame.width, frame.height);
+
+        // Build and layout the view tree for the current window size.
+        let ui = build_ui(w, h);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+        frame
+            .renderer
+            .layout_view_tree(&mut tree, w, h)
+            .expect("layout failed");
+
+        // Render using the clipped path (stencil + scissor).
+        let clear_color = wgpu::Color {
+            r: 0.07,
+            g: 0.07,
+            b: 0.10,
+            a: 1.0,
+        };
+        frame
+            .renderer
+            .frame(clear_color, 0.0)?
+            .animated_clipped_view_tree(&mut tree, 0.0)
+            .present()?;
+        Ok(())
     }
 }
 
@@ -427,8 +366,8 @@ impl ApplicationHandler for App {
 // ============================================================================
 
 fn main() {
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop error");
+    AppLoop::new("Lumina - Clip Shape Demo")
+        .size(1000, 600)
+        .run(ClipShapeApp)
+        .expect("event loop failed");
 }

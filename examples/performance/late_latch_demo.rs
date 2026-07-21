@@ -19,23 +19,19 @@
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::time::Instant;
 
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::{Color, Quad};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const TRAIL_LENGTH: usize = 20;
 
 struct LateLatchApp {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen while the window is hidden.
+    anim_time: f32,
 
     // Cursor trail history (for visualization)
     cursor_trail: VecDeque<(f32, f32)>,
@@ -48,26 +44,74 @@ struct LateLatchApp {
 impl LateLatchApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
             cursor_trail: VecDeque::with_capacity(TRAIL_LENGTH),
             show_trail: true,
             smoothed_cursor: (0.0, 0.0),
         }
     }
+}
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let Some(renderer) = &mut self.renderer else {
-            return Ok(());
-        };
-
-        let time = self.start_time.elapsed().as_secs_f32();
+impl App for LateLatchApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        // Initialize smoothed cursor at the window center.
         let (width, height) = renderer.size();
+        self.smoothed_cursor = (width / 2.0, height / 2.0);
+
+        println!("=== Lumina Late-Latching Input Demo ===");
+        println!();
+        println!("Late-latching is AUTOMATIC with Renderer:");
+        println!("  - Just call renderer.handle_window_event()");
+        println!("  - Cursor position updates atomically");
+        println!("  - GPU reads latest position just before submission");
+        println!();
+        println!("Visual comparison:");
+        println!("  - Cyan circle: Late-latched cursor (minimal latency)");
+        println!("  - Gray circle: Smoothed cursor (traditional approach)");
+        println!("  - Trail: Shows cursor history with rainbow colors");
+        println!();
+        println!("Controls:");
+        println!("  Mouse - Move to see cursor tracking");
+        println!("  T     - Toggle cursor trail");
+        println!("  Q/Esc - Quit");
+        println!();
+        println!("Notice how the cyan circle follows your cursor more precisely");
+        println!("than the gray smoothed circle - that's late-latching in action!");
+        Ok(())
+    }
+
+    // Pulsing cursor and rainbow trail animate continuously.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                    cx.exit();
+                }
+                PhysicalKey::Code(KeyCode::KeyT) => {
+                    self.show_trail = !self.show_trail;
+                    if !self.show_trail {
+                        self.cursor_trail.clear();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+        let (width, height) = (frame.width, frame.height);
 
         // Get the latest cursor position - this is late-latched automatically!
         // Renderer updates this atomically on CursorMoved events via handle_window_event()
-        let (cursor_x, cursor_y) = renderer.cursor().read();
+        let (cursor_x, cursor_y) = frame.renderer.cursor().read();
 
         // Update smoothed cursor (traditional approach - for comparison)
         let smooth_factor = 0.15;
@@ -207,84 +251,13 @@ impl LateLatchApp {
             a: 1.0,
         };
 
-        renderer.frame(clear_color, time)?.quads(&quads).present()?;
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .quads(&quads)
+            .present()?;
 
         Ok(())
-    }
-}
-
-impl ApplicationHandler for LateLatchApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Late-Latching Input Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        // Initialize smoothed cursor at center
-        self.smoothed_cursor = (640.0, 360.0);
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Let renderer handle resize, scale factor, AND cursor updates automatically
-        // This is where late-latching happens - CursorMoved updates atomic position
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::KeyT) => {
-                            self.show_trail = !self.show_trail;
-                            if !self.show_trail {
-                                self.cursor_trail.clear();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    eprintln!("Render error: {e}");
-                }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
     }
 }
 
@@ -307,30 +280,8 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = LateLatchApp::new();
-
-    println!("=== Lumina Late-Latching Input Demo ===");
-    println!();
-    println!("Late-latching is AUTOMATIC with Renderer:");
-    println!("  - Just call renderer.handle_window_event()");
-    println!("  - Cursor position updates atomically");
-    println!("  - GPU reads latest position just before submission");
-    println!();
-    println!("Visual comparison:");
-    println!("  - Cyan circle: Late-latched cursor (minimal latency)");
-    println!("  - Gray circle: Smoothed cursor (traditional approach)");
-    println!("  - Trail: Shows cursor history with rainbow colors");
-    println!();
-    println!("Controls:");
-    println!("  Mouse - Move to see cursor tracking");
-    println!("  T     - Toggle cursor trail");
-    println!("  Q/Esc - Quit");
-    println!();
-    println!("Notice how the cyan circle follows your cursor more precisely");
-    println!("than the gray smoothed circle - that's late-latching in action!");
-
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Late-Latching Input Demo")
+        .size(1280, 720)
+        .run(LateLatchApp::new())
+        .expect("event loop failed");
 }

@@ -14,15 +14,11 @@
 //! Controls:
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use lumina::{AlignItems, Color, Overflow, Renderer, Shape, View, ViewTree};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{AlignItems, Color, Overflow, Shape, View, ViewTree};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Theme
@@ -257,116 +253,60 @@ fn build_ui(_w: f32, _h: f32) -> View {
 // App
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
-}
+/// Static demo — the alpha masks don't animate, so the runner renders once
+/// and then idles until an event (like a resize) arrives.
+struct AlphaMaskApp;
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let attrs = WindowAttributes::default()
-            .with_title("Lumina - Alpha Mask Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 600));
-
-        let window = Arc::new(event_loop.create_window(attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for AlphaMaskApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} - Alpha Mask Demo", lumina::VERSION);
         println!("Press Q or Escape to quit");
         println!();
         println!("Row 1: Ellipse, Soft Rounded Rect, Hexagon");
         println!("Row 2: Star, Vignette, Hard vs Soft Comparison");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let (w, h) = renderer.size();
-                let time = self.start_time.elapsed().as_secs_f32();
-
-                // Build and layout the view tree
-                let ui = build_ui(w, h);
-                let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-                renderer
-                    .layout_view_tree(&mut tree, w, h)
-                    .expect("layout failed");
-
-                // Render using clipped path (stencil + alpha mask + scissor)
-                let clear = wgpu::Color {
-                    r: 0.07,
-                    g: 0.07,
-                    b: 0.10,
-                    a: 1.0,
-                };
-
-                let result = renderer
-                    .frame(clear, time)
-                    .map(|frame| frame.animated_clipped_view_tree(&mut tree, 0.0).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-            }
-            _ => {}
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Build and layout the view tree for the current window size.
+        let ui = build_ui(frame.width, frame.height);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+
+        frame
+            .renderer
+            .layout_view_tree(&mut tree, frame.width, frame.height)
+            .expect("layout failed");
+
+        // Render using clipped path (stencil + alpha mask + scissor).
+        let clear = wgpu::Color {
+            r: 0.07,
+            g: 0.07,
+            b: 0.10,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear, frame.time)?
+            .animated_clipped_view_tree(&mut tree, 0.0)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Alpha Mask Demo")
+        .size(900, 600)
+        .run(AlphaMaskApp)
+        .expect("event loop failed");
 }

@@ -40,17 +40,11 @@
 //! - **Q/Escape**: Quit
 //! - **Space**: Pause/resume animation
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use lumina::{
-    AlignItems, Color, JustifyContent, Material, Renderer, SurfaceEffect, View, ViewTree,
-};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{AlignItems, Color, JustifyContent, Material, SurfaceEffect, View, ViewTree};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 900;
 const WINDOW_HEIGHT: u32 = 700;
@@ -262,100 +256,21 @@ fn build_ui(
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct SurfaceEffectApp {
     effects: Vec<EffectConfig>,
-    start_time: Instant,
+    /// Animation clock in visible seconds — advanced by the paced frame
+    /// delta, so it freezes automatically while the window is hidden and
+    /// (separately) while the user pauses.
+    anim_time: f32,
     paused: bool,
-    pause_time: f32,
 }
 
-impl App {
+impl SurfaceEffectApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             effects: create_effects(),
-            start_time: Instant::now(),
+            anim_time: 0.0,
             paused: false,
-            pause_time: 0.0,
-        }
-    }
-
-    fn get_time(&self) -> f32 {
-        if self.paused {
-            self.pause_time
-        } else {
-            self.start_time.elapsed().as_secs_f32()
-        }
-    }
-
-    fn toggle_pause(&mut self) {
-        if self.paused {
-            // Resume: adjust start time to maintain continuity
-            let elapsed_since_pause = self.pause_time;
-            self.start_time =
-                Instant::now() - std::time::Duration::from_secs_f32(elapsed_since_pause);
-            self.paused = false;
-        } else {
-            // Pause: save current time
-            self.pause_time = self.start_time.elapsed().as_secs_f32();
-            self.paused = true;
-        }
-    }
-
-    fn render(&mut self) {
-        // Get time before borrowing renderer
-        let time = self.get_time();
-        let paused = self.paused;
-
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
-
-        let (w, h) = renderer.size();
-        let theme = Theme::dark();
-
-        // Build UI with View/ViewTree API
-        let ui = build_ui(&theme, &self.effects, w, h, paused);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        // Layout with text measurement
-        let text_renderer = renderer
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
-            .expect("layout computation failed");
-
-        // Generate quads and text from ViewTree
-        let quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text(None);
-
-        // Queue positioned text
-        renderer
-            .compositor_mut()
-            .queue_positioned_text(&positioned_text);
-
-        // Render frame
-        let clear_color = wgpu::Color {
-            r: theme.bg.r as f64,
-            g: theme.bg.g as f64,
-            b: theme.bg.b as f64,
-            a: 1.0,
-        };
-
-        let frame = match renderer.frame(clear_color, time) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("Frame error: {:?}", e);
-                return;
-            }
-        };
-
-        if let Err(e) = frame.quads(&quads).present() {
-            eprintln!("Present error: {:?}", e);
         }
     }
 }
@@ -364,27 +279,8 @@ impl App {
 // Event Handling
 // ============================================================================
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Surface Effects Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for SurfaceEffectApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Surface Effects Demo");
         println!("====================");
         println!("Controls:");
@@ -400,43 +296,85 @@ impl ApplicationHandler for App {
         println!("                  .surface_effect(SurfaceEffect::Pulse, 0.15)");
         println!("          )");
         println!("      );");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Space) => {
-                            self.toggle_pause();
-                            if let Some(window) = self.window.as_ref() {
-                                window.request_redraw();
-                            }
-                        }
-                        _ => {}
-                    }
+    // Animate continuously while visible and running; idle when paused.
+    // Occlusion still stops rendering regardless of this flag.
+    fn is_animating(&self) -> bool {
+        !self.paused
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
+                    cx.exit();
                 }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.resize(size.width, size.height);
+                PhysicalKey::Code(KeyCode::Space) => {
+                    self.paused = !self.paused;
+                    // Redraw once so the footer status updates even when
+                    // pausing stops the animation loop.
+                    cx.request_frame();
                 }
+                _ => {}
             }
-            WindowEvent::RedrawRequested => {
-                self.render();
-                // Request continuous redraws for animation
-                if let Some(window) = self.window.as_ref() {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
         }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Advance the animation only while running. frame.dt is paced —
+        // already zero across any hidden interval — so this freezes on both
+        // pause and occlusion without special-casing either.
+        if !self.paused {
+            self.anim_time += frame.dt;
+        }
+        let time = self.anim_time;
+        let paused = self.paused;
+
+        let (w, h) = (frame.width, frame.height);
+        let theme = Theme::dark();
+
+        // Build UI with View/ViewTree API
+        let ui = build_ui(&theme, &self.effects, w, h, paused);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+
+        // Layout with text measurement
+        let text_renderer = frame
+            .renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("compositor should have text support");
+        tree.compute_layout_with_text(w, h, text_renderer)
+            .expect("layout computation failed");
+
+        // Generate quads and text from ViewTree
+        let quads = tree.generate_quads();
+        let positioned_text = tree.generate_positioned_text(None);
+
+        // Queue positioned text
+        frame
+            .renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
+
+        // Render frame
+        let clear_color = wgpu::Color {
+            r: theme.bg.r as f64,
+            g: theme.bg.g as f64,
+            b: theme.bg.b as f64,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .quads(&quads)
+            .present()?;
+
+        Ok(())
     }
 }
 
@@ -445,8 +383,8 @@ impl ApplicationHandler for App {
 // ============================================================================
 
 fn main() {
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Surface Effects Demo")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(SurfaceEffectApp::new())
+        .expect("event loop failed");
 }

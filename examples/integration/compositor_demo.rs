@@ -288,14 +288,11 @@ fn draw_taskbar(
 
 // Windowed version for development - uses high-level Renderer API
 #[cfg(not(all(target_os = "linux", feature = "platform-drm")))]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() {
+    use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
     use lumina::backend::RenderError;
-    use lumina::{Color, Quad, Renderer};
-    use std::sync::Arc;
-    use winit::application::ApplicationHandler;
+    use lumina::{Color, Quad};
     use winit::event::{ElementState, MouseButton, WindowEvent};
-    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-    use winit::window::{Window, WindowAttributes, WindowId};
 
     const TITLE_BAR_HEIGHT: f32 = 32.0;
 
@@ -352,14 +349,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         offset_y: f32,
     }
 
-    struct App {
-        window: Option<Arc<Window>>,
-        renderer: Option<Renderer<'static>>,
+    struct CompositorApp {
         windows: Vec<DemoWindow>,
         drag_state: Option<DragState>,
     }
 
-    impl App {
+    impl CompositorApp {
         fn new() -> Self {
             let windows = vec![
                 DemoWindow::new(
@@ -389,8 +384,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ];
 
             Self {
-                window: None,
-                renderer: None,
                 windows,
                 drag_state: None,
             }
@@ -551,56 +544,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             quads
         }
-
-        fn render(&mut self) -> Result<(), RenderError> {
-            let (width, height) = match &self.renderer {
-                Some(r) => r.size(),
-                None => return Ok(()),
-            };
-
-            let quads = self.create_scene(width, height);
-
-            let clear_color = wgpu::Color {
-                r: 0.176,
-                g: 0.204,
-                b: 0.212,
-                a: 1.0,
-            };
-
-            self.renderer
-                .as_mut()
-                .unwrap()
-                .frame(clear_color, 0.0)?
-                .quads(&quads)
-                .present()?;
-            Ok(())
-        }
     }
 
-    impl ApplicationHandler for App {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.window.is_some() {
-                return;
-            }
-
-            let window_attrs = WindowAttributes::default()
-                .with_title("Lumina Compositor Demo - Drag windows by their title bars!")
-                .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-
-            let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-            let size = window.inner_size();
-
-            let renderer = pollster::block_on(Renderer::from_arc_window(
-                window.clone(),
-                size.width,
-                size.height,
-                event_loop,
-            ))
-            .expect("Failed to create renderer");
-
-            self.window = Some(window);
-            self.renderer = Some(renderer);
-
+    impl App for CompositorApp {
+        fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
             // Mark the topmost window as active
             if let Some(last) = self.windows.last_mut() {
                 last.active = true;
@@ -611,48 +558,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Drag windows by their title bars!");
             println!("Click anywhere on a window to bring it to front.");
             println!("Close the window to exit.");
+            Ok(())
         }
 
-        fn window_event(
-            &mut self,
-            event_loop: &ActiveEventLoop,
-            _id: WindowId,
-            event: WindowEvent,
-        ) {
-            // Let renderer handle resize, scale factor, and cursor updates
-            if let Some(renderer) = &mut self.renderer {
-                renderer.handle_window_event(&event);
-            }
-
+        fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
             match event {
-                WindowEvent::CloseRequested => event_loop.exit(),
-
                 WindowEvent::CursorMoved { .. } => {
-                    // Cursor position is updated by handle_window_event
-                    // Read it for drag handling
-                    if let Some(ref drag) = self.drag_state {
-                        if let Some(renderer) = &self.renderer {
-                            let (x, y) = renderer.cursor().read();
-                            if let Some(win) = self.windows.get_mut(drag.window_idx) {
-                                win.x = x - drag.offset_x;
-                                win.y = y - drag.offset_y;
-                            }
-                        }
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
+                    // Cursor position is latched by the runner; read it for drag handling.
+                    if let Some(drag) = &self.drag_state {
+                        let (x, y) = cx.renderer.cursor().read();
+                        if let Some(win) = self.windows.get_mut(drag.window_idx) {
+                            win.x = x - drag.offset_x;
+                            win.y = y - drag.offset_y;
                         }
                     }
                 }
 
                 WindowEvent::MouseInput { state, button, .. } => {
-                    if button == MouseButton::Left {
+                    if *button == MouseButton::Left {
                         match state {
                             ElementState::Pressed => {
-                                let (x, y) = self
-                                    .renderer
-                                    .as_ref()
-                                    .map(|r| r.cursor().read())
-                                    .unwrap_or((0.0, 0.0));
+                                let (x, y) = cx.renderer.cursor().read();
 
                                 if let Some(idx) = self.title_bar_at(x, y) {
                                     let win = &self.windows[idx];
@@ -662,15 +588,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         offset_y: y - win.y,
                                     });
                                     self.bring_to_front(idx);
-                                    if let Some(ref mut drag) = self.drag_state {
+                                    if let Some(drag) = &mut self.drag_state {
                                         drag.window_idx = self.windows.len() - 1;
                                     }
                                 } else if let Some(idx) = self.window_at(x, y) {
                                     self.bring_to_front(idx);
-                                }
-
-                                if let Some(window) = &self.window {
-                                    window.request_redraw();
                                 }
                             }
                             ElementState::Released => {
@@ -680,25 +602,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
-                WindowEvent::RedrawRequested => {
-                    if let Err(e) = self.render() {
-                        eprintln!("Render error: {e}");
-                    }
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
-                }
-
                 _ => {}
             }
         }
+
+        fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+            let quads = self.create_scene(frame.width, frame.height);
+
+            let clear_color = wgpu::Color {
+                r: 0.176,
+                g: 0.204,
+                b: 0.212,
+                a: 1.0,
+            };
+
+            frame
+                .renderer
+                .frame(clear_color, 0.0)?
+                .quads(&quads)
+                .present()?;
+            Ok(())
+        }
     }
 
-    let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app)?;
-
-    Ok(())
+    AppLoop::new("Lumina Compositor Demo - Drag windows by their title bars!")
+        .size(1280, 800)
+        .run(CompositorApp::new())
+        .expect("event loop failed");
 }

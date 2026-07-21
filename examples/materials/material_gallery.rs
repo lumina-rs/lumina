@@ -20,15 +20,17 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::Material;
 use lumina::Quad;
 use lumina::api::Color;
-use lumina::backend::PresentationMode;
 use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::backend::pipelines::PipelineSet;
+use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
+use lumina::{DecideInputs, FramePacer, Pace};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -670,7 +672,9 @@ struct MaterialGalleryApp {
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
     materials: Vec<MaterialDef>,
-    start_time: Instant,
+    /// Occlusion-aware pacer: freezes the animation clock and stops
+    /// redrawing while the window is hidden, and idles the loop otherwise.
+    pacer: Option<FramePacer>,
     frame_times: VecDeque<f64>,
     frame_count: u64,
 
@@ -694,7 +698,7 @@ impl MaterialGalleryApp {
             gpu: None,
             compositor: None,
             materials: create_material_definitions(),
-            start_time: Instant::now(),
+            pacer: None,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             mouse_pos: (0.0, 0.0),
@@ -982,7 +986,7 @@ impl ApplicationHandler for MaterialGalleryApp {
         self.scale_factor = scale_factor;
         self.window = Some(window);
         self.gpu = Some(gpu);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("\n==========================================");
         println!("       Lumina Material Gallery");
@@ -1001,6 +1005,11 @@ impl ApplicationHandler for MaterialGalleryApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = &mut self.pacer {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
@@ -1083,7 +1092,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                 let scroll_offset = self.scroll_offset;
                 let hovered_index = self.hovered_index;
                 let selected_index = self.selected_index;
-                let time = self.start_time.elapsed().as_secs_f32();
+                // Visible-time clock: frozen while the window is hidden, so
+                // the animated materials resume in place instead of jumping.
+                let time = self.pacer.as_ref().map_or(0.0, |p| p.time(now));
                 let bg_material_id = self.background_material_id.unwrap_or(0);
                 let hover_border_id = self.hover_border_material_id.unwrap_or(0);
                 let selected_border_id = self.selected_border_material_id.unwrap_or(0);
@@ -1160,23 +1171,50 @@ impl ApplicationHandler for MaterialGalleryApp {
                         .queue();
                 }
 
-                let output = match gpu.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(frame)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                    wgpu::CurrentSurfaceTexture::Lost => {
+                // Map the acquire outcome into a `Result` the pacer can read:
+                // a failed acquire (occluded / the timeout macOS reports for
+                // invisible windows) is how a hidden window is inferred.
+                let acquired: Result<wgpu::SurfaceTexture, RenderError> =
+                    match gpu.surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(frame)
+                        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+                        wgpu::CurrentSurfaceTexture::Occluded => Err(RenderError::SurfaceOccluded),
+                        wgpu::CurrentSurfaceTexture::Timeout => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout))
+                        }
+                        wgpu::CurrentSurfaceTexture::Outdated => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated))
+                        }
+                        wgpu::CurrentSurfaceTexture::Lost => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost))
+                        }
+                        wgpu::CurrentSurfaceTexture::Validation => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation))
+                        }
+                    };
+
+                if let Some(pacer) = &mut self.pacer {
+                    pacer.observe_frame_result(&acquired, now);
+                }
+
+                let output = match acquired {
+                    Ok(frame) => frame,
+                    // Surface needs reconfiguring: rebuild it and re-arm a
+                    // frame so the pacer schedules the recovery redraw.
+                    Err(RenderError::SurfaceAcquire(
+                        SurfaceFailure::Outdated | SurfaceFailure::Lost,
+                    )) => {
                         let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
                         gpu.resize(w, h);
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
+                        if let Some(pacer) = &self.pacer {
+                            pacer.activity().request_frame();
                         }
                         return;
                     }
-                    _ => {
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
-                        return;
-                    }
+                    // Occluded / timeout / validation: skip this frame. The
+                    // pacer has recorded any occlusion and will drive the
+                    // probe/reveal itself — no busy redraw here.
+                    Err(_) => return,
                 };
 
                 let view = output
@@ -1227,12 +1265,30 @@ impl ApplicationHandler for MaterialGalleryApp {
                 if self.frame_count.is_multiple_of(300) {
                     println!("FPS: {:.1}", self.avg_fps());
                 }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // The materials animate continuously (distortion, force-field, and
+        // underwater shimmer are time-driven), so declare a continuous
+        // redraw; the pacer gates it on visibility.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: true,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(instant) => event_loop.set_control_flow(ControlFlow::WaitUntil(instant)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -1245,7 +1301,7 @@ fn main() {
     tracing_subscriber::fmt::init();
 
     let event_loop = EventLoop::new().expect("create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = MaterialGalleryApp::new();
     event_loop.run_app(&mut app).expect("run app");

@@ -14,18 +14,14 @@
 //! - Mouse: Hover and click buttons
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Renderer, Style, StyleOverride,
+    AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Style, StyleOverride,
     Transition, View, ViewTree,
 };
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // Color palette (sRGB u8 values — const-compatible)
 const BG_DARK: Color = Color::rgb(20, 20, 31);
@@ -185,171 +181,113 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
     ViewTree::new(root)
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+#[derive(Default)]
+struct InteractiveStatesApp {
     view_tree: Option<ViewTree>,
-    start_time: Instant,
-    last_frame: Instant,
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen while the window is hidden.
+    anim_time: f32,
     mouse_pos: (f32, f32),
 }
 
-impl App {
-    fn new() -> Self {
-        let now = Instant::now();
-        Self {
-            window: None,
-            renderer: None,
-            view_tree: None,
-            start_time: now,
-            last_frame: now,
-            mouse_pos: (0.0, 0.0),
-        }
-    }
-
-    fn update_hover(&mut self) {
-        let (Some(tree), Some(renderer)) = (&self.view_tree, &mut self.renderer) else {
+impl InteractiveStatesApp {
+    /// Resolves the interactive view under the cursor and updates the
+    /// renderer's hover state so transitions animate.
+    fn update_hover(&mut self, renderer: &mut lumina::Renderer) {
+        let Some(tree) = &self.view_tree else {
             return;
         };
-        // Find interactive view at cursor and update Renderer's interaction state
         let key = tree
             .interactive_key_at(self.mouse_pos.0, self.mouse_pos.1)
             .map(|s| s.to_owned());
         renderer.interaction_state_mut().set_hovered(key);
     }
 
-    fn do_layout(&mut self) {
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
-
+    /// Rebuilds the UI view tree for the renderer's current logical size.
+    fn do_layout(&mut self, renderer: &mut lumina::Renderer) {
         let (w, h) = renderer.size();
         match create_ui(w, h) {
-            Ok(tree) => {
-                self.view_tree = Some(tree);
-            }
+            Ok(tree) => self.view_tree = Some(tree),
             Err(e) => eprintln!("Failed to create UI: {e}"),
         }
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - Interactive States Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(900, 600)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
+impl App for InteractiveStatesApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         let (w, h) = renderer.size();
-        let tree = create_ui(w, h).expect("Failed to create UI");
-        self.view_tree = Some(tree);
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
+        self.view_tree = Some(create_ui(w, h).expect("Failed to create UI"));
 
         println!("Lumina v{} - Interactive States Demo", lumina::VERSION);
         println!("Hover over buttons and cards to see smooth transitions.");
         println!("Press Q or Escape to quit.");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+    // State transitions animate over time; redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed()
                     && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
                 {
-                    event_loop.exit();
+                    cx.exit();
                 }
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    self.mouse_pos = renderer.to_logical(position.x as f32, position.y as f32);
-                    self.update_hover();
-                }
+                self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                self.update_hover(cx.renderer);
             }
 
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-                self.do_layout();
-            }
-
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-                let Some(tree) = &mut self.view_tree else {
-                    return;
-                };
-
-                // Tick animations with actual frame delta
-                let now = Instant::now();
-                let dt = now.duration_since(self.last_frame).as_secs_f32();
-                self.last_frame = now;
-                renderer.interaction_state_mut().update_animations(dt);
-
-                let time = self.start_time.elapsed().as_secs_f32();
-
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.08,
-                            g: 0.08,
-                            b: 0.12,
-                            a: 1.0,
-                        },
-                        time,
-                    )
-                    .map(|frame| frame.animated_view_tree(tree).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+            WindowEvent::Resized(_) => {
+                // The runner already forwarded the resize to the renderer;
+                // rebuild the view tree for the new dimensions.
+                self.do_layout(cx.renderer);
             }
 
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Advance animations with the paced frame delta so transitions
+        // freeze while the window is hidden.
+        self.anim_time += frame.dt;
+        frame
+            .renderer
+            .interaction_state_mut()
+            .update_animations(frame.dt);
+
+        let Some(tree) = &mut self.view_tree else {
+            return Ok(());
+        };
+
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.08,
+                    g: 0.08,
+                    b: 0.12,
+                    a: 1.0,
+                },
+                self.anim_time,
+            )?
+            .animated_view_tree(tree)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Interactive States Demo")
+        .size(900, 600)
+        .run(InteractiveStatesApp::default())
+        .expect("event loop failed");
 }

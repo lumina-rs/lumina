@@ -10,16 +10,14 @@
 //! - **R**: Reset zoom and position
 //! - **Q/Escape**: Quit
 
-use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::Quad;
 use lumina::api::Color;
-use lumina::{Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 900;
 const WINDOW_HEIGHT: u32 = 700;
@@ -328,90 +326,52 @@ impl FpsCounter {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+struct PinchZoomApp {
     zoom: ZoomState,
     fps: FpsCounter,
 }
 
-impl App {
+impl PinchZoomApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
             zoom: ZoomState::new(),
             fps: FpsCounter::new(),
         }
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina — Pinch-to-Zoom")
-                        .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for PinchZoomApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina Pinch-to-Zoom Demo");
         println!("  Pinch trackpad to zoom in/out");
         println!("  Scroll to pan");
         println!("  R to reset  |  Q/Escape to quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+    // The nested squares rotate continuously, so redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => event_loop.exit(),
+                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
                     PhysicalKey::Code(KeyCode::KeyR) => self.zoom.reset(),
                     _ => {}
                 }
             }
 
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-
             WindowEvent::CursorMoved { position, .. } => {
-                let scale_factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
-                self.zoom.cursor_x = position.x as f32 / scale_factor as f32;
-                self.zoom.cursor_y = position.y as f32 / scale_factor as f32;
+                let scale_factor = cx.renderer.scale_factor();
+                self.zoom.cursor_x = position.x as f32 / scale_factor;
+                self.zoom.cursor_y = position.y as f32 / scale_factor;
             }
 
             WindowEvent::PinchGesture { delta, .. } => {
-                self.zoom.magnify(delta as f32);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.zoom.magnify(*delta as f32);
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
@@ -420,78 +380,61 @@ impl ApplicationHandler for App {
                     winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32),
                 };
                 self.zoom.pan(dx, dy);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
             }
 
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                self.fps.tick();
-                let (w, h) = renderer.size();
-                let time = self.start_time.elapsed().as_secs_f32();
-                let quads = generate_quads(&self.zoom, w, h, time, self.fps.fps);
-
-                // Queue HUD text: zoom % and FPS
-                let zoom_pct = self.zoom.scale * 100.0;
-                let zoom_label = format!("{:.0}%", zoom_pct);
-                let fps_label = format!("{:.0} fps", self.fps.fps);
-
-                let hud_x = w - 120.0 - 16.0;
-                renderer
-                    .text(&zoom_label)
-                    .at(hud_x + 8.0, 20.0)
-                    .size(13.0)
-                    .color(Color::WHITE)
-                    .font_weight(700)
-                    .queue();
-                renderer
-                    .text(&fps_label)
-                    .at(w - 60.0 - 16.0 + 4.0, 58.0)
-                    .size(11.0)
-                    .color(Color::WHITE.with_alpha(0.85))
-                    .queue();
-
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.04,
-                            g: 0.04,
-                            b: 0.06,
-                            a: 1.0,
-                        },
-                        time,
-                    )
-                    .map(|frame| frame.quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.fps.tick();
+        let (w, h) = (frame.width, frame.height);
+        let time = frame.time;
+        let quads = generate_quads(&self.zoom, w, h, time, self.fps.fps);
+
+        // Queue HUD text: zoom % and FPS
+        let zoom_pct = self.zoom.scale * 100.0;
+        let zoom_label = format!("{:.0}%", zoom_pct);
+        let fps_label = format!("{:.0} fps", self.fps.fps);
+
+        let hud_x = w - 120.0 - 16.0;
+        frame
+            .renderer
+            .text(&zoom_label)
+            .at(hud_x + 8.0, 20.0)
+            .size(13.0)
+            .color(Color::WHITE)
+            .font_weight(700)
+            .queue();
+        frame
+            .renderer
+            .text(&fps_label)
+            .at(w - 60.0 - 16.0 + 4.0, 58.0)
+            .size(11.0)
+            .color(Color::WHITE.with_alpha(0.85))
+            .queue();
+
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.04,
+                    g: 0.04,
+                    b: 0.06,
+                    a: 1.0,
+                },
+                time,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina — Pinch-to-Zoom")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(PinchZoomApp::new())
+        .expect("event loop failed");
 }

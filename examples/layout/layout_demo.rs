@@ -7,12 +7,13 @@
 //! - Q/Escape: Quit
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::{
-    AlignItems, Color, Compositor, CompositorBuilder, JustifyContent, RenderRequest, View, ViewTree,
+    AlignItems, Color, Compositor, CompositorBuilder, DecideInputs, FramePacer, JustifyContent,
+    Pace, RenderRequest, View, ViewTree,
 };
+use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -246,7 +247,9 @@ struct App {
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
     view_tree: Option<ViewTree>,
-    start_time: Instant,
+    /// Occlusion-aware pacer: gates redraws so the demo renders once and
+    /// then idles, and stops entirely while the window is hidden.
+    pacer: Option<FramePacer>,
 }
 
 impl App {
@@ -256,11 +259,16 @@ impl App {
             gpu: None,
             compositor: None,
             view_tree: None,
-            start_time: Instant::now(),
+            pacer: None,
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
+    fn render(&mut self, now: Instant) -> Result<(), RenderError> {
+        // Visible-time clock: frozen while hidden. This layout demo is
+        // static, but sourcing the compositor's `time` from the pacer keeps
+        // the frame deterministic and hidden-safe.
+        let time = self.pacer.as_ref().map_or(0.0, |pacer| pacer.time(now));
+
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
@@ -326,7 +334,7 @@ impl App {
                         b: 0.08,
                         a: 1.0,
                     },
-                    time: self.start_time.elapsed().as_secs_f32(),
+                    time,
                     damage: None,
                     texture: None,
                     textures: None,
@@ -374,7 +382,7 @@ impl ApplicationHandler for App {
         self.gpu = Some(gpu);
         self.compositor = Some(compositor);
         self.view_tree = Some(view_tree);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("Lumina Layout Demo");
         println!("Demonstrating flexbox layout with nested views");
@@ -383,6 +391,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -401,29 +414,49 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render()
+                let result = self.render(now);
+                // A failed surface acquire (occlusion/timeout) is how a
+                // hidden window is inferred — feed the result back so the
+                // pacer can stop driving frames while hidden.
+                if let Some(pacer) = self.pacer.as_mut() {
+                    pacer.observe_frame_result(&result, now);
+                }
+                if let Err(e) = result
                     && !matches!(e, RenderError::SurfaceOccluded)
                 {
                     eprintln!("Render error: {e}");
-                }
-                if let Some(ref window) = self.window {
-                    window.request_redraw();
                 }
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // Static demo: no continuous animation, so once the initial frame
+        // and any resize/reveal frames are drawn the pacer sleeps until the
+        // next window event.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: false,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
 
 fn main() {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("Event loop error");

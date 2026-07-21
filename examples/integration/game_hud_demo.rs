@@ -17,15 +17,16 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
 
-use lumina::Quad;
+use web_time::Instant;
+
 use lumina::api::Color;
-use lumina::backend::{PresentationMode, RenderError};
+use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{
     AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, BackdropRequest, BlurAlgorithm,
     Compositor, MaterialQuality, RenderRequest, VibrancyBlendMode,
 };
+use lumina::{DecideInputs, FramePacer, Pace, Quad};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -118,11 +119,17 @@ struct GameHudApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
-    start_time: Instant,
+    /// Occlusion-aware pacer: idles the loop when hidden and freezes the
+    /// paced clock so the scene resumes in place on reveal.
+    pacer: Option<FramePacer>,
+    /// Background-scene clock in visible seconds. Advanced by the paced
+    /// frame delta and held still while `paused`.
+    scene_time: f32,
+    /// Paced time of the previous rendered frame, for deriving the delta.
+    last_paced: f32,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
-    pause_time: f32,
 
     // Adaptive vibrancy settings
     adaptive_enabled: bool,
@@ -142,11 +149,12 @@ impl GameHudApp {
             window: None,
             gpu: None,
             compositor: None,
-            start_time: Instant::now(),
+            pacer: None,
+            scene_time: 0.0,
+            last_paced: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             paused: false,
-            pause_time: 0.0,
 
             adaptive_enabled: true,
             quality: MaterialQuality::Balanced,
@@ -451,7 +459,7 @@ impl ApplicationHandler for GameHudApp {
 
         self.window = Some(window);
         self.gpu = Some(gpu);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("\n========================================");
         println!("  Lumina Adaptive Vibrancy Demo");
@@ -474,6 +482,11 @@ impl ApplicationHandler for GameHudApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -486,12 +499,6 @@ impl ApplicationHandler for GameHudApp {
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
                             self.paused = !self.paused;
-                            if self.paused {
-                                self.pause_time = self.start_time.elapsed().as_secs_f32();
-                            } else {
-                                self.start_time = Instant::now()
-                                    - std::time::Duration::from_secs_f32(self.pause_time);
-                            }
                             println!(
                                 "Animation: {}",
                                 if self.paused { "PAUSED" } else { "RUNNING" }
@@ -565,13 +572,24 @@ impl ApplicationHandler for GameHudApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
+                let now = Instant::now();
+                let frame_start = now;
 
-                let time = if self.paused {
-                    self.pause_time
-                } else {
-                    self.start_time.elapsed().as_secs_f32()
-                };
+                // Advance the background clock by the paced delta. The paced
+                // clock is frozen while hidden, so `dt` is zero across an
+                // occluded interval and the scene resumes in place on reveal.
+                if let Some(pacer) = self.pacer.as_mut() {
+                    let paced = pacer.time(now);
+                    if pacer.take_resume_pending() {
+                        self.last_paced = paced;
+                    }
+                    let dt = (paced - self.last_paced).max(0.0);
+                    self.last_paced = paced;
+                    if !self.paused {
+                        self.scene_time += dt;
+                    }
+                }
+                let time = self.scene_time;
 
                 // Update notification animation
                 self.notification_timer += 0.016; // ~60fps
@@ -612,23 +630,54 @@ impl ApplicationHandler for GameHudApp {
                     notification_slide,
                 );
 
-                // Get surface texture
-                let output = match gpu.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(frame)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                    wgpu::CurrentSurfaceTexture::Lost => {
+                // Acquire the surface texture as a Result so the pacer can
+                // infer occlusion: a SurfaceOccluded/Timeout here is how a
+                // hidden window is detected on platforms without an occlusion
+                // event (Wayland, Windows).
+                let acquire: Result<wgpu::SurfaceTexture, RenderError> =
+                    match gpu.surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(frame)
+                        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+                        wgpu::CurrentSurfaceTexture::Timeout => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout))
+                        }
+                        wgpu::CurrentSurfaceTexture::Outdated => {
+                            // Reconfigure so the next acquire matches the
+                            // current surface dimensions.
+                            gpu.surface.configure(&gpu.device, &gpu.surface_config);
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated))
+                        }
+                        wgpu::CurrentSurfaceTexture::Lost => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost))
+                        }
+                        wgpu::CurrentSurfaceTexture::Occluded => Err(RenderError::SurfaceOccluded),
+                        wgpu::CurrentSurfaceTexture::Validation => {
+                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation))
+                        }
+                    };
+
+                if let Some(pacer) = self.pacer.as_mut() {
+                    pacer.observe_frame_result(&acquire, now);
+                }
+
+                let output = match acquire {
+                    Ok(frame) => frame,
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost)) => {
                         let (pw, ph) = (gpu.surface_config.width, gpu.surface_config.height);
                         gpu.resize(pw, ph);
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
                         return;
                     }
-                    other => {
-                        eprintln!("Surface error: {other:?}");
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
+                    // Occluded/Timeout: the pacer just entered hidden-by-
+                    // inference. Outdated: reconfigured above. Skip this
+                    // frame; pacing decides when to wake next.
+                    Err(RenderError::SurfaceOccluded)
+                    | Err(RenderError::SurfaceAcquire(
+                        SurfaceFailure::Timeout | SurfaceFailure::Outdated,
+                    )) => {
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!("Surface error: {err}");
                         return;
                     }
                 };
@@ -727,12 +776,30 @@ impl ApplicationHandler for GameHudApp {
                         self.temporal_blend
                     );
                 }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // The HUD scene animates continuously (background pan, floating
+        // elements, notification slide), so declare continuous demand; the
+        // pacer still gates it on visibility and idles while hidden.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: true,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -741,7 +808,7 @@ fn main() {
     tracing_subscriber::fmt::init();
 
     let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = GameHudApp::new();
     event_loop.run_app(&mut app).unwrap();

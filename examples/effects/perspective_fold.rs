@@ -30,16 +30,12 @@
 //! - **Move the pointer vertically** over the strip to roll the belt
 //! - **Q/Escape**: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::math::spring_step;
-use lumina::{Color, PerspectiveCamera, Quad, Renderer, Rotation3D};
-use winit::application::ApplicationHandler;
+use lumina::{Color, PerspectiveCamera, Quad, Rotation3D};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 420;
 const WINDOW_HEIGHT: u32 = 780;
@@ -165,22 +161,16 @@ fn create_quads(height: f32, focus: f32) -> Vec<Quad> {
     quads
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    last_frame: Instant,
+struct PerspectiveFoldApp {
     /// Belt focus in icon slots, spring-smoothed toward the pointer.
     focus: f32,
     focus_velocity: f32,
     focus_target: f32,
 }
 
-impl App {
+impl PerspectiveFoldApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            last_frame: Instant::now(),
             focus: ICON_COUNT as f32 * 0.5,
             focus_velocity: 0.0,
             focus_target: ICON_COUNT as f32 * 0.5,
@@ -188,121 +178,71 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - Perspective Fold")
-                        .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.last_frame = Instant::now();
-
+impl App for PerspectiveFoldApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} - Perspective Fold", lumina::VERSION);
         println!("Move the pointer vertically over the strip to roll the belt.");
         println!("Press Q or Escape to quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    // The belt springs toward the pointer, so redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
+                    cx.exit();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    let (_, y) = renderer.to_logical(position.x as f32, position.y as f32);
-                    let (_, h) = renderer.size();
-                    // Map pointer height onto belt slots: top of the window
-                    // focuses the first icon, bottom the last.
-                    self.focus_target = (y / h.max(1.0)).clamp(0.0, 1.0) * (ICON_COUNT - 1) as f32;
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let now = Instant::now();
-                let dt = (now - self.last_frame).as_secs_f32().min(0.1);
-                self.last_frame = now;
-
-                // Spring the focus toward the pointer — the belt "rolls".
-                (self.focus, self.focus_velocity) = spring_step(
-                    self.focus,
-                    self.focus_velocity,
-                    self.focus_target,
-                    170.0,
-                    1.0,
-                    dt,
-                );
-
-                let (_, h) = renderer.size();
-                let quads = create_quads(h, self.focus);
-
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.13,
-                            g: 0.12,
-                            b: 0.16,
-                            a: 1.0,
-                        },
-                        now.elapsed().as_secs_f32(),
-                    )
-                    .map(|frame| frame.quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                let (_, y) = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                let (_, h) = cx.renderer.size();
+                // Map pointer height onto belt slots: top of the window
+                // focuses the first icon, bottom the last.
+                self.focus_target = (y / h.max(1.0)).clamp(0.0, 1.0) * (ICON_COUNT - 1) as f32;
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Spring the focus toward the pointer — the belt "rolls".
+        (self.focus, self.focus_velocity) = spring_step(
+            self.focus,
+            self.focus_velocity,
+            self.focus_target,
+            170.0,
+            1.0,
+            frame.dt,
+        );
+
+        let quads = create_quads(frame.height, self.focus);
+
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.13,
+                    g: 0.12,
+                    b: 0.16,
+                    a: 1.0,
+                },
+                frame.time,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Perspective Fold")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(PerspectiveFoldApp::new())
+        .expect("event loop failed");
 }

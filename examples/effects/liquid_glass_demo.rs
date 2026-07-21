@@ -18,19 +18,17 @@
 //! - **P**: Toggle profiler overlay (requires `profiler` feature)
 //! - **Q/Escape**: Quit
 
-use std::sync::Arc;
 use std::time::Instant;
 
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, Dimension, DisplacementShape, FlexDirection, JustifyContent, Material, Quad,
-    Renderer, Shape, Style, View, ViewTree,
+    Shape, Style, View, ViewTree,
 };
 
-use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1000;
 const WINDOW_HEIGHT: u32 = 700;
@@ -100,10 +98,10 @@ impl GlassVariant {
     }
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+struct LiquidGlassApp {
+    /// Animation clock in visible seconds, advanced by the paced frame delta
+    /// so the glass's time-driven shading freezes while the window is hidden.
+    anim_time: f32,
 
     // Glass shape state
     glass_shape: GlassShape,
@@ -134,12 +132,10 @@ struct App {
     show_profiler: bool,
 }
 
-impl App {
+impl LiquidGlassApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
 
             glass_shape: GlassShape::Squircle,
             glass_variant: GlassVariant::Regular,
@@ -167,29 +163,275 @@ impl App {
         }
     }
 
-    fn logical_pos(&self, x: f32, y: f32) -> (f32, f32) {
-        if let Some(renderer) = &self.renderer {
-            renderer.to_logical(x, y)
-        } else {
-            (x, y)
-        }
-    }
-
     fn is_point_in_glass(&self, x: f32, y: f32) -> bool {
         let (gx, gy) = self.glass_pos;
         let (gw, gh) = self.glass_shape.size();
         x >= gx && x <= gx + gw && y >= gy && y <= gy + gh
     }
 
-    fn rebuild_background_tree(&mut self) {
-        if let Some(renderer) = &mut self.renderer {
-            let (w, h) = renderer.size();
-            let tree = create_background_view_tree(w, h);
-            self.background_tree = Some(tree);
+    fn rebuild_background_tree(&mut self, renderer: &lumina::Renderer) {
+        let (w, h) = renderer.size();
+        let tree = create_background_view_tree(w, h);
+        self.background_tree = Some(tree);
+    }
+}
+
+/// Creates the background ViewTree with text content that will be distorted by the glass.
+fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
+    // Create text lines
+    let text_lines = [
+        (
+            "The quick brown fox jumps over the lazy dog.",
+            24.0,
+            Color::srgb(0.8, 0.2, 0.1),
+        ),
+        (
+            "Pack my box with five dozen liquor jugs.",
+            24.0,
+            Color::srgb(0.1, 0.4, 0.8),
+        ),
+        (
+            "How vexingly quick daft zebras jump!",
+            24.0,
+            Color::srgb(0.6, 0.1, 0.6),
+        ),
+        (
+            "The five boxing wizards jump quickly.",
+            24.0,
+            Color::srgb(0.1, 0.6, 0.2),
+        ),
+        (
+            "Sphinx of black quartz, judge my vow.",
+            24.0,
+            Color::srgb(0.7, 0.5, 0.1),
+        ),
+        ("", 20.0, Color::TRANSPARENT),
+        (
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            22.0,
+            Color::srgb(0.9, 0.3, 0.2),
+        ),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            22.0,
+            Color::srgb(0.2, 0.3, 0.9),
+        ),
+        (
+            "0123456789 !@#$%^&*()_+-=",
+            22.0,
+            Color::srgb(0.2, 0.7, 0.3),
+        ),
+        ("", 20.0, Color::TRANSPARENT),
+        (
+            "Lorem ipsum dolor sit amet, consectetur adipiscing",
+            20.0,
+            Color::BLACK,
+        ),
+        (
+            "elit. Sed do eiusmod tempor incididunt ut labore",
+            20.0,
+            Color::BLACK,
+        ),
+        (
+            "et dolore magna aliqua. Ut enim ad minim veniam.",
+            20.0,
+            Color::BLACK,
+        ),
+    ];
+
+    let text_views: Vec<View> = text_lines
+        .iter()
+        .map(|(text, size, color)| View::new().text(*text).font_size(*size).text_color(*color))
+        .collect();
+
+    // Root with white background (matches Apple's LiquidGlassPlayground)
+    let root = View::new()
+        .with_style(|mut s| {
+            s.width = Dimension::Px(width);
+            s.height = Dimension::Px(height);
+            s.flex_direction = FlexDirection::Column;
+            s.justify_content = JustifyContent::Center;
+            s.align_items = AlignItems::Center;
+            s.gap = 8.0;
+            s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
+            s.background = Color::WHITE;
+            s
+        })
+        .children(text_views);
+
+    // Note: Layout is computed by rebuild_background_tree using layout_view_tree
+    // which properly measures text
+    ViewTree::new(root).expect("Failed to create view tree")
+}
+
+// ============================================================================
+// Application
+// ============================================================================
+
+impl App for LiquidGlassApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        // Build background tree
+        self.rebuild_background_tree(renderer);
+
+        // Center the glass shape
+        let (w, h) = renderer.size();
+        let (gw, gh) = self.glass_shape.size();
+        self.glass_pos = ((w - gw) / 2.0, (h - gh) / 2.0);
+
+        println!("Liquid Glass Interactive Demo");
+        println!("==============================");
+        println!();
+        println!("Drag the glass shape over text to see distortion.");
+        println!();
+        println!("Controls:");
+        println!("  Mouse drag - Move the glass");
+        println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Pentagon/Capsule)");
+        println!("  R         - Cycle Regular / Regular (Dark) / Clear glass variant");
+        println!("  T         - Toggle green tint on/off");
+        println!("  +/-       - Adjust displacement strength");
+        println!("  C         - Toggle convex/concave");
+        println!("  P         - Toggle profiler overlay");
+        println!("  Q         - Quit");
+        Ok(())
+    }
+
+    // The glass shading is time-driven; redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
+                        cx.exit();
+                    }
+                    PhysicalKey::Code(KeyCode::Digit1) => {
+                        self.glass_shape = GlassShape::Circle;
+                        println!("Shape: {}", self.glass_shape.name());
+                    }
+                    PhysicalKey::Code(KeyCode::Digit2) => {
+                        self.glass_shape = GlassShape::Squircle;
+                        println!("Shape: {}", self.glass_shape.name());
+                    }
+                    PhysicalKey::Code(KeyCode::Digit3) => {
+                        self.glass_shape = GlassShape::HorizontalSquircle;
+                        println!("Shape: {}", self.glass_shape.name());
+                    }
+                    PhysicalKey::Code(KeyCode::Digit4) => {
+                        self.glass_shape = GlassShape::Pentagon;
+                        println!("Shape: {}", self.glass_shape.name());
+                    }
+                    PhysicalKey::Code(KeyCode::Digit5) => {
+                        self.glass_shape = GlassShape::Capsule;
+                        println!("Shape: {}", self.glass_shape.name());
+                    }
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        self.glass_variant = self.glass_variant.next();
+                        // Reset displacement params to match new preset
+                        match self.glass_variant {
+                            GlassVariant::Regular | GlassVariant::RegularDark => {
+                                self.lens_strength = 0.55;
+                                self.edge_strength = 0.35;
+                                self.ior = 1.45;
+                            }
+                            GlassVariant::Clear => {
+                                self.lens_strength = 0.65;
+                                self.edge_strength = 0.40;
+                                self.ior = 1.50;
+                            }
+                        }
+                        println!("Variant: {}", self.glass_variant.name());
+                    }
+                    PhysicalKey::Code(KeyCode::KeyT) => {
+                        self.glass_tinted = !self.glass_tinted;
+                        println!("Tint: {}", if self.glass_tinted { "ON" } else { "off" });
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                        self.rotation_degrees -= 1.0;
+                        println!("Rotation: {:.0}°", self.rotation_degrees);
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowRight) => {
+                        self.rotation_degrees += 1.0;
+                        println!("Rotation: {:.0}°", self.rotation_degrees);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyC) => {
+                        self.is_convex = !self.is_convex;
+                        println!(
+                            "Lens: {}",
+                            if self.is_convex { "Convex" } else { "Concave" }
+                        );
+                    }
+                    PhysicalKey::Code(KeyCode::Equal | KeyCode::NumpadAdd) => {
+                        self.lens_strength = (self.lens_strength + 0.02).min(0.5);
+                        println!("Lens strength: {:.2}", self.lens_strength);
+                    }
+                    PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => {
+                        self.lens_strength = (self.lens_strength - 0.02).max(0.0);
+                        println!("Lens strength: {:.2}", self.lens_strength);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyE) => {
+                        if event.text.as_ref().is_some_and(|t| t.as_str() == "E") {
+                            // Shift+E = decrease edge strength
+                            self.edge_strength = (self.edge_strength - 0.02).max(0.0);
+                        } else {
+                            // e = increase edge strength
+                            self.edge_strength = (self.edge_strength + 0.02).min(0.5);
+                        }
+                        println!("Edge strength: {:.2}", self.edge_strength);
+                    }
+                    #[cfg(feature = "profiler")]
+                    PhysicalKey::Code(KeyCode::KeyP) => {
+                        self.show_profiler = !self.show_profiler;
+                        println!(
+                            "Profiler: {}",
+                            if self.show_profiler { "ON" } else { "off" }
+                        );
+                    }
+                    PhysicalKey::Code(KeyCode::KeyB) => {
+                        // Blur radius is now controlled by glass preset (Regular/Clear)
+                        println!("Blur radius is set by glass preset. Use [R] to toggle variant.");
+                    }
+                    _ => {}
+                }
+            }
+
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                self.mouse_pos = (x, y);
+
+                if self.dragging {
+                    self.glass_pos = (x - self.drag_offset.0, y - self.drag_offset.1);
+                }
+            }
+
+            WindowEvent::MouseInput { state, button, .. } => {
+                if *button == MouseButton::Left {
+                    match state {
+                        ElementState::Pressed => {
+                            let (mx, my) = self.mouse_pos;
+                            if self.is_point_in_glass(mx, my) {
+                                self.dragging = true;
+                                self.drag_offset = (mx - self.glass_pos.0, my - self.glass_pos.1);
+                            }
+                        }
+                        ElementState::Released => {
+                            self.dragging = false;
+                        }
+                    }
+                }
+            }
+
+            WindowEvent::Resized(_) => {
+                self.rebuild_background_tree(cx.renderer);
+            }
+
+            _ => {}
         }
     }
 
-    fn render(&mut self) {
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         // FPS tracking
         self.frame_count += 1;
         let elapsed = self.fps_timer.elapsed().as_secs_f32();
@@ -199,12 +441,9 @@ impl App {
             self.fps_timer = Instant::now();
         }
 
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
-
-        let time = self.start_time.elapsed().as_secs_f32();
-        let (w, h) = renderer.size();
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+        let (w, h) = (frame.width, frame.height);
 
         // === Glass shape quad with material ===
         let (gx, gy) = self.glass_pos;
@@ -307,7 +546,7 @@ impl App {
         if self.show_profiler {
             use lumina::compositor::profiler::overlay;
 
-            let profiler = renderer.compositor().profiler();
+            let profiler = frame.renderer.compositor().profiler();
             let overlay_w = overlay::overlay_width(profiler.history().capacity());
             let origin = [w - overlay_w - 10.0, 50.0];
             let z = 4.0;
@@ -316,7 +555,8 @@ impl App {
 
             if let Some((fps_line, detail_line)) = overlay::text_lines(profiler) {
                 let tl = overlay::text_layout(origin, z);
-                renderer
+                frame
+                    .renderer
                     .text(&fps_line)
                     .at(tl.fps_origin[0], tl.fps_origin[1])
                     .z(tl.z_index)
@@ -324,7 +564,8 @@ impl App {
                     .color(tl.color)
                     .layer(tl.layer)
                     .queue();
-                renderer
+                frame
+                    .renderer
                     .text(&detail_line)
                     .at(tl.detail_origin[0], tl.detail_origin[1])
                     .z(tl.z_index)
@@ -346,7 +587,8 @@ impl App {
         // Queue UI text with z=3.0 (on top of everything)
         let lens_type = if self.is_convex { "convex" } else { "concave" };
         let tint_str = if self.glass_tinted { "ON" } else { "off" };
-        renderer
+        frame
+            .renderer
             .text(&format!(
                 "Liquid Glass Demo — {} variant",
                 self.glass_variant.name()
@@ -357,7 +599,8 @@ impl App {
             .z(3.0)
             .queue();
 
-        renderer
+        frame
+            .renderer
             .text(&format!("{:.0} fps", self.current_fps))
             .at(w - 70.0, 15.0)
             .size(14.0)
@@ -365,7 +608,8 @@ impl App {
             .z(3.0)
             .queue();
 
-        renderer
+        frame
+            .renderer
             .text(&format!(
                 "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [←/→] {:.0}°",
                 self.glass_shape.name(),
@@ -383,330 +627,23 @@ impl App {
             .queue();
 
         // Use add_view_tree for background (includes text from ViewTree)
-        // Then add glass and UI quads on top
-        let result = renderer.frame(clear_color, time).map(|frame| {
-            let frame = if let Some(ref mut tree) = self.background_tree {
-                frame.add_view_tree(tree)
-            } else {
-                frame
-            };
-            frame.quads(&extra_quads).present()
-        });
-
-        match result {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!("Render error: {e}"),
-            Err(e) => eprintln!("Frame error: {e}"),
-        }
-    }
-}
-
-/// Creates the background ViewTree with text content that will be distorted by the glass.
-fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
-    // Create text lines
-    let text_lines = [
-        (
-            "The quick brown fox jumps over the lazy dog.",
-            24.0,
-            Color::srgb(0.8, 0.2, 0.1),
-        ),
-        (
-            "Pack my box with five dozen liquor jugs.",
-            24.0,
-            Color::srgb(0.1, 0.4, 0.8),
-        ),
-        (
-            "How vexingly quick daft zebras jump!",
-            24.0,
-            Color::srgb(0.6, 0.1, 0.6),
-        ),
-        (
-            "The five boxing wizards jump quickly.",
-            24.0,
-            Color::srgb(0.1, 0.6, 0.2),
-        ),
-        (
-            "Sphinx of black quartz, judge my vow.",
-            24.0,
-            Color::srgb(0.7, 0.5, 0.1),
-        ),
-        ("", 20.0, Color::TRANSPARENT),
-        (
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-            22.0,
-            Color::srgb(0.9, 0.3, 0.2),
-        ),
-        (
-            "abcdefghijklmnopqrstuvwxyz",
-            22.0,
-            Color::srgb(0.2, 0.3, 0.9),
-        ),
-        (
-            "0123456789 !@#$%^&*()_+-=",
-            22.0,
-            Color::srgb(0.2, 0.7, 0.3),
-        ),
-        ("", 20.0, Color::TRANSPARENT),
-        (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing",
-            20.0,
-            Color::BLACK,
-        ),
-        (
-            "elit. Sed do eiusmod tempor incididunt ut labore",
-            20.0,
-            Color::BLACK,
-        ),
-        (
-            "et dolore magna aliqua. Ut enim ad minim veniam.",
-            20.0,
-            Color::BLACK,
-        ),
-    ];
-
-    let text_views: Vec<View> = text_lines
-        .iter()
-        .map(|(text, size, color)| View::new().text(*text).font_size(*size).text_color(*color))
-        .collect();
-
-    // Root with white background (matches Apple's LiquidGlassPlayground)
-    let root = View::new()
-        .with_style(|mut s| {
-            s.width = Dimension::Px(width);
-            s.height = Dimension::Px(height);
-            s.flex_direction = FlexDirection::Column;
-            s.justify_content = JustifyContent::Center;
-            s.align_items = AlignItems::Center;
-            s.gap = 8.0;
-            s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
-            s.background = Color::WHITE;
-            s
-        })
-        .children(text_views);
-
-    // Note: Layout is computed by rebuild_background_tree using layout_view_tree
-    // which properly measures text
-    ViewTree::new(root).expect("Failed to create view tree")
-}
-
-// ============================================================================
-// Event Handling
-// ============================================================================
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Liquid Glass Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
-        // Build background tree
-        self.rebuild_background_tree();
-
-        // Center the glass shape
-        if let Some(renderer) = &self.renderer {
-            let (w, h) = renderer.size();
-            let (gw, gh) = self.glass_shape.size();
-            self.glass_pos = ((w - gw) / 2.0, (h - gh) / 2.0);
-        }
-
-        println!("Liquid Glass Interactive Demo");
-        println!("==============================");
-        println!();
-        println!("Drag the glass shape over text to see distortion.");
-        println!();
-        println!("Controls:");
-        println!("  Mouse drag - Move the glass");
-        println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Pentagon/Capsule)");
-        println!("  R         - Cycle Regular / Regular (Dark) / Clear glass variant");
-        println!("  T         - Toggle green tint on/off");
-        println!("  +/-       - Adjust displacement strength");
-        println!("  C         - Toggle convex/concave");
-        println!("  P         - Toggle profiler overlay");
-        println!("  Q         - Quit");
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Let renderer handle resize
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                        event_loop.exit();
-                    }
-                    PhysicalKey::Code(KeyCode::Digit1) => {
-                        self.glass_shape = GlassShape::Circle;
-                        println!("Shape: {}", self.glass_shape.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2) => {
-                        self.glass_shape = GlassShape::Squircle;
-                        println!("Shape: {}", self.glass_shape.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit3) => {
-                        self.glass_shape = GlassShape::HorizontalSquircle;
-                        println!("Shape: {}", self.glass_shape.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit4) => {
-                        self.glass_shape = GlassShape::Pentagon;
-                        println!("Shape: {}", self.glass_shape.name());
-                    }
-                    PhysicalKey::Code(KeyCode::Digit5) => {
-                        self.glass_shape = GlassShape::Capsule;
-                        println!("Shape: {}", self.glass_shape.name());
-                    }
-                    PhysicalKey::Code(KeyCode::KeyR) => {
-                        self.glass_variant = self.glass_variant.next();
-                        // Reset displacement params to match new preset
-                        match self.glass_variant {
-                            GlassVariant::Regular | GlassVariant::RegularDark => {
-                                self.lens_strength = 0.55;
-                                self.edge_strength = 0.35;
-                                self.ior = 1.45;
-                            }
-                            GlassVariant::Clear => {
-                                self.lens_strength = 0.65;
-                                self.edge_strength = 0.40;
-                                self.ior = 1.50;
-                            }
-                        }
-                        println!("Variant: {}", self.glass_variant.name());
-                    }
-                    PhysicalKey::Code(KeyCode::KeyT) => {
-                        self.glass_tinted = !self.glass_tinted;
-                        println!("Tint: {}", if self.glass_tinted { "ON" } else { "off" });
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowLeft) => {
-                        self.rotation_degrees -= 1.0;
-                        println!("Rotation: {:.0}°", self.rotation_degrees);
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowRight) => {
-                        self.rotation_degrees += 1.0;
-                        println!("Rotation: {:.0}°", self.rotation_degrees);
-                    }
-                    PhysicalKey::Code(KeyCode::KeyC) => {
-                        self.is_convex = !self.is_convex;
-                        println!(
-                            "Lens: {}",
-                            if self.is_convex { "Convex" } else { "Concave" }
-                        );
-                    }
-                    PhysicalKey::Code(KeyCode::Equal | KeyCode::NumpadAdd) => {
-                        self.lens_strength = (self.lens_strength + 0.02).min(0.5);
-                        println!("Lens strength: {:.2}", self.lens_strength);
-                    }
-                    PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => {
-                        self.lens_strength = (self.lens_strength - 0.02).max(0.0);
-                        println!("Lens strength: {:.2}", self.lens_strength);
-                    }
-                    PhysicalKey::Code(KeyCode::KeyE) => {
-                        if event.text.as_ref().is_some_and(|t| t.as_str() == "E") {
-                            // Shift+E = decrease edge strength
-                            self.edge_strength = (self.edge_strength - 0.02).max(0.0);
-                        } else {
-                            // e = increase edge strength
-                            self.edge_strength = (self.edge_strength + 0.02).min(0.5);
-                        }
-                        println!("Edge strength: {:.2}", self.edge_strength);
-                    }
-                    #[cfg(feature = "profiler")]
-                    PhysicalKey::Code(KeyCode::KeyP) => {
-                        self.show_profiler = !self.show_profiler;
-                        println!(
-                            "Profiler: {}",
-                            if self.show_profiler { "ON" } else { "off" }
-                        );
-                    }
-                    PhysicalKey::Code(KeyCode::KeyB) => {
-                        // Blur radius is now controlled by glass preset (Regular/Clear)
-                        println!("Blur radius is set by glass preset. Use [R] to toggle variant.");
-                    }
-                    _ => {}
-                }
-            }
-
-            WindowEvent::CursorMoved { position, .. } => {
-                let (x, y) = self.logical_pos(position.x as f32, position.y as f32);
-                self.mouse_pos = (x, y);
-
-                if self.dragging {
-                    self.glass_pos = (x - self.drag_offset.0, y - self.drag_offset.1);
-                }
-            }
-
-            WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left {
-                    match state {
-                        ElementState::Pressed => {
-                            let (mx, my) = self.mouse_pos;
-                            if self.is_point_in_glass(mx, my) {
-                                self.dragging = true;
-                                self.drag_offset = (mx - self.glass_pos.0, my - self.glass_pos.1);
-                            }
-                        }
-                        ElementState::Released => {
-                            self.dragging = false;
-                        }
-                    }
-                }
-            }
-
-            WindowEvent::Resized(_) => {
-                self.rebuild_background_tree();
-            }
-
-            WindowEvent::RedrawRequested => {
-                self.render();
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+        // Then add glass and UI quads on top.
+        let render_frame = frame.renderer.frame(clear_color, time)?;
+        let render_frame = if let Some(ref mut tree) = self.background_tree {
+            render_frame.add_view_tree(tree)
+        } else {
+            render_frame
+        };
+        render_frame.quads(&extra_quads).present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("Event loop error: {e}");
-    }
+    AppLoop::new("Lumina - Liquid Glass Demo")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(LiquidGlassApp::new())
+        .expect("event loop failed");
 }

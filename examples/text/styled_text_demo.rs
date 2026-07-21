@@ -19,40 +19,55 @@
 //! cargo run --example styled_text_demo --features text-sdf
 //! ```
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::{Color, Quad};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Application state.
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+#[derive(Default)]
+struct StyledTextApp {
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen while the window is hidden.
+    anim_time: f32,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+impl App for StyledTextApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        println!("Lumina Styled Text Demo");
+        #[cfg(feature = "text-sdf")]
+        println!("Features: Raster Text (left) | SDF Text (right)");
+        #[cfg(not(feature = "text-sdf"))]
+        println!("Features: Outlines, Shadows, Transforms, Gradients");
+        #[cfg(not(feature = "text-sdf"))]
+        println!("Run with --features text-sdf for SDF text comparison");
+        println!("Press Q or Escape to quit");
+        Ok(())
+    }
+
+    // Gradients, hue cycling, and animated transforms all advance every
+    // visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let Some(renderer) = &mut self.renderer else {
-            return Ok(());
-        };
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.anim_time += frame.dt;
 
-        let (width, height) = renderer.size();
-        let time = self.start_time.elapsed().as_secs_f32();
+        let width = frame.width;
+        let height = frame.height;
+        let time = self.anim_time;
+        let renderer = &mut *frame.renderer;
 
         // Create background panels with gradients
         let bg_quads = vec![
@@ -283,7 +298,7 @@ impl App {
 
         // SDF text section (feature-gated)
         #[cfg(feature = "text-sdf")]
-        Self::queue_sdf_text(renderer, time, width);
+        queue_sdf_text(renderer, time, width);
 
         // Render frame
         let clear_color = wgpu::Color {
@@ -300,78 +315,78 @@ impl App {
 
         Ok(())
     }
+}
 
-    #[cfg(feature = "text-sdf")]
-    fn queue_sdf_text(renderer: &mut Renderer<'static>, time: f32, width: f32) {
-        let x_offset = width / 2.0 + 40.0;
+#[cfg(feature = "text-sdf")]
+fn queue_sdf_text(renderer: &mut lumina::Renderer, time: f32, width: f32) {
+    let x_offset = width / 2.0 + 40.0;
 
-        // SDF section title
+    // SDF section title
+    renderer
+        .text("SDF TEXT")
+        .at(x_offset, 90.0)
+        .size(32.0)
+        .color(Color::WHITE)
+        .outline([0.2, 0.4, 0.8, 1.0], 2.0)
+        .shadow([0.0, 0.0, 0.0, 0.6], [2.0, 2.0])
+        .scalable() // Use SDF rendering
+        .queue();
+
+    // Subtitle
+    renderer
+        .text("Resolution Independent")
+        .at(x_offset, 140.0)
+        .size(20.0)
+        .color(Color::srgba(0.7, 0.8, 1.0, 1.0))
+        .scalable()
+        .queue();
+
+    // Animated scaling text - demonstrates resolution independence
+    let scale = 1.0 + (time * 1.5).sin() * 0.3; // 0.7 to 1.3
+
+    renderer
+        .text("Smooth Scaling")
+        .at(x_offset, 190.0)
+        .size(28.0)
+        .color(Color::srgba(1.0, 0.9, 0.5, 1.0))
+        .outline([0.0, 0.0, 0.0, 0.8], 1.5)
+        .scale(scale, scale)
+        .scalable()
+        .queue();
+
+    // Multiple sizes from same glyph cache
+    let sizes = [16.0, 24.0, 36.0, 48.0];
+    let y = 250.0;
+    for (i, &size) in sizes.iter().enumerate() {
+        let (r, g, b) = hsv_to_rgb(i as f32 * 0.15, 0.7, 1.0);
         renderer
-            .text("SDF TEXT")
-            .at(x_offset, 90.0)
-            .size(32.0)
-            .color(Color::WHITE)
-            .outline([0.2, 0.4, 0.8, 1.0], 2.0)
-            .shadow([0.0, 0.0, 0.0, 0.6], [2.0, 2.0])
-            .scalable() // Use SDF rendering
-            .queue();
-
-        // Subtitle
-        renderer
-            .text("Resolution Independent")
-            .at(x_offset, 140.0)
-            .size(20.0)
-            .color(Color::srgba(0.7, 0.8, 1.0, 1.0))
-            .scalable()
-            .queue();
-
-        // Animated scaling text - demonstrates resolution independence
-        let scale = 1.0 + (time * 1.5).sin() * 0.3; // 0.7 to 1.3
-
-        renderer
-            .text("Smooth Scaling")
-            .at(x_offset, 190.0)
-            .size(28.0)
-            .color(Color::srgba(1.0, 0.9, 0.5, 1.0))
-            .outline([0.0, 0.0, 0.0, 0.8], 1.5)
-            .scale(scale, scale)
-            .scalable()
-            .queue();
-
-        // Multiple sizes from same glyph cache
-        let sizes = [16.0, 24.0, 36.0, 48.0];
-        let y = 250.0;
-        for (i, &size) in sizes.iter().enumerate() {
-            let (r, g, b) = hsv_to_rgb(i as f32 * 0.15, 0.7, 1.0);
-            renderer
-                .text("Abc")
-                .at(x_offset + i as f32 * 80.0, y)
-                .size(size)
-                .color(Color::srgba(r, g, b, 1.0))
-                .scalable()
-                .queue();
-        }
-
-        // Outline demonstration
-        renderer
-            .text("SDF Outline")
-            .at(x_offset, 320.0)
-            .size(32.0)
-            .color(Color::srgba(0.1, 0.1, 0.2, 1.0))
-            .outline([1.0, 0.6, 0.2, 1.0], 2.5)
-            .scalable()
-            .queue();
-
-        // Shadow demonstration
-        renderer
-            .text("SDF Shadow")
-            .at(x_offset, 370.0)
-            .size(32.0)
-            .color(Color::WHITE)
-            .shadow([0.0, 0.0, 0.0, 0.7], [3.0, 3.0])
+            .text("Abc")
+            .at(x_offset + i as f32 * 80.0, y)
+            .size(size)
+            .color(Color::srgba(r, g, b, 1.0))
             .scalable()
             .queue();
     }
+
+    // Outline demonstration
+    renderer
+        .text("SDF Outline")
+        .at(x_offset, 320.0)
+        .size(32.0)
+        .color(Color::srgba(0.1, 0.1, 0.2, 1.0))
+        .outline([1.0, 0.6, 0.2, 1.0], 2.5)
+        .scalable()
+        .queue();
+
+    // Shadow demonstration
+    renderer
+        .text("SDF Shadow")
+        .at(x_offset, 370.0)
+        .size(32.0)
+        .color(Color::WHITE)
+        .shadow([0.0, 0.0, 0.0, 0.7], [3.0, 3.0])
+        .scalable()
+        .queue();
 }
 
 /// Convert HSV to RGB (h: 0-1, s: 0-1, v: 0-1)
@@ -393,77 +408,9 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Styled Text Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(1000, 860));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
-        println!("Lumina Styled Text Demo");
-        #[cfg(feature = "text-sdf")]
-        println!("Features: Raster Text (left) | SDF Text (right)");
-        #[cfg(not(feature = "text-sdf"))]
-        println!("Features: Outlines, Shadows, Transforms, Gradients");
-        #[cfg(not(feature = "text-sdf"))]
-        println!("Run with --features text-sdf for SDF text comparison");
-        println!("Press Q or Escape to quit");
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Let renderer handle resize and scale factor
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
-                {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    eprintln!("Render error: {e}");
-                }
-                if let Some(ref window) = self.window {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
-    }
-}
-
 fn main() {
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop error");
+    AppLoop::new("Lumina Styled Text Demo")
+        .size(1000, 860)
+        .run(StyledTextApp::default())
+        .expect("event loop failed");
 }

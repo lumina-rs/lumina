@@ -49,12 +49,12 @@
 //!     Tab           - Cycle through text samples
 //!     Q/Escape      - Quit
 
-use std::sync::Arc;
 use web_time::Instant;
 
 use lumina::api::AlignItems;
 use lumina::api::shortcuts::Key;
-use lumina::backend::Renderer;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::{RenderError, Renderer};
 use lumina::layout::ViewTree;
 use lumina::text::{
     DeleteText, InsertText, ReplaceSelection, SelectionGranularity, TextCursor, TextEditAction,
@@ -66,11 +66,8 @@ use lumina::text::{
 use lumina::api::events::Modifiers;
 use lumina::{Clipboard, Color, Quad, RichText, SpanStyle, TextOverflow, TextSpan, View};
 
-use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1000;
 const WINDOW_HEIGHT: u32 = 700;
@@ -704,11 +701,8 @@ fn build_stats_view(state: &EditorState) -> View {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct RichTextEditorApp {
     state: EditorState,
-    start_time: Instant,
     cursor_pos: (f32, f32),
     /// System clipboard for copy/paste operations
     clipboard: Option<Clipboard>,
@@ -716,7 +710,7 @@ struct App {
     feedback_message: Option<(String, Instant)>,
 }
 
-impl App {
+impl RichTextEditorApp {
     fn new() -> Self {
         // Try to create clipboard, but continue if it fails (e.g., headless mode)
         let clipboard = Clipboard::new().ok();
@@ -725,10 +719,7 @@ impl App {
         }
 
         Self {
-            window: None,
-            renderer: None,
             state: EditorState::new(),
-            start_time: Instant::now(),
             cursor_pos: (0.0, 0.0),
             clipboard,
             feedback_message: None,
@@ -873,20 +864,15 @@ impl App {
         self.state.last_activity = Instant::now();
     }
 
-    fn render(&mut self) {
-        let time = self.start_time.elapsed().as_secs_f32();
-
-        let (w, h) = if let Some(renderer) = &self.renderer {
-            renderer.size()
-        } else {
-            return;
-        };
+    fn draw(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let time = frame.time;
+        let (w, h) = (frame.width, frame.height);
 
         // Build base UI with ViewTree
         let ui = build_ui(&self.state, w, h);
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
 
-        let renderer = self.renderer.as_mut().unwrap();
+        let renderer = &mut *frame.renderer;
 
         // Layout
         let text_renderer = renderer
@@ -1124,35 +1110,29 @@ impl App {
         }
 
         // Render frame
-        let frame = match renderer.frame(
-            wgpu::Color {
-                r: 0.06,
-                g: 0.06,
-                b: 0.1,
-                a: 1.0,
-            },
-            time,
-        ) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("Frame error: {:?}", e);
-                return;
-            }
-        };
-
-        if let Err(e) = frame.quads(&all_quads).present() {
-            eprintln!("Present error: {:?}", e);
-        }
+        renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.06,
+                    g: 0.06,
+                    b: 0.1,
+                    a: 1.0,
+                },
+                time,
+            )?
+            .quads(&all_quads)
+            .present()?;
+        Ok(())
     }
 
     /// Handles vertical cursor movement (Up/Down arrows).
     /// Uses the ergonomic convenience methods that handle buffer creation internally.
-    fn handle_vertical_cursor_move(&mut self, direction: CursorMove, extend_selection: bool) {
-        let renderer = match &mut self.renderer {
-            Some(r) => r,
-            None => return,
-        };
-
+    fn handle_vertical_cursor_move(
+        &mut self,
+        direction: CursorMove,
+        extend_selection: bool,
+        renderer: &mut Renderer,
+    ) {
         // Use narrower width for scrollable text
         let max_width = if self.state.is_scrollable() {
             TEXT_AREA_WIDTH - 20.0
@@ -1211,7 +1191,7 @@ impl App {
         }
     }
 
-    fn handle_mouse_at(&mut self, x: f32, y: f32) -> Option<TextCursor> {
+    fn handle_mouse_at(&self, x: f32, y: f32, renderer: &mut Renderer) -> Option<TextCursor> {
         // Check if inside text area
         if !(TEXT_AREA_X..=TEXT_AREA_X + TEXT_AREA_WIDTH).contains(&x)
             || !(TEXT_AREA_Y..=TEXT_AREA_Y + TEXT_AREA_HEIGHT).contains(&y)
@@ -1228,54 +1208,26 @@ impl App {
         };
 
         // Hit test using text renderer - buffer MUST match displayed text's max_width
-        if let Some(renderer) = &mut self.renderer {
-            let text_renderer = renderer
-                .compositor_mut()
-                .text_renderer_mut()
-                .expect("text renderer");
+        let text_renderer = renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
 
-            // Use narrower width for scrollable text (leave room for scrollbar)
-            let max_width = if self.state.is_scrollable() {
-                TEXT_AREA_WIDTH - 20.0
-            } else {
-                TEXT_AREA_WIDTH
-            };
-
-            let buffer = text_renderer.create_buffer_with_width(
-                &self.state.plain_text,
-                16.0,
-                24.0,
-                max_width,
-            );
-            text_renderer.hit_test(&buffer, local_x, local_y)
+        // Use narrower width for scrollable text (leave room for scrollbar)
+        let max_width = if self.state.is_scrollable() {
+            TEXT_AREA_WIDTH - 20.0
         } else {
-            None
-        }
+            TEXT_AREA_WIDTH
+        };
+
+        let buffer =
+            text_renderer.create_buffer_with_width(&self.state.plain_text, 16.0, 24.0, max_width);
+        text_renderer.hit_test(&buffer, local_x, local_y)
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Rich Text Editor Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        window.set_ime_allowed(true);
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
+impl App for RichTextEditorApp {
+    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
         println!("\n==========================================");
         println!("   Lumina Rich Text Editor Demo");
         println!("==========================================\n");
@@ -1292,30 +1244,34 @@ impl ApplicationHandler for App {
         println!("Press TAB to cycle through samples (last sample is scrollable)");
         println!("Use mouse wheel/trackpad to scroll in the scrollable sample");
         println!("Press Q or Escape to quit\n");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    // The caret blinks and the clipboard-feedback pill fades continuously, so
+    // request a frame every visible cycle. Occlusion still stops rendering.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.state.modifiers = modifiers.state();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    self.cursor_pos = renderer.to_logical(position.x as f32, position.y as f32);
+                self.cursor_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
 
-                    // Handle drag selection
-                    if self.state.is_dragging {
-                        let cursor = self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1);
-                        self.state.handle_drag(cursor);
-                    }
+                // Handle drag selection
+                if self.state.is_dragging {
+                    let cursor =
+                        self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1, cx.renderer);
+                    self.state.handle_drag(cursor);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
                 (ElementState::Pressed, MouseButton::Left) => {
-                    let cursor = self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1);
+                    let cursor =
+                        self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1, cx.renderer);
                     self.state
                         .handle_click(self.cursor_pos.0, self.cursor_pos.1, cursor);
                 }
@@ -1324,16 +1280,11 @@ impl ApplicationHandler for App {
                 }
                 _ => {}
             },
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 // Handle special demo keys first (Q/Escape for quit, Tab for sample cycling)
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyQ) | PhysicalKey::Code(KeyCode::Escape) => {
-                        event_loop.exit();
+                        cx.exit();
                         return;
                     }
                     PhysicalKey::Code(KeyCode::Tab) if !self.state.modifiers.shift_key() => {
@@ -1364,10 +1315,18 @@ impl ApplicationHandler for App {
                                 self.state.move_cursor(CursorMove::Right, false);
                             }
                             TextEditAction::Up => {
-                                self.handle_vertical_cursor_move(CursorMove::Up, false);
+                                self.handle_vertical_cursor_move(
+                                    CursorMove::Up,
+                                    false,
+                                    cx.renderer,
+                                );
                             }
                             TextEditAction::Down => {
-                                self.handle_vertical_cursor_move(CursorMove::Down, false);
+                                self.handle_vertical_cursor_move(
+                                    CursorMove::Down,
+                                    false,
+                                    cx.renderer,
+                                );
                             }
                             TextEditAction::WordLeft => {
                                 self.state.move_cursor(CursorMove::WordLeft, false);
@@ -1399,10 +1358,14 @@ impl ApplicationHandler for App {
                                 self.state.move_cursor(CursorMove::Right, true);
                             }
                             TextEditAction::SelectUp => {
-                                self.handle_vertical_cursor_move(CursorMove::Up, true);
+                                self.handle_vertical_cursor_move(CursorMove::Up, true, cx.renderer);
                             }
                             TextEditAction::SelectDown => {
-                                self.handle_vertical_cursor_move(CursorMove::Down, true);
+                                self.handle_vertical_cursor_move(
+                                    CursorMove::Down,
+                                    true,
+                                    cx.renderer,
+                                );
                             }
                             TextEditAction::SelectWordLeft => {
                                 self.state.move_cursor(CursorMove::WordLeft, true);
@@ -1529,7 +1492,7 @@ impl ApplicationHandler for App {
                 }
 
                 // Character input: insert typed text
-                if let Some(ref text) = event.text {
+                if let Some(text) = &event.text {
                     let s: String = text
                         .chars()
                         .filter(|c| !c.is_control() || *c == '\t')
@@ -1541,7 +1504,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Ime(ime) => {
                 use lumina::ImeEvent;
-                let event = ImeEvent::from_winit(&ime);
+                let event = ImeEvent::from_winit(ime);
                 if let ImeEvent::Commit(text) = event {
                     self.insert_text(&text);
                 }
@@ -1549,31 +1512,25 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => {
                 // Handle scroll for scrollable text samples
                 let scroll_amount = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y * 24.0, // Line-based scroll
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => *y * 24.0, // Line-based scroll
                     winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32, // Pixel-based (trackpad)
                 };
                 self.state.handle_scroll(scroll_amount);
             }
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
             _ => {}
         }
+    }
 
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.draw(frame)
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("Event loop error: {e}");
-    }
+    AppLoop::new("Lumina - Rich Text Editor Demo")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(RichTextEditorApp::new())
+        .expect("event loop failed");
 }

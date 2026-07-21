@@ -10,16 +10,11 @@
 //! - Space: Launch ball / restart after game over
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-
-use web_time::Instant;
-
-use lumina::{Color, Quad, Renderer, Shape, Style};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{Color, Quad, Shape, Style};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -365,73 +360,41 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f32) -> Vec<Quad> {
 // Application
 // ---------------------------------------------------------------------------
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
-    last_frame: Instant,
+struct BreakoutApp {
+    /// Wall-clock-equivalent animation clock in visible seconds, advanced by
+    /// the paced frame delta — frozen while the window is hidden.
+    anim_time: f32,
     game: Game,
 }
 
-impl App {
+impl BreakoutApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
-            last_frame: Instant::now(),
+            anim_time: 0.0,
             game: Game::new(),
         }
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina — Breakout")
-                        .with_inner_size(winit::dpi::LogicalSize::new(
-                            WINDOW_W as u32,
-                            WINDOW_H as u32,
-                        ))
-                        .with_resizable(false),
-                )
-                .expect("failed to create window"),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-        self.last_frame = Instant::now();
-
+impl App for BreakoutApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} — Breakout", lumina::VERSION);
         println!("Arrow keys / A,D to move · Space to launch · Q/Escape to quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+    // Real-time physics; redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state.is_pressed();
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) if pressed => {
-                        event_loop.exit();
+                        cx.exit();
                     }
                     PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::KeyA) => {
                         self.game.using_mouse = false;
@@ -451,138 +414,122 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    let scale = renderer.size().0 / renderer.physical_size().0 as f32;
-                    self.game.mouse_x = Some(position.x as f32 * scale);
-                    self.game.using_mouse = true;
-                }
-            }
-
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let now = Instant::now();
-                let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
-                self.last_frame = now;
-                let time = self.start_time.elapsed().as_secs_f32();
-
-                let (w, h) = renderer.size();
-                self.game.update(dt, w);
-
-                // --- Build quads ---
-                let quads = build_quads(&self.game, w, h, time);
-
-                // --- Queue HUD text ---
-                renderer
-                    .text(&format!("SCORE: {}", self.game.score))
-                    .at(16.0, 12.0)
-                    .size(20.0)
-                    .color(Color::WHITE)
-                    .queue();
-
-                // Lives as hearts
-                let lives_str: String = (0..self.game.lives).map(|_| '\u{2665}').collect();
-                renderer
-                    .text(&format!("LIVES: {lives_str}"))
-                    .at(w - 160.0, 12.0)
-                    .size(20.0)
-                    .color(Color::srgba(1.0, 0.4, 0.4, 1.0))
-                    .queue();
-
-                // Phase banners
-                match self.game.phase {
-                    Phase::Ready => {
-                        renderer
-                            .text("SPACE to launch")
-                            .at(w / 2.0 - 90.0, h / 2.0 + 40.0)
-                            .size(22.0)
-                            .color(Color::srgba(1.0, 1.0, 1.0, 0.6 + (time * 2.5).sin() * 0.4))
-                            .queue();
-                    }
-                    Phase::Won => {
-                        renderer
-                            .text("YOU WIN!")
-                            .at(w / 2.0 - 80.0, h / 2.0 - 30.0)
-                            .size(48.0)
-                            .color(Color::rgb(80, 250, 123))
-                            .queue();
-                        renderer
-                            .text("SPACE to play again")
-                            .at(w / 2.0 - 110.0, h / 2.0 + 30.0)
-                            .size(22.0)
-                            .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
-                            .queue();
-                    }
-                    Phase::GameOver => {
-                        renderer
-                            .text("GAME OVER")
-                            .at(w / 2.0 - 100.0, h / 2.0 - 30.0)
-                            .size(48.0)
-                            .color(Color::rgb(255, 85, 85))
-                            .queue();
-                        renderer
-                            .text(&format!("Final score: {}", self.game.score))
-                            .at(w / 2.0 - 90.0, h / 2.0 + 30.0)
-                            .size(22.0)
-                            .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
-                            .queue();
-                        renderer
-                            .text("SPACE to restart")
-                            .at(w / 2.0 - 95.0, h / 2.0 + 60.0)
-                            .size(20.0)
-                            .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
-                            .queue();
-                    }
-                    Phase::Playing => {}
-                }
-
-                // --- Render ---
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.047,
-                            g: 0.047,
-                            b: 0.078,
-                            a: 1.0,
-                        },
-                        time,
-                    )
-                    .map(|frame| frame.quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                let scale = cx.renderer.size().0 / cx.renderer.physical_size().0 as f32;
+                self.game.mouse_x = Some(position.x as f32 * scale);
+                self.game.using_mouse = true;
             }
 
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Physics steps on the clamped delta (guards against a large catch-up
+        // step tunneling the ball); the visual clock tracks the full paced dt.
+        let dt = frame.dt.min(0.05);
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+
+        let (w, h) = (frame.width, frame.height);
+        self.game.update(dt, w);
+
+        // --- Build quads ---
+        let quads = build_quads(&self.game, w, h, time);
+
+        // --- Queue HUD text ---
+        frame
+            .renderer
+            .text(&format!("SCORE: {}", self.game.score))
+            .at(16.0, 12.0)
+            .size(20.0)
+            .color(Color::WHITE)
+            .queue();
+
+        // Lives as hearts
+        let lives_str: String = (0..self.game.lives).map(|_| '\u{2665}').collect();
+        frame
+            .renderer
+            .text(&format!("LIVES: {lives_str}"))
+            .at(w - 160.0, 12.0)
+            .size(20.0)
+            .color(Color::srgba(1.0, 0.4, 0.4, 1.0))
+            .queue();
+
+        // Phase banners
+        match self.game.phase {
+            Phase::Ready => {
+                frame
+                    .renderer
+                    .text("SPACE to launch")
+                    .at(w / 2.0 - 90.0, h / 2.0 + 40.0)
+                    .size(22.0)
+                    .color(Color::srgba(1.0, 1.0, 1.0, 0.6 + (time * 2.5).sin() * 0.4))
+                    .queue();
+            }
+            Phase::Won => {
+                frame
+                    .renderer
+                    .text("YOU WIN!")
+                    .at(w / 2.0 - 80.0, h / 2.0 - 30.0)
+                    .size(48.0)
+                    .color(Color::rgb(80, 250, 123))
+                    .queue();
+                frame
+                    .renderer
+                    .text("SPACE to play again")
+                    .at(w / 2.0 - 110.0, h / 2.0 + 30.0)
+                    .size(22.0)
+                    .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
+                    .queue();
+            }
+            Phase::GameOver => {
+                frame
+                    .renderer
+                    .text("GAME OVER")
+                    .at(w / 2.0 - 100.0, h / 2.0 - 30.0)
+                    .size(48.0)
+                    .color(Color::rgb(255, 85, 85))
+                    .queue();
+                frame
+                    .renderer
+                    .text(&format!("Final score: {}", self.game.score))
+                    .at(w / 2.0 - 90.0, h / 2.0 + 30.0)
+                    .size(22.0)
+                    .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
+                    .queue();
+                frame
+                    .renderer
+                    .text("SPACE to restart")
+                    .at(w / 2.0 - 95.0, h / 2.0 + 60.0)
+                    .size(20.0)
+                    .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
+                    .queue();
+            }
+            Phase::Playing => {}
         }
+
+        // --- Render ---
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.047,
+                    g: 0.047,
+                    b: 0.078,
+                    a: 1.0,
+                },
+                time,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().expect("failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("event loop failed");
+    AppLoop::new("Lumina — Breakout")
+        .size(WINDOW_W as u32, WINDOW_H as u32)
+        .run(BreakoutApp::new())
+        .expect("event loop failed");
 }

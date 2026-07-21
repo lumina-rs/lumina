@@ -13,17 +13,11 @@
 //! - **0**: Reset exposure to 0.0
 //! - **Q/Escape**: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use lumina::{
-    AlignItems, Color, HdrConfig, JustifyContent, Renderer, ToneMapOperator, View, ViewTree,
-};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{AlignItems, Color, HdrConfig, JustifyContent, ToneMapOperator, View, ViewTree};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 950;
 const WINDOW_HEIGHT: u32 = 700;
@@ -388,30 +382,22 @@ fn build_ui(
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: Instant,
+struct HdrApp {
+    /// Animation clock in visible seconds — advanced by the paced frame
+    /// delta, so it freezes automatically while the window is hidden.
+    anim_time: f32,
     hdr_config: HdrConfig,
     supports_hdr: bool,
     surface_format_name: String,
 }
 
-impl App {
+impl HdrApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
-            start_time: Instant::now(),
+            anim_time: 0.0,
             hdr_config: HdrConfig::default(),
             supports_hdr: false,
             surface_format_name: String::new(),
-        }
-    }
-
-    fn update_config(&mut self) {
-        if let Some(renderer) = &mut self.renderer {
-            renderer.set_hdr_config(self.hdr_config);
         }
     }
 
@@ -422,91 +408,10 @@ impl App {
             self.hdr_config.exposure_ev,
         );
     }
-
-    fn render(&mut self) {
-        let time = self.start_time.elapsed().as_secs_f32();
-        let hdr_config = self.hdr_config;
-        let supports_hdr = self.supports_hdr;
-        let surface_format_name = self.surface_format_name.clone();
-
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
-
-        let (w, h) = renderer.size();
-        let theme = Theme::dark();
-
-        let ui = build_ui(
-            &theme,
-            &hdr_config,
-            supports_hdr,
-            &surface_format_name,
-            w,
-            h,
-            time,
-        );
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        let text_renderer = renderer
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
-            .expect("layout failed");
-
-        let quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text(None);
-
-        renderer
-            .compositor_mut()
-            .queue_positioned_text(&positioned_text);
-
-        let clear_color = wgpu::Color {
-            r: theme.bg.r as f64,
-            g: theme.bg.g as f64,
-            b: theme.bg.b as f64,
-            a: 1.0,
-        };
-
-        let frame = match renderer.frame(clear_color, time) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("Frame error: {e:?}");
-                return;
-            }
-        };
-
-        if let Err(e) = frame.quads(&quads).present() {
-            eprintln!("Present error: {e:?}");
-        }
-    }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - HDR Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
+impl App for HdrApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         self.supports_hdr = renderer.supports_hdr();
         self.surface_format_name = format!("{:?}", renderer.surface_format());
         self.hdr_config = *renderer.hdr_config();
@@ -520,77 +425,109 @@ impl ApplicationHandler for App {
         println!();
         self.print_status();
 
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => event_loop.exit(),
-                    PhysicalKey::Code(KeyCode::Digit1) => {
-                        self.hdr_config.operator = ToneMapOperator::AcesFilmic;
-                        self.update_config();
-                        self.print_status();
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2) => {
-                        self.hdr_config.operator = ToneMapOperator::Reinhard;
-                        self.update_config();
-                        self.print_status();
-                    }
-                    PhysicalKey::Code(KeyCode::Digit3) => {
-                        self.hdr_config.operator = ToneMapOperator::Passthrough;
-                        self.update_config();
-                        self.print_status();
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        self.hdr_config.exposure_ev = (self.hdr_config.exposure_ev + 0.25).min(4.0);
-                        self.update_config();
-                        self.print_status();
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        self.hdr_config.exposure_ev =
-                            (self.hdr_config.exposure_ev - 0.25).max(-4.0);
-                        self.update_config();
-                        self.print_status();
-                    }
-                    PhysicalKey::Code(KeyCode::Digit0) => {
-                        self.hdr_config.exposure_ev = 0.0;
-                        self.update_config();
-                        self.print_status();
-                    }
-                    _ => {}
-                }
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event {
+            if !event.state.is_pressed() {
+                return;
             }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
+                PhysicalKey::Code(KeyCode::Digit1) => {
+                    self.hdr_config.operator = ToneMapOperator::AcesFilmic;
+                    cx.renderer.set_hdr_config(self.hdr_config);
+                    self.print_status();
                 }
-            }
-            WindowEvent::RedrawRequested => {
-                self.render();
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+                PhysicalKey::Code(KeyCode::Digit2) => {
+                    self.hdr_config.operator = ToneMapOperator::Reinhard;
+                    cx.renderer.set_hdr_config(self.hdr_config);
+                    self.print_status();
                 }
+                PhysicalKey::Code(KeyCode::Digit3) => {
+                    self.hdr_config.operator = ToneMapOperator::Passthrough;
+                    cx.renderer.set_hdr_config(self.hdr_config);
+                    self.print_status();
+                }
+                PhysicalKey::Code(KeyCode::ArrowUp) => {
+                    self.hdr_config.exposure_ev = (self.hdr_config.exposure_ev + 0.25).min(4.0);
+                    cx.renderer.set_hdr_config(self.hdr_config);
+                    self.print_status();
+                }
+                PhysicalKey::Code(KeyCode::ArrowDown) => {
+                    self.hdr_config.exposure_ev = (self.hdr_config.exposure_ev - 0.25).max(-4.0);
+                    cx.renderer.set_hdr_config(self.hdr_config);
+                    self.print_status();
+                }
+                PhysicalKey::Code(KeyCode::Digit0) => {
+                    self.hdr_config.exposure_ev = 0.0;
+                    cx.renderer.set_hdr_config(self.hdr_config);
+                    self.print_status();
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.anim_time += frame.dt;
+        let time = self.anim_time;
+        let (w, h) = (frame.width, frame.height);
+        let theme = Theme::dark();
+
+        let ui = build_ui(
+            &theme,
+            &self.hdr_config,
+            self.supports_hdr,
+            &self.surface_format_name,
+            w,
+            h,
+            time,
+        );
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+
+        let text_renderer = frame
+            .renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("compositor should have text support");
+        tree.compute_layout_with_text(w, h, text_renderer)
+            .expect("layout failed");
+
+        let quads = tree.generate_quads();
+        let positioned_text = tree.generate_positioned_text(None);
+
+        frame
+            .renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
+
+        let clear_color = wgpu::Color {
+            r: theme.bg.r as f64,
+            g: theme.bg.g as f64,
+            b: theme.bg.b as f64,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .quads(&quads)
+            .present()?;
+
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - HDR Demo")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(HdrApp::new())
+        .expect("event loop failed");
 }

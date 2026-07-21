@@ -11,11 +11,12 @@
 //! - Q/Escape: Quit
 
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::RenderRequest;
-use lumina::{Color, Compositor, CompositorBuilder, Quad};
+use lumina::{Color, Compositor, CompositorBuilder, DecideInputs, FramePacer, Pace, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -101,7 +102,9 @@ struct App {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
-    start_time: Instant,
+    /// Occlusion-aware pacer; created once the window exists so its clock
+    /// starts at reveal, not at process launch.
+    pacer: Option<FramePacer>,
 }
 
 impl App {
@@ -110,20 +113,59 @@ impl App {
             window: None,
             gpu: None,
             compositor: None,
-            start_time: Instant::now(),
+            pacer: None,
         }
     }
 
     fn render(&mut self) -> Result<(), RenderError> {
+        // Visible-seconds clock: frozen while the window is hidden so the
+        // animated readout resumes in place rather than jumping ahead.
+        let now = Instant::now();
+        let time = match self.pacer.as_ref() {
+            Some(pacer) => pacer.time(now),
+            None => return Ok(()),
+        };
+
         let Some(ref gpu) = self.gpu else {
             return Ok(());
         };
+
+        // Acquire the surface as a `Result` so the pacer can infer window
+        // visibility: a `SurfaceOccluded`/timeout acquire is how hidden
+        // windows are detected on platforms without an occlusion event.
+        let acquired: Result<wgpu::SurfaceTexture, RenderError> =
+            match gpu.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+                wgpu::CurrentSurfaceTexture::Timeout => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout))
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated))
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost))
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => Err(RenderError::SurfaceOccluded),
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation))
+                }
+            };
+
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_frame_result(&acquired, now);
+        }
+
+        // Occluded/transient acquire: skip this frame. Text is queued only
+        // after a successful acquire, so a skipped frame never leaves stale
+        // glyphs queued for the next one.
+        let output = acquired?;
+
         let Some(ref mut compositor) = self.compositor else {
             return Ok(());
         };
 
         let (width, height) = compositor.logical_size();
-        let time = self.start_time.elapsed().as_secs_f32();
 
         // Create background panels
         let bg_instances = vec![
@@ -325,26 +367,6 @@ impl App {
             ))
             .queue();
 
-        // Get surface texture
-        let output = match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(RenderError::SurfaceOccluded);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
-            }
-        };
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -432,13 +454,18 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.compositor = Some(compositor);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("Lumina Text Rendering Demo");
         println!("Press Q or Escape to quit");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -462,24 +489,36 @@ impl ApplicationHandler for App {
                 {
                     eprintln!("Render error: {e}");
                 }
-                if let Some(ref window) = self.window {
-                    window.request_redraw();
-                }
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // The animated frame-time readout ticks every visible frame;
+        // occlusion still overrides this, so a hidden window renders nothing.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: true,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
 
 fn main() {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("Event loop error");

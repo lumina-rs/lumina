@@ -35,17 +35,14 @@
 //! - **Q/Escape**: Quit
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Instant;
 
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, InteractionContext, JustifyContent, Renderer, StyleOverride, View, ViewTree,
+    AlignItems, Color, InteractionContext, JustifyContent, StyleOverride, View, ViewTree,
 };
-use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1000;
 const WINDOW_HEIGHT: u32 = 750;
@@ -358,15 +355,11 @@ fn build_ui(width: f32, height: f32) -> View {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct RippleApp {
     interaction: InteractionContext,
     /// Lookup from card key to (ripple_color, reveal_color).
     effect_colors: HashMap<&'static str, (Option<Color>, Option<Color>)>,
     mouse_pos: (f32, f32),
-    last_frame: Instant,
-    start_time: Instant,
     /// The key of the view that was under the pointer on the last frame,
     /// used to detect hover enter/leave for reveal highlights.
     last_hovered_key: Option<String>,
@@ -375,98 +368,17 @@ struct App {
     pressed_key: Option<String>,
 }
 
-impl App {
+impl RippleApp {
     fn new() -> Self {
         let cards = all_cards();
         let effect_colors = build_effect_colors(&cards);
 
         Self {
-            window: None,
-            renderer: None,
             interaction: InteractionContext::new(),
             effect_colors,
             mouse_pos: (0.0, 0.0),
-            last_frame: Instant::now(),
-            start_time: Instant::now(),
             last_hovered_key: None,
             pressed_key: None,
-        }
-    }
-
-    fn render(&mut self) {
-        if self.renderer.is_none() {
-            return;
-        }
-
-        // Compute dt
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
-        self.last_frame = now;
-
-        // Tick ripple and reveal animations
-        self.interaction.update_ripples_and_reveals(dt);
-
-        let time = self.start_time.elapsed().as_secs_f32();
-        let (w, h) = self.renderer.as_ref().unwrap().size();
-
-        // Build and layout the UI
-        let ui = build_ui(w, h);
-        let mut tree = match ViewTree::new(ui) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("ViewTree error: {:?}", e);
-                return;
-            }
-        };
-
-        {
-            let text_renderer = self
-                .renderer
-                .as_mut()
-                .unwrap()
-                .compositor_mut()
-                .text_renderer_mut()
-                .expect("compositor should have text support");
-
-            if let Err(e) = tree.compute_layout_with_text(w, h, text_renderer) {
-                eprintln!("Layout error: {:?}", e);
-                return;
-            }
-        }
-
-        // Update reveal highlight position based on current hover
-        self.update_reveal(&tree);
-
-        // Generate animated quads (includes ripple/reveal overlays)
-        let quads = tree.generate_animated_quads(&self.interaction);
-        let positioned_text = tree.generate_positioned_text(Some(&self.interaction));
-
-        let renderer = self.renderer.as_mut().unwrap();
-
-        // Queue text
-        renderer
-            .compositor_mut()
-            .queue_positioned_text(&positioned_text);
-
-        // Render
-        let theme = Theme::dark();
-        let clear_color = wgpu::Color {
-            r: theme.bg.r as f64,
-            g: theme.bg.g as f64,
-            b: theme.bg.b as f64,
-            a: 1.0,
-        };
-
-        let frame = match renderer.frame(clear_color, time) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("Frame error: {:?}", e);
-                return;
-            }
-        };
-
-        if let Err(e) = frame.quads(&quads).present() {
-            eprintln!("Present error: {:?}", e);
         }
     }
 
@@ -557,87 +469,65 @@ impl App {
             self.interaction.release_ripples(key);
         }
     }
+}
 
-    /// Build a temporary tree for hit testing during input events.
-    /// This is needed because we rebuild the tree each frame.
-    /// Must use text-aware layout so bounds match the rendered tree.
-    fn build_hit_test_tree(&mut self) -> Option<ViewTree> {
-        let renderer = self.renderer.as_mut()?;
-        let (w, h) = renderer.size();
+/// Build a temporary tree for hit testing during input events.
+///
+/// This is needed because the render tree is rebuilt each frame. It must use
+/// text-aware layout so bounds match the rendered tree.
+fn build_hit_test_tree(renderer: &mut lumina::Renderer) -> Option<ViewTree> {
+    let (w, h) = renderer.size();
 
-        let ui = build_ui(w, h);
-        let mut tree = ViewTree::new(ui).ok()?;
+    let ui = build_ui(w, h);
+    let mut tree = ViewTree::new(ui).ok()?;
 
-        let text_renderer = renderer.compositor_mut().text_renderer_mut()?;
-        tree.compute_layout_with_text(w, h, text_renderer).ok()?;
+    let text_renderer = renderer.compositor_mut().text_renderer_mut()?;
+    tree.compute_layout_with_text(w, h, text_renderer).ok()?;
 
-        Some(tree)
-    }
+    Some(tree)
 }
 
 // ============================================================================
 // Event Handling
 // ============================================================================
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina - Ripple & Reveal Effects")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-        self.last_frame = Instant::now();
-
+impl App for RippleApp {
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Ripple & Reveal Effects Demo");
         println!("============================");
         println!("Controls:");
         println!("  Click   - Trigger ripple effect on cards");
         println!("  Hover   - See reveal highlight follow the pointer");
         println!("  Q / Esc - Quit");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
+    // Ripples expand and reveals track the pointer over time; redraw every
+    // visible frame so those animations advance.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed()
                     && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
                 {
-                    event_loop.exit();
+                    cx.exit();
                 }
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &self.renderer {
-                    self.mouse_pos = renderer.to_logical(position.x as f32, position.y as f32);
-                }
-                // Reveal updates happen in render() via update_reveal()
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                // Reveal updates happen in render() via update_reveal().
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left {
+                if *button == MouseButton::Left {
                     match state {
                         ElementState::Pressed => {
-                            if let Some(tree) = self.build_hit_test_tree() {
+                            if let Some(tree) = build_hit_test_tree(cx.renderer) {
                                 self.on_pointer_down(&tree);
                             }
                         }
@@ -645,28 +535,71 @@ impl ApplicationHandler for App {
                             self.on_pointer_up();
                         }
                     }
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
-                }
-            }
-
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.resize(size.width, size.height);
-                }
-            }
-
-            WindowEvent::RedrawRequested => {
-                self.render();
-                // Request continuous redraws for smooth animation
-                if let Some(window) = self.window.as_ref() {
-                    window.request_redraw();
                 }
             }
 
             _ => {}
         }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Tick ripple and reveal animations with the paced frame delta, which
+        // is already zero across any hidden interval.
+        self.interaction.update_ripples_and_reveals(frame.dt);
+
+        let (w, h) = (frame.width, frame.height);
+
+        // Build and layout the UI.
+        let ui = build_ui(w, h);
+        let mut tree = match ViewTree::new(ui) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("ViewTree error: {:?}", e);
+                return Ok(());
+            }
+        };
+
+        {
+            let text_renderer = frame
+                .renderer
+                .compositor_mut()
+                .text_renderer_mut()
+                .expect("compositor should have text support");
+
+            if let Err(e) = tree.compute_layout_with_text(w, h, text_renderer) {
+                eprintln!("Layout error: {:?}", e);
+                return Ok(());
+            }
+        }
+
+        // Update reveal highlight position based on current hover.
+        self.update_reveal(&tree);
+
+        // Generate animated quads (includes ripple/reveal overlays).
+        let quads = tree.generate_animated_quads(&self.interaction);
+        let positioned_text = tree.generate_positioned_text(Some(&self.interaction));
+
+        // Queue text.
+        frame
+            .renderer
+            .compositor_mut()
+            .queue_positioned_text(&positioned_text);
+
+        // Render.
+        let theme = Theme::dark();
+        let clear_color = wgpu::Color {
+            r: theme.bg.r as f64,
+            g: theme.bg.g as f64,
+            b: theme.bg.b as f64,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear_color, frame.time)?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
@@ -675,8 +608,8 @@ impl ApplicationHandler for App {
 // ============================================================================
 
 fn main() {
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Ripple & Reveal Effects")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(RippleApp::new())
+        .expect("event loop failed");
 }

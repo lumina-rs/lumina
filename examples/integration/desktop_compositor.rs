@@ -20,16 +20,11 @@
 //! - O: Toggle occlusion culling (to see performance difference)
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::{Color, Quad};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Layer System
@@ -183,31 +178,87 @@ impl DesktopState {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct DesktopCompositorApp {
     desktop: DesktopState,
-    start_time: Instant,
 }
 
-impl App {
+impl DesktopCompositorApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             desktop: DesktopState::new(),
-            start_time: Instant::now(),
+        }
+    }
+}
+
+impl App for DesktopCompositorApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        // Occlusion culling is enabled by default!
+        // But we provide a toggle to demonstrate the difference
+        if !self.desktop.culling_enabled {
+            renderer.compositor_mut().disable_occlusion_culling();
+        }
+
+        println!("Desktop Compositor - Automatic Occlusion Culling Demo");
+        println!("=====================================================");
+        println!();
+        println!("Occlusion culling is AUTOMATIC with Lumina's Renderer API.");
+        println!("Opaque quads automatically block quads behind them.");
+        println!();
+        println!("Controls:");
+        println!("  Space  - Toggle fullscreen window");
+        println!("  D      - Toggle dock visibility");
+        println!("  O      - Toggle occlusion culling (compare performance)");
+        println!("  Q/Esc  - Quit");
+        println!();
+        println!("Try: Press Space to go fullscreen, then toggle O to see culling effect.");
+        Ok(())
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::KeyQ) | PhysicalKey::Code(KeyCode::Escape) => {
+                    cx.exit();
+                }
+                PhysicalKey::Code(KeyCode::Space) => {
+                    self.desktop.fullscreen = !self.desktop.fullscreen;
+                    println!(
+                        "Fullscreen: {}",
+                        if self.desktop.fullscreen { "ON" } else { "OFF" }
+                    );
+                }
+                PhysicalKey::Code(KeyCode::KeyD) => {
+                    self.desktop.dock_visible = !self.desktop.dock_visible;
+                    println!(
+                        "Dock: {}",
+                        if self.desktop.dock_visible {
+                            "visible"
+                        } else {
+                            "hidden"
+                        }
+                    );
+                }
+                PhysicalKey::Code(KeyCode::KeyO) => {
+                    self.desktop.culling_enabled = !self.desktop.culling_enabled;
+                    if self.desktop.culling_enabled {
+                        cx.renderer.compositor_mut().enable_occlusion_culling();
+                        println!("Occlusion culling: ON (automatic)");
+                    } else {
+                        cx.renderer.compositor_mut().disable_occlusion_culling();
+                        println!("Occlusion culling: OFF (all layers rendered)");
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let Some(renderer) = &mut self.renderer else {
-            return Ok(());
-        };
-
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         self.desktop.frame_count += 1;
-        let (width, height) = renderer.size();
-        let _time = self.start_time.elapsed().as_secs_f32();
+        let width = frame.width;
+        let height = frame.height;
 
         // Build scene - all the occlusion culling happens automatically!
         let quads = self.desktop.build_scene(width, height);
@@ -245,134 +296,19 @@ impl App {
             a: 1.0,
         };
 
-        renderer.frame(clear_color, 0.0)?.quads(&quads).present()?;
+        frame
+            .renderer
+            .frame(clear_color, 0.0)?
+            .quads(&quads)
+            .present()?;
 
         Ok(())
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Desktop Compositor - Automatic Occlusion Culling")
-                        .with_inner_size(winit::dpi::LogicalSize::new(1280, 720)),
-                )
-                .unwrap(),
-        );
-
-        let size = window.inner_size();
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        // Occlusion culling is enabled by default!
-        // But we provide a toggle to demonstrate the difference
-        if !self.desktop.culling_enabled {
-            renderer.compositor_mut().disable_occlusion_culling();
-        }
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-
-        println!("Desktop Compositor - Automatic Occlusion Culling Demo");
-        println!("=====================================================");
-        println!();
-        println!("Occlusion culling is AUTOMATIC with Lumina's Renderer API.");
-        println!("Opaque quads automatically block quads behind them.");
-        println!();
-        println!("Controls:");
-        println!("  Space  - Toggle fullscreen window");
-        println!("  D      - Toggle dock visibility");
-        println!("  O      - Toggle occlusion culling (compare performance)");
-        println!("  Q/Esc  - Quit");
-        println!();
-        println!("Try: Press Space to go fullscreen, then toggle O to see culling effect.");
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::KeyQ) | PhysicalKey::Code(KeyCode::Escape) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Space) => {
-                            self.desktop.fullscreen = !self.desktop.fullscreen;
-                            println!(
-                                "Fullscreen: {}",
-                                if self.desktop.fullscreen { "ON" } else { "OFF" }
-                            );
-                        }
-                        PhysicalKey::Code(KeyCode::KeyD) => {
-                            self.desktop.dock_visible = !self.desktop.dock_visible;
-                            println!(
-                                "Dock: {}",
-                                if self.desktop.dock_visible {
-                                    "visible"
-                                } else {
-                                    "hidden"
-                                }
-                            );
-                        }
-                        PhysicalKey::Code(KeyCode::KeyO) => {
-                            if let Some(renderer) = &mut self.renderer {
-                                self.desktop.culling_enabled = !self.desktop.culling_enabled;
-                                if self.desktop.culling_enabled {
-                                    renderer.compositor_mut().enable_occlusion_culling();
-                                    println!("Occlusion culling: ON (automatic)");
-                                } else {
-                                    renderer.compositor_mut().disable_occlusion_culling();
-                                    println!("Occlusion culling: OFF (all layers rendered)");
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    eprintln!("Render error: {:?}", e);
-                }
-                if let Some(ref window) = self.window {
-                    window.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
-    }
-}
-
 fn main() {
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Desktop Compositor - Automatic Occlusion Culling")
+        .size(1280, 720)
+        .run(DesktopCompositorApp::new())
+        .expect("event loop failed");
 }

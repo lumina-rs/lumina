@@ -25,12 +25,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use lumina::api::Color;
-use lumina::{DebugOverlayMode, Quad, RenderLayer, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{DebugOverlayMode, Quad, RenderLayer};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Creates a scene with diverse shapes for diagnostic visualization.
 fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
@@ -151,25 +150,16 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
     quads
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    start_time: web_time::Instant,
+#[derive(Default)]
+struct DebugOverlayApp {
+    /// Animation clock in visible seconds, advanced by the paced frame
+    /// delta — frozen while the window is hidden.
+    anim_time: f32,
     current_mode: DebugOverlayMode,
     frame_capture_active: Arc<AtomicBool>,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            start_time: web_time::Instant::now(),
-            current_mode: DebugOverlayMode::None,
-            frame_capture_active: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
+impl DebugOverlayApp {
     fn mode_name(&self) -> &'static str {
         match self.current_mode {
             DebugOverlayMode::None => "Normal",
@@ -180,40 +170,15 @@ impl App {
         }
     }
 
-    fn set_mode(&mut self, mode: DebugOverlayMode) {
+    fn set_mode(&mut self, mode: DebugOverlayMode, renderer: &mut lumina::Renderer) {
         self.current_mode = mode;
-        if let Some(renderer) = &mut self.renderer {
-            renderer.compositor_mut().set_debug_overlay(mode);
-        }
+        renderer.compositor_mut().set_debug_overlay(mode);
         println!("[debug overlay] Mode: {}", self.mode_name());
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - Debug Overlay Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(800, 600)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let mut renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
+impl App for DebugOverlayApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         // Register frame capture callback (Feature 3)
         let capture_active = self.frame_capture_active.clone();
         renderer.compositor_mut().on_frame_capture(move |capture| {
@@ -229,10 +194,6 @@ impl ApplicationHandler for App {
             }
         });
 
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = web_time::Instant::now();
-
         println!("Lumina Debug Overlay Demo");
         println!("========================");
         println!("Press 0-4 to change overlay mode:");
@@ -246,116 +207,102 @@ impl ApplicationHandler for App {
         println!();
         println!("For buffer upload tracing, run with:");
         println!("  RUST_LOG=lumina::compositor::diagnostics=trace");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                        event_loop.exit();
-                    }
-                    PhysicalKey::Code(KeyCode::Digit0) => {
-                        self.set_mode(DebugOverlayMode::None);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit1) => {
-                        self.set_mode(DebugOverlayMode::ZIndexHeatmap);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2) => {
-                        self.set_mode(DebugOverlayMode::RenderLayerView);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit3) => {
-                        self.set_mode(DebugOverlayMode::MaterialIdView);
-                    }
-                    PhysicalKey::Code(KeyCode::Digit4) => {
-                        self.set_mode(DebugOverlayMode::Wireframe);
-                    }
-                    PhysicalKey::Code(KeyCode::KeyF) => {
-                        let was = self.frame_capture_active.load(Ordering::Relaxed);
-                        self.frame_capture_active.store(!was, Ordering::Relaxed);
-                        println!("[frame capture] {}", if !was { "ON" } else { "OFF" });
-                    }
-                    _ => {}
-                }
+    // Cards bob and buttons pulse continuously; redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        let WindowEvent::KeyboardInput { event, .. } = event else {
+            return;
+        };
+        if !event.state.is_pressed() {
+            return;
+        }
+        match event.physical_key {
+            PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
+                cx.exit();
             }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
+            PhysicalKey::Code(KeyCode::Digit0) => {
+                self.set_mode(DebugOverlayMode::None, cx.renderer);
             }
-            WindowEvent::RedrawRequested => {
-                let Some(renderer) = &mut self.renderer else {
-                    return;
-                };
-
-                let (w, h) = renderer.size();
-                let time = self.start_time.elapsed().as_secs_f32();
-                let quads = create_scene(w, h, time);
-
-                // Queue HUD text showing current mode
-                #[cfg(feature = "text")]
-                {
-                    let mode_text = format!(
-                        "Mode: {} [0-4]  |  Frame Capture: {} [F]",
-                        match self.current_mode {
-                            DebugOverlayMode::None => "Normal",
-                            DebugOverlayMode::ZIndexHeatmap => "Z-Heatmap",
-                            DebugOverlayMode::RenderLayerView => "Layers",
-                            DebugOverlayMode::MaterialIdView => "Materials",
-                            DebugOverlayMode::Wireframe => "Wireframe",
-                        },
-                        if self.frame_capture_active.load(Ordering::Relaxed) {
-                            "ON"
-                        } else {
-                            "OFF"
-                        },
-                    );
-                    renderer
-                        .text(&mode_text)
-                        .at(20.0, 20.0)
-                        .size(14.0)
-                        .color(Color::WHITE)
-                        .queue();
-
-                    renderer
-                        .text("Debug Overlay Demo")
-                        .at(20.0, 44.0)
-                        .size(11.0)
-                        .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
-                        .queue();
-                }
-
-                let result = renderer
-                    .frame(
-                        wgpu::Color {
-                            r: 0.05,
-                            g: 0.05,
-                            b: 0.08,
-                            a: 1.0,
-                        },
-                        time,
-                    )
-                    .map(|frame| frame.quads(&quads).present());
-
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => eprintln!("Render error: {e}"),
-                    Err(e) => eprintln!("Frame error: {e}"),
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+            PhysicalKey::Code(KeyCode::Digit1) => {
+                self.set_mode(DebugOverlayMode::ZIndexHeatmap, cx.renderer);
+            }
+            PhysicalKey::Code(KeyCode::Digit2) => {
+                self.set_mode(DebugOverlayMode::RenderLayerView, cx.renderer);
+            }
+            PhysicalKey::Code(KeyCode::Digit3) => {
+                self.set_mode(DebugOverlayMode::MaterialIdView, cx.renderer);
+            }
+            PhysicalKey::Code(KeyCode::Digit4) => {
+                self.set_mode(DebugOverlayMode::Wireframe, cx.renderer);
+            }
+            PhysicalKey::Code(KeyCode::KeyF) => {
+                let was = self.frame_capture_active.load(Ordering::Relaxed);
+                self.frame_capture_active.store(!was, Ordering::Relaxed);
+                println!("[frame capture] {}", if !was { "ON" } else { "OFF" });
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        self.anim_time += frame.dt;
+        let quads = create_scene(frame.width, frame.height, self.anim_time);
+
+        // Queue HUD text showing current mode
+        #[cfg(feature = "text")]
+        {
+            let mode_text = format!(
+                "Mode: {} [0-4]  |  Frame Capture: {} [F]",
+                match self.current_mode {
+                    DebugOverlayMode::None => "Normal",
+                    DebugOverlayMode::ZIndexHeatmap => "Z-Heatmap",
+                    DebugOverlayMode::RenderLayerView => "Layers",
+                    DebugOverlayMode::MaterialIdView => "Materials",
+                    DebugOverlayMode::Wireframe => "Wireframe",
+                },
+                if self.frame_capture_active.load(Ordering::Relaxed) {
+                    "ON"
+                } else {
+                    "OFF"
+                },
+            );
+            frame
+                .renderer
+                .text(&mode_text)
+                .at(20.0, 20.0)
+                .size(14.0)
+                .color(Color::WHITE)
+                .queue();
+
+            frame
+                .renderer
+                .text("Debug Overlay Demo")
+                .at(20.0, 44.0)
+                .size(11.0)
+                .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
+                .queue();
         }
+
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.05,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 1.0,
+                },
+                self.anim_time,
+            )?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
@@ -365,8 +312,8 @@ fn main() {
     // RUST_LOG=lumina::compositor::frame_capture=debug (frame capture summaries)
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Debug Overlay Demo")
+        .size(800, 600)
+        .run(DebugOverlayApp::default())
+        .expect("event loop failed");
 }

@@ -658,6 +658,14 @@ fn main() {
     let (quad_count, shape_mode) = parse_args();
 
     let event_loop = EventLoop::new().unwrap();
+    // Deliberately exempt from the FramePacer/AppLoop idle-suppression sweep.
+    // A benchmark measures sustained throughput, so it must render every
+    // possible frame at maximum rate using real wall-clock timing, regardless
+    // of window visibility — the exact opposite of idle suppression and the
+    // paused-while-hidden clock. It keeps its own device features and drives
+    // the Compositor directly, so it also can't use the AppLoop runner. The
+    // reactive SurfaceOccluded frame-skip it already has is the only occlusion
+    // handling a benchmark should have. Do not "fix" this Poll loop.
     event_loop.set_control_flow(ControlFlow::Poll);
 
     let mut app = BenchmarkApp::new(quad_count, shape_mode);

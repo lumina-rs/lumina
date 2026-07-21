@@ -15,18 +15,13 @@
 //!
 //! Recordings are saved to `.lumina/recordings/` which is gitignored by default.
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use lumina::backend::{RenderError, SurfaceFailure};
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::math::Spring1D;
 use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineHit, TimelineOverlay};
-use lumina::{Color, Quad, Renderer};
-use winit::application::ApplicationHandler;
+use lumina::{Color, Quad};
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Animated Box
@@ -105,10 +100,7 @@ impl AnimatedBox {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-
+struct RecorderApp {
     // Animated elements
     boxes: Vec<AnimatedBox>,
 
@@ -119,12 +111,9 @@ struct App {
     // Mouse state
     mouse_pos: (f32, f32),
     mouse_down: bool,
-
-    // Timing
-    last_frame: Instant,
 }
 
-impl App {
+impl RecorderApp {
     fn new() -> Self {
         let mut recorder = PhysicsRecorder::new();
 
@@ -135,14 +124,11 @@ impl App {
         }
 
         Self {
-            window: None,
-            renderer: None,
             boxes: Vec::new(),
             recorder,
             timeline: TimelineOverlay::new(),
             mouse_pos: (0.0, 0.0),
             mouse_down: false,
-            last_frame: Instant::now(),
         }
     }
 
@@ -211,13 +197,12 @@ impl App {
         });
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let Some(renderer) = &mut self.renderer else {
-            return Ok(());
-        };
-
-        let (width, height) = renderer.size();
-
+    fn draw(
+        &mut self,
+        renderer: &mut lumina::Renderer,
+        width: f32,
+        height: f32,
+    ) -> Result<(), RenderError> {
         // Build quads for animated boxes
         let mut quads: Vec<Quad> = self.boxes.iter().map(|b| b.to_quad()).collect();
 
@@ -396,38 +381,11 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina Physics Recorder Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(900, 700)),
-                )
-                .unwrap(),
-        );
-
-        let size = window.inner_size();
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
+impl App for RecorderApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         let (lw, lh) = renderer.size();
         self.init_boxes(lw, lh);
         self.timeline.update_layout(lw, lh);
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.last_frame = Instant::now();
 
         println!("Physics Recorder Demo");
         println!("=====================");
@@ -436,22 +394,21 @@ impl ApplicationHandler for App {
         println!("S - Save recording");
         println!("L - Load recording");
         println!("Click boxes to animate them!");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
+    // Springs animate continuously; redraw every visible frame.
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
+                            cx.exit();
                         }
                         PhysicalKey::Code(KeyCode::KeyR) => {
                             self.recorder.toggle();
@@ -496,11 +453,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = self
-                    .renderer
-                    .as_ref()
-                    .map(|r| r.to_logical(position.x as f32, position.y as f32))
-                    .unwrap_or((position.x as f32, position.y as f32));
+                self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
 
                 if self.mouse_down && self.timeline.is_dragging() {
                     self.timeline.handle_mouse_move(
@@ -511,7 +464,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left {
+                if *button == MouseButton::Left {
                     match state {
                         ElementState::Pressed => {
                             self.mouse_down = true;
@@ -525,53 +478,29 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(_) => {
-                // Renderer handles resize via handle_window_event
-                if let Some(renderer) = &self.renderer {
-                    let (lw, lh) = renderer.size();
-                    self.init_boxes(lw, lh);
-                    self.timeline.update_layout(lw, lh);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let now = Instant::now();
-                let dt = now.duration_since(self.last_frame).as_secs_f32();
-                self.last_frame = now;
-
-                // Only update springs if not in playback mode
-                if !self.recorder.is_playing_back() {
-                    self.update(dt);
-                }
-
-                if let Err(e) = self.render() {
-                    match e {
-                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
-                            // Renderer handles surface loss internally
-                        }
-                        _ => eprintln!("Render error: {e}"),
-                    }
-                }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                // The runner already resized the renderer; rebuild layout for
+                // the new size.
+                let (lw, lh) = cx.renderer.size();
+                self.init_boxes(lw, lh);
+                self.timeline.update_layout(lw, lh);
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Only update springs if not in playback mode
+        if !self.recorder.is_playing_back() {
+            self.update(frame.dt);
         }
+        self.draw(frame.renderer, frame.width, frame.height)
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina Physics Recorder Demo")
+        .size(900, 700)
+        .run(RecorderApp::new())
+        .expect("event loop failed");
 }

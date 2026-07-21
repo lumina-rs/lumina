@@ -15,13 +15,14 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::InstanceRenderRequest;
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
-use lumina::{Color, Compositor, CompositorBuilder, Quad};
+use lumina::{Color, Compositor, CompositorBuilder, DecideInputs, FramePacer, Pace, Quad};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -139,6 +140,7 @@ struct HighRefreshApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
+    pacer: Option<FramePacer>,
 
     // Engine and state
     engine: Engine,
@@ -168,6 +170,7 @@ impl HighRefreshApp {
             window: None,
             gpu: None,
             compositor: None,
+            pacer: None,
             engine: Engine::new(240), // 240Hz physics simulation
             interpolated_state: InterpolatedState::with_capacity(BALL_COUNT),
             damage_tracker: DamageTracker::new(1280, 720),
@@ -609,11 +612,17 @@ impl ApplicationHandler for HighRefreshApp {
 
         self.window = Some(window);
         self.gpu = Some(gpu);
+        self.pacer = Some(FramePacer::new(Instant::now()));
         self.engine.reset();
         self.last_stats_time = Instant::now();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = &mut self.pacer {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -664,7 +673,11 @@ impl ApplicationHandler for HighRefreshApp {
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
-                if let Err(e) = self.render() {
+                let result = self.render();
+                if let Some(pacer) = &mut self.pacer {
+                    pacer.observe_frame_result(&result, now);
+                }
+                if let Err(e) = result {
                     match e {
                         RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
                             if let Some(gpu) = &mut self.gpu {
@@ -695,12 +708,33 @@ impl ApplicationHandler for HighRefreshApp {
                     self.ticks_this_second = 0;
                     self.last_stats_time = Instant::now();
                 }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // The bouncing balls animate continuously, so a visible window wants
+        // a frame every cycle; the pacer gates that on window visibility and
+        // freezes it while hidden.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: true,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => {
+                event_loop.set_control_flow(ControlFlow::Wait);
+                window.request_redraw();
+            }
+            Pace::WakeAt(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -709,7 +743,7 @@ fn main() {
     tracing_subscriber::fmt::init();
 
     let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = HighRefreshApp::new();
     event_loop.run_app(&mut app).unwrap();

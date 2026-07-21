@@ -17,13 +17,14 @@
 //! - **Space**: Pause/resume animation
 
 use std::sync::Arc;
-use std::time::Instant;
+
+use web_time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::PresentationMode;
 use lumina::backend::pipelines::PipelineSet;
+use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
-use lumina::{DisplacementShape, Material, Quad};
+use lumina::{DecideInputs, DisplacementShape, FramePacer, Material, Pace, Quad};
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -167,9 +168,16 @@ struct App {
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
     configs: Vec<DisplacementConfig>,
-    start_time: Instant,
+    /// Occlusion-aware pacer; created once the window exists so its clock
+    /// starts at reveal, not at process launch.
+    pacer: Option<FramePacer>,
     paused: bool,
-    pause_time: f32,
+    /// Visible-seconds value at the instant animation was paused. Held as
+    /// the frozen clock while `paused`.
+    pause_started_at: f32,
+    /// Total visible seconds spent paused, subtracted from live time so the
+    /// animation resumes exactly where it stopped.
+    pause_offset: f32,
     scale_factor: f32,
 }
 
@@ -180,51 +188,80 @@ impl App {
             gpu: None,
             compositor: None,
             configs: create_displacement_configs(),
-            start_time: Instant::now(),
+            pacer: None,
             paused: false,
-            pause_time: 0.0,
+            pause_started_at: 0.0,
+            pause_offset: 0.0,
             scale_factor: 1.0,
         }
     }
 
-    fn get_time(&self) -> f32 {
+    /// Animation clock in visible seconds: live pacer time minus paused
+    /// intervals, frozen at the pause instant while paused. Sourcing from
+    /// the pacer (rather than a raw `Instant`) freezes the animation while
+    /// the window is hidden.
+    fn animation_time(&self, visible_seconds: f32) -> f32 {
         if self.paused {
-            self.pause_time
+            self.pause_started_at - self.pause_offset
         } else {
-            self.start_time.elapsed().as_secs_f32()
+            visible_seconds - self.pause_offset
         }
     }
 
-    fn toggle_pause(&mut self) {
+    fn toggle_pause(&mut self, visible_seconds: f32) {
         if self.paused {
-            let elapsed_since_pause = self.pause_time;
-            self.start_time =
-                Instant::now() - std::time::Duration::from_secs_f32(elapsed_since_pause);
+            self.pause_offset += visible_seconds - self.pause_started_at;
             self.paused = false;
         } else {
-            self.pause_time = self.start_time.elapsed().as_secs_f32();
+            self.pause_started_at = visible_seconds;
             self.paused = true;
         }
     }
 
     fn render(&mut self) {
-        let time = self.get_time();
-
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        let Some(compositor) = self.compositor.as_mut() else {
-            return;
+        let now = Instant::now();
+        let time = match self.pacer.as_ref() {
+            Some(pacer) => self.animation_time(pacer.time(now)),
+            None => return,
         };
 
-        let output = match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            other => {
-                eprintln!("Surface error: {:?}", other);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+        let Some(gpu) = self.gpu.as_ref() else { return };
+
+        // Acquire the surface as a `Result` so the pacer can infer window
+        // visibility: a `SurfaceOccluded`/timeout acquire is how hidden
+        // windows are detected on platforms without an occlusion event.
+        let acquired: Result<wgpu::SurfaceTexture, RenderError> =
+            match gpu.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+                wgpu::CurrentSurfaceTexture::Timeout => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout))
                 }
-                return;
-            }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated))
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost))
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => Err(RenderError::SurfaceOccluded),
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation))
+                }
+            };
+
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_frame_result(&acquired, now);
+        }
+
+        // Occluded/transient acquire: skip this frame. The pacer has
+        // recorded the visibility change and will idle until a reveal.
+        let output = match acquired {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+
+        let Some(compositor) = self.compositor.as_mut() else {
+            return;
         };
 
         let view = output.texture.create_view(&Default::default());
@@ -384,7 +421,7 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.compositor = Some(compositor);
-        self.start_time = Instant::now();
+        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("UV Displacement Effects Demo");
         println!("============================");
@@ -402,6 +439,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_window_event(&event, now);
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -412,7 +454,10 @@ impl ApplicationHandler for App {
                         event_loop.exit();
                     }
                     PhysicalKey::Code(KeyCode::Space) => {
-                        self.toggle_pause();
+                        if let Some(pacer) = self.pacer.as_ref() {
+                            let visible_seconds = pacer.time(now);
+                            self.toggle_pause(visible_seconds);
+                        }
                         println!(
                             "Animation {}",
                             if self.paused { "PAUSED" } else { "RESUMED" }
@@ -426,16 +471,33 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
 
-        if let Some(window) = &self.window {
-            window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        // The demo animates continuously except while paused; occlusion
+        // still overrides this, so a hidden window renders nothing.
+        let pace = pacer.decide(
+            Instant::now(),
+            DecideInputs {
+                animations_active: false,
+                has_continuous: !self.paused,
+                external_deadline: None,
+            },
+        );
+        match pace {
+            Pace::Render => window.request_redraw(),
+            Pace::WakeAt(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
 
 fn main() {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = App::new();
     if let Err(e) = event_loop.run_app(&mut app) {

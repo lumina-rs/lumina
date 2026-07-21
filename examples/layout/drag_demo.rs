@@ -15,19 +15,16 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Instant;
 
 use lumina::api::drag::accepts;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Renderer,
-    Style, StyleOverride, Transition, View, ViewTree,
+    AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Style,
+    StyleOverride, Transition, View, ViewTree,
 };
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Payload types
@@ -251,31 +248,21 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct DragApp {
     view_tree: Option<ViewTree>,
-    start_time: Instant,
     slots: Vec<Rc<Cell<Option<Color>>>>,
 }
 
-impl App {
+impl DragApp {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             view_tree: None,
-            start_time: Instant::now(),
             slots: (0..5).map(|_| Rc::new(Cell::new(None))).collect(),
         }
     }
 
-    fn rebuild_ui(&mut self) {
-        let Some(renderer) = &self.renderer else {
-            return;
-        };
-        let (w, h) = renderer.size();
-        let root = build_ui(w, h, &self.slots);
+    fn rebuild_ui(&mut self, width: f32, height: f32) {
+        let root = build_ui(width, height, &self.slots);
 
         if let Some(tree) = &mut self.view_tree {
             // Use set_root to preserve drag state across rebuilds
@@ -291,108 +278,68 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina - Drag & Drop Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(700, 550)),
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-        self.rebuild_ui();
+impl App for DragApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        let (w, h) = renderer.size();
+        self.rebuild_ui(w, h);
 
         println!("Lumina - Drag & Drop Demo");
         println!("Drag colored cards from left to right slots.");
         println!("Press Escape to cancel a drag, Q to quit.");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let (Some(renderer), Some(tree)) = (&mut self.renderer, &mut self.view_tree) else {
-            return;
+    // Hover/press/drag-over transitions play out over time, so redraw every
+    // visible frame; occlusion still stops rendering while hidden.
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        // Q quits; Escape is left to the ViewTree, which uses it to cancel an
+        // active drag.
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && key.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::KeyQ) = key.physical_key
+        {
+            cx.exit();
+        }
+
+        // Dispatch all events through the ViewTree (handles drag, hover, keyboard).
+        if let Some(tree) = &mut self.view_tree {
+            cx.renderer.dispatch_event(tree, event);
+        }
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Rebuild the UI every frame so drop state is reflected.
+        // (In a real app you'd use signals/reactivity instead.)
+        self.rebuild_ui(frame.width, frame.height);
+        let Some(tree) = &mut self.view_tree else {
+            return Ok(());
         };
 
-        match &event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::KeyQ) = key.physical_key {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                renderer.resize(size.width, size.height);
-                // Rebuild will happen below after dispatch
-            }
-            _ => {}
-        }
-
-        // Dispatch all events through the ViewTree (handles drag, hover, keyboard)
-        renderer.dispatch_event(tree, &event);
-
-        // Rebuild the UI on every frame so drop state is reflected
-        // (In a real app you'd use signals/reactivity instead)
-        if matches!(event, WindowEvent::RedrawRequested) {
-            // Rebuild to reflect any drops
-            self.rebuild_ui();
-            let tree = self.view_tree.as_mut().unwrap();
-            let renderer = self.renderer.as_mut().unwrap();
-
-            let time = self.start_time.elapsed().as_secs_f32();
-
-            let result = renderer
-                .frame(
-                    wgpu::Color {
-                        r: 0.06,
-                        g: 0.06,
-                        b: 0.10,
-                        a: 1.0,
-                    },
-                    time,
-                )
-                .map(|frame| frame.animated_view_tree(tree).present());
-
-            match result {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => eprintln!("Render error: {e}"),
-                Err(e) => eprintln!("Frame error: {e}"),
-            }
-
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref window) = self.window {
-            window.request_redraw();
-        }
+        frame
+            .renderer
+            .frame(
+                wgpu::Color {
+                    r: 0.06,
+                    g: 0.06,
+                    b: 0.10,
+                    a: 1.0,
+                },
+                frame.time,
+            )?
+            .animated_view_tree(tree)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina - Drag & Drop Demo")
+        .size(700, 550)
+        .run(DragApp::new())
+        .expect("event loop failed");
 }
