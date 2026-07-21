@@ -979,6 +979,12 @@ pub struct QueuedText {
     ///
     /// When false (default), text uses raster rendering which is more memory-efficient
     /// but requires caching each unique size.
+    //
+    // Read only under the `text-sdf` feature, which routes scalable text to the
+    // SDF pipeline. Carried in every build so the text-builder and layout APIs
+    // stay feature-independent; without `text-sdf`, scalable text falls back to
+    // raster and this flag goes unread.
+    #[cfg_attr(not(feature = "text-sdf"), allow(dead_code))]
     pub scalable: bool,
     /// Optional text style with effects (shadow, outline, transform).
     ///

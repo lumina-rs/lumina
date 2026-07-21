@@ -2622,33 +2622,4 @@ impl Compositor {
 
         Ok(())
     }
-
-    /// Renders text queued via the high-level `text()` API.
-    ///
-    /// This processes all text queued with `compositor.text().queue()` and renders
-    /// it on top of the current frame. The queue is automatically cleared after rendering.
-    ///
-    /// Text marked with `.scalable()` is rendered using the SDF pipeline for resolution-
-    /// independent scaling. Regular text uses the raster pipeline which is more memory-efficient
-    /// for fixed-size text.
-    ///
-    /// If high-level text support is not enabled (via `CompositorBuilder::with_text()`),
-    /// this method returns Ok(()) immediately without doing anything.
-    ///
-    /// Requires the `text` feature. When disabled, this is a no-op.
-    #[cfg(feature = "text")]
-    #[allow(dead_code)]
-    pub(crate) fn render_queued_text(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-    ) -> Result<(), CompositorError> {
-        let resources = self
-            .resources
-            .as_mut()
-            .ok_or(CompositorError::NotInitialized)?;
-        text::render_queued_text(&mut self.state, resources, device, queue, encoder, output)
-    }
 }
