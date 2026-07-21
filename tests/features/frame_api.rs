@@ -162,7 +162,7 @@ fn golden_positioned_text_only() {
     }];
 
     // Queue text (this is what Frame.positioned_text does)
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
 
     // Render with no quads (text-only frame)
     ctx.render(
@@ -249,7 +249,7 @@ fn golden_quads_with_positioned_text() {
     }];
 
     // Queue text first (this is what Frame.add_render_data does)
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
 
     ctx.render(
         &quads,
@@ -351,7 +351,7 @@ fn golden_positioned_text_z_ordering() {
         },
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
 
     ctx.render(
         &[],
@@ -455,7 +455,7 @@ fn golden_positioned_text_styled() {
         },
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
 
     ctx.render(
         &[],

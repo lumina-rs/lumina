@@ -2733,7 +2733,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Queues a scene's positioned text for rasterization — or, without the
     /// `text` feature, skips it with a one-time debug line (scenes generate
     /// text regardless of features; only the glyph pipeline is missing).
-    fn queue_scene_text(&mut self, text: &[crate::layout::PositionedText]) {
+    fn queue_scene_text(&mut self, text: Vec<crate::layout::PositionedText>) {
         #[cfg(feature = "text")]
         self.renderer.compositor.queue_positioned_text(text);
         #[cfg(not(feature = "text"))]
@@ -2786,7 +2786,7 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Generate main tree data
         let (mut quads, text) = tree.generate_render_data();
-        self.queue_scene_text(&text);
+        self.queue_scene_text(text);
 
         // Render overlays on top (use logical size to match main tree coordinates)
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
@@ -2844,7 +2844,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         // Generate main tree data with animations using external interaction state
         let (mut quads, text) =
             tree.generate_animated_render_data(&self.renderer.interaction_state);
-        self.queue_scene_text(&text);
+        self.queue_scene_text(text);
 
         // Render overlays on top (use logical size to match main tree coordinates)
         let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
@@ -2963,7 +2963,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         // The scene now reflects any interaction flip; acknowledge the edge so
         // steady-state frames can serve the cache again.
         self.renderer.interaction_state.clear_state_changed();
-        self.queue_scene_text(&scene.text);
+        self.queue_scene_text(scene.text);
 
         self.clipped_groups = Some(scene.quad_groups);
         self.scroll_containers = scene.scroll_containers;
@@ -3018,7 +3018,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 animated,
             );
             quads.extend(st_quads);
-            self.queue_scene_text(&st_text);
+            self.queue_scene_text(st_text);
         }
 
         for (i, overlay) in tree.overlays().enumerate() {
@@ -3105,7 +3105,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     t
                 })
                 .collect();
-            self.queue_scene_text(&offset_text);
+            self.queue_scene_text(offset_text);
 
             // Capture cursor from overlay tree (overlays are on top, so they take priority)
             let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
@@ -3146,7 +3146,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             if let Some(ref mut groups) = self.clipped_groups {
                 groups.extend(st_groups);
             }
-            self.queue_scene_text(&st_text);
+            self.queue_scene_text(st_text);
         }
 
         for (i, overlay) in tree.overlays_mut().enumerate() {
@@ -3244,7 +3244,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     t
                 })
                 .collect();
-            self.queue_scene_text(&offset_text);
+            self.queue_scene_text(offset_text);
 
             // 5. Fade layers from the overlay's scene (a toast host's fading
             // children live here). The overlay's own transform applies to the
@@ -3347,7 +3347,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         } else {
             // Direct rendering path (no transform)
             let (quads, text) = tree.generate_render_data();
-            self.queue_scene_text(&text);
+            self.queue_scene_text(text);
             self.extend_quads(quads);
         }
         self
@@ -3424,7 +3424,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             // Direct rendering path (no transform)
             let (quads, text) =
                 tree.generate_animated_render_data(&self.renderer.interaction_state);
-            self.queue_scene_text(&text);
+            self.queue_scene_text(text);
             self.extend_quads(quads);
         }
         self
@@ -3489,12 +3489,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// renderer.frame(clear, time)?
     ///     .quads(&decoration_quads)
-    ///     .positioned_text(&[title_text])
+    ///     .positioned_text(vec![title_text])
     ///     .present()?;
     /// ```
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn positioned_text(self, text: &[crate::layout::PositionedText]) -> Self {
+    pub fn positioned_text(self, text: Vec<crate::layout::PositionedText>) -> Self {
         self.renderer.compositor.queue_positioned_text(text);
         self
     }
@@ -3519,7 +3519,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// }
     ///
     /// renderer.frame(clear, time)?
-    ///     .add_render_data(&all_quads, &all_text)
+    ///     .add_render_data(all_quads, all_text)
     ///     .present()?;
     /// ```
     ///
@@ -3531,17 +3531,17 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// renderer.frame(clear, time)?
     ///     .add_view_tree(&hud_tree)           // Static HUD elements
-    ///     .add_render_data(&damage_quads, &damage_text)  // Dynamic elements
+    ///     .add_render_data(damage_quads, damage_text)  // Dynamic elements
     ///     .present()?;
     /// ```
     #[must_use]
     pub fn add_render_data(
         mut self,
-        quads: &[Quad],
-        text: &[crate::layout::PositionedText],
+        quads: Vec<Quad>,
+        text: Vec<crate::layout::PositionedText>,
     ) -> Self {
         self.queue_scene_text(text);
-        self.extend_quads(quads.to_vec());
+        self.extend_quads(quads);
         self
     }
 

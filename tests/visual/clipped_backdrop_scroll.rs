@@ -212,7 +212,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
         edit_info: None,
         scalable: false,
     };
-    harness.compositor_mut().queue_positioned_text(&[text]);
+    harness.compositor_mut().queue_positioned_text(vec![text]);
 
     let pixels = harness
         .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &scroll_containers, true)

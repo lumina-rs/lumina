@@ -94,23 +94,18 @@ fn render(compositor: &mut Compositor, ctx: &HeadlessContext) -> Vec<u8> {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &[],
-                clear_color: wgpu::Color {
+            RenderRequest::new(
+                &mut encoder,
+                &view,
+                &[],
+                wgpu::Color {
                     r: 0.09,
                     g: 0.10,
                     b: 0.12,
                     a: 1.0,
                 },
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+                0.0,
+            ),
         )
         .expect("Render failed");
 

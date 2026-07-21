@@ -139,11 +139,11 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 ### GPU Constraints
 
-**Vertex Attributes:** 16 max (0-15). Currently using 0-9, locations 10-15 free.
+**Vertex Attributes:** 16 max (0-15). Locations 0-14 are in use — unit-quad geometry at 0-1, then per-instance attributes at 2-11 (`QuadInstance`, ending in `clip_rect` at 11) and 2-14 (`StyledTextInstance`, `SdfTextInstance`). Only location **15** is free.
 
 **QuadInstance:** 140 bytes. For additional per-instance data, prefer storage buffers (follow `material_id` → `MaterialBuffer` pattern).
 
-**Bind Groups:** 2 used (textures, materials+gradients), 2 free. Per-frame data (viewport, time, cursor) uses uniform buffers.
+**Bind Groups:** 4 max. The feedback/material pipeline (`material.wgsl`) already uses all four: `@group(0)` uniforms, `@group(1)` source texture+sampler, `@group(2)` blue-noise+polygons, `@group(3)` previous-frame+adaptive. The primary SDF pipeline (`sdf.wgsl`) uses three: `@group(0)` texture atlas, `@group(1)` materials/gradients/polygons/styles/shadows, `@group(2)` frame uniforms + scene capture. A new **global** bind group is therefore not free — it collides in the material pipeline. Per-frame data (viewport, time, cursor) uses uniform buffers.
 
 **WGSL Alignment:** Never use `vec2<f32>` or `vec3<f32>` in storage buffers—alignment differs from Rust. Use individual `f32` fields instead.
 

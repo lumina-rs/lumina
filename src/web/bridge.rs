@@ -670,21 +670,19 @@ impl LuminaApp {
                 self.context.device(),
                 self.context.queue(),
                 RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads,
-                    clear_color: wgpu::Color {
-                        r: bg_r,
-                        g: bg_g,
-                        b: bg_b,
-                        a: 1.0,
-                    },
-                    time: self.time,
-                    damage: None,
-                    texture: None,
-                    textures: None,
-                    backdrop: None,
                     cursor: Some(&self.cursor),
+                    ..RenderRequest::new(
+                        &mut encoder,
+                        &view,
+                        quads,
+                        wgpu::Color {
+                            r: bg_r,
+                            g: bg_g,
+                            b: bg_b,
+                            a: 1.0,
+                        },
+                        self.time,
+                    )
                 },
             )
             .map_err(|e| JsValue::from_str(&e.to_string()))?;

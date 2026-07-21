@@ -429,7 +429,7 @@ impl App for BackdropApp {
                 frame
                     .renderer
                     .compositor_mut()
-                    .queue_positioned_text(&overlay.text);
+                    .queue_positioned_text(overlay.text.to_vec());
             }
             fg
         };

@@ -1473,19 +1473,11 @@ impl VisualizerApp {
                     &gpu.device,
                     &gpu.queue,
                     RenderRequest {
-                        encoder: &mut encoder,
-                        output: &view,
-                        quads: &all_quads,
-                        clear_color,
-                        time,
-                        damage: None,
-                        texture: None,
-                        textures: None,
                         backdrop: Some(BackdropRequest {
                             regions: &blur_regions,
                             foreground: &[],
                         }),
-                        cursor: None,
+                        ..RenderRequest::new(&mut encoder, &view, &all_quads, clear_color, time)
                     },
                 )
                 .expect("render failed");
@@ -1494,18 +1486,7 @@ impl VisualizerApp {
                 .render(
                     &gpu.device,
                     &gpu.queue,
-                    RenderRequest {
-                        encoder: &mut encoder,
-                        output: &view,
-                        quads: &all_quads,
-                        clear_color,
-                        time,
-                        damage: None,
-                        texture: None,
-                        textures: None,
-                        backdrop: None,
-                        cursor: None,
-                    },
+                    RenderRequest::new(&mut encoder, &view, &all_quads, clear_color, time),
                 )
                 .expect("render failed");
         }

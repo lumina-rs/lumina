@@ -821,7 +821,7 @@ impl HeadlessContext {
                 for quad in direct_quads {
                     quads.push(quad.to_instance(&mut self.compositor));
                 }
-                self.compositor.queue_positioned_text(&text);
+                self.compositor.queue_positioned_text(text);
                 return;
             };
 
@@ -868,7 +868,7 @@ impl HeadlessContext {
         } else {
             // Direct rendering - convert Quads to QuadInstances
             let (tree_quads, text) = tree.generate_render_data();
-            self.compositor.queue_positioned_text(&text);
+            self.compositor.queue_positioned_text(text);
             for quad in tree_quads {
                 quads.push(quad.to_instance(&mut self.compositor));
             }
@@ -956,13 +956,13 @@ impl HeadlessContext {
                         let (direct_quads, text) =
                             tree.generate_animated_render_data(&self.interaction_state);
                         all_quads.extend(direct_quads);
-                        self.compositor.queue_positioned_text(&text);
+                        self.compositor.queue_positioned_text(text);
                     }
                 }
             } else {
                 // Direct rendering path - matches Frame API non-RTT path
                 let (quads, text) = tree.generate_animated_render_data(&self.interaction_state);
-                self.compositor.queue_positioned_text(&text);
+                self.compositor.queue_positioned_text(text);
                 all_quads.extend(quads);
             }
         }
@@ -1101,7 +1101,7 @@ impl HeadlessContext {
         // 1. Generate the main tree's clipped quad groups + text in one walk.
         let scene = tree.generate_clipped_scene_uncached(&self.interaction_state, 0.0);
         let mut groups = scene.quad_groups;
-        self.compositor.queue_positioned_text(&scene.text);
+        self.compositor.queue_positioned_text(scene.text);
         let mut fade_layers: Vec<(crate::layout::FadeLayer, Option<usize>)> =
             scene.fade_layers.into_iter().map(|l| (l, None)).collect();
 
@@ -1120,7 +1120,7 @@ impl HeadlessContext {
                 (viewport_w, viewport_h),
             );
             groups.extend(st_groups);
-            self.compositor.queue_positioned_text(&st_text);
+            self.compositor.queue_positioned_text(st_text);
         }
 
         for (i, overlay) in tree.overlays().enumerate() {
@@ -1209,7 +1209,7 @@ impl HeadlessContext {
                     t
                 })
                 .collect();
-            self.compositor.queue_positioned_text(&offset_text);
+            self.compositor.queue_positioned_text(offset_text);
 
             // 3e. Fade layers from the overlay's scene: the overlay transform
             // applies to the flattened content, except its opacity, which
@@ -1313,7 +1313,7 @@ impl HeadlessContext {
                 (self.width as f32, self.height as f32),
                 true,
             );
-            self.compositor.queue_positioned_text(&st_text);
+            self.compositor.queue_positioned_text(st_text);
             for quad in &st_quads {
                 all_quads.push(quad.to_instance(&mut self.compositor));
             }

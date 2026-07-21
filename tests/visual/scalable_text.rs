@@ -87,23 +87,18 @@ fn golden_direct_sdf_text() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &[],
-                clear_color: wgpu::Color {
+            RenderRequest::new(
+                &mut encoder,
+                &view,
+                &[],
+                wgpu::Color {
                     r: 0.4,
                     g: 0.4,
                     b: 0.45,
                     a: 1.0,
                 },
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+                0.0,
+            ),
         )
         .expect("render failed");
 
@@ -197,23 +192,18 @@ fn golden_scalable_text_api() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &[],
-                clear_color: wgpu::Color {
+            RenderRequest::new(
+                &mut encoder,
+                &view,
+                &[],
+                wgpu::Color {
                     r: 0.4,
                     g: 0.4,
                     b: 0.45,
                     a: 1.0,
                 },
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+                0.0,
+            ),
         )
         .expect("render failed");
 
@@ -334,23 +324,18 @@ fn golden_scalable_vs_direct_comparison() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &[],
-                clear_color: wgpu::Color {
+            RenderRequest::new(
+                &mut encoder,
+                &view,
+                &[],
+                wgpu::Color {
                     r: 0.4,
                     g: 0.4,
                     b: 0.45,
                     a: 1.0,
                 },
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+                0.0,
+            ),
         )
         .expect("render failed");
 
@@ -433,23 +418,18 @@ fn golden_render_sdf_text_path() {
     let result = compositor.render(
         ctx.device(),
         ctx.queue(),
-        RenderRequest {
-            encoder: &mut encoder,
-            output: &view,
-            quads: &[],
-            clear_color: wgpu::Color {
+        RenderRequest::new(
+            &mut encoder,
+            &view,
+            &[],
+            wgpu::Color {
                 r: 0.3,
                 g: 0.3,
                 b: 0.35,
                 a: 1.0,
             },
-            time: 0.0,
-            damage: None,
-            texture: None,
-            textures: None,
-            backdrop: None,
-            cursor: None,
-        },
+            0.0,
+        ),
     );
 
     match result {
@@ -548,23 +528,18 @@ fn golden_scalable_text_hidpi() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &[],
-                clear_color: wgpu::Color {
+            RenderRequest::new(
+                &mut encoder,
+                &view,
+                &[],
+                wgpu::Color {
                     r: 0.4,
                     g: 0.4,
                     b: 0.45,
                     a: 1.0,
                 },
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+                0.0,
+            ),
         )
         .expect("render failed");
 
@@ -662,23 +637,18 @@ fn golden_scalable_text_animated() {
             .render(
                 ctx.device(),
                 ctx.queue(),
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &[],
-                    clear_color: wgpu::Color {
+                RenderRequest::new(
+                    &mut encoder,
+                    &view,
+                    &[],
+                    wgpu::Color {
                         r: 0.4,
                         g: 0.4,
                         b: 0.45,
                         a: 1.0,
                     },
                     time,
-                    damage: None,
-                    texture: None,
-                    textures: None,
-                    backdrop: None,
-                    cursor: None,
-                },
+                ),
             )
             .expect("render failed");
 

@@ -235,7 +235,7 @@ impl App for OpticalMaterialsApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         // Register material presets with the renderer's internal compositor
         for preset in &mut self.presets {
-            let material = (preset.create)().build();
+            let material = (preset.create)().build().unwrap();
             preset.material_id = renderer
                 .compositor_mut()
                 .materials_mut()
@@ -247,7 +247,7 @@ impl App for OpticalMaterialsApp {
         for preset in &self.presets {
             let selected_material = (preset.create)()
                 .border(2.0, Color::WHITE.with_alpha(0.6))
-                .build();
+                .build().unwrap();
             let id = renderer
                 .compositor_mut()
                 .materials_mut()

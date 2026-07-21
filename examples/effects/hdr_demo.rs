@@ -505,7 +505,7 @@ impl App for HdrApp {
         frame
             .renderer
             .compositor_mut()
-            .queue_positioned_text(&positioned_text);
+            .queue_positioned_text(positioned_text.to_vec());
 
         let clear_color = wgpu::Color {
             r: theme.bg.r as f64,

@@ -124,7 +124,7 @@ fn caret_renders_in_simple_path() {
         "Hello World",
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
     ctx.render(&[], BG_COLOR);
     let pixels = ctx.read_pixels().unwrap();
 
@@ -145,7 +145,7 @@ fn caret_zero_alpha_not_rendered() {
         "Hello World",
         Some(caret_info(5, Color::srgba(0.0, 0.0, 1.0, 0.0))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
     ctx.render(&[], BG_COLOR);
     let pixels = ctx.read_pixels().unwrap();
 
@@ -166,7 +166,7 @@ fn selection_renders_in_simple_path() {
         "Hello World",
         Some(selection_info(1, 5, Color::srgba(0.0, 1.0, 0.0, 0.5))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
     ctx.render(&[], BG_COLOR);
     let pixels = ctx.read_pixels().unwrap();
 
@@ -184,7 +184,7 @@ fn no_edit_info_no_decoration_pixels() {
     let mut ctx = create_ctx();
 
     let text = vec![make_text("Hello World", None)];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
     ctx.render(&[], BG_COLOR);
     let pixels = ctx.read_pixels().unwrap();
 
@@ -209,7 +209,7 @@ fn ime_caret_rect_recorded() {
         "Hello World",
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
     ctx.render(&[], BG_COLOR);
 
     let rect = ctx
@@ -241,7 +241,7 @@ fn ime_caret_rect_survives_blink_off() {
         "Hello World",
         Some(caret_info(5, Color::srgba(0.0, 0.0, 1.0, 0.0))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
     ctx.render(&[], BG_COLOR);
 
     assert!(
@@ -261,7 +261,7 @@ fn ime_caret_rect_clears_when_caret_gone() {
         "Hello World",
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&with_caret);
+    ctx.compositor_mut().queue_positioned_text(with_caret);
     ctx.render(&[], BG_COLOR);
     assert!(ctx.compositor().ime_caret_rect().is_some());
 
@@ -273,7 +273,7 @@ fn ime_caret_rect_clears_when_caret_gone() {
             selection: None,
         }),
     )];
-    ctx.compositor_mut().queue_positioned_text(&without_caret);
+    ctx.compositor_mut().queue_positioned_text(without_caret);
     ctx.render(&[], BG_COLOR);
     assert!(
         ctx.compositor().ime_caret_rect().is_none(),
@@ -298,7 +298,7 @@ fn caret_renders_in_clipped_path() {
         "Hello World",
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
 
     let groups = vec![ClippedQuadGroup {
         filter: None,
@@ -336,7 +336,7 @@ fn selection_renders_in_clipped_path() {
         "Hello World",
         Some(selection_info(1, 5, Color::srgba(0.0, 1.0, 0.0, 0.5))),
     )];
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text);
 
     let groups = vec![ClippedQuadGroup {
         filter: None,

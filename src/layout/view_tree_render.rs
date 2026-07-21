@@ -1163,7 +1163,7 @@ mod tests {
         assert!(inject_interaction_effects(&mut style, &view, &state));
         assert!(style.inline_material.is_some());
 
-        let mat = style.inline_material.unwrap().build();
+        let mat = style.inline_material.unwrap().build().unwrap();
         assert_eq!(mat.ripple_count, 1);
         assert_eq!(mat.ripple_0[0], 0.5);
         assert_eq!(mat.ripple_0[1], 0.5);
@@ -1183,7 +1183,7 @@ mod tests {
         assert!(inject_interaction_effects(&mut style, &view, &state));
         assert!(style.inline_material.is_some());
 
-        let mat = style.inline_material.unwrap().build();
+        let mat = style.inline_material.unwrap().build().unwrap();
         assert_eq!(mat.reveal[0], 0.3);
         assert_eq!(mat.reveal[1], 0.7);
         assert_eq!(mat.reveal[2], 0.5);
@@ -1208,7 +1208,7 @@ mod tests {
         assert_eq!(builder.shadows()[0].blur, 10.0);
 
         // ...alongside the injected ripple in the QuadMaterial.
-        let mat = builder.box_shadow(Vec::new()).build();
+        let mat = builder.box_shadow(Vec::new()).build().unwrap();
         assert_eq!(mat.ripple_count, 1);
     }
 
@@ -1222,7 +1222,7 @@ mod tests {
         state.add_ripple("btn", [0.5, 0.5], color);
 
         inject_interaction_effects(&mut style, &view, &state);
-        let mat = style.inline_material.unwrap().build();
+        let mat = style.inline_material.unwrap().build().unwrap();
 
         // Should have both the original border AND the ripple
         assert_eq!(mat.border_width, 2.0);
@@ -1246,7 +1246,7 @@ mod tests {
         reveal.position = [0.7, 0.8];
 
         assert!(inject_interaction_effects(&mut style, &view, &state));
-        let mat = style.inline_material.unwrap().build();
+        let mat = style.inline_material.unwrap().build().unwrap();
 
         assert_eq!(mat.ripple_count, 1);
         assert_eq!(mat.reveal[2], 0.6); // opacity

@@ -87,7 +87,7 @@ fn golden_view_text_scalable_main_phase() {
     // Raster pass first (flag off).
     harness
         .compositor_mut()
-        .queue_positioned_text(&[label("Sharp at any size", None, false)]);
+        .queue_positioned_text(vec![label("Sharp at any size", None, false)]);
     let raster_pixels = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("raster render failed");
@@ -95,7 +95,7 @@ fn golden_view_text_scalable_main_phase() {
     // Same scene with the flag on.
     harness
         .compositor_mut()
-        .queue_positioned_text(&[label("Sharp at any size", None, true)]);
+        .queue_positioned_text(vec![label("Sharp at any size", None, true)]);
     let sdf_pixels = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("SDF render failed");
@@ -165,7 +165,7 @@ fn golden_view_text_scalable_in_scroll_rtt() {
     let mut text = label("Scrolled + sharp", Some(scroll_key), true);
     text.z_index = 1.5;
     text.clip_bounds = Some(bounds);
-    harness.compositor_mut().queue_positioned_text(&[text]);
+    harness.compositor_mut().queue_positioned_text(vec![text]);
 
     let pixels = harness
         .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &scroll_containers, true)

@@ -148,18 +148,7 @@ fn golden_vibrant_text_adapts_to_background() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &background,
-                clear_color: wgpu::Color::BLACK,
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+            RenderRequest::new(&mut encoder, &view, &background, wgpu::Color::BLACK, 0.0),
         )
         .expect("render failed");
 
@@ -261,18 +250,7 @@ fn golden_vibrant_vs_normal_comparison() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &background,
-                clear_color: wgpu::Color::BLACK,
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+            RenderRequest::new(&mut encoder, &view, &background, wgpu::Color::BLACK, 0.0),
         )
         .expect("render failed");
 
@@ -414,18 +392,7 @@ fn golden_vibrant_alignment() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &background,
-                clear_color: wgpu::Color::BLACK,
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+            RenderRequest::new(&mut encoder, &view, &background, wgpu::Color::BLACK, 0.0),
         )
         .expect("render failed");
 

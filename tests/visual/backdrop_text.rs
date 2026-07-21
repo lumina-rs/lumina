@@ -126,23 +126,18 @@ fn golden_text_without_backdrop() {
         .render(
             ctx.device(),
             ctx.queue(),
-            RenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                quads: &background,
-                clear_color: wgpu::Color {
+            RenderRequest::new(
+                &mut encoder,
+                &view,
+                &background,
+                wgpu::Color {
                     r: 0.1,
                     g: 0.12,
                     b: 0.18,
                     a: 1.0,
                 },
-                time: 0.0,
-                damage: None,
-                texture: None,
-                textures: None,
-                backdrop: None,
-                cursor: None,
-            },
+                0.0,
+            ),
         )
         .expect("Render failed");
 

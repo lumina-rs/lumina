@@ -75,7 +75,7 @@ impl GradientTestHarness {
             .compositor_mut()
             .materials_mut()
             .expect("compositor initialized")
-            .get_or_insert(Material::new().advanced_gradient(gradient_id).build())
+            .get_or_insert(Material::new().advanced_gradient(gradient_id).build().unwrap())
     }
 
     /// Add an arbitrary material (for optical effects testing, etc.).

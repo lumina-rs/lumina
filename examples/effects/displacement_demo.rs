@@ -341,7 +341,8 @@ impl App {
                 .backdrop_blur(backdrop_config)
                 .specular(0.3, 20.0)
                 .border(1.0, Color::WHITE.with_alpha(0.2))
-                .build();
+                .build()
+                .expect("displacement material has no shadows");
 
             let material_id = compositor
                 .materials_mut()

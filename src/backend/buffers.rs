@@ -622,7 +622,7 @@ impl QuadVertex {
 ///
 /// # Shader Locations
 ///
-/// Uses 9 shader locations (2-10), well under the 16-location limit:
+/// Uses 10 shader locations (2-11), under the 16-location limit:
 /// - loc 2: position (Float32x3)
 /// - loc 3: size (Float32x2)
 /// - loc 4: rotation (Float32x4)
@@ -632,6 +632,7 @@ impl QuadVertex {
 /// - loc 8: radii (Float32x4)
 /// - loc 9: material_flags (Uint32x4)
 /// - loc 10: exposure (Float32)
+/// - loc 11: clip_rect (Float32x4)
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct QuadInstance {

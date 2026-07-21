@@ -34,7 +34,7 @@
 //! let text = tree.generate_positioned_text();
 //!
 //! // 4. Queue and render
-//! compositor.queue_positioned_text(&text);
+//! compositor.queue_positioned_text(text.to_vec());
 //! compositor.render(..., &quads, ...)?;
 //! ```
 //!
@@ -616,7 +616,7 @@ impl App {
         // =====================================================================
         // Queue positioned text - it will be rendered automatically
         // =====================================================================
-        compositor.queue_positioned_text(&positioned_text);
+        compositor.queue_positioned_text(positioned_text.to_vec());
 
         // Render
         let output = match gpu.surface.get_current_texture() {
@@ -654,23 +654,18 @@ impl App {
             .render(
                 &gpu.device,
                 &gpu.queue,
-                RenderRequest {
-                    encoder: &mut encoder,
-                    output: &view,
-                    quads: &quads,
-                    clear_color: wgpu::Color {
+                RenderRequest::new(
+                    &mut encoder,
+                    &view,
+                    &quads,
+                    wgpu::Color {
                         r: theme.bg.r as f64,
                         g: theme.bg.g as f64,
                         b: theme.bg.b as f64,
                         a: 1.0,
                     },
                     time,
-                    damage: None,
-                    texture: None,
-                    textures: None,
-                    backdrop: None,
-                    cursor: None,
-                },
+                ),
             )
             .expect("render failed");
 

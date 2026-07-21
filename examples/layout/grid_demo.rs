@@ -157,7 +157,7 @@ impl App {
         let positioned_text = tree.generate_positioned_text(None);
         renderer
             .compositor_mut()
-            .queue_positioned_text(&positioned_text);
+            .queue_positioned_text(positioned_text.to_vec());
 
         let clear_color = wgpu::Color {
             r: BG.r as f64,

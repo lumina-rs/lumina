@@ -805,7 +805,7 @@ impl App for SquircleApp {
         // Queue positioned text
         renderer
             .compositor_mut()
-            .queue_positioned_text(&positioned_text);
+            .queue_positioned_text(positioned_text.to_vec());
 
         // Combine background and UI quads
         let mut all_quads = background_quads;

@@ -188,6 +188,15 @@ pub enum MaterialError {
     /// Material buffer sync failed.
     #[error("Material buffer sync failed: {0}")]
     SyncFailed(String),
+
+    /// `Material::build()` was called on a material carrying box-shadows.
+    ///
+    /// `QuadMaterial` has no shadow representation — shadows are interned into
+    /// a separate buffer keyed by `material_id`, which only
+    /// [`MaterialCache::get_or_insert`] can do. Route shadowed materials through
+    /// the cache instead of `build()`.
+    #[error("Material::build() cannot carry box-shadows; intern via MaterialCache::get_or_insert")]
+    ShadowsRequireCache,
 }
 
 /// Material properties shared across multiple quads.
@@ -1988,16 +1997,22 @@ impl Material {
 
     /// Converts the builder to the bare GPU representation.
     ///
-    /// Box-shadows are interned into a shadow buffer, which requires a
-    /// [`MaterialCache`]; add the `Material` via
-    /// [`get_or_insert`](MaterialCache::get_or_insert) when it carries shadows.
     /// `build()` is for shadowless materials and the direct/dynamic buffer path.
-    pub fn build(self) -> QuadMaterial {
-        debug_assert!(
-            self.shadows.is_empty(),
-            "Material::build() drops box-shadows; intern via MaterialCache::get_or_insert instead"
-        );
-        self.inner
+    /// `QuadMaterial` has no shadow representation, so a material carrying
+    /// box-shadows cannot be built directly — it returns
+    /// [`MaterialError::ShadowsRequireCache`]. Interning shadows requires a
+    /// [`MaterialCache`]; add such a material via
+    /// [`get_or_insert`](MaterialCache::get_or_insert) instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MaterialError::ShadowsRequireCache`] if the builder carries any
+    /// box-shadows (set via [`shadow`](Self::shadow) / [`box_shadow`](Self::box_shadow)).
+    pub fn build(self) -> Result<QuadMaterial, MaterialError> {
+        if !self.shadows.is_empty() {
+            return Err(MaterialError::ShadowsRequireCache);
+        }
+        Ok(self.inner)
     }
 }
 
@@ -2515,7 +2530,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_border() {
-        let mat = Material::new().border(2.0, RED).build();
+        let mat = Material::new().border(2.0, RED).build().unwrap();
 
         assert_eq!(mat.border_width, 2.0);
         let expected: [f32; 4] = RED.into();
@@ -2531,6 +2546,32 @@ mod tests {
         assert_eq!(mat.shadows()[0].blur, 10.0);
         assert_eq!(mat.shadows()[0].offset, [4.0, 4.0]);
         assert!(!mat.shadows()[0].inset);
+    }
+
+    #[test]
+    fn build_rejects_shadowed_material_instead_of_dropping_it() {
+        // A shadowless material builds fine.
+        assert!(Material::new().border(2.0, RED).build().is_ok());
+
+        // A material carrying box-shadows cannot be built directly —
+        // QuadMaterial has no shadow representation, so build() must surface the
+        // error rather than silently returning a shadowless QuadMaterial (the
+        // release-mode data-loss footgun this guards against).
+        let shadowed = Material::new().shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]);
+        assert!(matches!(
+            shadowed.build(),
+            Err(MaterialError::ShadowsRequireCache)
+        ));
+
+        // box_shadow (multi-shadow) is rejected the same way.
+        let boxed = Material::new().box_shadow(vec![Shadow {
+            offset: [0.0, 4.0],
+            blur: 8.0,
+            spread: 0.0,
+            color: Color::BLACK.with_alpha(0.3),
+            inset: false,
+        }]);
+        assert!(boxed.build().is_err());
     }
 
     #[test]
@@ -2554,7 +2595,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_gradient() {
-        let mat = Material::new().gradient(RED, BLUE, 90.0).build();
+        let mat = Material::new().gradient(RED, BLUE, 90.0).build().unwrap();
 
         let expected_start: [f32; 4] = RED.into();
         let expected_end: [f32; 4] = BLUE.into();
@@ -2568,7 +2609,7 @@ mod tests {
     fn test_material_builder_backdrop_blur() {
         let mat = Material::new()
             .backdrop_blur_simple(1.2, Color::WHITE.with_alpha(0.8))
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.backdrop_vibrancy, 1.2);
@@ -2585,7 +2626,7 @@ mod tests {
             .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.5))
             .skew(0.1, 0.0)
             .distortion(0.05)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.border_width, 1.0);
         assert_eq!(mat.backdrop_blur_enabled, 1);
@@ -2603,16 +2644,16 @@ mod tests {
 
     #[test]
     fn test_material_content_hash_same() {
-        let mat1 = Material::new().border(2.0, RED).build();
-        let mat2 = Material::new().border(2.0, RED).build();
+        let mat1 = Material::new().border(2.0, RED).build().unwrap();
+        let mat2 = Material::new().border(2.0, RED).build().unwrap();
 
         assert_eq!(mat1.content_hash(), mat2.content_hash());
     }
 
     #[test]
     fn test_material_content_hash_different() {
-        let mat1 = Material::new().border(2.0, RED).build();
-        let mat2 = Material::new().border(3.0, RED).build();
+        let mat1 = Material::new().border(2.0, RED).build().unwrap();
+        let mat2 = Material::new().border(3.0, RED).build().unwrap();
 
         assert_ne!(mat1.content_hash(), mat2.content_hash());
     }
@@ -2822,7 +2863,7 @@ mod tests {
                 // distinct QuadMaterial without routing through the shadow buffer).
                 let material = Material::new()
                     .border(dynamic_size, Color::BLACK.with_alpha(0.5))
-                    .build();
+                    .build().unwrap();
                 materials.push(material);
             }
 
@@ -2857,7 +2898,7 @@ mod tests {
                 // distinct QuadMaterial without routing through the shadow buffer).
                 let material = Material::new()
                     .border(dynamic_size, Color::BLACK.with_alpha(0.5))
-                    .build();
+                    .build().unwrap();
                 materials.push(material);
             }
         }
@@ -2880,7 +2921,7 @@ mod tests {
         let mat = Material::new()
             .specular(0.7, 24.0)
             .light_position(0.3, 0.1)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.specular_intensity, 0.7);
         assert_eq!(mat.specular_power, 24.0);
@@ -2891,7 +2932,7 @@ mod tests {
 
     #[test]
     fn test_material_builder_bevel() {
-        let mat = Material::new().bevel(0.4, 16.0).bevel_color(RED).build();
+        let mat = Material::new().bevel(0.4, 16.0).bevel_color(RED).build().unwrap();
 
         assert_eq!(mat.bevel_intensity, 0.4);
         assert_eq!(mat.bevel_spread, 16.0);
@@ -2905,7 +2946,7 @@ mod tests {
         let mat = Material::new()
             .surface_effect(SurfaceEffect::Shimmer, 0.15)
             .surface_effect_chromatic(1.8)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.surface_effect_intensity, 0.15);
         assert_eq!(mat.surface_effect_chromatic, 1.8);
@@ -2918,7 +2959,7 @@ mod tests {
         let mat = Material::new()
             .specular(0.5, 12.0)
             .dynamic_lighting(LightingMode::Cursor, 0.5)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
         assert_eq!(mat.lighting_strength, 0.5);
@@ -2936,7 +2977,7 @@ mod tests {
             .bevel(0.25, 24.0)
             .dynamic_lighting(LightingMode::Cursor, 0.3)
             .border(1.0, Color::WHITE.with_alpha(0.15))
-            .build();
+            .build().unwrap();
 
         // Verify all effects are set
         assert_eq!(mat.backdrop_blur_enabled, 1);
@@ -2968,7 +3009,7 @@ mod tests {
             .surface_effect(SurfaceEffect::Pulse, 0.2)
             .surface_effect_chromatic(1.8)
             .surface_effect_speed(2.5)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.surface_effect_intensity, 0.2);
         assert_eq!(mat.surface_effect_chromatic, 1.8);
@@ -2982,7 +3023,7 @@ mod tests {
         // Default should be Static with speed 1.0
         let mat = Material::new()
             .surface_effect(SurfaceEffect::Static, 0.1)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.surface_effect, SurfaceEffect::Static as u32);
         assert_eq!(mat.surface_effect_speed, 1.0);
@@ -2991,23 +3032,23 @@ mod tests {
     #[test]
     fn test_material_builder_corner_smoothing() {
         // Test standard corners (default)
-        let mat = Material::new().build();
+        let mat = Material::new().build().unwrap();
         assert_eq!(mat.corner_smoothing, 0.0);
 
         // Test squircle
-        let mat = Material::new().corner_smoothing(0.6).build();
+        let mat = Material::new().corner_smoothing(0.6).build().unwrap();
         assert_eq!(mat.corner_smoothing, 0.6);
         assert!(!mat.is_empty());
 
         // Test full superellipse
-        let mat = Material::new().corner_smoothing(1.0).build();
+        let mat = Material::new().corner_smoothing(1.0).build().unwrap();
         assert_eq!(mat.corner_smoothing, 1.0);
 
         // Test clamping
-        let mat = Material::new().corner_smoothing(1.5).build();
+        let mat = Material::new().corner_smoothing(1.5).build().unwrap();
         assert_eq!(mat.corner_smoothing, 1.0);
 
-        let mat = Material::new().corner_smoothing(-0.5).build();
+        let mat = Material::new().corner_smoothing(-0.5).build().unwrap();
         assert_eq!(mat.corner_smoothing, 0.0);
     }
 
@@ -3026,7 +3067,7 @@ mod tests {
         // Test basic displacement with center and edge strength
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
         assert_eq!(mat.displacement_strength, 0.15);
@@ -3037,27 +3078,27 @@ mod tests {
         // Test edge_strength = 0.0 (use center strength for both)
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, 0.15, 0.0, 1.5)
-            .build();
+            .build().unwrap();
         assert_eq!(mat.displacement_strength, 0.15);
         assert_eq!(mat.displacement_edge_strength, 0.0);
 
         // Test disabled displacement
         let mat = Material::new()
             .displacement(DisplacementShape::None, 0.0, 0.0, 1.0)
-            .build();
+            .build().unwrap();
         assert_eq!(mat.displacement_shape, DisplacementShape::None as u32);
 
         // Test clamping
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, 2.0, 2.0, 5.0)
-            .build();
+            .build().unwrap();
         assert_eq!(mat.displacement_strength, 1.0); // clamped to max
         assert_eq!(mat.displacement_edge_strength, 1.0); // clamped to max
         assert_eq!(mat.displacement_ior, 3.0); // clamped to max
 
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, -0.5, -0.5, 0.5)
-            .build();
+            .build().unwrap();
         assert_eq!(mat.displacement_strength, 0.0); // clamped to min
         assert_eq!(mat.displacement_edge_strength, 0.0); // clamped to min
         assert_eq!(mat.displacement_ior, 1.0); // clamped to min
@@ -3066,18 +3107,18 @@ mod tests {
     #[test]
     fn test_material_builder_fresnel() {
         // Test default (0.0 = use hardcoded 0.3 weight)
-        let mat = Material::new().build();
+        let mat = Material::new().build().unwrap();
         assert_eq!(mat.fresnel_intensity, 0.0);
 
         // Test explicit fresnel
-        let mat = Material::new().fresnel(0.5).build();
+        let mat = Material::new().fresnel(0.5).build().unwrap();
         assert_eq!(mat.fresnel_intensity, 0.5);
 
         // Test clamping
-        let mat = Material::new().fresnel(3.0).build();
+        let mat = Material::new().fresnel(3.0).build().unwrap();
         assert_eq!(mat.fresnel_intensity, 2.0);
 
-        let mat = Material::new().fresnel(-1.0).build();
+        let mat = Material::new().fresnel(-1.0).build().unwrap();
         assert_eq!(mat.fresnel_intensity, 0.0);
     }
 
@@ -3091,7 +3132,7 @@ mod tests {
             .specular(0.3, 12.0)
             .fresnel(0.4)
             .border(1.0, Color::WHITE.with_alpha(0.1))
-            .build();
+            .build().unwrap();
 
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
@@ -3114,7 +3155,7 @@ mod tests {
             RippleInstance::new([0.7, 0.8], color),
         ];
 
-        let mat = Material::new().interaction_ripples(&ripples, color).build();
+        let mat = Material::new().interaction_ripples(&ripples, color).build().unwrap();
 
         assert_eq!(mat.ripple_count, 2);
         assert_eq!(mat.ripple_0[0], 0.3); // origin_x
@@ -3142,7 +3183,7 @@ mod tests {
             RippleInstance::new([0.5, 0.6], color),
         ];
 
-        let mat = Material::new().interaction_ripples(&ripples, color).build();
+        let mat = Material::new().interaction_ripples(&ripples, color).build().unwrap();
 
         assert_eq!(mat.ripple_count, 3);
         assert_eq!(mat.ripple_0[0], 0.1);
@@ -3155,7 +3196,7 @@ mod tests {
         let color = Color::WHITE.with_alpha(0.12);
         let ripples: Vec<crate::ripple::RippleInstance> = vec![];
 
-        let mat = Material::new().interaction_ripples(&ripples, color).build();
+        let mat = Material::new().interaction_ripples(&ripples, color).build().unwrap();
 
         assert_eq!(mat.ripple_count, 0);
         assert!(mat.is_empty()); // No other effects, so should be empty
@@ -3170,7 +3211,7 @@ mod tests {
         reveal.position = [0.4, 0.6];
         reveal.opacity = 0.75;
 
-        let mat = Material::new().interaction_reveal(&reveal).build();
+        let mat = Material::new().interaction_reveal(&reveal).build().unwrap();
 
         assert_eq!(mat.reveal[0], 0.4); // position_x
         assert_eq!(mat.reveal[1], 0.6); // position_y
@@ -3203,7 +3244,7 @@ mod tests {
         assert_eq!(builder.shadows().len(), 1);
         assert_eq!(builder.shadows()[0].blur, 8.0);
 
-        let mat = builder.box_shadow(Vec::new()).build();
+        let mat = builder.box_shadow(Vec::new()).build().unwrap();
 
         // The QuadMaterial-backed effects coexist.
         assert_eq!(mat.border_width, 1.0);
@@ -3230,7 +3271,7 @@ mod tests {
                 brightness_boost: 0.1,
             })
             .shadow_mode(ShadowMode::Solid)
-            .build();
+            .build().unwrap();
         assert_eq!(solid.shadow_mode, 0);
         assert_eq!(solid.shadow_saturation_boost, 1.0);
         assert_eq!(solid.shadow_brightness_boost, 0.0);
@@ -3281,10 +3322,10 @@ mod tests {
 
         let mat_a = Material::new()
             .interaction_ripples(&ripples_a, color)
-            .build();
+            .build().unwrap();
         let mat_b = Material::new()
             .interaction_ripples(&ripples_b, color)
-            .build();
+            .build().unwrap();
 
         assert_ne!(mat_a.content_hash(), mat_b.content_hash());
     }

@@ -578,29 +578,42 @@ fn compute_phase_cuts(
     num_screen_layers: usize,
     num_overlays: usize,
 ) -> PhaseCuts {
-    let quad_z_where = |pred: &dyn Fn(&crate::layout::ClippedQuadGroup) -> bool| -> Vec<f32> {
+    // Lazy z-value streams: `compute_cuts` consumes each exactly once (a fold
+    // over quads, a filter+collect over text), so feeding it the iterator
+    // directly avoids materializing — and immediately re-iterating — a throwaway
+    // `Vec<f32>` per phase. Nested `fn`s (not closures) so they can name an
+    // `impl Iterator` return type. These still re-walk the full quad/text slices
+    // once per phase — O(phases × items). Reducing that to a single bucketing
+    // pass is a larger restructure not done here; it only bites at high
+    // scroll-container counts, where `phases` grows with the scroll loop below.
+    fn quad_z_where<'a>(
+        groups: &'a [crate::layout::ClippedQuadGroup],
+        pred: impl Fn(&crate::layout::ClippedQuadGroup) -> bool + 'a,
+    ) -> impl Iterator<Item = f32> + 'a {
         groups
             .iter()
-            .filter(|g| pred(g))
+            .filter(move |g| pred(g))
             .flat_map(|g| g.quads.iter().map(|q| q.position[2]))
-            .collect()
-    };
-    let text_z_where = |pred: &dyn Fn(&crate::compositor::state::QueuedText) -> bool| -> Vec<f32> {
+    }
+    fn text_z_where<'a>(
+        queued_text: &'a [crate::compositor::state::QueuedText],
+        pred: impl Fn(&crate::compositor::state::QueuedText) -> bool + 'a,
+    ) -> impl Iterator<Item = f32> + 'a {
         queued_text
             .iter()
-            .filter(|t| !is_filter_carved_text(t) && pred(t))
+            .filter(move |t| !is_filter_carved_text(t) && pred(t))
             .map(|t| t.z_index)
-            .collect()
-    };
+    }
 
     let main = super::z_band::compute_cuts(
-        text_z_where(&|t| is_main_phase_text(t, num_screen_layers)).into_iter(),
-        quad_z_where(&|g| {
+        text_z_where(queued_text, |t| {
+            is_main_phase_text(t, num_screen_layers)
+        }),
+        quad_z_where(groups, |g| {
             g.overlay_index.is_none()
                 && g.screen_layer.is_none()
                 && g.scroll_container_key.is_none()
-        })
-        .into_iter(),
+        }),
     );
 
     let screen = (0..num_screen_layers)
@@ -609,8 +622,8 @@ fn compute_phase_cuts(
                 + layer as f32 * crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
             let hi = lo + crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
             super::z_band::compute_cuts(
-                text_z_where(&|t| t.z_index >= lo && t.z_index < hi).into_iter(),
-                quad_z_where(&|g| g.screen_layer == Some(layer as u8)).into_iter(),
+                text_z_where(queued_text, move |t| t.z_index >= lo && t.z_index < hi),
+                quad_z_where(groups, move |g| g.screen_layer == Some(layer as u8)),
             )
         })
         .collect();
@@ -620,8 +633,8 @@ fn compute_phase_cuts(
             let lo = OVERLAY_Z_OFFSET * (idx + 1) as f32;
             let hi = OVERLAY_Z_OFFSET * (idx + 2) as f32;
             super::z_band::compute_cuts(
-                text_z_where(&|t| t.z_index >= lo && t.z_index < hi).into_iter(),
-                quad_z_where(&|g| g.overlay_index == Some(idx)).into_iter(),
+                text_z_where(queued_text, move |t| t.z_index >= lo && t.z_index < hi),
+                quad_z_where(groups, move |g| g.overlay_index == Some(idx)),
             )
         })
         .collect();
@@ -635,13 +648,12 @@ fn compute_phase_cuts(
             continue;
         }
         let cuts = super::z_band::compute_cuts(
-            text_z_where(&|t| {
+            text_z_where(queued_text, |t| {
                 t.scroll_container_key.as_deref() == Some(key)
                     && t.z_index < OVERLAY_Z_OFFSET
                     && !in_screen_transition_band(t.z_index, num_screen_layers)
-            })
-            .into_iter(),
-            quad_z_where(&|g| g.scroll_container_key.as_deref() == Some(key)).into_iter(),
+            }),
+            quad_z_where(groups, |g| g.scroll_container_key.as_deref() == Some(key)),
         );
         if !cuts.is_empty() {
             scroll.insert(key.to_string(), cuts);
@@ -5109,6 +5121,9 @@ impl Compositor {
 
         // First, accumulate clip shape instances (stencil write quads)
         let mut clip_shape_offset = 0usize;
+        // Consume `converted_groups` by value (its last use): the group
+        // metadata is moved into each `ClippedGroupRange` rather than cloned a
+        // second time. The earlier stencil and max_z passes borrowed it above.
         for (
             clip_rect,
             clip_shapes,
@@ -5119,7 +5134,7 @@ impl Compositor {
             scroll_key,
             filter,
             filter_cache_key,
-        ) in &converted_groups
+        ) in converted_groups
         {
             // Skip truly-empty groups — but a filtered group with no quads of its
             // own is not empty: it may carry text routed into its layer RTT (a
@@ -5225,7 +5240,7 @@ impl Compositor {
             // the unbanded renderer drew it.
             let z_band = {
                 let cuts =
-                    phase_cuts.for_group(*overlay_index, *screen_layer, scroll_key.as_deref());
+                    phase_cuts.for_group(overlay_index, screen_layer, scroll_key.as_deref());
                 let min_z = instances
                     .iter()
                     .map(|q| q.position[2])
@@ -5238,18 +5253,18 @@ impl Compositor {
             };
 
             group_ranges.push(ClippedGroupRange {
-                clip_rect: *clip_rect,
+                clip_rect,
                 has_stencil,
                 has_alpha_mask: alpha_mask.is_some(),
-                alpha_mask: alpha_mask.clone(),
-                filter: filter.clone(),
-                filter_cache_key: *filter_cache_key,
+                alpha_mask,
+                filter,
+                filter_cache_key,
                 stencil_start,
                 stencil_count,
                 strata,
-                overlay_index: *overlay_index,
-                screen_layer: *screen_layer,
-                scroll_container_key: scroll_key.clone(),
+                overlay_index,
+                screen_layer,
+                scroll_container_key: scroll_key,
                 z_band,
                 // Filled by the filtered-text phase below (matched to this group
                 // by filter identity); empty for non-filtered groups.
@@ -7048,15 +7063,21 @@ impl Compositor {
             if !coalesced_masks.is_empty()
                 && let Some(resources) = self.resources.as_mut()
             {
-                let mat_sync = resources.materials.sync(&device, &queue);
-                let _ = resources.gradients.sync(&device, &queue);
-                let poly_sync = resources.polygons.sync(&device, &queue);
-                let any_rebuild = mat_sync
-                    .as_ref()
-                    .is_ok_and(|s| s.needs_bind_group_rebuild())
-                    || poly_sync
-                        .as_ref()
-                        .is_ok_and(|s| s.needs_bind_group_rebuild());
+                let mat_sync = resources
+                    .materials
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let grad_sync = resources
+                    .gradients
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let poly_sync = resources
+                    .polygons
+                    .sync(&device, &queue)
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                let any_rebuild = mat_sync.needs_bind_group_rebuild()
+                    || grad_sync.needs_bind_group_rebuild()
+                    || poly_sync.needs_bind_group_rebuild();
                 if any_rebuild {
                     resources.materials_gradients_bind_group = resources
                         .sdf_pipeline
@@ -9219,7 +9240,7 @@ impl Compositor {
     /// })?;
     /// ```
     #[cfg(feature = "text")]
-    pub fn queue_positioned_text(&mut self, text_items: &[PositionedText]) {
+    pub fn queue_positioned_text(&mut self, text_items: Vec<PositionedText>) {
         use crate::compositor::state::QueuedText;
         use crate::text::TextStyle;
 
@@ -9258,7 +9279,7 @@ impl Compositor {
             };
 
             self.state.queued_text.push(QueuedText {
-                content: item.text.clone(),
+                content: item.text,
                 position: [item.x, item.y],
                 z_index: item.z_index,
                 font_size: item.font_size,
@@ -9270,17 +9291,17 @@ impl Compositor {
                 clip_bounds: item.clip_bounds,
                 vibrant: item.vibrant,
                 render_layer: item.render_layer,
-                font_family: item.font_family.clone(),
+                font_family: item.font_family,
                 letter_spacing: item.letter_spacing,
                 font_weight: item.font_weight,
                 font_style: item.font_style,
-                font_features: item.font_features.clone(),
+                font_features: item.font_features,
                 text_scale: item.text_scale,
                 overflow: item.overflow,
-                scroll_container_key: item.scroll_container_key.clone(),
+                scroll_container_key: item.scroll_container_key,
                 filter_layer: item.filter_layer,
-                view_key: item.view_key.clone(),
-                edit_info: item.edit_info.clone(),
+                view_key: item.view_key,
+                edit_info: item.edit_info,
             });
         }
     }
@@ -9307,15 +9328,15 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn queue_positioned_text_offset(
         &mut self,
-        text_items: &[PositionedText],
+        text_items: Vec<PositionedText>,
         offset_x: f32,
         offset_y: f32,
     ) {
         let offset_items: Vec<_> = text_items
-            .iter()
-            .map(|item| item.with_offset(offset_x, offset_y))
+            .into_iter()
+            .map(|item| item.offset(offset_x, offset_y))
             .collect();
-        self.queue_positioned_text(&offset_items);
+        self.queue_positioned_text(offset_items);
     }
 
     /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF/WOFF2).
@@ -10036,7 +10057,7 @@ impl Compositor {
                         for item in &mut text {
                             premultiply.apply_text(item);
                         }
-                        self.queue_positioned_text(&text);
+                        self.queue_positioned_text(text);
                     }
                     #[cfg(not(feature = "text"))]
                     crate::compositor::note_dropped_text(layer.text.len());

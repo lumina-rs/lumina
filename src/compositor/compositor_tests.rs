@@ -523,7 +523,7 @@ fn compositor_queue_positioned_text() {
         },
     ];
 
-    compositor.queue_positioned_text(&positioned_text);
+    compositor.queue_positioned_text(positioned_text);
 
     assert_eq!(compositor.queued_text_count(), 2);
 
@@ -559,7 +559,7 @@ fn compositor_queue_positioned_text_empty() {
     let mut compositor = Compositor::create_empty(800, 600, 1.0);
     let empty: Vec<PositionedText> = vec![];
 
-    compositor.queue_positioned_text(&empty);
+    compositor.queue_positioned_text(empty);
 
     assert_eq!(compositor.queued_text_count(), 0);
 }
@@ -611,7 +611,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         scalable: false,
     }];
 
-    compositor.queue_positioned_text(&positioned_text);
+    compositor.queue_positioned_text(positioned_text);
 
     // Should have both
     assert_eq!(compositor.queued_text_count(), 2);
@@ -677,7 +677,7 @@ fn compositor_queue_positioned_text_with_edit_info() {
         scalable: false,
     }];
 
-    compositor.queue_positioned_text(&positioned_text);
+    compositor.queue_positioned_text(positioned_text);
 
     assert_eq!(compositor.queued_text_count(), 1);
     let queued = &compositor.state.queued_text[0];
@@ -735,7 +735,7 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
         scalable: false,
     }];
 
-    compositor.queue_positioned_text(&positioned_text);
+    compositor.queue_positioned_text(positioned_text);
 
     assert_eq!(compositor.queued_text_count(), 1);
     assert!(compositor.state.queued_text[0].edit_info.is_none());
@@ -794,7 +794,7 @@ fn compositor_edit_info_caret_zero_alpha_is_preserved() {
         scalable: false,
     }];
 
-    compositor.queue_positioned_text(&positioned_text);
+    compositor.queue_positioned_text(positioned_text);
 
     let queued = &compositor.state.queued_text[0];
     let caret = queued.edit_info.as_ref().unwrap().caret.as_ref().unwrap();
