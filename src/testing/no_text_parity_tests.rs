@@ -255,7 +255,7 @@ fn clipped_scene_renders_with_fade_composites() {
     let mut groups = scene.quad_groups;
 
     #[cfg(feature = "text")]
-    harness.compositor_mut().queue_positioned_text(&scene.text);
+    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
 
     // A fading subtree: a 50×50 white quad at (300, 200), half faded out.
     let fade_quad = crate::api::Quad::new()

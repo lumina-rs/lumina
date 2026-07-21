@@ -53,7 +53,7 @@ fn render_grid_golden(name: &str, width: u32, height: u32, root: View) {
         "fixture must produce text through scene generation"
     );
 
-    harness.compositor_mut().queue_positioned_text(&scene.text);
+    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
     let result = harness
         .render_clipped_groups_and_compare(
             &format!("grid/{name}"),

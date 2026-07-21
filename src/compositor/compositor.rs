@@ -9225,7 +9225,7 @@ impl Compositor {
     /// })?;
     /// ```
     #[cfg(feature = "text")]
-    pub fn queue_positioned_text(&mut self, text_items: &[PositionedText]) {
+    pub fn queue_positioned_text(&mut self, text_items: Vec<PositionedText>) {
         use crate::compositor::state::QueuedText;
         use crate::text::TextStyle;
 
@@ -9264,7 +9264,7 @@ impl Compositor {
             };
 
             self.state.queued_text.push(QueuedText {
-                content: item.text.clone(),
+                content: item.text,
                 position: [item.x, item.y],
                 z_index: item.z_index,
                 font_size: item.font_size,
@@ -9276,17 +9276,17 @@ impl Compositor {
                 clip_bounds: item.clip_bounds,
                 vibrant: item.vibrant,
                 render_layer: item.render_layer,
-                font_family: item.font_family.clone(),
+                font_family: item.font_family,
                 letter_spacing: item.letter_spacing,
                 font_weight: item.font_weight,
                 font_style: item.font_style,
-                font_features: item.font_features.clone(),
+                font_features: item.font_features,
                 text_scale: item.text_scale,
                 overflow: item.overflow,
-                scroll_container_key: item.scroll_container_key.clone(),
+                scroll_container_key: item.scroll_container_key,
                 filter_layer: item.filter_layer,
-                view_key: item.view_key.clone(),
-                edit_info: item.edit_info.clone(),
+                view_key: item.view_key,
+                edit_info: item.edit_info,
             });
         }
     }
@@ -9313,15 +9313,15 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn queue_positioned_text_offset(
         &mut self,
-        text_items: &[PositionedText],
+        text_items: Vec<PositionedText>,
         offset_x: f32,
         offset_y: f32,
     ) {
         let offset_items: Vec<_> = text_items
-            .iter()
-            .map(|item| item.with_offset(offset_x, offset_y))
+            .into_iter()
+            .map(|item| item.offset(offset_x, offset_y))
             .collect();
-        self.queue_positioned_text(&offset_items);
+        self.queue_positioned_text(offset_items);
     }
 
     /// Loads a font from raw bytes (TTF/OTF/TTC/WOFF/WOFF2).
@@ -10042,7 +10042,7 @@ impl Compositor {
                         for item in &mut text {
                             premultiply.apply_text(item);
                         }
-                        self.queue_positioned_text(&text);
+                        self.queue_positioned_text(text);
                     }
                     #[cfg(not(feature = "text"))]
                     crate::compositor::note_dropped_text(layer.text.len());

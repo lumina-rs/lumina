@@ -889,7 +889,7 @@ impl RichTextEditorApp {
         // Queue positioned text
         renderer
             .compositor_mut()
-            .queue_positioned_text(&positioned_text);
+            .queue_positioned_text(positioned_text.to_vec());
 
         // Build background
         let mut all_quads = vec![
@@ -977,7 +977,7 @@ impl RichTextEditorApp {
                 }
 
                 renderer.compositor_mut().queue_positioned_text_offset(
-                    &path_text,
+                    path_text.to_vec(),
                     TEXT_AREA_X,
                     TEXT_AREA_Y,
                 );
@@ -1069,7 +1069,7 @@ impl RichTextEditorApp {
         }
 
         renderer.compositor_mut().queue_positioned_text_offset(
-            &stats_text,
+            stats_text.to_vec(),
             TEXT_AREA_X,
             TEXT_AREA_Y + TEXT_AREA_HEIGHT,
         );

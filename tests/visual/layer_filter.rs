@@ -1064,7 +1064,7 @@ fn filter_blur_softens_text() {
     // Filtered: the label tagged into the layer, drawn through the filter arm.
     harness
         .compositor_mut()
-        .queue_positioned_text(&[label("Blur", 24.0, 16.0, Some(&region))]);
+        .queue_positioned_text(vec![label("Blur", 24.0, 16.0, Some(&region))]);
     let filtered = harness
         .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
         .expect("render filtered text");
@@ -1072,7 +1072,7 @@ fn filter_blur_softens_text() {
     // Baseline: the same label, untagged — renders sharp, in the normal text pass.
     harness
         .compositor_mut()
-        .queue_positioned_text(&[label("Blur", 24.0, 16.0, None)]);
+        .queue_positioned_text(vec![label("Blur", 24.0, 16.0, None)]);
     let baseline = harness
         .render_clipped_groups(&[text_surface()], CLEAR)
         .expect("render baseline text");
@@ -1125,7 +1125,7 @@ fn filter_text_change_invalidates_cache() {
 
     let frame = |h: &mut CompositorTestHarness, text: &str| {
         h.compositor_mut()
-            .queue_positioned_text(&[label(text, 24.0, 16.0, Some(&region))]);
+            .queue_positioned_text(vec![label(text, 24.0, 16.0, Some(&region))]);
         h.render_clipped_groups(
             &[
                 text_surface(),
@@ -1181,7 +1181,7 @@ fn golden_filter_blur_text() {
 
     harness
         .compositor_mut()
-        .queue_positioned_text(&[label("Frost", 22.0, 16.0, Some(&region))]);
+        .queue_positioned_text(vec![label("Frost", 22.0, 16.0, Some(&region))]);
     let result = harness
         .render_clipped_groups_and_compare(
             "layer_filter/blur_text",
@@ -1251,14 +1251,14 @@ fn filter_blur_softens_styled_text() {
 
     harness
         .compositor_mut()
-        .queue_positioned_text(&[styled(Some(&region))]);
+        .queue_positioned_text(vec![styled(Some(&region))]);
     let filtered = harness
         .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
         .expect("render filtered styled text");
 
     harness
         .compositor_mut()
-        .queue_positioned_text(&[styled(None)]);
+        .queue_positioned_text(vec![styled(None)]);
     let baseline = harness
         .render_clipped_groups(&[text_surface()], CLEAR)
         .expect("render baseline styled text");
@@ -1309,7 +1309,7 @@ fn multiple_filtered_text_layers_each_blur_independently() {
     };
 
     // Layer A alone.
-    harness.compositor_mut().queue_positioned_text(&[label(
+    harness.compositor_mut().queue_positioned_text(vec![label(
         "AVA",
         18.0,
         12.0,
@@ -1326,7 +1326,7 @@ fn multiple_filtered_text_layers_each_blur_independently() {
         .expect("render solo A");
 
     // Layer B alone.
-    harness.compositor_mut().queue_positioned_text(&[label(
+    harness.compositor_mut().queue_positioned_text(vec![label(
         "WMW",
         18.0,
         76.0,
@@ -1343,7 +1343,7 @@ fn multiple_filtered_text_layers_each_blur_independently() {
         .expect("render solo B");
 
     // Both together, in one frame (two RTTs, two uniforms).
-    harness.compositor_mut().queue_positioned_text(&[
+    harness.compositor_mut().queue_positioned_text(vec![
         label("AVA", 18.0, 12.0, Some(&region(bounds_a))),
         label("WMW", 18.0, 76.0, Some(&region(bounds_b))),
     ]);

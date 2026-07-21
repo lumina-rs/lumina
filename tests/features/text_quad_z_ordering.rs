@@ -145,7 +145,7 @@ fn isolation_text_only_no_quads() {
         },
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&[], BG_COLOR); // NO QUADS
 
     let pixels = ctx.read_pixels().unwrap();
@@ -284,7 +284,7 @@ fn isolation_text_with_one_quad() {
             .color(Color::srgba(0.0, 0.6, 0.0, 0.9)),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -433,7 +433,7 @@ fn isolation_text_with_three_quads() {
             .color(Color::srgba(0.0, 0.0, 0.6, 0.9)),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -525,7 +525,7 @@ fn golden_text_occluded_by_quad() {
             .color(SCRIM_COLOR),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -607,7 +607,7 @@ fn golden_text_above_quad() {
             .corner_radius(12.0),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -768,7 +768,7 @@ fn golden_modal_text_layering() {
             .corner_radius(6.0),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -840,7 +840,7 @@ fn golden_text_same_z_as_quad() {
             .corner_radius(8.0),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -992,7 +992,7 @@ fn golden_complex_z_interleaving() {
             .color(Color::srgba(0.0, 0.0, 0.6, 0.9)),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -1102,7 +1102,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
             .color(Color::srgba(0.0, 0.0, 0.0, 0.5)), // Semi-transparent scrim
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();
@@ -1226,7 +1226,7 @@ fn golden_vibrant_text_modal_layering() {
             .corner_radius(16.0),
     ];
 
-    ctx.compositor_mut().queue_positioned_text(&text);
+    ctx.compositor_mut().queue_positioned_text(text.to_vec());
     ctx.render(&quads, BG_COLOR);
 
     let pixels = ctx.read_pixels().unwrap();

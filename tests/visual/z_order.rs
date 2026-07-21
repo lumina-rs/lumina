@@ -82,7 +82,7 @@ fn render(root: View) -> Vec<u8> {
         "fixture must produce text — the contract under test is quad-vs-text order"
     );
 
-    harness.compositor_mut().queue_positioned_text(&scene.text);
+    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
     harness
         .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
         .expect("render scene")
@@ -232,7 +232,7 @@ fn lifted_quad_occludes_text_inside_scroll_container() {
 
     harness
         .compositor_mut()
-        .queue_positioned_text(&[positioned_text(0.0, Some("scroller"))]);
+        .queue_positioned_text(vec![positioned_text(0.0, Some("scroller"))]);
 
     // The container's content: a dark floor at z 0 and a red cover at z 1
     // spanning the whole container — above the text's z.
@@ -290,7 +290,7 @@ fn lifted_quad_occludes_text_inside_overlay() {
     // Overlay 0's text lives in the [1000, 2000) band.
     harness
         .compositor_mut()
-        .queue_positioned_text(&[positioned_text(1200.0, None)]);
+        .queue_positioned_text(vec![positioned_text(1200.0, None)]);
 
     // Main-tree floor, plus an overlay-0 red cover lifted above the overlay
     // text's z.

@@ -34,7 +34,7 @@
 //! let text = tree.generate_positioned_text();
 //!
 //! // 4. Queue and render
-//! compositor.queue_positioned_text(&text);
+//! compositor.queue_positioned_text(text.to_vec());
 //! compositor.render(..., &quads, ...)?;
 //! ```
 //!
@@ -616,7 +616,7 @@ impl App {
         // =====================================================================
         // Queue positioned text - it will be rendered automatically
         // =====================================================================
-        compositor.queue_positioned_text(&positioned_text);
+        compositor.queue_positioned_text(positioned_text.to_vec());
 
         // Render
         let output = match gpu.surface.get_current_texture() {

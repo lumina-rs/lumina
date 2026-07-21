@@ -721,15 +721,21 @@ impl PositionedText {
     /// compositor.queue_positioned_text(&offset_text);
     /// ```
     pub fn with_offset(&self, offset_x: f32, offset_y: f32) -> Self {
-        let mut result = self.clone();
-        result.x += offset_x;
-        result.y += offset_y;
+        self.clone().offset(offset_x, offset_y)
+    }
+
+    /// Consuming variant of [`with_offset`](Self::with_offset): moves `self`
+    /// and shifts its position (and clip bounds) in place, avoiding a clone.
+    /// Prefer this when the caller already owns the text and won't reuse it.
+    pub fn offset(mut self, offset_x: f32, offset_y: f32) -> Self {
+        self.x += offset_x;
+        self.y += offset_y;
         // Also offset clip bounds if present
-        if let Some(ref mut clip) = result.clip_bounds {
+        if let Some(ref mut clip) = self.clip_bounds {
             clip[0] += offset_x;
             clip[1] += offset_y;
         }
-        result
+        self
     }
 }
 

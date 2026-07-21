@@ -583,7 +583,7 @@ impl App for RippleApp {
         frame
             .renderer
             .compositor_mut()
-            .queue_positioned_text(&positioned_text);
+            .queue_positioned_text(positioned_text.to_vec());
 
         // Render.
         let theme = Theme::dark();
