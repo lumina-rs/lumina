@@ -83,7 +83,7 @@ pub use types::{
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::ForeignViewport;
-pub use view_tree_winit::FocusedIme;
+pub use view_tree_winit::{EventResponse, FocusedIme};
 
 #[cfg(test)]
 mod tests {

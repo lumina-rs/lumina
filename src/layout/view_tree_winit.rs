@@ -78,6 +78,26 @@ enum TouchMode {
     Scrolling,
 }
 
+/// Outcome of [`ViewTree::handle_window_event`]: whether the tree consumed
+/// the event, plus any platform feedback to apply to the window.
+///
+/// `consumed` surfaces what the inner dispatches already report
+/// individually (`handle_key_event`, `handle_pointer_event`,
+/// `handle_scroll_event`, `handle_magnify_event`): a focused view, an
+/// overlay, or an engine interaction (drag cancel, focus trap) took the
+/// event. Embedders use it to decide whether app-level fallbacks — global
+/// shortcuts, system back — should still run; without it they would fire
+/// on top of whatever the tree just did with the same event. Dispatches
+/// that do not report consumption (IME, touch) leave it `false`.
+#[derive(Debug, Default)]
+pub struct EventResponse {
+    /// Whether a view or engine interaction consumed the event.
+    pub consumed: bool,
+    /// Platform feedback (cursor, IME state) to apply to the window, when
+    /// the event is one the tree handles at all.
+    pub output: Option<PlatformOutput>,
+}
+
 /// Platform text-input state of the focused view.
 ///
 /// Produced by [`ViewTree::focused_ime`]; `Some` means the focused view
@@ -363,8 +383,10 @@ impl ViewTree {
     /// - `KeyboardInput` - dispatches key events
     /// - `Ime` - dispatches IME composition events
     ///
-    /// Returns `Some(PlatformOutput)` if the event was handled, `None` otherwise.
-    /// The `PlatformOutput` contains cursor changes and other platform feedback.
+    /// Returns an [`EventResponse`]: `output` is `Some` if the event was one
+    /// the tree handles (cursor changes and other platform feedback), and
+    /// `consumed` reports whether a view or engine interaction took the
+    /// event — the signal that app-level fallbacks should stand down.
     ///
     /// # Example
     ///
@@ -377,10 +399,9 @@ impl ViewTree {
     ///
     ///     // ViewTree handles its concerns (input dispatch, interaction state)
     ///     if let Some(tree) = &mut self.view_tree {
-    ///         if let Some(output) = tree.handle_window_event(&mut self.interaction_state, &event) {
-    ///             if let Some(cursor) = output.cursor {
-    ///                 window.set_cursor(cursor.to_winit());
-    ///             }
+    ///         let response = tree.handle_window_event(&mut self.interaction_state, &event);
+    ///         if let Some(cursor) = response.output.and_then(|o| o.cursor) {
+    ///             window.set_cursor(cursor.to_winit());
     ///         }
     ///     }
     /// }
@@ -389,7 +410,7 @@ impl ViewTree {
         &mut self,
         state: &mut super::InteractionContext,
         event: &winit::event::WindowEvent,
-    ) -> Option<PlatformOutput> {
+    ) -> EventResponse {
         let _span = tracing::trace_span!("ViewTree::handle_window_event").entered();
         use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
         use winit::keyboard::PhysicalKey;
@@ -397,7 +418,7 @@ impl ViewTree {
         match event {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.set_scale_factor(*scale_factor as f32);
-                Some(self.platform_output(state))
+                self.response(state, false)
             }
 
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -408,7 +429,7 @@ impl ViewTree {
                     alt: mods.alt_key(),
                     meta: mods.super_key(),
                 };
-                Some(self.platform_output(state))
+                self.response(state, false)
             }
 
             WindowEvent::CursorMoved { position, .. } => {
@@ -432,8 +453,8 @@ impl ViewTree {
                     parent_width: 0.0,
                     parent_height: 0.0,
                 };
-                self.handle_pointer_event(state, event, PointerEventKind::Move);
-                Some(self.platform_output(state))
+                let consumed = self.handle_pointer_event(state, event, PointerEventKind::Move);
+                self.response(state, consumed)
             }
 
             WindowEvent::MouseInput {
@@ -478,8 +499,8 @@ impl ViewTree {
                     parent_width: 0.0,
                     parent_height: 0.0,
                 };
-                self.handle_pointer_event(state, event, kind);
-                Some(self.platform_output(state))
+                let consumed = self.handle_pointer_event(state, event, kind);
+                self.response(state, consumed)
             }
 
             WindowEvent::MouseWheel { delta, phase, .. } => {
@@ -522,20 +543,22 @@ impl ViewTree {
                     momentum: momentum && precise,
                     modifiers: self.modifiers,
                 };
-                self.handle_scroll_event(state, scroll_event);
-                Some(self.platform_output(state))
+                let consumed = self.handle_scroll_event(state, scroll_event);
+                self.response(state, consumed)
             }
 
             WindowEvent::Touch(touch) => {
                 let x = touch.location.x as f32 / self.scale_factor;
                 let y = touch.location.y as f32 / self.scale_factor;
                 self.handle_touch(state, touch.id, touch.phase, x, y);
-                Some(self.platform_output(state))
+                self.response(state, false)
             }
 
             WindowEvent::KeyboardInput {
                 event: key_input, ..
             } => {
+                let mut consumed = false;
+
                 // Dispatch physical key event (Down/Up) for shortcuts and navigation
                 if let PhysicalKey::Code(code) = key_input.physical_key
                     && let Some(key) = Key::from_winit(code)
@@ -544,7 +567,7 @@ impl ViewTree {
                         ElementState::Pressed => KeyEvent::down(key, self.modifiers),
                         ElementState::Released => KeyEvent::up(key, self.modifiers),
                     };
-                    self.handle_key_event(state, key_event);
+                    consumed |= self.handle_key_event(state, key_event);
                 }
 
                 // On key press, also dispatch character input from the produced text.
@@ -554,12 +577,12 @@ impl ViewTree {
                 {
                     for ch in text.chars() {
                         let char_event = KeyEvent::char(ch, self.modifiers);
-                        self.handle_key_event(state, char_event);
+                        consumed |= self.handle_key_event(state, char_event);
                     }
                 }
 
                 // Tab/arrow keys can change focus, which affects IME state
-                Some(self.platform_output(state))
+                self.response(state, consumed)
             }
 
             WindowEvent::PinchGesture { delta, phase, .. } => {
@@ -579,8 +602,8 @@ impl ViewTree {
                     phase: gesture_phase,
                     modifiers: self.modifiers,
                 };
-                self.handle_magnify_event(state, magnify_event);
-                Some(self.platform_output(state))
+                let consumed = self.handle_magnify_event(state, magnify_event);
+                self.response(state, consumed)
             }
 
             // On wasm, winit never emits `Ime` events (its web backend has no
@@ -592,10 +615,20 @@ impl ViewTree {
                 use crate::api::ime::ImeEvent;
                 let ime_event = ImeEvent::from_winit(ime);
                 self.handle_ime_event(state, ime_event);
-                Some(self.platform_output(state))
+                self.response(state, false)
             }
 
-            _ => None,
+            _ => EventResponse::default(),
+        }
+    }
+
+    /// Bundles the dispatch result with the current platform output — every
+    /// handled event reports the *current* IME state (see
+    /// `modifiers_changed_reports_current_ime_state`).
+    fn response(&self, state: &super::InteractionContext, consumed: bool) -> EventResponse {
+        EventResponse {
+            consumed,
+            output: Some(self.platform_output(state)),
         }
     }
 
@@ -978,6 +1011,7 @@ mod ime_tests {
                     winit::keyboard::ModifiersState::SHIFT.into(),
                 ),
             )
+            .output
             .expect("handled");
         assert!(
             output.ime_allowed,

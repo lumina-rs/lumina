@@ -1389,6 +1389,12 @@ impl<'window> Renderer<'window> {
     ///
     /// Requires the Renderer to have been created with [`from_arc_window`](Self::from_arc_window).
     ///
+    /// Returns whether the tree consumed the event (see
+    /// [`EventResponse`](crate::layout::EventResponse)) — a focused view,
+    /// overlay, or engine interaction took it. App-level fallbacks that
+    /// share a trigger with tree behavior (an Escape shortcut, system back)
+    /// should stand down when this is `true`.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -1400,7 +1406,7 @@ impl<'window> Renderer<'window> {
         &mut self,
         tree: &mut crate::layout::ViewTree,
         event: &winit::event::WindowEvent,
-    ) {
+    ) -> bool {
         // Forward to accessibility adapter FIRST (per AccessKit docs)
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let (Some(bridge), Some(window)) = (&mut self.a11y_bridge, &self.window) {
@@ -1413,7 +1419,8 @@ impl<'window> Renderer<'window> {
         self.pump_web_input(tree);
 
         self.handle_window_event(event);
-        if let Some(mut output) = tree.handle_window_event(&mut self.interaction_state, event) {
+        let response = tree.handle_window_event(&mut self.interaction_state, event);
+        if let Some(mut output) = response.output {
             self.attach_ime_caret(&mut output);
             if let Some(window) = &self.window {
                 self.platform_state.apply(window, &output);
@@ -1443,6 +1450,8 @@ impl<'window> Renderer<'window> {
         if let Some(bridge) = &mut self.a11y_bridge {
             bridge.mark_dirty();
         }
+
+        response.consumed
     }
 
     /// Fills [`PlatformOutput::ime_cursor_rect`] from the compositor's
