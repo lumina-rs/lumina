@@ -261,7 +261,9 @@ fn render_blend_space_golden(
     let interaction = InteractionContext::new();
     let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
 
-    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
     let result = harness
         .render_clipped_groups_and_compare(golden_name, &scene.quad_groups, wgpu::Color::WHITE)
         .expect("render blend-space fixture");

@@ -247,7 +247,8 @@ impl App for OpticalMaterialsApp {
         for preset in &self.presets {
             let selected_material = (preset.create)()
                 .border(2.0, Color::WHITE.with_alpha(0.6))
-                .build().unwrap();
+                .build()
+                .unwrap();
             let id = renderer
                 .compositor_mut()
                 .materials_mut()

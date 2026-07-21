@@ -280,7 +280,8 @@ fn overflow_hidden_corner_radius_at_scale_2() {
         !scene.text.is_empty(),
         "fixture must produce text through scene generation"
     );
-    ctx.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    ctx.compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
 
     // Feed groups into render_clipped_quads (the path both headless & live use)
     let device = ctx.device().clone();
@@ -502,7 +503,8 @@ fn number_input_buttons_visible_at_scale_2() {
         !scene.text.is_empty(),
         "fixture must produce text through scene generation"
     );
-    ctx.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    ctx.compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
 
     let device = ctx.device().clone();
     let queue = ctx.queue().clone();

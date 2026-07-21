@@ -2609,7 +2609,8 @@ mod tests {
     fn test_material_builder_backdrop_blur() {
         let mat = Material::new()
             .backdrop_blur_simple(1.2, Color::WHITE.with_alpha(0.8))
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.backdrop_vibrancy, 1.2);
@@ -2626,7 +2627,8 @@ mod tests {
             .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.5))
             .skew(0.1, 0.0)
             .distortion(0.05)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.border_width, 1.0);
         assert_eq!(mat.backdrop_blur_enabled, 1);
@@ -2863,7 +2865,8 @@ mod tests {
                 // distinct QuadMaterial without routing through the shadow buffer).
                 let material = Material::new()
                     .border(dynamic_size, Color::BLACK.with_alpha(0.5))
-                    .build().unwrap();
+                    .build()
+                    .unwrap();
                 materials.push(material);
             }
 
@@ -2898,7 +2901,8 @@ mod tests {
                 // distinct QuadMaterial without routing through the shadow buffer).
                 let material = Material::new()
                     .border(dynamic_size, Color::BLACK.with_alpha(0.5))
-                    .build().unwrap();
+                    .build()
+                    .unwrap();
                 materials.push(material);
             }
         }
@@ -2921,7 +2925,8 @@ mod tests {
         let mat = Material::new()
             .specular(0.7, 24.0)
             .light_position(0.3, 0.1)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.specular_intensity, 0.7);
         assert_eq!(mat.specular_power, 24.0);
@@ -2932,7 +2937,11 @@ mod tests {
 
     #[test]
     fn test_material_builder_bevel() {
-        let mat = Material::new().bevel(0.4, 16.0).bevel_color(RED).build().unwrap();
+        let mat = Material::new()
+            .bevel(0.4, 16.0)
+            .bevel_color(RED)
+            .build()
+            .unwrap();
 
         assert_eq!(mat.bevel_intensity, 0.4);
         assert_eq!(mat.bevel_spread, 16.0);
@@ -2946,7 +2955,8 @@ mod tests {
         let mat = Material::new()
             .surface_effect(SurfaceEffect::Shimmer, 0.15)
             .surface_effect_chromatic(1.8)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.surface_effect_intensity, 0.15);
         assert_eq!(mat.surface_effect_chromatic, 1.8);
@@ -2959,7 +2969,8 @@ mod tests {
         let mat = Material::new()
             .specular(0.5, 12.0)
             .dynamic_lighting(LightingMode::Cursor, 0.5)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
         assert_eq!(mat.lighting_strength, 0.5);
@@ -2977,7 +2988,8 @@ mod tests {
             .bevel(0.25, 24.0)
             .dynamic_lighting(LightingMode::Cursor, 0.3)
             .border(1.0, Color::WHITE.with_alpha(0.15))
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         // Verify all effects are set
         assert_eq!(mat.backdrop_blur_enabled, 1);
@@ -3009,7 +3021,8 @@ mod tests {
             .surface_effect(SurfaceEffect::Pulse, 0.2)
             .surface_effect_chromatic(1.8)
             .surface_effect_speed(2.5)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.surface_effect_intensity, 0.2);
         assert_eq!(mat.surface_effect_chromatic, 1.8);
@@ -3023,7 +3036,8 @@ mod tests {
         // Default should be Static with speed 1.0
         let mat = Material::new()
             .surface_effect(SurfaceEffect::Static, 0.1)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.surface_effect, SurfaceEffect::Static as u32);
         assert_eq!(mat.surface_effect_speed, 1.0);
@@ -3067,7 +3081,8 @@ mod tests {
         // Test basic displacement with center and edge strength
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
         assert_eq!(mat.displacement_strength, 0.15);
@@ -3078,27 +3093,31 @@ mod tests {
         // Test edge_strength = 0.0 (use center strength for both)
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, 0.15, 0.0, 1.5)
-            .build().unwrap();
+            .build()
+            .unwrap();
         assert_eq!(mat.displacement_strength, 0.15);
         assert_eq!(mat.displacement_edge_strength, 0.0);
 
         // Test disabled displacement
         let mat = Material::new()
             .displacement(DisplacementShape::None, 0.0, 0.0, 1.0)
-            .build().unwrap();
+            .build()
+            .unwrap();
         assert_eq!(mat.displacement_shape, DisplacementShape::None as u32);
 
         // Test clamping
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, 2.0, 2.0, 5.0)
-            .build().unwrap();
+            .build()
+            .unwrap();
         assert_eq!(mat.displacement_strength, 1.0); // clamped to max
         assert_eq!(mat.displacement_edge_strength, 1.0); // clamped to max
         assert_eq!(mat.displacement_ior, 3.0); // clamped to max
 
         let mat = Material::new()
             .displacement(DisplacementShape::ConvexLens, -0.5, -0.5, 0.5)
-            .build().unwrap();
+            .build()
+            .unwrap();
         assert_eq!(mat.displacement_strength, 0.0); // clamped to min
         assert_eq!(mat.displacement_edge_strength, 0.0); // clamped to min
         assert_eq!(mat.displacement_ior, 1.0); // clamped to min
@@ -3132,7 +3151,8 @@ mod tests {
             .specular(0.3, 12.0)
             .fresnel(0.4)
             .border(1.0, Color::WHITE.with_alpha(0.1))
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.displacement_shape, DisplacementShape::ConvexLens as u32);
@@ -3155,7 +3175,10 @@ mod tests {
             RippleInstance::new([0.7, 0.8], color),
         ];
 
-        let mat = Material::new().interaction_ripples(&ripples, color).build().unwrap();
+        let mat = Material::new()
+            .interaction_ripples(&ripples, color)
+            .build()
+            .unwrap();
 
         assert_eq!(mat.ripple_count, 2);
         assert_eq!(mat.ripple_0[0], 0.3); // origin_x
@@ -3183,7 +3206,10 @@ mod tests {
             RippleInstance::new([0.5, 0.6], color),
         ];
 
-        let mat = Material::new().interaction_ripples(&ripples, color).build().unwrap();
+        let mat = Material::new()
+            .interaction_ripples(&ripples, color)
+            .build()
+            .unwrap();
 
         assert_eq!(mat.ripple_count, 3);
         assert_eq!(mat.ripple_0[0], 0.1);
@@ -3196,7 +3222,10 @@ mod tests {
         let color = Color::WHITE.with_alpha(0.12);
         let ripples: Vec<crate::ripple::RippleInstance> = vec![];
 
-        let mat = Material::new().interaction_ripples(&ripples, color).build().unwrap();
+        let mat = Material::new()
+            .interaction_ripples(&ripples, color)
+            .build()
+            .unwrap();
 
         assert_eq!(mat.ripple_count, 0);
         assert!(mat.is_empty()); // No other effects, so should be empty
@@ -3271,7 +3300,8 @@ mod tests {
                 brightness_boost: 0.1,
             })
             .shadow_mode(ShadowMode::Solid)
-            .build().unwrap();
+            .build()
+            .unwrap();
         assert_eq!(solid.shadow_mode, 0);
         assert_eq!(solid.shadow_saturation_boost, 1.0);
         assert_eq!(solid.shadow_brightness_boost, 0.0);
@@ -3322,10 +3352,12 @@ mod tests {
 
         let mat_a = Material::new()
             .interaction_ripples(&ripples_a, color)
-            .build().unwrap();
+            .build()
+            .unwrap();
         let mat_b = Material::new()
             .interaction_ripples(&ripples_b, color)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         assert_ne!(mat_a.content_hash(), mat_b.content_hash());
     }

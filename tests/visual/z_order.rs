@@ -82,7 +82,9 @@ fn render(root: View) -> Vec<u8> {
         "fixture must produce text — the contract under test is quad-vs-text order"
     );
 
-    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
     harness
         .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
         .expect("render scene")

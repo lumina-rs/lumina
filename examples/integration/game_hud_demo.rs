@@ -738,7 +738,13 @@ impl ApplicationHandler for GameHudApp {
                                 regions: &regions,
                                 foreground: &foreground,
                             }),
-                            ..RenderRequest::new(&mut encoder, &view, &background, clear_color, time)
+                            ..RenderRequest::new(
+                                &mut encoder,
+                                &view,
+                                &background,
+                                clear_color,
+                                time,
+                            )
                         },
                     )
                     .expect("render failed");

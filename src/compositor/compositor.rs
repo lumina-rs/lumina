@@ -606,9 +606,7 @@ fn compute_phase_cuts(
     }
 
     let main = super::z_band::compute_cuts(
-        text_z_where(queued_text, |t| {
-            is_main_phase_text(t, num_screen_layers)
-        }),
+        text_z_where(queued_text, |t| is_main_phase_text(t, num_screen_layers)),
         quad_z_where(groups, |g| {
             g.overlay_index.is_none()
                 && g.screen_layer.is_none()
@@ -5231,8 +5229,7 @@ impl Compositor {
             // label) has no content z of its own and stays in band 0, where
             // the unbanded renderer drew it.
             let z_band = {
-                let cuts =
-                    phase_cuts.for_group(overlay_index, screen_layer, scroll_key.as_deref());
+                let cuts = phase_cuts.for_group(overlay_index, screen_layer, scroll_key.as_deref());
                 let min_z = instances
                     .iter()
                     .map(|q| q.position[2])

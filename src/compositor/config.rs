@@ -1232,7 +1232,10 @@ mod tests {
             }),
             ..Default::default()
         };
-        let quad = Material::new().backdrop_blur(input.clone()).build().unwrap();
+        let quad = Material::new()
+            .backdrop_blur(input.clone())
+            .build()
+            .unwrap();
         let output = BackdropConfig::from_material(&quad);
 
         assert!(
@@ -1262,7 +1265,8 @@ mod tests {
         // stay false.
         let plain = Material::new()
             .backdrop_blur(BackdropConfig::default())
-            .build().unwrap();
+            .build()
+            .unwrap();
         let output = BackdropConfig::from_material(&plain);
         assert!(output.adaptive.is_none());
         assert!(

@@ -26,7 +26,8 @@ fn golden_specular_static() {
     let material = Material::new()
         .specular(0.8, 32.0)
         .light_position(0.3, 0.3)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -60,7 +61,8 @@ fn golden_specular_high_intensity() {
     let material = Material::new()
         .specular(1.0, 64.0)
         .light_position(0.5, 0.2)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -133,7 +135,8 @@ fn golden_bevel_colored() {
     let material = Material::new()
         .bevel(0.5, 12.0)
         .bevel_color(Color::srgba(0.1, 0.2, 0.4, 0.8))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -172,7 +175,8 @@ fn golden_specular_and_inset() {
         .specular(0.6, 48.0)
         .light_position(0.4, 0.25)
         .bevel(0.3, 6.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -440,7 +444,8 @@ fn golden_surface_effect_static() {
         .surface_effect(SurfaceEffect::Static, 0.15)
         .surface_effect_chromatic(1.5)
         .specular(0.2, 16.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -487,7 +492,8 @@ fn golden_surface_effect_shimmer() {
         .surface_effect_chromatic(1.3)
         .surface_effect_speed(2.0)
         .specular(0.15, 12.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -534,7 +540,8 @@ fn golden_surface_effect_pulse() {
         .surface_effect_chromatic(1.6)
         .surface_effect_speed(1.5)
         .specular(0.3, 12.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -581,7 +588,8 @@ fn golden_surface_effect_ripple() {
         .surface_effect_chromatic(1.4)
         .surface_effect_speed(1.0)
         .specular(0.2, 16.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -628,7 +636,8 @@ fn golden_surface_effect_gallery() {
         .surface_effect(SurfaceEffect::Static, 0.12)
         .surface_effect_chromatic(1.45)
         .specular(0.2, 16.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     // Shimmer (top-right) - holographic
     let shimmer_mat = Material::new()
@@ -636,7 +645,8 @@ fn golden_surface_effect_gallery() {
         .surface_effect_chromatic(1.3)
         .surface_effect_speed(2.0)
         .specular(0.15, 12.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     // Pulse (bottom-left) - force field
     let pulse_mat = Material::new()
@@ -644,7 +654,8 @@ fn golden_surface_effect_gallery() {
         .surface_effect_chromatic(1.6)
         .surface_effect_speed(1.5)
         .specular(0.25, 12.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     // Ripple (bottom-right) - water surface
     let ripple_mat = Material::new()
@@ -652,7 +663,8 @@ fn golden_surface_effect_gallery() {
         .surface_effect_chromatic(1.4)
         .surface_effect_speed(1.0)
         .specular(0.2, 16.0)
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let static_id = harness.add_custom_material(static_mat);
     let shimmer_id = harness.add_custom_material(shimmer_mat);
@@ -731,7 +743,8 @@ fn golden_corner_smoothing_0() {
     let material = Material::new()
         .corner_smoothing(0.0)
         .border(2.0, Color::srgba(0.0, 0.0, 0.0, 0.5))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -765,7 +778,8 @@ fn golden_corner_smoothing_06() {
     let material = Material::new()
         .corner_smoothing(0.6)
         .border(2.0, Color::srgba(0.0, 0.0, 0.0, 0.5))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -799,7 +813,8 @@ fn golden_corner_smoothing_10() {
     let material = Material::new()
         .corner_smoothing(1.0)
         .border(2.0, Color::srgba(0.0, 0.0, 0.0, 0.5))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
@@ -833,19 +848,22 @@ fn golden_corner_smoothing_comparison() {
     let standard = Material::new()
         .corner_smoothing(0.0)
         .border(2.0, Color::srgba(0.2, 0.4, 0.8, 0.8))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     // Squircle (0.6)
     let squircle = Material::new()
         .corner_smoothing(0.6)
         .border(2.0, Color::srgba(0.2, 0.7, 0.5, 0.8))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     // Full superellipse (1.0)
     let superellipse = Material::new()
         .corner_smoothing(1.0)
         .border(2.0, Color::srgba(0.7, 0.3, 0.5, 0.8))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let standard_id = harness.add_custom_material(standard);
     let squircle_id = harness.add_custom_material(squircle);
@@ -995,11 +1013,13 @@ fn golden_squircle_radius_ignored() {
     let small_radius = Material::new()
         .corner_smoothing(0.6)
         .border(2.0, Color::srgba(0.8, 0.2, 0.2, 0.9))
-        .build().unwrap();
+        .build()
+        .unwrap();
     let large_radius = Material::new()
         .corner_smoothing(0.6)
         .border(2.0, Color::srgba(0.2, 0.2, 0.8, 0.9))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let small_id = harness.add_custom_material(small_radius);
     let large_id = harness.add_custom_material(large_radius);
@@ -1053,11 +1073,13 @@ fn golden_squircle_aspect_ratio() {
     let standard = Material::new()
         .corner_smoothing(0.0)
         .border(2.0, Color::srgba(0.2, 0.4, 0.8, 0.9))
-        .build().unwrap();
+        .build()
+        .unwrap();
     let squircle = Material::new()
         .corner_smoothing(0.6)
         .border(2.0, Color::srgba(0.8, 0.2, 0.3, 0.9))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let standard_id = harness.add_custom_material(standard);
     let squircle_id = harness.add_custom_material(squircle);
@@ -1114,11 +1136,13 @@ fn golden_squircle_asymmetric_radii() {
     let standard = Material::new()
         .corner_smoothing(0.0)
         .border(2.0, Color::srgba(0.2, 0.5, 0.3, 0.9))
-        .build().unwrap();
+        .build()
+        .unwrap();
     let squircle = Material::new()
         .corner_smoothing(0.6)
         .border(2.0, Color::srgba(0.5, 0.2, 0.5, 0.9))
-        .build().unwrap();
+        .build()
+        .unwrap();
 
     let standard_id = harness.add_custom_material(standard);
     let squircle_id = harness.add_custom_material(squircle);

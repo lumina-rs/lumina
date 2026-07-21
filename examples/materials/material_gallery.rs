@@ -936,7 +936,12 @@ impl ApplicationHandler for MaterialGalleryApp {
         let bg_material_id = compositor
             .materials_mut()
             .expect("compositor initialized")
-            .get_or_insert(Material::new().advanced_gradient(bg_gradient_id).build().unwrap());
+            .get_or_insert(
+                Material::new()
+                    .advanced_gradient(bg_gradient_id)
+                    .build()
+                    .unwrap(),
+            );
         self.background_material_id = Some(bg_material_id);
 
         // Hover border material with glow
@@ -947,7 +952,8 @@ impl ApplicationHandler for MaterialGalleryApp {
                 Material::new()
                     .border(2.0, Color::srgba(0.4, 0.9, 1.0, 0.9))
                     .shadow(12.0, Color::srgba(0.2, 0.8, 1.0, 0.5), [0.0, 0.0])
-                    .build().unwrap(),
+                    .build()
+                    .unwrap(),
             );
         self.hover_border_material_id = Some(hover_border_id);
 
@@ -959,7 +965,8 @@ impl ApplicationHandler for MaterialGalleryApp {
                 Material::new()
                     .border(3.0, Color::srgba(1.0, 0.4, 0.8, 1.0))
                     .shadow(16.0, Color::srgba(1.0, 0.3, 0.7, 0.6), [0.0, 0.0])
-                    .build().unwrap(),
+                    .build()
+                    .unwrap(),
             );
         self.selected_border_material_id = Some(selected_border_id);
 

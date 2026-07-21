@@ -192,7 +192,9 @@ fn over_half_clip_renders_text() {
         "fixture must produce text through scene generation"
     );
 
-    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
     let pixels = harness
         .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
         .expect("render");

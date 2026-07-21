@@ -38,9 +38,7 @@ use std::collections::HashMap;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{
-    AlignItems, Color, InteractionContext, JustifyContent, View, ViewTree,
-};
+use lumina::{AlignItems, Color, InteractionContext, JustifyContent, View, ViewTree};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 

@@ -255,7 +255,9 @@ fn golden_layer_blur_fringe() {
     let interaction = InteractionContext::new();
     let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
 
-    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
     let result = harness
         .render_clipped_groups_and_compare(
             "filter_space/layer_blur_fringe",

@@ -96,7 +96,9 @@ fn cache_hit_frame_matches_cache_miss_frame() {
         "Should have scroll container quads"
     );
 
-    harness.compositor_mut().queue_positioned_text(scene1.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene1.text.to_vec());
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -127,7 +129,9 @@ fn cache_hit_frame_matches_cache_miss_frame() {
         "scroll_containers should still be populated even when subtree is skipped"
     );
 
-    harness.compositor_mut().queue_positioned_text(scene2.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene2.text.to_vec());
     let pixels2 = harness
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -216,7 +220,9 @@ fn removing_last_cached_container_empties_cache() {
     let state = InteractionContext::new();
     let scene =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
-    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
     harness
         .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
         .expect("Frame 1 failed");
@@ -255,7 +261,9 @@ fn cache_invalidated_on_rebuild_counter_change() {
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
 
-    harness.compositor_mut().queue_positioned_text(scene1.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene1.text.to_vec());
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -275,7 +283,9 @@ fn cache_invalidated_on_rebuild_counter_change() {
         &std::collections::HashSet::new(), // no valid cache at rebuild 2
     );
 
-    harness.compositor_mut().queue_positioned_text(scene2.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene2.text.to_vec());
     let pixels2 = harness
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -321,7 +331,9 @@ fn content_layer_cache_cleared_on_resize() {
     // Frame 1: render at original size (populates content layer cache)
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
-    harness.compositor_mut().queue_positioned_text(scene1.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene1.text.to_vec());
     let _pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -407,7 +419,9 @@ fn three_frame_cache_lifecycle() {
     // Frame 1: cache miss
     let scene1 =
         tree.generate_clipped_scene_with_cache(&state, 0.0, &std::collections::HashSet::new());
-    harness.compositor_mut().queue_positioned_text(scene1.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene1.text.to_vec());
     let pixels1 = harness
         .render_clipped_groups_cached(
             &scene1.quad_groups,
@@ -427,7 +441,9 @@ fn three_frame_cache_lifecycle() {
 
     // Frame 2: cache hit
     let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
-    harness.compositor_mut().queue_positioned_text(scene2.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene2.text.to_vec());
     let pixels2 = harness
         .render_clipped_groups_cached(
             &scene2.quad_groups,
@@ -440,7 +456,9 @@ fn three_frame_cache_lifecycle() {
 
     // Frame 3: cache hit again (tests that re-acquire works across multiple hits)
     let scene3 = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid_cache);
-    harness.compositor_mut().queue_positioned_text(scene3.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene3.text.to_vec());
     let pixels3 = harness
         .render_clipped_groups_cached(
             &scene3.quad_groups,
@@ -744,7 +762,9 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
 
     // Initial render at 0: canonical (0,0), coverage one viewport below.
     let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
-    harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
     harness
         .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
         .expect("initial frame");
@@ -768,7 +788,9 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
         {
             rerenders += 1;
         }
-        harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+        harness
+            .compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
         let pixels = harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
@@ -875,7 +897,9 @@ fn stencil_content_matches_uncached_render() {
         let mut tree = tree_with(cache);
         tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
-        harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+        harness
+            .compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
         harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
@@ -972,7 +996,9 @@ fn alpha_mask_content_matches_uncached_render() {
         let mut tree = tree_with(cache);
         tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
-        harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+        harness
+            .compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
         harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
@@ -1196,7 +1222,9 @@ fn many_containers_rerendering_in_one_frame_dont_clobber_uniform_slots() {
             pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
         let mut tree = tree_with(cache);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
-        harness.compositor_mut().queue_positioned_text(scene.text.to_vec());
+        harness
+            .compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
         harness
             .render_clipped_groups_cached(
                 &scene.quad_groups,
