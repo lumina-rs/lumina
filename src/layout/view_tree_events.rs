@@ -934,7 +934,7 @@ impl ViewTree {
                 // dismisses this tree's topmost dismissible overlay; any other key
                 // is swallowed, because focus is trapped and must not leak to the
                 // main tree below.
-                return is_escape_down && self.try_escape_dismiss();
+                return is_escape_down && self.dismiss_topmost_overlay();
             }
         }
 
@@ -945,7 +945,7 @@ impl ViewTree {
         // No focus-trapping overlay consumed the event. Escape can still dismiss a
         // non-trapping blocker (e.g. a context menu) once the focused view has had
         // its chance and declined.
-        is_escape_down && self.try_escape_dismiss()
+        is_escape_down && self.dismiss_topmost_overlay()
     }
 
     fn handle_key_event_internal(
@@ -1087,7 +1087,11 @@ impl ViewTree {
         false
     }
 
-    /// Dismiss the topmost dismissible overlay in response to Escape.
+    /// Dismisses the topmost dismissible overlay in response to a dismissal
+    /// request — the Escape key (routed here by
+    /// [`handle_key_event`](Self::handle_key_event)) or a system back signal
+    /// (mouse back button, hardware back), which an embedder delivers by
+    /// calling this directly.
     ///
     /// "Dismissible" means an overlay that blocks pointer events or traps focus
     /// and is not already animating closed. `self.overlays` is kept sorted
@@ -1095,13 +1099,14 @@ impl ViewTree {
     /// topmost — the same front-to-back convention used by pointer and key
     /// routing.
     ///
-    /// Returns `true` if the Escape was consumed: either the overlay's resolver
+    /// Returns `true` if the request was consumed: either the overlay's resolver
     /// dismissed it (mirroring [`handle_backdrop_click`](super::overlay::OverlayResolver::handle_backdrop_click),
     /// the overlay begins its close animation), or the overlay blocks pointer and
-    /// declined — a blocking layer swallows Escape so it cannot reach a lower
-    /// overlay or an app-level shortcut. A non-blocking overlay that declines
-    /// returns `false`, letting Escape propagate.
-    fn try_escape_dismiss(&mut self) -> bool {
+    /// declined — a blocking layer swallows the request so it cannot reach a
+    /// lower overlay or an app-level fallback. When no dismissible overlay is
+    /// open, or a non-blocking overlay declines, returns `false`, letting the
+    /// request propagate.
+    pub fn dismiss_topmost_overlay(&mut self) -> bool {
         let Some(idx) = (0..self.overlays.len()).rev().find(|&i| {
             let overlay = &self.overlays[i];
             (overlay.blocks_pointer || overlay.traps_focus) && !overlay.is_closing
@@ -4042,7 +4047,7 @@ mod tests {
     }
 
     // ======================================================================
-    // Escape-to-dismiss overlay dispatch (try_escape_dismiss)
+    // Escape-to-dismiss overlay dispatch (dismiss_topmost_overlay)
     // ======================================================================
     mod escape_dismiss {
         use super::*;
