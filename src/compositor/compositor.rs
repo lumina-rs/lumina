@@ -4151,12 +4151,8 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // Update uniforms
-        let text_uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
-            blend_space: u32::from(!self.blend_space().is_linear()),
-            _pad: [0; 3],
-        };
+        let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
         let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
         // Ensure atlas bind group is ready
@@ -4291,12 +4287,8 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // Update uniforms
-        let text_uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
-            blend_space: u32::from(!self.blend_space().is_linear()),
-            _pad: [0; 3],
-        };
+        let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
         let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
         // Ensure atlas bind group is ready
@@ -8821,15 +8813,10 @@ impl Compositor {
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            let text_uniforms = crate::TextUniforms {
-                viewport_size: [width as f32, height as f32],
-                viewport_offset: [0.0, 0.0],
-                blend_space: u32::from(
-                    !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                        .is_linear(),
-                ),
-                _pad: [0; 3],
-            };
+            let text_uniforms = crate::TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+                .with_blend_space(crate::backend::BlendSpace::of_format(
+                    resources.sdf_pipeline.surface_format(),
+                ));
             let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
 
             let atlas_bind_group_key =
@@ -8916,15 +8903,10 @@ impl Compositor {
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            let text_uniforms = crate::TextUniforms {
-                viewport_size: [width as f32, height as f32],
-                viewport_offset: [0.0, 0.0],
-                blend_space: u32::from(
-                    !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                        .is_linear(),
-                ),
-                _pad: [0; 3],
-            };
+            let text_uniforms = crate::TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+                .with_blend_space(crate::backend::BlendSpace::of_format(
+                    resources.sdf_pipeline.surface_format(),
+                ));
             let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
 
             let atlas_bind_group_key =
@@ -9506,12 +9488,8 @@ impl Compositor {
         let scale = self.state.scale_factor;
 
         // Update text uniforms (always use physical size)
-        let uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
-            blend_space: u32::from(!self.blend_space().is_linear()),
-            _pad: [0; 3],
-        };
+        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         // Scale and upload instance data using reusable buffer
@@ -9612,12 +9590,8 @@ impl Compositor {
         let height = self.state.height();
 
         // Update text uniforms
-        let uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
-            blend_space: u32::from(!self.blend_space().is_linear()),
-            _pad: [0; 3],
-        };
+        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         // Scale and upload instance data
@@ -10637,12 +10611,8 @@ impl Compositor {
         // Viewport uniforms are per-pass (each fade layer renders at its own
         // content size) and render passes execute at submit time — this pass
         // writes its own dynamic-offset slot.
-        let uniforms = TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset: [0.0, 0.0],
-            blend_space: u32::from(!self.blend_space().is_linear()),
-            _pad: [0; 3],
-        };
+        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
 
         // Ensure atlas bind group is ready
@@ -11728,15 +11698,11 @@ fn render_text_groups_to_target(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let text_uniforms = crate::TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset,
-            blend_space: u32::from(
-                !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                    .is_linear(),
-            ),
-            _pad: [0; 3],
-        };
+        let text_uniforms =
+            crate::TextUniforms::new([width as f32, height as f32], viewport_offset)
+                .with_blend_space(crate::backend::BlendSpace::of_format(
+                    resources.sdf_pipeline.surface_format(),
+                ));
         let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
         let atlas_bind_group_key =
@@ -11798,15 +11764,11 @@ fn render_text_groups_to_target(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let text_uniforms = crate::TextUniforms {
-            viewport_size: [width as f32, height as f32],
-            viewport_offset,
-            blend_space: u32::from(
-                !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                    .is_linear(),
-            ),
-            _pad: [0; 3],
-        };
+        let text_uniforms =
+            crate::TextUniforms::new([width as f32, height as f32], viewport_offset)
+                .with_blend_space(crate::backend::BlendSpace::of_format(
+                    resources.sdf_pipeline.surface_format(),
+                ));
         let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
         let atlas_bind_group_key =
@@ -11961,15 +11923,10 @@ fn render_text_ranges_to_rtt(
 ) -> Result<(), CompositorError> {
     #[cfg(not(feature = "text-sdf"))]
     let _ = sdf_groups; // scalable text fell back to the raster lanes
-    let uniforms = crate::TextUniforms {
-        viewport_size: [width as f32, height as f32],
-        viewport_offset: [0.0, 0.0],
-        blend_space: u32::from(
-            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                .is_linear(),
-        ),
-        _pad: [0; 3],
-    };
+    let uniforms = crate::TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+        .with_blend_space(crate::backend::BlendSpace::of_format(
+            resources.sdf_pipeline.surface_format(),
+        ));
 
     // Plain text.
     if !plain_groups.is_empty() {

@@ -19,45 +19,50 @@ use super::FeedbackTarget;
 #[cfg(feature = "text")]
 use super::{InstanceRange, Viewport};
 
-/// Renders a batch of quads to feedback target buffer.
-pub(super) fn render_quad_batch_to_feedback_target(
+/// The feedback view to render into this frame: the buffer *opposite* the one
+/// being read, so the ping-pong writes frame N while frame N-1 stays readable.
+fn feedback_target_view(
     resources: &CompositorResources,
-    encoder: &mut wgpu::CommandEncoder,
     feedback: FeedbackTarget,
-    start: u32,
-    count: u32,
-    frame_uniforms_offset: u32,
-    texture: Option<&wgpu::BindGroup>,
-    textures: Option<&crate::backend::textures::TextureManager>,
-    instances: &[crate::backend::buffers::QuadInstance],
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
-) -> Result<(), CompositorError> {
-    use crate::compositor::texture_batching;
-
-    // Target is the opposite of current (we write to B when reading from A)
-    let target = if feedback.current_buffer == 0 {
+) -> Result<&wgpu::TextureView, CompositorError> {
+    if feedback.current_buffer == 0 {
         resources
             .feedback_view_b
             .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
+            .ok_or_else(|| CompositorError::RenderFailed("Feedback B".to_string()))
     } else {
         resources
             .feedback_view_a
             .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-    };
+            .ok_or_else(|| CompositorError::RenderFailed("Feedback A".to_string()))
+    }
+}
 
+/// Records `draws` into a load-preserving render pass targeting a feedback
+/// buffer, wrapping the gpu-profiler timestamp-query lifecycle.
+///
+/// Every feedback pass shares this attachment shape — `Load`/`Store` color, no
+/// depth — so it lives in exactly one place: a change to how feedback trails
+/// composite can't reach one pass and silently miss the other three.
+fn draw_to_feedback_target<'pass>(
+    encoder: &'pass mut wgpu::CommandEncoder,
+    target: &'pass wgpu::TextureView,
+    label: &str,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
+    #[cfg(feature = "gpu-profiler")] profiler_label: &str,
+    draws: impl FnOnce(&mut wgpu::RenderPass<'pass>),
+) {
     #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_quad_batch", encoder));
+    let query = gpu_timestamps.map(|ts| ts.begin_pass_query(profiler_label, encoder));
     #[cfg(feature = "gpu-profiler")]
     let timestamp_writes = query
         .as_ref()
         .and_then(|q| q.render_pass_timestamp_writes());
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Feedback Quad Batch"),
+        label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             resolve_target: None,
@@ -82,26 +87,7 @@ pub(super) fn render_quad_batch_to_feedback_target(
         multiview_mask: None,
     });
 
-    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-    render_pass.set_bind_group(
-        2,
-        resources.sdf_pipeline.frame_uniforms_bind_group(),
-        &[frame_uniforms_offset],
-    );
-    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-
-    texture_batching::draw_textured_instances(
-        &mut render_pass,
-        instances,
-        start,
-        count,
-        &resources.materials,
-        textures,
-        texture,
-        resources.sdf_pipeline.dummy_texture_bind_group(),
-    );
+    draws(&mut render_pass);
 
     drop(render_pass);
 
@@ -109,6 +95,58 @@ pub(super) fn render_quad_batch_to_feedback_target(
     if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
         ts.end_query(encoder, query);
     }
+}
+
+/// Renders a batch of quads to feedback target buffer.
+pub(super) fn render_quad_batch_to_feedback_target(
+    resources: &CompositorResources,
+    encoder: &mut wgpu::CommandEncoder,
+    feedback: FeedbackTarget,
+    start: u32,
+    count: u32,
+    frame_uniforms_offset: u32,
+    texture: Option<&wgpu::BindGroup>,
+    textures: Option<&crate::backend::textures::TextureManager>,
+    instances: &[crate::backend::buffers::QuadInstance],
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
+) -> Result<(), CompositorError> {
+    use crate::compositor::texture_batching;
+
+    let target = feedback_target_view(resources, feedback)?;
+
+    draw_to_feedback_target(
+        encoder,
+        target,
+        "Feedback Quad Batch",
+        #[cfg(feature = "gpu-profiler")]
+        gpu_timestamps,
+        #[cfg(feature = "gpu-profiler")]
+        "feedback_quad_batch",
+        |render_pass| {
+            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_bind_group(
+                2,
+                resources.sdf_pipeline.frame_uniforms_bind_group(),
+                &[frame_uniforms_offset],
+            );
+            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+
+            texture_batching::draw_textured_instances(
+                render_pass,
+                instances,
+                start,
+                count,
+                &resources.materials,
+                textures,
+                texture,
+                resources.sdf_pipeline.dummy_texture_bind_group(),
+            );
+        },
+    );
 
     Ok(())
 }
@@ -153,28 +191,13 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
 
-    // Target is the opposite of current
-    let target = if feedback.current_buffer == 0 {
-        resources
-            .feedback_view_b
-            .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-    } else {
-        resources
-            .feedback_view_a
-            .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-    };
+    let target = feedback_target_view(resources, feedback)?;
 
-    let text_uniforms = TextUniforms {
-        viewport_size: [viewport.width as f32, viewport.height as f32],
-        viewport_offset: [0.0, 0.0],
-        blend_space: u32::from(
-            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                .is_linear(),
-        ),
-        _pad: [0; 3],
-    };
+    let text_uniforms =
+        TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
+            .with_blend_space(crate::backend::BlendSpace::of_format(
+                resources.sdf_pipeline.surface_format(),
+            ));
     let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
 
     let atlas_bind_group_key =
@@ -184,56 +207,27 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         return Ok(());
     };
 
-    #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_text", encoder));
-    #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query
-        .as_ref()
-        .and_then(|q| q.render_pass_timestamp_writes());
-
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Feedback Text Batch"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: {
-            #[cfg(feature = "gpu-profiler")]
-            {
-                timestamp_writes
-            }
-            #[cfg(not(feature = "gpu-profiler"))]
-            {
-                None
-            }
+    draw_to_feedback_target(
+        encoder,
+        target,
+        "Feedback Text Batch",
+        #[cfg(feature = "gpu-profiler")]
+        gpu_timestamps,
+        #[cfg(feature = "gpu-profiler")]
+        "feedback_text",
+        |render_pass| {
+            render_pass.set_pipeline(text_pipeline.pipeline());
+            render_pass.set_bind_group(
+                0,
+                text_pipeline.uniform_bind_group(),
+                &[text_uniforms_offset],
+            );
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+            render_pass.draw(0..6, range.start..range.start + count);
         },
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    render_pass.set_pipeline(text_pipeline.pipeline());
-    render_pass.set_bind_group(
-        0,
-        text_pipeline.uniform_bind_group(),
-        &[text_uniforms_offset],
     );
-    render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-    render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-    render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
-    render_pass.draw(0..6, range.start..range.start + count);
-
-    drop(render_pass);
-
-    #[cfg(feature = "gpu-profiler")]
-    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
-        ts.end_query(encoder, query);
-    }
 
     Ok(())
 }
@@ -278,28 +272,13 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
 
-    // Target is the opposite of current
-    let target = if feedback.current_buffer == 0 {
-        resources
-            .feedback_view_b
-            .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-    } else {
-        resources
-            .feedback_view_a
-            .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-    };
+    let target = feedback_target_view(resources, feedback)?;
 
-    let text_uniforms = TextUniforms {
-        viewport_size: [viewport.width as f32, viewport.height as f32],
-        viewport_offset: [0.0, 0.0],
-        blend_space: u32::from(
-            !crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format())
-                .is_linear(),
-        ),
-        _pad: [0; 3],
-    };
+    let text_uniforms =
+        TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
+            .with_blend_space(crate::backend::BlendSpace::of_format(
+                resources.sdf_pipeline.surface_format(),
+            ));
     let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
 
     let atlas_bind_group_key =
@@ -309,56 +288,27 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         return Ok(());
     };
 
-    #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_styled_text", encoder));
-    #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query
-        .as_ref()
-        .and_then(|q| q.render_pass_timestamp_writes());
-
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Feedback Styled Text Batch"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: {
-            #[cfg(feature = "gpu-profiler")]
-            {
-                timestamp_writes
-            }
-            #[cfg(not(feature = "gpu-profiler"))]
-            {
-                None
-            }
+    draw_to_feedback_target(
+        encoder,
+        target,
+        "Feedback Styled Text Batch",
+        #[cfg(feature = "gpu-profiler")]
+        gpu_timestamps,
+        #[cfg(feature = "gpu-profiler")]
+        "feedback_styled_text",
+        |render_pass| {
+            render_pass.set_pipeline(styled_pipeline.pipeline());
+            render_pass.set_bind_group(
+                0,
+                styled_pipeline.uniform_bind_group(),
+                &[text_uniforms_offset],
+            );
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, styled_buffer.slice(..));
+            render_pass.draw(0..6, range.start..range.start + count);
         },
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    render_pass.set_pipeline(styled_pipeline.pipeline());
-    render_pass.set_bind_group(
-        0,
-        styled_pipeline.uniform_bind_group(),
-        &[text_uniforms_offset],
     );
-    render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-    render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-    render_pass.set_vertex_buffer(1, styled_buffer.slice(..));
-    render_pass.draw(0..6, range.start..range.start + count);
-
-    drop(render_pass);
-
-    #[cfg(feature = "gpu-profiler")]
-    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
-        ts.end_query(encoder, query);
-    }
 
     Ok(())
 }
@@ -407,18 +357,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         .ok_or(CompositorError::TextNotEnabled)?;
     let scene_view = &resources.render_targets.scene.view;
 
-    // Target is the opposite of current (same as other feedback methods)
-    let target = if feedback.current_buffer == 0 {
-        resources
-            .feedback_view_b
-            .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback B".to_string()))?
-    } else {
-        resources
-            .feedback_view_a
-            .as_ref()
-            .ok_or(CompositorError::RenderFailed("Feedback A".to_string()))?
-    };
+    let target = feedback_target_view(resources, feedback)?;
 
     // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
     // viewport content to fill the entire (bucketed) scene texture. The screen_pos
@@ -448,58 +387,28 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         .get_cached_backdrop_bind_group(backdrop_key)
         .ok_or(CompositorError::NotInitialized)?;
 
-    #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query("feedback_vibrant_text", encoder));
-    #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query
-        .as_ref()
-        .and_then(|q| q.render_pass_timestamp_writes());
-
-    // Create render pass to feedback target
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Feedback Vibrant Text Batch"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: {
-            #[cfg(feature = "gpu-profiler")]
-            {
-                timestamp_writes
-            }
-            #[cfg(not(feature = "gpu-profiler"))]
-            {
-                None
-            }
+    draw_to_feedback_target(
+        encoder,
+        target,
+        "Feedback Vibrant Text Batch",
+        #[cfg(feature = "gpu-profiler")]
+        gpu_timestamps,
+        #[cfg(feature = "gpu-profiler")]
+        "feedback_vibrant_text",
+        |render_pass| {
+            render_pass.set_pipeline(vibrant_pipeline.pipeline());
+            render_pass.set_bind_group(
+                0,
+                vibrant_pipeline.uniform_bind_group(),
+                &[vibrant_uniforms_offset],
+            );
+            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
+            render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
+            render_pass.draw(0..6, range.start..range.start + count);
         },
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    render_pass.set_pipeline(vibrant_pipeline.pipeline());
-    render_pass.set_bind_group(
-        0,
-        vibrant_pipeline.uniform_bind_group(),
-        &[vibrant_uniforms_offset],
     );
-    render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-    render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
-    render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-    render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
-    render_pass.draw(0..6, range.start..range.start + count);
-
-    drop(render_pass);
-
-    #[cfg(feature = "gpu-profiler")]
-    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
-        ts.end_query(encoder, query);
-    }
 
     Ok(())
 }

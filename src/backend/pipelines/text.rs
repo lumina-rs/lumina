@@ -36,6 +36,34 @@ pub struct TextUniforms {
     pub _pad: [u32; 3],
 }
 
+impl TextUniforms {
+    /// Uniforms for a text pass with the given viewport, in the default
+    /// (linear) blend space. Chain [`with_blend_space`](Self::with_blend_space)
+    /// to tag the render format's implied space.
+    pub fn new(viewport_size: [f32; 2], viewport_offset: [f32; 2]) -> Self {
+        Self {
+            viewport_size,
+            viewport_offset,
+            blend_space: 0,
+            _pad: [0; 3],
+        }
+    }
+
+    /// Tags the frame with the blend space the render format implies, so the
+    /// shader gamma-encodes output on raw (non-sRGB) targets.
+    ///
+    /// The single place the `BlendSpace` → `blend_space` flag encoding lives —
+    /// every text pass derives it here rather than open-coding
+    /// `!space.is_linear()`, so a gamma-compositing fix can't reach one pass
+    /// and miss another. Mirrors
+    /// [`SdfTextUniforms::with_blend_space`](crate::backend::pipelines::SdfTextUniforms::with_blend_space).
+    #[must_use]
+    pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.blend_space = u32::from(!space.is_linear());
+        self
+    }
+}
+
 impl Default for TextUniforms {
     fn default() -> Self {
         Self {
@@ -766,5 +794,25 @@ mod tests {
     fn text_uniforms_size() {
         // Verify uniform struct is 32 bytes (2 vec2 + flag + pad, 16-byte aligned)
         assert_eq!(std::mem::size_of::<TextUniforms>(), 32);
+    }
+
+    #[test]
+    fn new_carries_viewport_and_defaults_to_linear() {
+        let uniforms = TextUniforms::new([1920.0, 1080.0], [10.0, 20.0]);
+        assert_eq!(uniforms.viewport_size, [1920.0, 1080.0]);
+        assert_eq!(uniforms.viewport_offset, [10.0, 20.0]);
+        // No blend space chained → linear (flag 0), matching the shader default.
+        assert_eq!(uniforms.blend_space, 0);
+    }
+
+    #[test]
+    fn with_blend_space_encodes_the_gamma_flag() {
+        use crate::backend::BlendSpace;
+        // The single home for the BlendSpace → flag encoding every text pass
+        // shares: linear compositing leaves the shader alone, gamma (sRGB)
+        // compositing asks it to encode output. Mirrors SdfTextUniforms.
+        let base = TextUniforms::new([800.0, 600.0], [0.0, 0.0]);
+        assert_eq!(base.with_blend_space(BlendSpace::Linear).blend_space, 0);
+        assert_eq!(base.with_blend_space(BlendSpace::Srgb).blend_space, 1);
     }
 }
