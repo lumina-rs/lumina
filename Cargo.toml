@@ -465,6 +465,12 @@ path = "examples/integration/desktop_compositor.rs"
 name = "app_demo"
 path = "examples/applications/app_demo.rs"
 
+[[example]]
+name = "game_of_life"
+path = "examples/applications/game_of_life/main.rs"
+# The example-local automata module carries its own unit tests.
+test = true
+
 # --- Platform ---
 [[example]]
 name = "kiosk_demo"
