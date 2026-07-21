@@ -1,9 +1,14 @@
 # Dead Legacy Text-Render Chain Removal
 
-> **Status:** NOT STARTED. Handover for the deferred third item of Health
-> Analysis (2026-07-20) **Finding 14**. Finding 14 landed the two safe
-> deletions (tree_helpers cluster, `subtract_origin`); this is the larger,
-> entangled one it deliberately left out.
+> **Status:** COMPLETE (merged to main, 2026-07-21). Executed as committed:
+> the call graph was unchanged, the whole chain plus its dead-only tests were
+> deleted (`text.rs` 1575 → 233 lines), and one unforeseen consequence surfaced —
+> deleting `partition_queued_text` (gated on `text`) exposed that
+> `QueuedText::scalable` is read only under `text-sdf`, now annotated
+> accordingly. Handover for the deferred third item of Health Analysis
+> (2026-07-20) **Finding 14**. Finding 14 landed the two safe deletions
+> (tree_helpers cluster, `subtract_origin`); this was the larger, entangled one
+> it deliberately left out.
 >
 > **Scope:** delete the legacy "render queued text on top of the frame" chain in
 > `src/compositor/render/text.rs` and its single caller, a `Compositor` method.
