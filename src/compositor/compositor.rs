@@ -578,29 +578,42 @@ fn compute_phase_cuts(
     num_screen_layers: usize,
     num_overlays: usize,
 ) -> PhaseCuts {
-    let quad_z_where = |pred: &dyn Fn(&crate::layout::ClippedQuadGroup) -> bool| -> Vec<f32> {
+    // Lazy z-value streams: `compute_cuts` consumes each exactly once (a fold
+    // over quads, a filter+collect over text), so feeding it the iterator
+    // directly avoids materializing — and immediately re-iterating — a throwaway
+    // `Vec<f32>` per phase. Nested `fn`s (not closures) so they can name an
+    // `impl Iterator` return type. These still re-walk the full quad/text slices
+    // once per phase — O(phases × items). Reducing that to a single bucketing
+    // pass is a larger restructure not done here; it only bites at high
+    // scroll-container counts, where `phases` grows with the scroll loop below.
+    fn quad_z_where<'a>(
+        groups: &'a [crate::layout::ClippedQuadGroup],
+        pred: impl Fn(&crate::layout::ClippedQuadGroup) -> bool + 'a,
+    ) -> impl Iterator<Item = f32> + 'a {
         groups
             .iter()
-            .filter(|g| pred(g))
+            .filter(move |g| pred(g))
             .flat_map(|g| g.quads.iter().map(|q| q.position[2]))
-            .collect()
-    };
-    let text_z_where = |pred: &dyn Fn(&crate::compositor::state::QueuedText) -> bool| -> Vec<f32> {
+    }
+    fn text_z_where<'a>(
+        queued_text: &'a [crate::compositor::state::QueuedText],
+        pred: impl Fn(&crate::compositor::state::QueuedText) -> bool + 'a,
+    ) -> impl Iterator<Item = f32> + 'a {
         queued_text
             .iter()
-            .filter(|t| !is_filter_carved_text(t) && pred(t))
+            .filter(move |t| !is_filter_carved_text(t) && pred(t))
             .map(|t| t.z_index)
-            .collect()
-    };
+    }
 
     let main = super::z_band::compute_cuts(
-        text_z_where(&|t| is_main_phase_text(t, num_screen_layers)).into_iter(),
-        quad_z_where(&|g| {
+        text_z_where(queued_text, |t| {
+            is_main_phase_text(t, num_screen_layers)
+        }),
+        quad_z_where(groups, |g| {
             g.overlay_index.is_none()
                 && g.screen_layer.is_none()
                 && g.scroll_container_key.is_none()
-        })
-        .into_iter(),
+        }),
     );
 
     let screen = (0..num_screen_layers)
@@ -609,8 +622,8 @@ fn compute_phase_cuts(
                 + layer as f32 * crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
             let hi = lo + crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
             super::z_band::compute_cuts(
-                text_z_where(&|t| t.z_index >= lo && t.z_index < hi).into_iter(),
-                quad_z_where(&|g| g.screen_layer == Some(layer as u8)).into_iter(),
+                text_z_where(queued_text, move |t| t.z_index >= lo && t.z_index < hi),
+                quad_z_where(groups, move |g| g.screen_layer == Some(layer as u8)),
             )
         })
         .collect();
@@ -620,8 +633,8 @@ fn compute_phase_cuts(
             let lo = OVERLAY_Z_OFFSET * (idx + 1) as f32;
             let hi = OVERLAY_Z_OFFSET * (idx + 2) as f32;
             super::z_band::compute_cuts(
-                text_z_where(&|t| t.z_index >= lo && t.z_index < hi).into_iter(),
-                quad_z_where(&|g| g.overlay_index == Some(idx)).into_iter(),
+                text_z_where(queued_text, move |t| t.z_index >= lo && t.z_index < hi),
+                quad_z_where(groups, move |g| g.overlay_index == Some(idx)),
             )
         })
         .collect();
@@ -635,13 +648,12 @@ fn compute_phase_cuts(
             continue;
         }
         let cuts = super::z_band::compute_cuts(
-            text_z_where(&|t| {
+            text_z_where(queued_text, |t| {
                 t.scroll_container_key.as_deref() == Some(key)
                     && t.z_index < OVERLAY_Z_OFFSET
                     && !in_screen_transition_band(t.z_index, num_screen_layers)
-            })
-            .into_iter(),
-            quad_z_where(&|g| g.scroll_container_key.as_deref() == Some(key)).into_iter(),
+            }),
+            quad_z_where(groups, |g| g.scroll_container_key.as_deref() == Some(key)),
         );
         if !cuts.is_empty() {
             scroll.insert(key.to_string(), cuts);
