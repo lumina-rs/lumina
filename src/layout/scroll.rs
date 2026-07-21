@@ -1348,6 +1348,30 @@ mod tests {
         assert_eq!(scroll.overscroll_mode(), OverscrollMode::Glow);
     }
 
+    #[test]
+    fn with_deceleration_controls_momentum_travel() {
+        // Faster deceleration decays velocity quicker, so the same launch
+        // velocity coasts a shorter distance before coming to rest.
+        let travel = |rate: f32| {
+            let mut s = Scroller::new().with_deceleration(rate).with_manual_clock();
+            s.set_vertical_bounds(1_000_000.0, 300.0);
+            s.set_velocity(8000.0);
+            // Momentum only integrates past the input grace period.
+            s.advance_time(0.06);
+            for _ in 0..240 {
+                s.tick(1.0 / 240.0);
+            }
+            s.offset()
+        };
+        let normal = travel(DECELERATION_NORMAL);
+        let fast = travel(DECELERATION_FAST);
+        assert!(fast > 0.0, "should still coast, got {fast}");
+        assert!(
+            fast < normal,
+            "faster deceleration should travel less: fast={fast}, normal={normal}"
+        );
+    }
+
     // =========================================================================
     // Horizontal axis (mirrors the vertical apply/glow/velocity coverage above;
     // these paths — apply_event_horizontal, apply_event, set_velocity_x,

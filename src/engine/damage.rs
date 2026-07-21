@@ -368,6 +368,13 @@ impl DamageTracker {
         self.merge_threshold = threshold.clamp(0.0, 1.0);
     }
 
+    /// Returns the merge threshold — the fraction of viewport damage above
+    /// which the tracker switches to a full redraw. Always in `0.0..=1.0`.
+    #[inline]
+    pub fn merge_threshold(&self) -> f32 {
+        self.merge_threshold
+    }
+
     /// Returns an iterator over the damaged regions.
     pub fn regions(&self) -> impl Iterator<Item = &DamageRegion> {
         self.regions.iter()
@@ -578,5 +585,39 @@ mod tests {
         assert_eq!(union.y, 10);
         assert_eq!(union.width, 80);
         assert_eq!(union.height, 80);
+    }
+
+    #[test]
+    fn set_merge_threshold_stores_and_clamps() {
+        let mut t = DamageTracker::new(100, 100);
+        t.set_merge_threshold(0.3);
+        assert_eq!(t.merge_threshold(), 0.3);
+        t.set_merge_threshold(1.5);
+        assert_eq!(t.merge_threshold(), 1.0, "above 1.0 clamps to 1.0");
+        t.set_merge_threshold(-0.5);
+        assert_eq!(t.merge_threshold(), 0.0, "below 0.0 clamps to 0.0");
+    }
+
+    #[test]
+    fn merge_threshold_governs_the_full_redraw_switch() {
+        // A 60x60 region covers 36% of a 100x100 viewport. `clear()` leaves the
+        // mandatory first-frame full redraw so the threshold actually decides.
+        let mut low = DamageTracker::new(100, 100);
+        low.clear();
+        low.set_merge_threshold(0.1);
+        low.mark_damaged(DamageRegion::new(0, 0, 60, 60));
+        assert!(
+            low.needs_full_redraw(),
+            "36% damage crosses a 10% threshold"
+        );
+
+        let mut high = DamageTracker::new(100, 100);
+        high.clear();
+        high.set_merge_threshold(0.9);
+        high.mark_damaged(DamageRegion::new(0, 0, 60, 60));
+        assert!(
+            !high.needs_full_redraw(),
+            "36% damage is under a 90% threshold"
+        );
     }
 }

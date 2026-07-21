@@ -692,6 +692,27 @@ mod tests {
     }
 
     #[test]
+    fn spring1d_with_velocity_launches_from_momentum() {
+        // The builder records the initial velocity...
+        assert_eq!(Spring1D::new(0.0).with_velocity(30.0).velocity, 30.0);
+
+        // ...and that momentum carries the spring even when it starts already
+        // at its target (no spring force yet), where a spring from rest stays put.
+        let mut moving = Spring1D::new(0.0).with_velocity(50.0);
+        moving.set_target(0.0);
+        let mut resting = Spring1D::new(0.0);
+        resting.set_target(0.0);
+        moving.update(1.0 / 60.0);
+        resting.update(1.0 / 60.0);
+        assert!(
+            moving.position() > resting.position(),
+            "initial velocity should launch the spring: moving={}, resting={}",
+            moving.position(),
+            resting.position()
+        );
+    }
+
+    #[test]
     fn spring1d_snap_to_target() {
         let mut spring = Spring1D::new(0.0);
         spring.set_target(100.0);
