@@ -169,11 +169,23 @@ impl OverlayCompositor {
         &self.ui_texture
     }
 
+    /// Whether a resize request to `requested` is a no-op given `current`.
+    ///
+    /// A resize to identical dimensions must short-circuit: recreating the
+    /// render target every frame (game engines call `resize` liberally) would
+    /// churn GPU memory and invalidate the bind groups the compositor caches
+    /// against the view. Extracted as a pure predicate so this decision is
+    /// covered without a GPU device — the wiring is exercised by the
+    /// integration tests below.
+    fn resize_is_noop(current: (u32, u32), requested: (u32, u32)) -> bool {
+        current == requested
+    }
+
     /// Resizes the overlay render target.
     ///
     /// Call this when the game window is resized.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == self.width && height == self.height {
+        if Self::resize_is_noop((self.width, self.height), (width, height)) {
             return;
         }
 
@@ -219,6 +231,26 @@ impl OverlayCompositor {
 mod tests {
     use super::*;
     use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+
+    // ----------------------------------------------------------------------
+    // Resize short-circuit — pure logic, runs in the default (GPU-less) gate.
+    // The `#[ignore]`d integration tests below still verify the wiring on a
+    // real device (same-size resize keeps the texture; a real change swaps it).
+    // ----------------------------------------------------------------------
+
+    #[test]
+    fn resize_to_identical_dimensions_is_a_noop() {
+        assert!(OverlayCompositor::resize_is_noop((800, 600), (800, 600)));
+        assert!(OverlayCompositor::resize_is_noop((1, 1), (1, 1)));
+    }
+
+    #[test]
+    fn resize_to_any_changed_dimension_is_not_a_noop() {
+        // Both axes changed, and each axis independently.
+        assert!(!OverlayCompositor::resize_is_noop((800, 600), (1024, 768)));
+        assert!(!OverlayCompositor::resize_is_noop((800, 600), (801, 600)));
+        assert!(!OverlayCompositor::resize_is_noop((800, 600), (800, 601)));
+    }
 
     async fn create_overlay(width: u32, height: u32) -> OverlayCompositor {
         let ctx = HeadlessContext::new(HeadlessConfig::new(width, height))
