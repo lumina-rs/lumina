@@ -3,7 +3,7 @@
 //! This example demonstrates Lumina's multiple ViewTree support for layered UIs:
 //!
 //! - **Multiple ViewTrees**: Separate trees for main UI and modal overlay
-//! - **Accumulating API**: `add_animated_view_tree()` for layer composition
+//! - **Accumulating API**: repeated `animated_view_tree()` calls compose layers
 //! - **Z-Index Ordering**: Modal renders on top via explicit z-index
 //! - **Focus Routing**: Independent focus tracking per tree
 //! - **Scrim Overlay**: Semi-transparent backdrop between layers
@@ -23,9 +23,9 @@
 //!
 //! // Render all layers with accumulating API
 //! renderer.frame(clear, time)?
-//!     .add_animated_view_tree(&main_tree)  // z: 0 (background)
+//!     .animated_view_tree(&main_tree)  // z: 0 (background)
 //!     .quads(&[scrim])                      // z: 500 (scrim)
-//!     .add_animated_view_tree(&modal_tree)  // z: 1000+ (overlay)
+//!     .animated_view_tree(&modal_tree)  // z: 1000+ (overlay)
 //!     .present()?;
 //! ```
 //!
@@ -348,21 +348,21 @@ impl App {
                 .background(SCRIM);
 
             if let Some(modal_tree) = &mut self.modal_tree {
-                // Use the new accumulating API for layered rendering
+                // Layered rendering: each call accumulates one tree
                 renderer.frame(clear, time).map(|frame| {
                     frame
-                        .add_animated_view_tree(main_tree) // Layer 0: main UI
+                        .animated_view_tree(main_tree) // Layer 0: main UI
                         .quads(&[scrim]) // Layer 500: scrim
-                        .add_animated_view_tree(modal_tree) // Layer 1000+: modal
+                        .animated_view_tree(modal_tree) // Layer 1000+: modal
                         .present()
                 })
             } else {
                 renderer
                     .frame(clear, time)
-                    .map(|frame| frame.add_animated_view_tree(main_tree).present())
+                    .map(|frame| frame.animated_view_tree(main_tree).present())
             }
         } else {
-            // Single tree - can use either API
+            // Single tree - same verb, one call
             renderer
                 .frame(clear, time)
                 .map(|frame| frame.animated_view_tree(main_tree).present())

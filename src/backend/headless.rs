@@ -877,8 +877,8 @@ impl HeadlessContext {
 
     /// Renders multiple ViewTrees using the same code path as Frame API.
     ///
-    /// This method mimics the `frame().add_animated_view_tree().present()` path
-    /// from the Renderer, which uses:
+    /// This method mimics the accumulating `frame().animated_view_tree().present()`
+    /// path from the Renderer, which uses:
     /// - `generate_animated_render_data_untransformed()` for RTT trees
     /// - `render_with_auto_backdrop()` for final compositing
     ///
@@ -910,10 +910,10 @@ impl HeadlessContext {
         let mut all_quads: Vec<crate::api::Quad> = Vec::new();
         let mut rtt_composites: Vec<RttComposite> = Vec::new();
 
-        // Process each tree like add_animated_view_tree does
+        // Process each tree like the accumulating animated_view_tree does
         for tree in trees.iter() {
             if tree.needs_rtt() {
-                // RTT path - matches Frame::add_animated_view_tree
+                // RTT path - matches Frame::animated_view_tree
                 let bounds = tree
                     .cached_bounds()
                     .unwrap_or_else(|| Rect::new(0.0, 0.0, self.width as f32, self.height as f32));

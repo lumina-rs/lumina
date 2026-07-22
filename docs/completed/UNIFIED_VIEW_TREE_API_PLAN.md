@@ -1,6 +1,16 @@
 # Unified (accumulating) `view_tree` API
 
-> **Status:** NOT STARTED. Design approved (Option 1) for the Health Analysis
+> **Status:** COMPLETE (2026-07-22, branch `unified-view-tree`). Implemented as
+> designed, with one refinement: the explicit-`quads()` seeding lives in
+> `extend_quads` (not the tree helper), so `add_render_data` gets the same
+> explicit-first merge and quads-only frames keep the zero-copy borrowed-slice
+> path. Frame-level unit tests for the four pinned behaviors are not
+> constructible headless (`Frame` requires a window `SurfaceTexture`); the
+> compositing semantics are pinned by the existing goldens (`z_interleaving`,
+> `mixed_trees`, frame-api-path RTT) and the a11y/overlay/RTT union holds by
+> construction — all verbs funnel through one `accumulate_tree`.
+>
+> Original design record follows. Approved (Option 1) for the Health Analysis
 > (2026-07-20) below-the-line item: *"`view_tree()` / `add_view_tree()` verb
 > pairing enforced by a runtime assert rather than one accumulating API."*
 >

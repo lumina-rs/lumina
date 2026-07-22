@@ -2090,10 +2090,7 @@ impl<'window> Renderer<'window> {
             cursor: None, // None means use renderer's internal cursor
             texture: None,
             texture_id: None,
-            view_tree_quads: None,
             accumulated_quads: None,
-            used_view_tree: false,
-            used_add_view_tree: false,
             #[cfg(feature = "text")]
             extra_text_instances: None,
             rtt_trees: Vec::new(),
@@ -2530,15 +2527,9 @@ pub struct Frame<'r, 'window> {
     texture: Option<&'r wgpu::BindGroup>,
     /// Texture ID for deferred bind group lookup (avoids borrow conflicts)
     texture_id: Option<crate::api::TextureId>,
-    /// Owned quads from ViewTree
-    view_tree_quads: Option<Vec<Quad>>,
-    /// Accumulated quads from multiple ViewTrees and quads() calls.
-    /// Used when building layered UIs with multiple trees.
+    /// Quads accumulated from ViewTrees and `quads()` calls, z-sorted at
+    /// `present()`. `None` until the first tree (or post-tree quads) arrives.
     accumulated_quads: Option<Vec<Quad>>,
-    /// Tracks whether view_tree() was called (for debug assert)
-    used_view_tree: bool,
-    /// Tracks whether add_view_tree() was called (for debug assert)
-    used_add_view_tree: bool,
     /// Additional text instances (e.g., from IME preedit rendering)
     #[cfg(feature = "text")]
     extra_text_instances: Option<&'r [crate::TextInstance]>,
@@ -2596,12 +2587,15 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Coordinates are in logical pixels; HiDPI scaling is automatic.
     /// Materials (shadows, borders, gradients) are auto-registered with the compositor.
     ///
-    /// When used with [`add_view_tree`](Self::add_view_tree), quads are accumulated
-    /// and z-sorted together. Otherwise, replaces any previously set quads.
+    /// When used with [`view_tree`](Self::view_tree) /
+    /// [`animated_view_tree`](Self::animated_view_tree), quads join the
+    /// accumulated scene and are z-sorted with the tree content — this works
+    /// whether `quads()` is called before or after the tree. On a quads-only
+    /// frame, replaces any previously set quads (and borrows the slice
+    /// directly, no copy).
     #[inline]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
-        // When using the accumulation API, add to the accumulated quads
-        if self.used_add_view_tree || self.accumulated_quads.is_some() {
+        if self.accumulated_quads.is_some() {
             self.extend_quads(quads.to_vec());
         } else {
             self.quads = Some(quads);
@@ -2754,53 +2748,32 @@ impl<'r, 'window> Frame<'r, 'window> {
 
     /// Renders a ViewTree, including both quads and positioned text.
     ///
-    /// Automatically re-layouts the tree before rendering.
+    /// Automatically re-layouts the tree before rendering. Accumulates: call
+    /// again to layer another tree on top — trees composite by z-index, with
+    /// later calls drawing above earlier ones at equal z. Each tree gets the
+    /// full pipeline: overlays, RTT compositing for transformed trees, and
+    /// platform cursor/IME capture.
+    ///
     /// For interactive UIs with hover/press/focus styles, use
     /// [`animated_view_tree`](Self::animated_view_tree) instead.
     ///
     /// # Example
     ///
     /// ```ignore
+    /// // One tree:
     /// renderer.frame(clear, time)?
     ///     .view_tree(&mut tree)
+    ///     .present()?;
+    ///
+    /// // Layered — same verb, called again:
+    /// renderer.frame(clear, time)?
+    ///     .view_tree(&mut main_tree)
+    ///     .view_tree(&mut modal_tree)
     ///     .present()?;
     /// ```
     #[must_use]
     pub fn view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
-        let (w, h) = self.renderer.size();
-        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
-            eprintln!("Layout error in view_tree: {e}");
-            return self;
-        }
-        debug_assert!(
-            !self.used_add_view_tree,
-            "Cannot mix view_tree() and add_view_tree() on the same frame. \
-             Use add_view_tree() for all trees, or view_tree() for a single tree."
-        );
-        self.used_view_tree = true;
-
-        // Capture cursor and IME state for platform output
-        self.capture_platform_state(tree);
-        // Auto-sync foreign texture viewports from layout
-        self.sync_foreign_viewports(tree);
-
-        // Generate main tree data
-        let (mut quads, text) = tree.generate_render_data();
-        self.queue_scene_text(text);
-
-        // Render overlays on top (use logical size to match main tree coordinates)
-        let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
-        self.render_overlays(tree, &mut quads, viewport_w, viewport_h, false);
-
-        // Merge any previously set explicit quads (from .quads() call)
-        if let Some(explicit) = self.quads.take() {
-            let mut combined = Vec::with_capacity(explicit.len() + quads.len());
-            combined.extend_from_slice(explicit);
-            combined.extend(quads);
-            quads = combined;
-        }
-
-        self.view_tree_quads = Some(quads);
+        self.accumulate_tree(tree, false);
         self
     }
 
@@ -2810,6 +2783,10 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// 1. Re-layouts the tree (handles resize, text measurement)
     /// 2. Applies interactive style transitions (hover, focus, pressed)
     /// 3. Generates render data for the frame
+    /// 4. Pushes the accessibility tree to the OS (desktop AccessKit bridge)
+    ///
+    /// Accumulates: call again to layer another tree on top — trees composite
+    /// by z-index, with later calls drawing above earlier ones at equal z.
     ///
     /// # Example
     ///
@@ -2820,39 +2797,88 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// ```
     #[must_use]
     pub fn animated_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
-        // Auto-layout: use renderer's current size
+        self.accumulate_tree(tree, true);
+        self
+    }
+
+    /// Accumulates one ViewTree into the frame: layout → platform state →
+    /// RTT-or-direct rendering (with per-tree overlays) → a11y (animated only).
+    ///
+    /// Every tree verb funnels through here, so a lone tree and the Nth
+    /// layered tree take the same path with the same capabilities.
+    fn accumulate_tree(&mut self, tree: &mut crate::layout::ViewTree, animated: bool) {
         let (w, h) = self.renderer.size();
         if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
-            eprintln!("Layout error in animated_view_tree: {e}");
-            return self;
+            let verb = if animated {
+                "animated_view_tree"
+            } else {
+                "view_tree"
+            };
+            eprintln!("Layout error in {verb}: {e}");
+            return;
         }
-        debug_assert!(
-            !self.used_add_view_tree,
-            "Cannot mix animated_view_tree() and add_view_tree() on the same frame. \
-             Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
-        );
-        self.used_view_tree = true;
 
-        // Capture cursor and IME state for platform output
-        self.capture_platform_state(tree);
+        // Platform state accumulates across trees: the last tree with a
+        // non-default cursor wins, and any tree with a focused IME view
+        // enables IME. For a single tree this matches capturing directly.
+        let cursor = self.cursor_for_hovered_view(tree);
+        if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
+            self.platform_cursor = Some(cursor);
+        }
+        if let Some(ime) = tree.focused_ime(&self.renderer.interaction_state) {
+            self.platform_ime = Some(ime);
+        }
+
         // Auto-sync foreign texture viewports from layout
         self.sync_foreign_viewports(tree);
 
         // Set frame time for ContinuousAnimation evaluation
-        self.renderer.interaction_state.set_time(self.time);
+        if animated {
+            self.renderer.interaction_state.set_time(self.time);
+        }
 
-        // Generate main tree data with animations using external interaction state
-        let (mut quads, text) =
-            tree.generate_animated_render_data(&self.renderer.interaction_state);
-        self.queue_scene_text(text);
+        if tree.needs_rtt() {
+            // Active RenderTransform: defer to an offscreen texture rendered
+            // at present() time, composited with the transform applied.
+            let bounds = tree.cached_bounds().unwrap_or_default();
+            let transform = tree.transform().cloned().unwrap_or_default();
+            let (quads, text) = if animated {
+                tree.generate_animated_render_data_untransformed(&self.renderer.interaction_state)
+            } else {
+                tree.generate_render_data_untransformed()
+            };
+            let base_z = quads
+                .iter()
+                .map(|q| q.position[2])
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(0.0);
+            self.rtt_trees.push(RttTree {
+                quads,
+                text,
+                bounds,
+                transform,
+                base_z,
+            });
+        } else {
+            let (mut quads, text) = if animated {
+                tree.generate_animated_render_data(&self.renderer.interaction_state)
+            } else {
+                tree.generate_render_data()
+            };
+            self.queue_scene_text(text);
 
-        // Render overlays on top (use logical size to match main tree coordinates)
-        let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
-        self.render_overlays(tree, &mut quads, viewport_w, viewport_h, true);
+            // Render overlays into this tree's batch before it is appended,
+            // so each tree carries its own overlays at its own z (use logical
+            // size to match main tree coordinates).
+            let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
+            self.render_overlays(tree, &mut quads, viewport_w, viewport_h, animated);
+
+            self.extend_quads(quads);
+        }
 
         // Push accessibility tree to OS (desktop AccessKit bridge)
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let Some(bridge) = &mut self.renderer.a11y_bridge {
+        if animated && let Some(bridge) = &mut self.renderer.a11y_bridge {
             let focused = self
                 .renderer
                 .interaction_state
@@ -2860,18 +2886,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 .and_then(|key| tree.find_view_by_key(key));
             bridge.update(tree, focused);
         }
-
-        // Merge any previously set explicit quads (from .quads() call) so that
-        // the pattern `.quads(&bg).animated_view_tree(&mut tree)` works correctly.
-        if let Some(explicit) = self.quads.take() {
-            let mut combined = Vec::with_capacity(explicit.len() + quads.len());
-            combined.extend_from_slice(explicit);
-            combined.extend(quads);
-            quads = combined;
-        }
-
-        self.view_tree_quads = Some(quads);
-        self
     }
 
     /// Appends extra quads on top of the view tree output.
@@ -2880,8 +2894,8 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// appear above the view tree but doesn't come from a ViewTree itself.
     /// Must be called after [`animated_view_tree`](Self::animated_view_tree).
     pub fn overlay_quads(mut self, extra: &[Quad]) -> Self {
-        if let Some(ref mut vt_quads) = self.view_tree_quads {
-            vt_quads.extend_from_slice(extra);
+        if let Some(ref mut accumulated) = self.accumulated_quads {
+            accumulated.extend_from_slice(extra);
         }
         self
     }
@@ -2920,12 +2934,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         tree: &mut crate::layout::ViewTree,
         alpha: f32,
     ) -> Self {
-        debug_assert!(
-            !self.used_add_view_tree,
-            "Cannot mix animated_clipped_view_tree() and add_view_tree() on the same frame."
-        );
-        self.used_view_tree = true;
-
         // Capture cursor and IME state for platform output
         self.capture_platform_state(tree);
 
@@ -3281,161 +3289,18 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
     }
 
-    /// Adds a ViewTree's render data to this frame.
-    ///
-    /// Unlike [`view_tree`](Self::view_tree) which replaces, this method accumulates.
-    /// Quads and text are merged, with later trees rendering according to z-index.
-    /// Use this for layered UIs with modals, tooltips, or overlays.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// renderer.frame(clear, time)?
-    ///     .add_view_tree(&mut main_tree)
-    ///     .add_view_tree(&mut modal_tree)  // Renders on top based on z-index
-    ///     .present()?;
-    /// ```
-    ///
-    /// # Panics (debug builds)
-    ///
-    /// Panics if mixed with `view_tree()` or `animated_view_tree()` on the same frame.
-    #[must_use]
-    pub fn add_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
-        let (w, h) = self.renderer.size();
-        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
-            eprintln!("Layout error in add_view_tree: {e}");
-            return self;
-        }
-        debug_assert!(
-            !self.used_view_tree,
-            "Cannot mix add_view_tree() and view_tree() on the same frame. \
-             Use add_view_tree() for all trees, or view_tree() for a single tree."
-        );
-        self.used_add_view_tree = true;
-
-        // Capture cursor for platform output (last tree with hover wins)
-        let cursor = self.cursor_for_hovered_view(tree);
-        if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
-            self.platform_cursor = Some(cursor);
-        }
-
-        // IME: any tree with a focused IME view enables it
-        if let Some(ime) = tree.focused_ime(&self.renderer.interaction_state) {
-            self.platform_ime = Some(ime);
-        }
-        // Auto-sync foreign texture viewports from layout
-        self.sync_foreign_viewports(tree);
-
-        // Check if this tree needs render-to-texture (has active RenderTransform)
-        if tree.needs_rtt() {
-            // Generate untransformed data and store for deferred RTT rendering
-            let bounds = tree.cached_bounds().unwrap_or_default();
-            let transform = tree.transform().cloned().unwrap_or_default();
-            let (quads, text) = tree.generate_render_data_untransformed();
-            let base_z = quads
-                .iter()
-                .map(|q| q.position[2])
-                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                .unwrap_or(0.0);
-            self.rtt_trees.push(RttTree {
-                quads,
-                text,
-                bounds,
-                transform,
-                base_z,
-            });
-        } else {
-            // Direct rendering path (no transform)
-            let (quads, text) = tree.generate_render_data();
-            self.queue_scene_text(text);
-            self.extend_quads(quads);
-        }
-        self
-    }
-
-    /// Adds a ViewTree with animated interactive styles to this frame.
-    ///
-    /// Like [`add_view_tree`](Self::add_view_tree), but applies interactive style
-    /// transitions (hover, focus, pressed, selected, disabled) to elements.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// renderer.frame(clear, time)?
-    ///     .add_animated_view_tree(&mut main_tree)
-    ///     .add_animated_view_tree(&mut modal_tree)
-    ///     .present()?;
-    /// ```
-    ///
-    /// # Panics (debug builds)
-    ///
-    /// Panics if mixed with `view_tree()` or `animated_view_tree()` on the same frame.
-    #[must_use]
-    pub fn add_animated_view_tree(mut self, tree: &mut crate::layout::ViewTree) -> Self {
-        let (w, h) = self.renderer.size();
-        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
-            eprintln!("Layout error in add_animated_view_tree: {e}");
-            return self;
-        }
-        debug_assert!(
-            !self.used_view_tree,
-            "Cannot mix add_animated_view_tree() and view_tree() on the same frame. \
-             Use add_animated_view_tree() for all trees, or animated_view_tree() for a single tree."
-        );
-        self.used_add_view_tree = true;
-
-        // Capture cursor for platform output (last tree with hover wins)
-        let cursor = self.cursor_for_hovered_view(tree);
-        if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
-            self.platform_cursor = Some(cursor);
-        }
-
-        // IME: any tree with a focused IME view enables it
-        if let Some(ime) = tree.focused_ime(&self.renderer.interaction_state) {
-            self.platform_ime = Some(ime);
-        }
-        // Auto-sync foreign texture viewports from layout
-        self.sync_foreign_viewports(tree);
-
-        // Set frame time for ContinuousAnimation evaluation
-        self.renderer.interaction_state.set_time(self.time);
-
-        // Check if this tree needs render-to-texture (has active RenderTransform)
-        if tree.needs_rtt() {
-            // Generate untransformed animated data and store for deferred RTT rendering
-            // Uses external interaction state for consistent animation handling
-            let bounds = tree.cached_bounds().unwrap_or_default();
-            let transform = tree.transform().cloned().unwrap_or_default();
-            let (quads, text) =
-                tree.generate_animated_render_data_untransformed(&self.renderer.interaction_state);
-            let base_z = quads
-                .iter()
-                .map(|q| q.position[2])
-                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                .unwrap_or(0.0);
-            self.rtt_trees.push(RttTree {
-                quads,
-                text,
-                bounds,
-                transform,
-                base_z,
-            });
-        } else {
-            // Direct rendering path (no transform)
-            let (quads, text) =
-                tree.generate_animated_render_data(&self.renderer.interaction_state);
-            self.queue_scene_text(text);
-            self.extend_quads(quads);
-        }
-        self
-    }
-
     /// Extends accumulated quads with a new batch.
+    ///
+    /// The first accumulation seeds the accumulator with any explicit
+    /// [`quads()`](Self::quads) set beforehand, so those keep their
+    /// explicit-first position ahead of tree content.
     fn extend_quads(&mut self, quads: Vec<Quad>) {
         if let Some(ref mut existing) = self.accumulated_quads {
             existing.extend(quads);
         } else {
-            self.accumulated_quads = Some(quads);
+            let mut accumulated = self.quads.take().map(<[Quad]>::to_vec).unwrap_or_default();
+            accumulated.extend(quads);
+            self.accumulated_quads = Some(accumulated);
         }
     }
 
@@ -3530,7 +3395,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// let (damage_quads, damage_text) = generate_damage_popups(&combat_log);
     ///
     /// renderer.frame(clear, time)?
-    ///     .add_view_tree(&hud_tree)           // Static HUD elements
+    ///     .view_tree(&mut hud_tree)           // Static HUD elements
     ///     .add_render_data(damage_quads, damage_text)  // Dynamic elements
     ///     .present()?;
     /// ```
@@ -3609,7 +3474,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             timestamps.begin_frame(&self.renderer.device, &self.renderer.queue);
         }
 
-        // Get effective quads (priority: accumulated > view_tree > explicit quads)
+        // Get effective quads: the accumulated scene if any tree/quads were
+        // added, otherwise explicit quads from a quads-only frame.
         // Accumulated quads from multiple sources must be sorted by z-index
         let quads = if let Some(ref mut accumulated) = self.accumulated_quads {
             // Sort by z-index (stable sort preserves tree order for equal z values)
@@ -3619,8 +3485,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
             accumulated.as_slice()
-        } else if let Some(ref vt_quads) = self.view_tree_quads {
-            vt_quads.as_slice()
         } else {
             self.quads.unwrap_or(&[])
         };

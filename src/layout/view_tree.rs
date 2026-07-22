@@ -1693,8 +1693,8 @@ impl ViewTree {
     /// });
     ///
     /// renderer.frame(clear, time)?
-    ///     .add_view_tree(&main_tree)
-    ///     .add_view_tree(&modal_tree) // Transform applied automatically
+    ///     .view_tree(&mut main_tree)
+    ///     .view_tree(&mut modal_tree) // Transform applied automatically
     ///     .present()?;
     /// ```
     pub fn set_transform(&mut self, transform: RenderTransform) {
@@ -2222,7 +2222,7 @@ impl ViewTree {
     ///
     /// Use this when you need explicit control over z-ordering or want to pre-merge
     /// trees before rendering. For simple layer stacking, prefer
-    /// [`Frame::add_view_tree`](crate::Renderer::frame) instead.
+    /// [`Frame::view_tree`](crate::Renderer::frame) instead.
     ///
     /// # Example
     ///
