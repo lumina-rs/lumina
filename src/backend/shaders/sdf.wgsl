@@ -2115,7 +2115,20 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         // full width `px`, floored for high-refresh stability) rather than the
         // two-pixel-wide smoothstep — tight enough that a grid-aligned hairline
         // covers a whole pixel, and graceful (0.5 + 0.5) when it straddles.
-        let inner_dist = dist + mat.border_width;
+        //
+        // Quantise the width to a whole number of device pixels so every equal
+        // border renders the same device thickness regardless of sub-pixel
+        // position — the "invasion of the border snappers" bug is deriving the
+        // width from two independently-rounded edges; we set it directly. Only
+        // borders that are already at least one device pixel are rounded; a
+        // genuinely sub-pixel border (e.g. a 0.5px glass rim) is left exact, so
+        // quantising never *thickens* an intentionally-hairline stroke — it is
+        // uniformly faint, which is not the snapper bug. `border_width` is
+        // logical and `frame.scale` is logical→device. A no-op at integer scale
+        // with integer widths; it bites at fractional scale.
+        let dev_bw = mat.border_width * frame.scale;
+        let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0) / frame.scale;
+        let inner_dist = dist + bw;
         let px = max(fwidth(dist), 0.5);
         let outer_cov = clamp(0.5 - dist / px, 0.0, 1.0);       // inside the shape
         let inner_cov = clamp(0.5 - inner_dist / px, 0.0, 1.0); // inside the fill

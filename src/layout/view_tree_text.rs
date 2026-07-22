@@ -406,6 +406,9 @@ pub fn generate_clipped_positioned_text(
                 alpha,
                 accumulated_opacity: 1.0,
                 fade_capture: super::types::FadeCapture::None,
+                // Inert here: the text walk emits glyphs, not snapped quads.
+                // Marked non-snappable so no shared code ever grid-snaps text.
+                dynamic: true,
             },
             &mut text_items,
             state,
@@ -749,6 +752,8 @@ fn generate_clipped_text_recursive(
                 alpha,
                 accumulated_opacity,
                 fade_capture: super::types::FadeCapture::None,
+                // Inert here (see the text-walk root): text is never grid-snapped.
+                dynamic: true,
             },
             text_items,
             state,

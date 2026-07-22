@@ -83,6 +83,9 @@ pub fn generate_clipped_scene(
             alpha,
             accumulated_opacity: 1.0,
             fade_capture: FadeCapture::None,
+            // A whole-tree render transform moves everything off the settled
+            // grid, so nothing snaps while it is active.
+            dynamic: apply_transform,
         },
         cached_scroll_keys,
         &mut raw_quads,
@@ -462,21 +465,25 @@ fn generate_clipped_scene_recursive(
     // becomes the flattened layer's blit opacity), which also means any scene
     // fragment cached beneath a fading key stores full-alpha content —
     // exit-ghost capture accounts for it via the opacity captured at removal.
-    let (base_x, base_y, accumulated_scale, accumulated_opacity) =
+    let (base_x, base_y, accumulated_scale, accumulated_opacity, node_transform_moves) =
         if let Some(nt) = tree.get_node_transform(view.id()) {
             let node_opacity = if fade_capture == FadeCapture::LiftRoot {
                 1.0
             } else {
                 nt.opacity
             };
+            // A NodeTransform that only fades (no offset, unit scale) leaves
+            // geometry on the settled grid; one that shifts or scales it does not.
+            let moves = nt.offset.0 != 0.0 || nt.offset.1 != 0.0 || nt.scale != 1.0;
             (
                 base_x + nt.offset.0 * accumulated_scale,
                 base_y + nt.offset.1 * accumulated_scale,
                 accumulated_scale * nt.scale,
                 incoming_opacity * node_opacity,
+                moves,
             )
         } else {
-            (base_x, base_y, accumulated_scale, incoming_opacity)
+            (base_x, base_y, accumulated_scale, incoming_opacity, false)
         };
 
     let base_width = layout.size.width * accumulated_scale;
@@ -505,6 +512,20 @@ fn generate_clipped_scene_recursive(
         // sibling grows, this view's bounds shrink, its origin stays put, its
         // visual hash is unchanged — and without size/context validation we'd
         // replay quads whose clip rect is the old wider bounds.
+        // Mirror the emit path's snap gate (using base style — for a replayed,
+        // non-dirty fragment it agrees with the effective style) so the cached
+        // position matches the emitted quads and tracks DPR.
+        let cache_static = geometry_is_static(
+            ctx.dynamic,
+            node_transform_moves,
+            accumulated_scale,
+            ctx.pos.camera.is_some(),
+            &view.style,
+        );
+        let cache_snap = {
+            let s = tree.scale_factor();
+            (cache_static && s > 0.0).then_some(s)
+        };
         let (x, y) = compute_absolute_position(
             tree,
             base_x,
@@ -514,6 +535,7 @@ fn generate_clipped_scene_recursive(
             accumulated_scale,
             apply_transform,
             &view.style,
+            cache_snap,
         );
         let current_size = (base_width, base_height);
         let current_ctx_hash = super::scene_cache::hash_traversal_context(
@@ -659,6 +681,31 @@ fn generate_clipped_scene_recursive(
     let ty = effective_style.translation[1] * combined_scale;
     let x = x + tx;
     let y = y + ty;
+
+    // Device-pixel snapping (crisp 1× borders/edges). Only for a static,
+    // axis-aligned node: there the rect below *is* the settled layout rect, so
+    // snapping it to the device grid can't quantise in-flight motion. Animated
+    // or scrolled subtrees (`dynamic`) and transformed/rotated ones are left
+    // sub-pixel. The identical gate runs in the cache-check path
+    // (`compute_absolute_position`) so a snapped fragment's stored position
+    // matches on replay and shifts — self-invalidating the cache — on a DPR
+    // change. `math::snap_rect_to_device` rounds each edge, keeping shared
+    // edges seam-free.
+    let node_static = geometry_is_static(
+        ctx.dynamic,
+        node_transform_moves,
+        accumulated_scale,
+        ctx.pos.camera.is_some(),
+        &effective_style,
+    );
+    let (x, y, width, height) = {
+        let s = tree.scale_factor();
+        if node_static && s > 0.0 {
+            crate::math::snap_rect_to_device(x, y, width, height, s)
+        } else {
+            (x, y, width, height)
+        }
+    };
 
     // Perspective: this view's own quads take the inherited camera; its
     // children inherit the view's own declaration, if any (nearest wins).
@@ -1132,8 +1179,12 @@ fn generate_clipped_scene_recursive(
 
     // Scroll offset (interpolated)
     let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) = tree
-        .get_scroll_offset_interpolated(view.id(), alpha)
+    let scroll_offset = tree.get_scroll_offset_interpolated(view.id(), alpha);
+    // A scroll container moves its children (not its own chrome), so they leave
+    // the settled grid and must not snap — consistently, whether or not the
+    // container is currently scrolled, so nothing pops on the first scroll tick.
+    let scrolls_children = scroll_offset.is_some();
+    let (child_x, child_y) = scroll_offset
         .map(|(scroll_x, scroll_y)| {
             (
                 base_x + tx + scroll_x * accumulated_scale,
@@ -1141,6 +1192,13 @@ fn generate_clipped_scene_recursive(
             )
         })
         .unwrap_or((base_x + tx, base_y + ty));
+
+    // Children inherit `dynamic` if this node moves/scales them off the grid,
+    // scrolls them, or introduces a perspective camera or a non-unit scale.
+    let child_dynamic = !node_static
+        || scrolls_children
+        || child_camera.is_some()
+        || (child_scale - 1.0).abs() > 1e-4;
 
     // Recurse with visibility culling
     for child in &view.children {
@@ -1172,6 +1230,7 @@ fn generate_clipped_scene_recursive(
                     FadeCapture::None => FadeCapture::None,
                     FadeCapture::LiftRoot | FadeCapture::Inside => FadeCapture::Inside,
                 },
+                dynamic: child_dynamic,
             },
             cached_scroll_keys,
             quads,
@@ -1415,6 +1474,34 @@ fn collect_descendant_scroll_containers(
 ///
 /// Used by the scene cache to determine position deltas without computing
 /// the full effective style.
+/// Whether a node's geometry sits on the settled layout grid — the gate for
+/// device-pixel snapping ([`crate::math::snap_rect_to_device`]).
+///
+/// False for anything moved off that grid: an inherited-`dynamic` subtree
+/// (animation/scroll/render-transform above), this node's own *moving*
+/// `NodeTransform`, a non-unit accumulated scale, an active perspective camera,
+/// a rotation, or a `translation`. When true, the emitted rect equals the
+/// settled layout rect, so snapping it cannot quantise in-flight motion into
+/// judder. Called identically from the emit path (with the effective style) and
+/// the cache-check path (with the base style) so a snapped fragment's stored
+/// position matches on replay — for a non-dirty (replayed) fragment the two
+/// styles agree on rotation/translation, since a change to either dirties it.
+fn geometry_is_static(
+    dynamic: bool,
+    node_transform_moves: bool,
+    accumulated_scale: f32,
+    camera_present: bool,
+    style: &crate::api::Style,
+) -> bool {
+    !dynamic
+        && !node_transform_moves
+        && (accumulated_scale - 1.0).abs() < 1e-4
+        && !camera_present
+        && style.rotation == 0.0
+        && style.rotation_3d.is_identity()
+        && style.translation == [0.0, 0.0]
+}
+
 fn compute_absolute_position(
     tree: &ViewTree,
     base_x: f32,
@@ -1424,6 +1511,10 @@ fn compute_absolute_position(
     accumulated_scale: f32,
     apply_transform: bool,
     style: &crate::api::Style,
+    // When `Some(scale)`, this node is snap-eligible (see `geometry_is_static`):
+    // snap the resolved position to the device grid exactly as the emit path
+    // does, so the cached position key matches the emitted quads and tracks DPR.
+    snap: Option<f32>,
 ) -> (f32, f32) {
     let (x, y) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
@@ -1447,5 +1538,14 @@ fn compute_absolute_position(
     let combined_scale = scale * accumulated_scale;
     let tx = style.translation[0] * combined_scale;
     let ty = style.translation[1] * combined_scale;
-    (x + tx, y + ty)
+    let (x, y) = (x + tx, y + ty);
+
+    if let Some(s) = snap {
+        // Snap the same rect the emit path snaps: size is base × render scale.
+        let (sx, sy, _, _) =
+            crate::math::snap_rect_to_device(x, y, base_width * scale, base_height * scale, s);
+        (sx, sy)
+    } else {
+        (x, y)
+    }
 }

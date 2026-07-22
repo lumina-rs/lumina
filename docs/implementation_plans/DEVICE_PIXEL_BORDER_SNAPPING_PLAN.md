@@ -86,6 +86,40 @@ it dictates the whole approach.
 
 ---
 
+## Where This Actually Helps: Taffy Rounds Logical, Not Device
+
+Taffy is constructed with rounding **on** (`TaffyTree::new()`, no
+`disable_rounding()`), so every laid-out box position and size is already an
+**integer logical pixel** — even an explicit `left(20.4)` arrives as `20`.
+
+The consequence, verified empirically, defines this feature's whole value domain:
+
+- **Integer DPR (1×, 2×, 3×):** integer-logical × integer-scale = integer device
+  px → static edges are **already on the device grid, already crisp**. Snapping is
+  a **no-op**, and the reported 2× button fringe was fixed by the coverage change
+  alone (`c616529`).
+- **Fractional DPR (1.5×, 1.25×, 1.75× — scaled Retina, Windows/Linux 150%, the
+  *common* desktop case):** integer-logical × 1.5 lands on a **half device pixel**
+  for odd extents. The box's top-left may be on-grid while its bottom-right
+  straddles — the observed "bottom/right border edges wash out, top/left stay
+  crisp" on lumina-builder's outlined button. Taffy's *logical* rounding cannot
+  fix this because the straddle is in *device* space. **This is where snapping
+  earns its place.**
+
+So the win is fractional-DPR crispness, not "1× vs 2×." Because it is a no-op at
+integer DPR, it adds **zero** golden churn to the (scale-1.0) test harness, and
+the behavioural proof lives at fractional scale — see the scene-level tests in
+`view_tree_tests.rs::device_pixel_snapping`, which assert every edge lands on the
+device grid at 1.5× and that rotated/dynamic content bypasses it.
+
+A deeper option remains open (not taken): disabling Taffy's logical rounding and
+rounding in device space instead would also let edges use the *finer* device grid
+at 2× (odd device px, which logical rounding can't reach). Bigger — it must
+replace what Taffy rounding guarantees (no cumulative drift, no 1px flex gaps) —
+so it is deferred unless integer-DPR sub-logical precision is wanted.
+
+---
+
 ## Avoiding the Border-Snapper Invasion
 
 Ref: Patrick Brosset, *Invasion of the Border Snappers* (2024). The classic
