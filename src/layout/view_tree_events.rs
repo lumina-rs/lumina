@@ -1286,7 +1286,6 @@ impl ViewTree {
         }
 
         // Check for interactive role (requires a11y feature)
-        #[cfg(feature = "a11y")]
         {
             use crate::a11y::Role;
             if matches!(

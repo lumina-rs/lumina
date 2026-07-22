@@ -68,7 +68,6 @@ pub use preferences::{
 pub use viewport::VisualViewportWatcher;
 
 // Re-export accessibility bridge for convenience (when a11y feature is enabled)
-#[cfg(feature = "a11y")]
 pub use crate::a11y::{
     WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
 };

@@ -234,7 +234,6 @@ impl ViewTree {
         let text = view.text_content().map(|tc| tc.text.clone());
 
         // Accessibility attributes (behind a11y feature)
-        #[cfg(feature = "a11y")]
         let (role, label, value, disabled, expanded, selected, checked) = {
             let a = &view.a11y;
             let role = match a.role {
@@ -251,9 +250,6 @@ impl ViewTree {
                 a.checked,
             )
         };
-        #[cfg(not(feature = "a11y"))]
-        let (role, label, value, disabled, expanded, selected, checked) =
-            (None, None, None, None, None, None, None);
 
         WidgetSnapshot {
             id,

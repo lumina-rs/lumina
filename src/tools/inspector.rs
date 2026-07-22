@@ -428,7 +428,6 @@ fn extract_text_data(view: &View) -> Option<TextInspectorData> {
 }
 
 /// Extracts accessibility inspector data from a [`View`] (requires `a11y` feature).
-#[cfg(feature = "a11y")]
 fn extract_a11y_data(view: &View) -> Option<A11yInspectorData> {
     let a11y = &view.a11y;
     Some(A11yInspectorData {
@@ -443,10 +442,6 @@ fn extract_a11y_data(view: &View) -> Option<A11yInspectorData> {
 }
 
 /// Extracts accessibility inspector data (stub when `a11y` feature is disabled).
-#[cfg(not(feature = "a11y"))]
-fn extract_a11y_data(_view: &View) -> Option<A11yInspectorData> {
-    None
-}
 
 /// Configuration for the visual inspector.
 #[derive(Debug, Clone)]

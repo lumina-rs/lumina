@@ -36,3 +36,14 @@ impl fmt::Display for MotionPreference {
         }
     }
 }
+
+/// Without the `desktop` feature there is no OS preference backend on native
+/// targets; this fallback keeps `MotionPreference::detect()` callable on every
+/// build (web and desktop builds provide real detection).
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop")))]
+impl MotionPreference {
+    /// Reports the default preference — no backend to query in this build.
+    pub fn detect() -> Self {
+        Self::default()
+    }
+}

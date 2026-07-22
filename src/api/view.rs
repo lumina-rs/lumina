@@ -3,7 +3,6 @@
 use std::any::Any;
 use std::borrow::Cow;
 
-#[cfg(feature = "a11y")]
 use crate::a11y::{AccessibilityAttrs, Live, Role};
 use crate::api::events::{
     Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent,
@@ -413,7 +412,6 @@ pub struct View {
     /// Text content for this view (used for layout intrinsic sizing and rendering)
     pub(crate) text_content: Option<TextContent>,
     /// Accessibility attributes for screen readers (requires `a11y` feature)
-    #[cfg(feature = "a11y")]
     pub(crate) a11y: AccessibilityAttrs,
     /// Optional event handlers (None for most views to save memory)
     pub(crate) handlers: Option<Box<EventHandlers>>,
@@ -500,7 +498,6 @@ impl View {
             style: Style::new(),
             children: Vec::new(),
             text_content: None,
-            #[cfg(feature = "a11y")]
             a11y: AccessibilityAttrs::default(),
             handlers: None,
             interactive: None,
@@ -564,7 +561,6 @@ impl View {
         self.children.clear(); // Retains Vec capacity
         self.text_content = None;
 
-        #[cfg(feature = "a11y")]
         {
             self.a11y = AccessibilityAttrs::default();
         }
@@ -1523,14 +1519,12 @@ impl View {
         self
     }
 
-    // === Accessibility Methods (requires `a11y` feature) ===
+    // === Accessibility Methods ===
     //
-    // NOTE: When the `a11y` feature is disabled, these methods are completely
-    // removed from the API (not stubbed). This is by design - see Phase 13 docs.
-    // Cross-platform code should use `#[cfg(feature = "a11y")]` blocks.
+    // Declaring semantics is plain data and always available; the `a11y`
+    // feature gates only the AccessKit backend that consumes it.
 
     /// Sets full accessibility attributes for this view.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn accessibility(mut self, attrs: AccessibilityAttrs) -> Self {
         self.a11y = attrs;
@@ -1540,7 +1534,6 @@ impl View {
     /// Sets the accessible label (name) for screen readers.
     ///
     /// This is the primary text that assistive technologies will announce.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.a11y.label = Some(label.into());
@@ -1548,7 +1541,6 @@ impl View {
     }
 
     /// Sets the accessible description for additional context.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y_description(mut self, desc: impl Into<String>) -> Self {
         self.a11y.description = Some(desc.into());
@@ -1556,7 +1548,6 @@ impl View {
     }
 
     /// Sets the semantic role for accessibility.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn role(mut self, role: Role) -> Self {
         self.a11y.role = role;
@@ -1564,7 +1555,6 @@ impl View {
     }
 
     /// Marks this view as disabled for accessibility.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y_disabled(mut self, disabled: bool) -> Self {
         self.a11y.disabled = disabled;
@@ -1574,7 +1564,6 @@ impl View {
     /// Hides this view from the accessibility tree.
     ///
     /// Use for decorative elements that don't convey meaningful information.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y_hidden(mut self, hidden: bool) -> Self {
         self.a11y.hidden = hidden;
@@ -1588,7 +1577,6 @@ impl View {
     /// Use [`Live::Polite`] for status updates that can wait for a pause
     /// (toasts, progress) and [`Live::Assertive`] for updates the user must
     /// hear immediately (errors).
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn live(mut self, live: Live) -> Self {
         self.a11y.live = live;
@@ -1596,7 +1584,6 @@ impl View {
     }
 
     /// Returns a reference to the accessibility attributes.
-    #[cfg(feature = "a11y")]
     #[inline]
     pub fn a11y(&self) -> &AccessibilityAttrs {
         &self.a11y
@@ -3374,7 +3361,6 @@ mod tests {
 
     // === Accessibility Tests (feature-gated) ===
 
-    #[cfg(feature = "a11y")]
     mod a11y_tests {
         use super::*;
         use crate::a11y::Role;

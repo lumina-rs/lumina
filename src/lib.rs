@@ -42,8 +42,9 @@ pub mod math;
 pub mod memory;
 pub mod ripple;
 
-// Accessibility module (requires a11y feature)
-#[cfg(feature = "a11y")]
+// Accessibility: declarative types (Role, attrs) are always available so
+// widgets can state their semantics unconditionally; the `a11y` feature gates
+// the AccessKit backend that consumes them.
 pub mod a11y;
 
 // Text rendering module (requires text feature)
@@ -77,7 +78,8 @@ pub mod testing;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use a11y::AccessibilityBridge;
 #[cfg(feature = "a11y")]
-pub use a11y::{AccessibilityAttrs, AccessibilityTreeBuilder, Live, Role};
+pub use a11y::AccessibilityTreeBuilder;
+pub use a11y::{AccessibilityAttrs, Live, Role};
 
 // Core API re-exports (always available)
 pub use api::{
@@ -260,7 +262,7 @@ pub use memory::{
 };
 
 // Web-specific re-exports (only on wasm32)
-#[cfg(all(target_arch = "wasm32", feature = "a11y"))]
+#[cfg(target_arch = "wasm32")]
 pub use a11y::{
     WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
 };
@@ -357,10 +359,11 @@ pub use platform::ColorScheme;
 // Desktop integration re-exports (non-WASM with desktop feature)
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
-    FileFilter, MenuEntry, MenuError, MenuItemDef, SubmenuDef, SystemPreferences, SystemTray,
-    TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
+    AppMenuBar, FileDialog, FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef,
+    SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
+#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
+pub use platform::{Clipboard, ClipboardError, ClipboardImage};
 
 // Developer tooling re-exports (requires devtools feature)
 #[cfg(feature = "devtools")]

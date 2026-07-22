@@ -51,18 +51,20 @@
 //! ```
 
 mod announcer;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod bridge;
 mod node;
+#[cfg(feature = "a11y")]
 mod tree;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use announcer::TextAnnouncer;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use bridge::AccessibilityBridge;
 pub use node::{AccessibilityAttrs, Live, Role};
+#[cfg(feature = "a11y")]
 pub use tree::{
     AccessibilityAction, AccessibilityTreeBuilder, build_node, convert_action, convert_live,
     convert_role, convert_text_field_role, view_id_to_node_id,
