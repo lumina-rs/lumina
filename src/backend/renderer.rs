@@ -748,7 +748,6 @@ impl<'window> Renderer<'window> {
         // This automatically skips rendering quads that are fully hidden behind opaque quads
         compositor.enable_occlusion_culling();
 
-        // Create texture manager
         let textures = TextureManager::new(&device);
 
         // HDR: create Rgba16Float intermediate target and tone mapping pipeline.
@@ -3595,7 +3594,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
         }
 
-        // Create command encoder
         let mut encoder =
             self.renderer
                 .device

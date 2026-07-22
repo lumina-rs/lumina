@@ -135,7 +135,6 @@ impl TextAnnouncer {
         new_cursor: usize,
         text: &str,
     ) -> Option<String> {
-        // Update state
         self.last_cursor = Some(new_cursor);
 
         // No movement
@@ -155,7 +154,6 @@ impl TextAnnouncer {
         // Extract the text that was passed over
         let (start, end) = if new > old { (old, new) } else { (new, old) };
 
-        // Get the text, handling unicode properly
         let passed = &text[start..end];
 
         if passed.is_empty() {

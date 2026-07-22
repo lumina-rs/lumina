@@ -479,11 +479,9 @@ impl<T: Interpolate> KeyframeAnimation<T> {
             1.0
         };
 
-        // Apply timing function for this segment
         let timing = self.get_timing_for_segment(start_idx);
         let eased_progress = timing.evaluate(segment_progress);
 
-        // Interpolate between keyframe values
         Some(start.value.lerp(&end.value, eased_progress))
     }
 

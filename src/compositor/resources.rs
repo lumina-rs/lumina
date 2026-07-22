@@ -1072,6 +1072,8 @@ pub struct CompositorResources {
     /// Instance buffer for background quads (Pass 1a/1b - scene rendering).
     ///
     /// Separate from foreground to prevent buffer overwrites between passes.
+    /// Bound via `.slice()` fresh each frame — no bind group holds a long-lived
+    /// reference — so the reallocation signal returned by an upload can be dropped.
     pub background_buffer: InstanceBuffer,
 
     /// Instance buffer for foreground quads (Pass 4 - overlay rendering).
@@ -1082,6 +1084,8 @@ pub struct CompositorResources {
     /// Instance buffer for solid backdrop regions (reduced transparency path).
     ///
     /// Used when accessibility settings request no blur effects.
+    /// Bound via `.slice()` fresh each frame — like `background_buffer`, its
+    /// upload reallocation signal can be dropped.
     pub solid_region_buffer: InstanceBuffer,
 
     /// Instance buffer for render-to-texture passes (RTT).

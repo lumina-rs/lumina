@@ -24,8 +24,8 @@ pub(crate) struct Viewport {
 ///
 /// Groups the four rect arrays that define how a backdrop region is composited:
 /// where to sample, where to scissor, the physical bounds, and corner radii.
-/// These four `[f32/u32; 4]` arrays were previously four consecutive positional
-/// parameters — easy to transpose silently.
+/// Bundling these four `[f32/u32; 4]` arrays in one struct — rather than passing
+/// them as four consecutive positional parameters — prevents silently transposing them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CompositeGeometry {
     /// UV source rect for sampling the blurred region texture.

@@ -228,7 +228,6 @@ impl TextClipboard for EditableText {
             self.delete_selection();
         }
 
-        // Insert at cursor position
         let pos = self.selection.active;
         self.text.insert_str(pos, text);
 
@@ -246,7 +245,6 @@ impl TextClipboard for EditableText {
         let start = self.selection.start();
         let end = self.selection.end();
 
-        // Remove the selected range
         self.text.replace_range(start..end, "");
 
         // Move cursor to start of deleted range

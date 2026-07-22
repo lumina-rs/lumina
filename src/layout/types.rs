@@ -571,7 +571,6 @@ impl RenderTransform {
     pub fn apply_to_bounds(&self, bounds: Rect) -> Rect {
         // Get the top-left corner after transformation
         let (x, y) = self.apply_scale(bounds.x, bounds.y, &bounds);
-        // Scale the dimensions
         let width = bounds.width * self.scale;
         let height = bounds.height * self.scale;
         Rect::new(x, y, width, height)

@@ -211,7 +211,6 @@ impl KawasePipeline {
             cache: None,
         });
 
-        // Create sampler for blur texture sampling
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Kawase Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -712,7 +711,6 @@ impl KawaseStencilPipeline {
         let iterations = iterations.max(1);
         let mut result_in_a = false;
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Kawase Stencil Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,

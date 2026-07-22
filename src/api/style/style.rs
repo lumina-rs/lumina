@@ -624,7 +624,7 @@ impl Style {
             gradient_color_space: crate::backend::gradients::ColorSpace::LinearSrgb,
             advanced_gradient_id: 0,
             inline_gradient: None,
-            // Material defaults
+            // Texture defaults
             texture: TextureId::NONE,
             texture_mix: 0.0,
             texture_scale: [1.0, 1.0],
@@ -2117,7 +2117,7 @@ impl Style {
     #[inline]
     pub const fn advanced_gradient(mut self, gradient_id: u32) -> Self {
         self.advanced_gradient_id = gradient_id;
-        self.gradient_enabled = true; // Enable gradient path
+        self.gradient_enabled = true;
         self
     }
 

@@ -863,7 +863,6 @@ impl MaterialPipeline {
             mapped_at_creation: false,
         });
 
-        // Create dynamic uniform bind group
         let dynamic_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Dynamic Uniform Bind Group"),
             layout: &dynamic_uniform_bind_group_layout,
@@ -877,7 +876,6 @@ impl MaterialPipeline {
             }],
         });
 
-        // Create uniform bind group
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
@@ -887,7 +885,6 @@ impl MaterialPipeline {
             }],
         });
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Material Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1147,7 +1144,6 @@ impl MaterialPipeline {
             }
         }
 
-        // Select pipeline based on whether effects are needed
         let pipeline = if Self::needs_material_effects(params) {
             &self.material_pipeline
         } else {
@@ -1311,7 +1307,6 @@ impl MaterialPipeline {
         let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
-        // Get or create cached bind groups
         let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
             return;
         };
@@ -1417,7 +1412,6 @@ impl MaterialPipeline {
         let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
-        // Get or create cached bind groups
         let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
             return;
         };
@@ -1635,7 +1629,6 @@ impl MaterialPipeline {
             }
         }
 
-        // Select pipeline based on whether effects are needed
         let pipeline = if Self::needs_material_effects(params) {
             &self.dynamic_material_pipeline
         } else {
@@ -1894,7 +1887,6 @@ impl MaterialPipeline {
         let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
         self.update_adaptive_uniforms(queue, &adaptive_uniforms);
 
-        // Get or create cached bind groups
         let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
             return;
         };

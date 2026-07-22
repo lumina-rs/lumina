@@ -87,12 +87,10 @@ impl StyleCache {
             style: style_name.to_string(),
         };
 
-        // Check cache first
         if let Some(style) = self.styles.get(&key) {
             return Some(style.clone());
         }
 
-        // Compute and cache
         let theme = themes.get(theme_name)?;
         let style = theme.get_style(style_name)?;
 
@@ -125,12 +123,10 @@ impl StyleCache {
             style: style_name.to_string(),
         };
 
-        // Check cache first
         if let Some(style) = self.styles.get(&key) {
             return Some(style.clone());
         }
 
-        // Compute and cache
         let style = theme.get_style(style_name)?;
         self.styles.insert(key, style.clone());
         Some(style)

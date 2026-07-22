@@ -244,7 +244,6 @@ impl TextPipeline {
             }],
         });
 
-        // Create sampler for glyph atlas
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Text Atlas Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -598,7 +597,6 @@ impl StyledTextPipeline {
             }],
         });
 
-        // Create sampler for glyph atlas
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Styled Text Atlas Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,

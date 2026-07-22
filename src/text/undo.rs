@@ -172,7 +172,6 @@ impl UndoManager {
         // Clear redo stack on new edit
         self.redo_stack.clear();
 
-        // Apply the command and get the inverse
         let inverse = command.apply(text, cursor);
 
         // Try to merge with pending action if group is open
@@ -188,7 +187,6 @@ impl UndoManager {
         // Can't merge - flush any pending action to the undo stack
         self.flush_pending();
 
-        // Start new pending action
         self.pending_action = Some(Box::new(command));
         self.group_closed = false;
 

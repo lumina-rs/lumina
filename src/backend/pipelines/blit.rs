@@ -342,7 +342,6 @@ impl BlitPipeline {
             cache: None,
         });
 
-        // Create uniform buffer
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Blit Uniform Buffer"),
             size: std::mem::size_of::<BlitUniforms>() as u64,
@@ -350,7 +349,6 @@ impl BlitPipeline {
             mapped_at_creation: false,
         });
 
-        // Create uniform bind group
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Blit Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
@@ -360,7 +358,6 @@ impl BlitPipeline {
             }],
         });
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Blit Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -514,7 +511,6 @@ impl BlitPipeline {
         };
         self.update_uniforms(queue, &uniforms);
 
-        // Get or create cached bind group
         let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
             return;
         };

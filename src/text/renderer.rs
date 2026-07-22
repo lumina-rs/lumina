@@ -749,7 +749,6 @@ impl TextRenderer {
             self.evict_lru_entries();
         }
 
-        // Store in cache
         let entry = BufferCacheEntry {
             buffer: buffer.clone(),
             last_access_frame: self.current_frame,

@@ -311,7 +311,6 @@ impl DualFilterPipeline {
                 cache: None,
             });
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("DualFilter Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -746,7 +745,6 @@ impl DualFilterPipeline {
                 cache: None,
             });
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("DualFilter Stencil Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
