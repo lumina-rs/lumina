@@ -82,10 +82,23 @@ non-finite / non-positive-scale inputs through. 6 unit tests.
 
 - `TraversalContext` gains `dynamic: bool` (`types.rs`), set once a node
   contributes animation/transform — a *moving* `NodeTransform` (offset ≠ 0 or
-  scale ≠ 1; a pure fade stays static), an active whole-tree render transform, a
-  `translation`, a scroll offset for its children, a perspective camera, or a
-  non-unit accumulated scale — and inherited by all descendants. The text walk
-  (`view_tree_text.rs`) sets it `true` (inert: text is never grid-snapped).
+  scale ≠ 1; a pure fade stays static), an *animating* whole-tree render
+  transform, a `translation`, a scroll offset for its children, a perspective
+  camera, or a non-unit accumulated scale — and inherited by all descendants.
+  The text walk (`view_tree_text.rs`) sets it `true` (inert: text is never
+  grid-snapped).
+- A whole-tree render transform that is a **pure translation** (unit scale,
+  full opacity, no RTT lock) does *not* mark the tree dynamic: it is resting
+  positioning — an overlay centered by the resolver at `(vw − w) / 2` — and
+  `ViewTree::effective_render_transform` snaps its offset to the device grid,
+  so the subtree stays snappable. Without this, everything inside an overlay
+  was permanently un-snappable and a fractional centering offset washed its
+  1px borders into an uneven fringe (the lumina-builder preferences-modal
+  bug). Animating transforms (non-unit scale, partial opacity, `force_rtt`)
+  stay dynamic and sub-pixel; overlay enter/exit springs ride the downstream
+  per-quad `LayerTransform` and never see the snap. Overlay trees inherit the
+  parent tree's scale factor (`set_overlay`, `set_scale_factor`) since they
+  share its framebuffer grid.
 - `geometry_is_static(dynamic, node_transform_moves, accumulated_scale,
   camera_present, style)` is the gate, evaluated identically in the emit path
   (with the effective style) and the cache-check path (with the base style).
