@@ -12696,7 +12696,12 @@ mod device_pixel_snapping {
         tree.compute_layout(400.0, 200.0).expect("layout");
 
         let edges = only_quad_edges(&tree);
-        for (name, edge) in [("left", edges[0]), ("top", edges[1]), ("right", edges[2]), ("bottom", edges[3])] {
+        for (name, edge) in [
+            ("left", edges[0]),
+            ("top", edges[1]),
+            ("right", edges[2]),
+            ("bottom", edges[3]),
+        ] {
             let dev = edge * 1.5;
             assert!(
                 (dev - dev.round()).abs() < 0.01,
@@ -12734,7 +12739,10 @@ mod device_pixel_snapping {
         let edges = only_quad_edges(&tree);
         for edge in edges {
             let dev = edge * 2.0;
-            assert!((dev - dev.round()).abs() < 0.01, "edge {edge} off grid at 2×");
+            assert!(
+                (dev - dev.round()).abs() < 0.01,
+                "edge {edge} off grid at 2×"
+            );
         }
         // No-op: extents remain integer-logical (nothing needed moving).
         assert!(((edges[2] - edges[0]) - 201.0).abs() < 0.01);
@@ -12825,13 +12833,12 @@ mod device_pixel_snapping {
     /// per-subtree snap inside the overlay round to the wrong grid.
     #[test]
     fn overlay_tree_inherits_scale_factor() {
-        let mut tree = ViewTree::new(View::new().with_style(|s| s.width(400.0).height(200.0)))
-            .expect("tree");
+        let mut tree =
+            ViewTree::new(View::new().with_style(|s| s.width(400.0).height(200.0))).expect("tree");
         tree.set_scale_factor(2.0);
 
-        let overlay_tree =
-            ViewTree::new(View::new().with_style(|s| s.width(100.0).height(100.0)))
-                .expect("overlay tree");
+        let overlay_tree = ViewTree::new(View::new().with_style(|s| s.width(100.0).height(100.0)))
+            .expect("overlay tree");
         assert!((overlay_tree.scale_factor() - 1.0).abs() < f32::EPSILON);
         tree.set_overlay(crate::layout::OverlayLayer::new("m", overlay_tree));
         let stamped = tree.overlays().next().expect("overlay").tree.scale_factor();

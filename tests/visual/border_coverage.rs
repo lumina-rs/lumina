@@ -236,7 +236,8 @@ fn settled_overlay_fractional_offset_border_saturates() {
             .background(Color::srgb(0.05, 0.05, 0.05))
     });
     let mut tree = ViewTree::new(root).expect("root tree");
-    tree.compute_layout(W as f32, H as f32).expect("root layout");
+    tree.compute_layout(W as f32, H as f32)
+        .expect("root layout");
 
     let mut overlay_tree = ViewTree::new(card).expect("overlay tree");
     overlay_tree

@@ -1538,7 +1538,9 @@ fn compute_absolute_position(
     };
 
     let scale = if apply_transform {
-        tree.effective_render_transform().map(|t| t.scale).unwrap_or(1.0)
+        tree.effective_render_transform()
+            .map(|t| t.scale)
+            .unwrap_or(1.0)
     } else {
         1.0
     };
