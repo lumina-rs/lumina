@@ -17,6 +17,7 @@ mod blur;
 pub mod corner_radius;
 pub mod keyframe;
 pub mod material;
+pub mod pixel_snap;
 pub mod projection;
 pub mod quaternion;
 pub mod sdf;
@@ -30,6 +31,7 @@ pub use animation_events::{
 pub use blur::{calculate_gaussian_weights, gaussian_radius};
 pub use corner_radius::normalize_corner_radii;
 pub use keyframe::{Interpolate, Keyframe, KeyframeAnimation, RepeatMode, keyframes};
+pub use pixel_snap::snap_rect_to_device;
 pub use projection::{distance_scale, world_to_screen};
 pub use spring::{Spring, Spring1D, spring_step};
 pub use timing::{CubicBezier, TimedAnimation, TimingFunction, lerp_with_timing};

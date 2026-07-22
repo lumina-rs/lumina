@@ -12643,3 +12643,130 @@ mod grid_layout {
         );
     }
 }
+
+mod device_pixel_snapping {
+    //! Static, axis-aligned geometry is snapped to the *device* pixel grid so a
+    //! 1px border/edge renders crisp; animated or transformed geometry is left
+    //! sub-pixel. Taffy already rounds layout to integer *logical* pixels, which
+    //! only lands on the device grid at *integer* DPR — at fractional DPR (scaled
+    //! Retina, Windows/Linux 150%, the very common case) an integer-logical edge
+    //! maps to a half device pixel and straddles, washing out (bottom/right edges
+    //! of an outlined button reading fainter than top/left). Snapping is what puts
+    //! every edge back on the device grid there.
+
+    use super::*;
+
+    /// The single background quad's `[left, top, right, bottom]` logical edges.
+    fn only_quad_edges(tree: &ViewTree) -> [f32; 4] {
+        let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+        let quads: Vec<_> = scene
+            .quad_groups
+            .iter()
+            .flat_map(|g| g.quads.iter())
+            .collect();
+        assert_eq!(quads.len(), 1, "fixture must emit exactly one quad");
+        let q = quads[0];
+        [
+            q.position[0],
+            q.position[1],
+            q.position[0] + q.size[0],
+            q.position[1] + q.size[1],
+        ]
+    }
+
+    /// A static box with odd extents: at 1.5× its right/bottom edges fall on half
+    /// device pixels (the straddle). Snapping must return every edge to the device
+    /// grid, and must actually move the straddling edges off the integer-logical
+    /// grid to do so (proof it wasn't a no-op).
+    #[test]
+    fn static_edges_snap_to_device_grid_at_fractional_scale() {
+        let boxv = View::new().with_style(|s| {
+            s.absolute()
+                .left(20.0)
+                .top(20.0)
+                .width(201.0)
+                .height(71.0)
+                .background(Color::WHITE)
+        });
+        let root = View::new()
+            .with_style(|s| s.width(400.0).height(200.0))
+            .child(boxv);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_scale_factor(1.5);
+        tree.compute_layout(400.0, 200.0).expect("layout");
+
+        let edges = only_quad_edges(&tree);
+        for (name, edge) in [("left", edges[0]), ("top", edges[1]), ("right", edges[2]), ("bottom", edges[3])] {
+            let dev = edge * 1.5;
+            assert!(
+                (dev - dev.round()).abs() < 0.01,
+                "{name} edge {edge} off the device grid at 1.5×: device={dev}"
+            );
+        }
+        // Non-vacuous: a straddling edge was moved off the integer-logical grid.
+        let width = edges[2] - edges[0];
+        let height = edges[3] - edges[1];
+        assert!(
+            (width - width.round()).abs() > 0.01 || (height - height.round()).abs() > 0.01,
+            "snap must move a straddling edge off integer-logical (w={width} h={height})"
+        );
+    }
+
+    /// At integer DPR the same box is already on the device grid (Taffy's logical
+    /// rounding suffices), so snapping is a no-op — the extents stay integral.
+    #[test]
+    fn static_edges_already_on_grid_at_integer_scale() {
+        let boxv = View::new().with_style(|s| {
+            s.absolute()
+                .left(20.0)
+                .top(20.0)
+                .width(201.0)
+                .height(71.0)
+                .background(Color::WHITE)
+        });
+        let root = View::new()
+            .with_style(|s| s.width(400.0).height(200.0))
+            .child(boxv);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_scale_factor(2.0);
+        tree.compute_layout(400.0, 200.0).expect("layout");
+
+        let edges = only_quad_edges(&tree);
+        for edge in edges {
+            let dev = edge * 2.0;
+            assert!((dev - dev.round()).abs() < 0.01, "edge {edge} off grid at 2×");
+        }
+        // No-op: extents remain integer-logical (nothing needed moving).
+        assert!(((edges[2] - edges[0]) - 201.0).abs() < 0.01);
+        assert!(((edges[3] - edges[1]) - 71.0).abs() < 0.01);
+    }
+
+    /// A rotated box is not axis-aligned, so it bypasses snapping and keeps its
+    /// sub-pixel (integer-logical) position — its bottom edge stays on the half
+    /// device pixel at 1.5×, unsnapped.
+    #[test]
+    fn rotated_box_bypasses_snapping() {
+        let boxv = View::new().with_style(|s| {
+            s.absolute()
+                .left(20.0)
+                .top(20.0)
+                .width(201.0)
+                .height(71.0)
+                .rotate(0.1)
+                .background(Color::WHITE)
+        });
+        let root = View::new()
+            .with_style(|s| s.width(400.0).height(200.0))
+            .child(boxv);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_scale_factor(1.5);
+        tree.compute_layout(400.0, 200.0).expect("layout");
+
+        let edges = only_quad_edges(&tree);
+        let dev_bottom = edges[3] * 1.5;
+        assert!(
+            (dev_bottom - dev_bottom.round()).abs() > 0.1,
+            "rotated box must keep its unsnapped sub-pixel position (device bottom={dev_bottom})"
+        );
+    }
+}

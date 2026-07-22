@@ -74,9 +74,9 @@ it dictates the whole approach.
    visible pixel — which is why the snap must be **consistent across all
    axis-aligned boxes**, not scoped to bordered ones.
 3. **Snap in device space, store logical.** `x_snapped_logical = round(x_logical
-   × scale) / scale`. `scale` = `tree.scale_factor()` (`view_tree_winit.rs:185`),
-   reachable inside `view_tree_render` with **no signature change** (the render
-   fns already hold `tree`).
+   × scale) / scale` — the pure `math::snap_rect_to_device`. `scale` =
+   `tree.scale_factor()` (`view_tree_winit.rs:185`), reachable inside the scene
+   traversal with **no signature change** (the fns already hold `tree`).
 4. **Integer scales are exact; fractional scales are honest.** At scale ∈ {1,2,3}
    snapping is exact and seam-free. Fractional UI scale (e.g. 1.5) snaps to the
    real device grid — still crisp per-edge, and the shared-edge rule still holds.
@@ -85,6 +85,71 @@ it dictates the whole approach.
    the conserved-partition coverage and do not snap (no axis-aligned grid).
 
 ---
+
+## Where This Actually Helps: Taffy Rounds Logical, Not Device
+
+Taffy is constructed with rounding **on** (`TaffyTree::new()`, no
+`disable_rounding()`), so every laid-out box position and size is already an
+**integer logical pixel** — even an explicit `left(20.4)` arrives as `20`.
+
+The consequence, verified empirically, defines this feature's whole value domain:
+
+- **Integer DPR (1×, 2×, 3×):** integer-logical × integer-scale = integer device
+  px → static edges are **already on the device grid, already crisp**. Snapping is
+  a **no-op**, and the reported 2× button fringe was fixed by the coverage change
+  alone (`c616529`).
+- **Fractional DPR (1.5×, 1.25×, 1.75× — scaled Retina, Windows/Linux 150%, the
+  *common* desktop case):** integer-logical × 1.5 lands on a **half device pixel**
+  for odd extents. The box's top-left may be on-grid while its bottom-right
+  straddles — the observed "bottom/right border edges wash out, top/left stay
+  crisp" on lumina-builder's outlined button. Taffy's *logical* rounding cannot
+  fix this because the straddle is in *device* space. **This is where snapping
+  earns its place.**
+
+So the win is fractional-DPR crispness, not "1× vs 2×." Because it is a no-op at
+integer DPR, it adds **zero** golden churn to the (scale-1.0) test harness, and
+the behavioural proof lives at fractional scale — see the scene-level tests in
+`view_tree_tests.rs::device_pixel_snapping`, which assert every edge lands on the
+device grid at 1.5× and that rotated/dynamic content bypasses it.
+
+A deeper option remains open (not taken): disabling Taffy's logical rounding and
+rounding in device space instead would also let edges use the *finer* device grid
+at 2× (odd device px, which logical rounding can't reach). Bigger — it must
+replace what Taffy rounding guarantees (no cumulative drift, no 1px flex gaps) —
+so it is deferred unless integer-DPR sub-logical precision is wanted.
+
+---
+
+## Avoiding the Border-Snapper Invasion
+
+Ref: Patrick Brosset, *Invasion of the Border Snappers* (2024). The classic
+browser bug: the border **box** is snapped, but the border **width** is left to
+fall out as "whatever device pixels remain between the snapped outer edge and the
+snapped inner edge." At fractional device positions that remainder is 1px on some
+elements and 2px (or 0) on others, so a row of identical 1px borders renders
+visibly uneven. The width is the victim because it is *derived* from two
+independently-rounded edges.
+
+Two design choices keep Lumina out of it:
+
+1. **Quantise the border width directly, never derive it.** Phase 1c sets
+   `bw = max(round(border_width × scale), 1) / scale` in the fragment — every 1px
+   border is *exactly* one device pixel, identically, wherever its box sits. The
+   inner edge is then `snapped_outer − bw`, so it too lands on the grid. Borders
+   never come out 1px-here/2px-there.
+2. **Snap edges, not position+size** (Principle 2), so a shared logical edge maps
+   to one shared device edge — no doubled hairline where two boxes abut.
+
+**Residual, stated honestly:** at *fractional* scale two equal-width boxes can
+differ by ±1 device px in **box size** (not border width) — inherent to snapping
+at fractional scale, and exactly what browsers do. It vanishes at integer scale
+(1×/2×/3×), which is what real hardware — including the 1× panels this plan
+targets — actually runs; the article's ugly cases are all fractional browser
+*zoom*, a different regime. The border *thickness*, which is what the eye reads
+as "uneven borders," stays uniform via choice 1.
+
+Guard: a **row of adjacent 1px-bordered boxes must render uniform border
+thickness** (Phase 3). This is the regression test that keeps the invasion out.
 
 ## Cache Interaction
 
@@ -103,27 +168,48 @@ snapped positions in the cache across scale changes.
 
 ### Phase 1 — Snap the settled layout rect
 
-**1a.** In `view_tree_render.rs`, immediately after computing `x, y, width,
-height` (line 216–219) and **before** the render-transform block (224), snap in
-device space using `tree.scale_factor()`:
-- Compute device edges `left = round(x·s)`, `top = round(y·s)`,
-  `right = round((x+width)·s)`, `bottom = round((y+height)·s)`.
-- Store back logical: `x = left/s`, `y = top/s`, `width = (right−left)/s`,
-  `height = (bottom−top)/s`.
-- Guard `right>left`, `bottom>top` (never collapse a box to zero).
-- Gate on `s > 0`, axis-aligned, identity rotation, no perspective. Skip when a
-  render transform with non-identity scale is active *and animating* (zoom) —
-  snap the pre-zoom rect, let the zoom scale ride on top like the offset.
+> **Code-reality correction (found during implementation):** the settled rect is
+> *not* isolated at a single line. In `view_tree_scene.rs` the final box origin
+> `(x, y)` (~line 661) already has every animated source folded in — NodeTransform
+> offset (~465), render transform (~619), `style.translation` (~658), and scroll
+> (via `parent_x`). There is no clean "before offsets" point to snap. Instead we
+> snap the **final** `(x, y, w, h)` **only for static, axis-aligned subtrees**,
+> where by definition all those offsets are zero/identity so the final rect *is*
+> the settled layout rect — and nothing in that subtree can judder because
+> nothing there is animating. Animated/scrolled subtrees are gated out and stay
+> sub-pixel. A frame-global gate is wrong (it would pop unrelated static content
+> when any animation starts/stops); the gate is **per-subtree**.
 
-**1b.** Re-derive corner radii against the snapped size (they flow through the
-existing overlap-normalisation downstream; feed snapped `width/height`).
+**1a. Per-subtree `dynamic` flag.** Add a `dynamic: bool` to `TraversalContext`,
+set once it becomes true and inherited by all descendants. It turns true when a
+node contributes animation/transform: a `NodeTransform` (offset or scale), an
+active whole-tree `render_transform`, a non-zero `style.translation`, entry into
+a scroll container (`scroll_key` becomes `Some`), or `accumulated_scale ≠ 1`.
 
-**1c.** Companion **border-width quantisation** in the fragment border branch
+**1b. Snap at emit, gated.** Where the final `(x, y, width, height)` is computed
+(~661), if `!dynamic` and the geometry is axis-aligned (`ctx.pos.camera.is_none()`,
+identity instance rotation) and `s = tree.scale_factor() > 0`, replace the rect
+with `math::snap_rect_to_device(x, y, width, height, s)`. Re-derive corner radii
+against the snapped size (they flow through the existing overlap normalisation).
+
+**1c. Mirror it in the cache-check path.** `compute_absolute_position` (~1418) is
+the *other* place the position is computed (for cache validation, ~508). It must
+apply the identical gate+snap, or a cached fragment's stored position diverges
+from the emitted one and the fragment thrashes. The cache's `size` comparison
+stays on the *unsnapped* base size (both store base), so only position needs the
+mirror. On a scale change the recomputed snapped position differs from the cached
+one → `context_matches` is false → the fragment regenerates: the cache
+**self-invalidates** on DPR change through the position check (see Cache
+Interaction), so no separate epoch bump is required.
+
+**1d. Companion border-width quantisation** in the fragment border branch
 (`sdf.wgsl:2101`): `bw = max(round(mat.border_width × frame.scale), 1.0) /
 frame.scale`, feed `bw` into `inner_dist`. Guarantees a snapped edge carries a
-whole-device-pixel band (never sub-pixel, never zero) without touching the
-conserved-partition coverage math. WebGPU-safe (arithmetic on an existing
-uniform; no new `textureSample` flow, no bindings).
+whole-device-pixel band (never sub-pixel, never zero) and keeps every equal
+border the same device thickness — the direct-quantise-not-derive rule from
+*Avoiding the Border-Snapper Invasion*. Doesn't touch the conserved-partition
+coverage math. WebGPU-safe (arithmetic on an existing uniform; no new
+`textureSample` flow, no bindings).
 
 ### Phase 2 — Cache epoch on scale change
 
@@ -149,6 +235,9 @@ straddle; 2.0/3.0 for integer-scale correctness).
   **not** quantise the slide). This is the regression guard for the hard
   constraint; it must fail a naive "snap final position" implementation.
 - **Scroll stays smooth:** rows crisp, scroll offset sub-pixel — combined check.
+- **No border-snapper invasion:** a row of adjacent 1px-bordered boxes must
+  render **uniform** border thickness (every border the same device-pixel width).
+  Guards the direct-quantise-not-derive rule against regression.
 - **Rotated bypass:** a rotated bordered card golden is unchanged (snap skipped).
 - **Integer-scale correctness:** the `border_coverage` scenarios at 2.0/3.0 stay
   uniform and crisp.

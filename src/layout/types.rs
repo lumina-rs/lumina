@@ -1263,6 +1263,16 @@ pub struct TraversalContext<'a> {
     /// whether a fading node lifts its opacity into a [`FadeLayer`],
     /// premultiplies, or is the capture's own root.
     pub fade_capture: FadeCapture,
+    /// Whether this subtree carries any animation or transform that moves its
+    /// geometry off the settled layout grid — a `NodeTransform`, an active
+    /// whole-tree render transform, a `translation`, a scroll offset, or a
+    /// non-unit accumulated scale. Set once and inherited by all descendants.
+    ///
+    /// Device-pixel snapping (for crisp 1× borders/edges) applies only where
+    /// this is `false`: there the emitted rect *is* the settled layout rect, so
+    /// snapping it can't quantise in-flight motion into judder. Animated and
+    /// scrolled subtrees stay sub-pixel-smooth.
+    pub dynamic: bool,
 }
 
 /// Traversal state for group-opacity capture (see [`FadeLayer`]).
