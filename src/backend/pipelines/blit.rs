@@ -1155,7 +1155,11 @@ impl MaskedBlitPipeline {
             dest_rect: params.dest_rect,
             viewport_size: params.viewport_size,
             opacity: params.opacity,
-            source_premultiplied: 0.0,
+            // The masked-blit source is always an RTT rendered over a
+            // transparent clear (alpha-mask content passes), so its fringes
+            // hold premultiplied color; un-premultiply in the shader so the
+            // straight-alpha blend doesn't weight them by alpha twice.
+            source_premultiplied: 1.0,
         };
 
         // Isolated uniform buffer (avoids GPU race conditions with multiple blits)

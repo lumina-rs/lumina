@@ -245,7 +245,17 @@ var mask_sampler: sampler;
 fn fs_masked_blit(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample source (children content) — same as fs_copy
     // Sample unconditionally for WebGPU uniform control flow
-    let source_color = textureSample(source_texture, source_sampler, in.uv);
+    var source_color = textureSample(source_texture, source_sampler, in.uv);
+
+    // Un-premultiply RTT sources — same as fs_copy. The source RTT renders
+    // over a transparent clear, so its antialiased fringes hold premultiplied
+    // color; the straight-alpha blend below would weight them by alpha a
+    // second time, darkening every partial-coverage pixel toward black.
+    let straight = source_color.rgb / max(source_color.a, 1e-4);
+    source_color = vec4(
+        mix(source_color.rgb, straight, uniforms.source_premultiplied),
+        source_color.a,
+    );
 
     // Sample mask texture using the same UV as source
     // Both textures cover the same logical region (the masked container's bounds)

@@ -1721,6 +1721,31 @@ impl ViewTree {
         self.render_transform.as_ref()
     }
 
+    /// The render transform as rendering should apply it: a pure translation
+    /// (see [`RenderTransform::is_pure_translation`]) has its offset snapped
+    /// to the device-pixel grid.
+    ///
+    /// A resting offset is positioning, not motion — an overlay centered at
+    /// `(vw - w) / 2` lands on a fractional device pixel whenever that
+    /// division doesn't come out even, which pushes every edge in the
+    /// subtree off the grid and washes out 1px borders. Snapping here keeps
+    /// the whole subtree on the grid it was laid out for. Animating
+    /// transforms (non-unit scale, partial opacity, `force_rtt`) pass
+    /// through untouched so motion stays sub-pixel; overlay enter/exit
+    /// springs ride a separate per-quad `LayerTransform` downstream and
+    /// never see this snap.
+    pub(crate) fn effective_render_transform(&self) -> Option<RenderTransform> {
+        let t = self.render_transform?;
+        if t.is_pure_translation() && self.scale_factor > 0.0 {
+            let s = self.scale_factor;
+            return Some(RenderTransform {
+                offset: ((t.offset.0 * s).round() / s, (t.offset.1 * s).round() / s),
+                ..t
+            });
+        }
+        Some(t)
+    }
+
     /// Returns the cached bounds of the root view.
     ///
     /// This is computed during layout and used as the default pivot point
@@ -3393,6 +3418,12 @@ impl ViewTree {
     /// tree.set_overlay(OverlayLayer::new("my-modal", modal_tree).as_modal(0.5));
     /// ```
     pub fn set_overlay(&mut self, mut layer: OverlayLayer) {
+        // Overlays render into the same framebuffer as this tree, so they
+        // share its device pixel grid. Resolvers build overlay trees fresh
+        // (scale factor at its 1.0 default), and without the real scale the
+        // settled-offset snap in `effective_render_transform` and the
+        // per-subtree device-pixel snap would round to the wrong grid.
+        layer.tree.scale_factor = self.scale_factor;
         // Check if layer with this key exists
         if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
             // Note: Interaction state is managed externally via InteractionContext,

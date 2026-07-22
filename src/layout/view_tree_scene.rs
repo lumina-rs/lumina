@@ -59,7 +59,16 @@ pub fn generate_clipped_scene(
     let mut scroll_containers = Vec::new();
     let mut fade_layers = Vec::new();
 
-    let apply_transform = tree.render_transform().is_some();
+    let apply_transform = tree.effective_render_transform().is_some();
+    // A whole-tree render transform only moves content off the settled grid
+    // while it can animate (non-unit scale / partial opacity / RTT-locked). A
+    // pure translation is resting positioning — `effective_render_transform`
+    // snaps its offset to the device grid — so the subtree stays snappable;
+    // gating on mere presence would leave everything inside an overlay
+    // permanently un-snappable and fringe its 1px borders.
+    let transform_animating = tree
+        .effective_render_transform()
+        .is_some_and(|t| !t.is_pure_translation());
 
     generate_clipped_scene_recursive(
         tree,
@@ -83,9 +92,7 @@ pub fn generate_clipped_scene(
             alpha,
             accumulated_opacity: 1.0,
             fade_capture: FadeCapture::None,
-            // A whole-tree render transform moves everything off the settled
-            // grid, so nothing snaps while it is active.
-            dynamic: apply_transform,
+            dynamic: transform_animating,
         },
         cached_scroll_keys,
         &mut raw_quads,
@@ -639,7 +646,7 @@ fn generate_clipped_scene_recursive(
 
     // --- Render transform (ONCE, was 2x) ---
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-        if let Some(transform) = tree.render_transform() {
+        if let Some(transform) = tree.effective_render_transform() {
             let bounds =
                 tree.cached_root_bounds()
                     .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
@@ -900,7 +907,7 @@ fn generate_clipped_scene_recursive(
 
         // Apply render transform to text position
         let (final_text_x, final_text_y) = if apply_transform {
-            if let Some(transform) = tree.render_transform() {
+            if let Some(transform) = tree.effective_render_transform() {
                 let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
                     0.0,
                     0.0,
@@ -926,7 +933,7 @@ fn generate_clipped_scene_recursive(
             );
             if needs_clipping {
                 if apply_transform {
-                    if let Some(transform) = tree.render_transform() {
+                    if let Some(transform) = tree.effective_render_transform() {
                         let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
                             0.0,
                             0.0,
@@ -1388,7 +1395,7 @@ fn collect_descendant_scroll_containers(
     let base_height = layout.size.height * accumulated_scale;
 
     let (x, y, width, height, transform_scale) =
-        if apply_transform && let Some(transform) = tree.render_transform() {
+        if apply_transform && let Some(transform) = tree.effective_render_transform() {
             let bounds =
                 tree.cached_root_bounds()
                     .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
@@ -1478,9 +1485,10 @@ fn collect_descendant_scroll_containers(
 /// device-pixel snapping ([`crate::math::snap_rect_to_device`]).
 ///
 /// False for anything moved off that grid: an inherited-`dynamic` subtree
-/// (animation/scroll/render-transform above), this node's own *moving*
-/// `NodeTransform`, a non-unit accumulated scale, an active perspective camera,
-/// a rotation, or a `translation`. When true, the emitted rect equals the
+/// (animation, scroll, or an *animating* whole-tree render transform above —
+/// a settled pure-translation transform is device-snapped and stays static),
+/// this node's own *moving* `NodeTransform`, a non-unit accumulated scale, an
+/// active perspective camera, a rotation, or a `translation`. When true, the emitted rect equals the
 /// settled layout rect, so snapping it cannot quantise in-flight motion into
 /// judder. Called identically from the emit path (with the effective style) and
 /// the cache-check path (with the base style) so a snapped fragment's stored
@@ -1517,7 +1525,7 @@ fn compute_absolute_position(
     snap: Option<f32>,
 ) -> (f32, f32) {
     let (x, y) = if apply_transform {
-        if let Some(transform) = tree.render_transform() {
+        if let Some(transform) = tree.effective_render_transform() {
             let bounds =
                 tree.cached_root_bounds()
                     .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
@@ -1530,7 +1538,7 @@ fn compute_absolute_position(
     };
 
     let scale = if apply_transform {
-        tree.render_transform().map(|t| t.scale).unwrap_or(1.0)
+        tree.effective_render_transform().map(|t| t.scale).unwrap_or(1.0)
     } else {
         1.0
     };

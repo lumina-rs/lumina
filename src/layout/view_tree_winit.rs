@@ -178,6 +178,12 @@ impl ViewTree {
     #[inline]
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale;
+        // Overlay trees share this tree's framebuffer and therefore its
+        // device pixel grid; keep already-attached overlays in step (newly
+        // attached ones are stamped in `set_overlay`).
+        for overlay in &mut self.overlays {
+            overlay.tree.scale_factor = scale;
+        }
     }
 
     /// Returns the current scale factor.

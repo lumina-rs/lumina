@@ -12741,6 +12741,114 @@ mod device_pixel_snapping {
         assert!(((edges[3] - edges[1]) - 71.0).abs() < 0.01);
     }
 
+    /// A resting pure-translation render transform (an overlay centered by the
+    /// resolver) is positioning, not motion: its offset snaps to the device
+    /// grid and the subtree stays snappable, so every edge lands on the grid
+    /// even when the raw offset is fractional. This is the modal-fringe
+    /// regression test — before the fix, any tree transform marked the whole
+    /// tree `dynamic` and a fractional centering offset washed out every 1px
+    /// border inside the dialog.
+    #[test]
+    fn settled_transform_offset_snaps_to_device_grid() {
+        let boxv = View::new().with_style(|s| {
+            s.absolute()
+                .left(20.0)
+                .top(20.0)
+                .width(200.0)
+                .height(70.0)
+                .background(Color::WHITE)
+        });
+        let root = View::new()
+            .with_style(|s| s.width(400.0).height(200.0))
+            .child(boxv);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_scale_factor(2.0);
+        tree.compute_layout(400.0, 200.0).expect("layout");
+        // A quarter-pixel centering offset — half a device pixel at 2×.
+        tree.set_transform(RenderTransform::with_offset(10.25, 10.25));
+
+        let edges = only_quad_edges(&tree);
+        for (name, edge) in [
+            ("left", edges[0]),
+            ("top", edges[1]),
+            ("right", edges[2]),
+            ("bottom", edges[3]),
+        ] {
+            let dev = edge * 2.0;
+            assert!(
+                (dev - dev.round()).abs() < 0.01,
+                "{name} edge {edge} off the device grid under a settled transform: device={dev}"
+            );
+        }
+        // Non-vacuous: the offset actually moved the box (snapped, not dropped).
+        assert!(
+            (edges[0] - 20.0).abs() > 0.1,
+            "transform offset must still be applied (left={})",
+            edges[0]
+        );
+    }
+
+    /// An animating render transform (non-unit scale — a modal mid-entry) is
+    /// left sub-pixel: neither its offset nor the subtree geometry snaps, so
+    /// motion never quantises into judder.
+    #[test]
+    fn animating_transform_stays_subpixel() {
+        let boxv = View::new().with_style(|s| {
+            s.absolute()
+                .left(20.0)
+                .top(20.0)
+                .width(200.0)
+                .height(70.0)
+                .background(Color::WHITE)
+        });
+        let root = View::new()
+            .with_style(|s| s.width(400.0).height(200.0))
+            .child(boxv);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_scale_factor(2.0);
+        tree.compute_layout(400.0, 200.0).expect("layout");
+        tree.set_transform(RenderTransform::with_all((10.25, 10.25), 0.97, 1.0));
+
+        let edges = only_quad_edges(&tree);
+        let off_grid = edges.iter().any(|e| {
+            let dev = e * 2.0;
+            (dev - dev.round()).abs() > 0.01
+        });
+        assert!(
+            off_grid,
+            "animating transform must keep sub-pixel geometry (edges={edges:?})"
+        );
+    }
+
+    /// Overlay trees render into the parent tree's framebuffer, so they must
+    /// inherit its scale factor — otherwise the settled-offset snap and the
+    /// per-subtree snap inside the overlay round to the wrong grid.
+    #[test]
+    fn overlay_tree_inherits_scale_factor() {
+        let mut tree = ViewTree::new(View::new().with_style(|s| s.width(400.0).height(200.0)))
+            .expect("tree");
+        tree.set_scale_factor(2.0);
+
+        let overlay_tree =
+            ViewTree::new(View::new().with_style(|s| s.width(100.0).height(100.0)))
+                .expect("overlay tree");
+        assert!((overlay_tree.scale_factor() - 1.0).abs() < f32::EPSILON);
+        tree.set_overlay(crate::layout::OverlayLayer::new("m", overlay_tree));
+        let stamped = tree.overlays().next().expect("overlay").tree.scale_factor();
+        assert!(
+            (stamped - 2.0).abs() < f32::EPSILON,
+            "set_overlay must stamp the parent scale factor (got {stamped})"
+        );
+
+        // A later DPR change reaches already-attached overlays too.
+        tree.set_scale_factor(1.5);
+        let restamped = tree.overlays().next().expect("overlay").tree.scale_factor();
+        assert!(
+            (restamped - 1.5).abs() < f32::EPSILON,
+            "set_scale_factor must propagate to attached overlays (got {restamped})"
+        );
+    }
+
     /// A rotated box is not axis-aligned, so it bypasses snapping and keeps its
     /// sub-pixel (integer-logical) position — its bottom edge stays on the half
     /// device pixel at 1.5×, unsnapped.

@@ -221,7 +221,7 @@ fn collect_foreign_viewports_recursive(
     let effective_z = parent_z + view.style.z_index;
 
     // Apply render transform if present
-    let (tx, ty, tw, th, opacity) = if let Some(transform) = tree.render_transform() {
+    let (tx, ty, tw, th, opacity) = if let Some(transform) = tree.effective_render_transform() {
         let bounds = tree
             .cached_root_bounds()
             .unwrap_or(Rect::new(0.0, 0.0, width, height));
@@ -340,7 +340,7 @@ fn generate_quads_recursive(
 
     // Apply render transform if present AND requested
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-        if let Some(transform) = tree.render_transform() {
+        if let Some(transform) = tree.effective_render_transform() {
             let bounds =
                 tree.cached_root_bounds()
                     .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
@@ -627,7 +627,7 @@ fn generate_animated_quads_recursive(
 
     // Apply render transform if present AND requested
     let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-        if let Some(transform) = tree.render_transform() {
+        if let Some(transform) = tree.effective_render_transform() {
             let bounds =
                 tree.cached_root_bounds()
                     .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
@@ -808,7 +808,7 @@ pub(super) fn is_child_outside_clip(
     let mut ch = layout.size.height * scale;
 
     // Clip rect is in post-transform space; transform child bounds to match
-    let (cx, cy) = if let Some(transform) = tree.render_transform() {
+    let (cx, cy) = if let Some(transform) = tree.effective_render_transform() {
         let bounds = tree.cached_root_bounds().unwrap_or_default();
         cw *= transform.scale;
         ch *= transform.scale;

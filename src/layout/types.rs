@@ -506,6 +506,19 @@ impl RenderTransform {
             && (self.opacity - 1.0).abs() < f32::EPSILON
     }
 
+    /// Returns true if this transform only translates: unit scale, full
+    /// opacity, and no RTT lock from an in-flight scale/opacity animation.
+    ///
+    /// A pure translation is *positioning* — an overlay centered by a
+    /// resolver, a statically offset tree — as opposed to animation, which
+    /// always passes through non-unit scale or partial opacity (or holds
+    /// `force_rtt` for its duration). Rendering uses this distinction to
+    /// snap resting offsets to the device-pixel grid while leaving animated
+    /// transforms sub-pixel.
+    pub fn is_pure_translation(&self) -> bool {
+        (self.scale - 1.0).abs() < 1e-4 && self.opacity >= 0.999 && !self.force_rtt
+    }
+
     /// Applies the scale transformation to a point, using the given bounds
     /// to determine the default pivot (center).
     pub fn apply_scale(&self, x: f32, y: f32, bounds: &Rect) -> (f32, f32) {
