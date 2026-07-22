@@ -220,7 +220,6 @@ impl DumbBuffer {
 impl Drop for DumbBuffer {
     fn drop(&mut self) {
         // The drm crate handles cleanup via Drop on the DumbBuffer handle
-        // We don't need to do anything explicitly here
     }
 }
 

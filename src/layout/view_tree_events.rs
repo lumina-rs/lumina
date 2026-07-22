@@ -1501,7 +1501,6 @@ impl ViewTree {
 
     /// Handle pointer move during a drag operation.
     fn handle_drag_move(&mut self, state: &mut super::InteractionContext, x: f32, y: f32) -> bool {
-        // Find valid drop target under cursor
         let target = self.find_drop_target_at(x, y);
 
         // Drive the state machine (take and put back to satisfy borrow checker)
@@ -1511,7 +1510,6 @@ impl ViewTree {
         let actions = drag.handle_move(x, y, target);
         self.drag_interaction = Some(drag);
 
-        // Execute actions
         self.execute_drag_actions(state, actions);
         true
     }

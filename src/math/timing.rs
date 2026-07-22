@@ -278,7 +278,6 @@ impl CubicBezier {
         // Solve for the bezier parameter that gives us x = t
         let bezier_t = self.solve_for_x(t);
 
-        // Evaluate y at that parameter
         self.sample_y(bezier_t)
     }
 

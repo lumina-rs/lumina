@@ -195,7 +195,6 @@ impl TimerManager {
             std::mem::take(&mut *queue)
         };
 
-        // Apply requests
         for request in requests {
             match request {
                 TimerRequest::Schedule {

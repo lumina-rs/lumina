@@ -302,7 +302,6 @@ pub fn generate_quads(tree: &ViewTree, apply_transform: bool) -> Vec<Quad> {
     }
     // Sort by z_index using stable sort to maintain tree order for equal z values
     quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    // Strip z_index and return just the quads
     quads_with_z.into_iter().map(|(_, quad)| quad).collect()
 }
 
@@ -591,7 +590,6 @@ pub fn generate_animated_quads(
     }
     // Sort by z_index using stable sort to maintain tree order for equal z values
     quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    // Strip z_index and return just the quads
     quads_with_z.into_iter().map(|(_, quad)| quad).collect()
 }
 

@@ -21,7 +21,6 @@ pub use damage::{DamageRegion, DamageTracker};
 pub use interpolation::{InterpolatedQuad, InterpolatedState, QuadState};
 pub use pacer::{DecideInputs, FramePacer, Pace};
 
-// Re-export cursor types for convenience
 pub use crate::backend::cursors::{CursorPosition, LateUniforms};
 
 /// The main engine that drives the simulation and render loops.
@@ -109,7 +108,6 @@ impl Engine {
             self.accumulator = max_accumulator;
         }
 
-        // Count how many simulation ticks to run
         let mut ticks = 0u32;
         while self.accumulator >= self.tick_rate {
             self.accumulator -= self.tick_rate;

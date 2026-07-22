@@ -277,7 +277,6 @@ impl FeedbackPipeline {
             cache: None,
         });
 
-        // Create uniform buffer
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Feedback Uniform Buffer"),
             size: std::mem::size_of::<FeedbackUniforms>() as u64,
@@ -285,7 +284,6 @@ impl FeedbackPipeline {
             mapped_at_creation: false,
         });
 
-        // Create uniform bind group
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Feedback Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
@@ -378,22 +376,18 @@ impl FeedbackPipeline {
         device: &wgpu::Device,
         params: &FeedbackPassParams<'_>,
     ) {
-        // Update uniforms
         self.update_uniforms(queue, params.config);
 
-        // Get or create cached bind group
         let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
             return;
         };
 
-        // Select pipeline based on blend mode
         let pipeline = if params.config.additive_blend {
             &self.additive_pipeline
         } else {
             &self.pipeline
         };
 
-        // Create render pass
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Feedback Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -429,22 +423,18 @@ impl FeedbackPipeline {
         params: &FeedbackPassParams<'_>,
         clear_color: wgpu::Color,
     ) {
-        // Update uniforms
         self.update_uniforms(queue, params.config);
 
-        // Get or create cached bind group
         let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
             return;
         };
 
-        // Select pipeline based on blend mode
         let pipeline = if params.config.additive_blend {
             &self.additive_pipeline
         } else {
             &self.pipeline
         };
 
-        // Create render pass with clear
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Feedback Pass (Clear)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

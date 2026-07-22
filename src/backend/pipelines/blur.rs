@@ -167,7 +167,6 @@ impl BlurPipeline {
             cache: None,
         });
 
-        // Create sampler for blur texture sampling
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Blur Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -458,7 +457,6 @@ impl BlurPipeline {
             cache: None,
         });
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Blur Stencil Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,

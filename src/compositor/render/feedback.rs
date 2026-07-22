@@ -166,13 +166,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
-    // when text_buffer_needs_growth is set and growth hasn't happened yet)
-    let count = if range.start >= text_buffer_capacity {
-        0
-    } else {
-        range.count.min(text_buffer_capacity - range.start)
-    };
+    let count = range.count_within(text_buffer_capacity);
 
     if count == 0 {
         return Ok(());
@@ -247,13 +241,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
-    // when text_buffer_needs_growth is set and growth hasn't happened yet)
-    let count = if range.start >= text_buffer_capacity {
-        0
-    } else {
-        range.count.min(text_buffer_capacity - range.start)
-    };
+    let count = range.count_within(text_buffer_capacity);
 
     if count == 0 {
         return Ok(());
@@ -331,13 +319,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
-    // when text_buffer_needs_growth is set and growth hasn't happened yet)
-    let count = if range.start >= text_buffer_capacity {
-        0
-    } else {
-        range.count.min(text_buffer_capacity - range.start)
-    };
+    let count = range.count_within(text_buffer_capacity);
 
     if count == 0 {
         return Ok(());

@@ -242,7 +242,7 @@ impl DamageTracker {
             regions: Vec::with_capacity(16),
             viewport_width: width,
             viewport_height: height,
-            full_redraw: true,    // First frame is always full redraw
+            full_redraw: true,
             merge_threshold: 0.5, // If damage > 50% of viewport, do full redraw
         }
     }

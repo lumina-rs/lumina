@@ -42,14 +42,12 @@ pub(super) fn composite_region_standard(
         .as_ref()
         .ok_or(CompositorError::NotInitialized)?;
 
-    // Use .index() to get the raw usize for pool access
     let pool_index = region_index.index();
     let blur_result_view = if blur_result_in_a {
         pool.blur_a_view(pool_index)
     } else {
         pool.blur_b_view(pool_index)
     };
-    // Check if material effects are needed
     let has_material_effects = config.has_material_effects();
 
     let (width, height) = physical_size;
@@ -199,7 +197,6 @@ pub(super) fn composite_region_adaptive(
     adaptive_config: &AdaptiveVibrancyConfig,
     geometry: CompositeGeometry,
 ) -> Result<(), CompositorError> {
-    // Use .index() to get the raw usize for pool access
     let pool_index = region_index.index();
 
     // Ensure history texture exists for this region

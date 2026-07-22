@@ -188,7 +188,6 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::request::{BackdropRequest, RenderRequest};
 
-        // Sync materials and gradients to GPU
         if let Some(resources) = self.resources.as_mut() {
             let mat_sync = resources
                 .materials
@@ -263,7 +262,6 @@ impl Compositor {
             );
         }
 
-        // Simple path
         let request = RenderRequest {
             encoder,
             output,
@@ -349,7 +347,6 @@ impl Compositor {
             .map(|b| self.convert_quads(b.foreground))
             .unwrap_or_default();
 
-        // Sync materials and gradients to GPU if any were added/modified
         if let Some(resources) = self.resources.as_mut() {
             let mat_sync = resources
                 .materials
@@ -724,7 +721,6 @@ impl Compositor {
             )
         };
 
-        // Finalize frame capture tracker
         self.finalize_frame_tracker();
 
         result
@@ -743,7 +739,6 @@ impl Compositor {
         request: RenderRequest,
         instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
-        // Check if feedback is enabled and route to feedback path
         if self.state.feedback_config.is_some() {
             return self.render_with_feedback(device, queue, request, instances);
         }
@@ -827,9 +822,6 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                // `background_buffer` is bound via `.slice()` fresh each frame — no
-                // bind group holds a long-lived reference — so the reallocation
-                // signal is dropped here.
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     device,
                     queue,
@@ -1133,8 +1125,6 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                // `background_buffer` is bound via `.slice()` fresh each frame — no
-                // stashed reference — so the reallocation signal is dropped here.
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     device,
                     queue,
@@ -1324,8 +1314,6 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                // `background_buffer` is bound via `.slice()` fresh each frame — no
-                // stashed reference — so the reallocation signal is dropped here.
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     device,
                     queue,
@@ -1566,8 +1554,6 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            // `background_buffer` is bound via `.slice()` fresh each frame — no
-            // stashed reference — so the reallocation signal is dropped here.
             self.state.scale_and_upload_to_buffer_with_z_range(
                 device,
                 queue,
@@ -1688,7 +1674,6 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let time = request.time;
 
-        // Calculate logical viewport size
         let logical_width = width as f32 / scale;
         let logical_height = height as f32 / scale;
 
@@ -1733,10 +1718,9 @@ impl Compositor {
         // =========================================================================
         // Combine all quads into unified SortedRenderData
         // =========================================================================
-        // NOTE: z-offset calculation is now handled automatically in
-        // SortedRenderData::from_items() based on RenderLayer. Quads with
-        // RenderLayer::Foreground (set by .needs_backdrop() or .layer()) are
-        // automatically offset to ensure clean separation from Background.
+        // z-offset is applied in SortedRenderData::from_items() from each quad's
+        // RenderLayer: Foreground quads (set by .needs_backdrop() or .layer()) are
+        // offset to keep them cleanly separated from Background. Nothing to do here.
         #[cfg(feature = "text")]
         let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
@@ -1951,8 +1935,6 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            // `background_buffer` is bound via `.slice()` fresh each frame — no
-            // stashed reference — so the reallocation signal is dropped here.
             self.state.scale_and_upload_to_buffer_with_z_range(
                 device,
                 queue,
@@ -2250,10 +2232,9 @@ impl Compositor {
         // =========================================================================
         // UNIFIED EXECUTOR-BASED SOLID BACKDROP RENDERING
         // =========================================================================
-        // NOTE: z-offset calculation is now handled automatically in
-        // SortedRenderData::from_items() based on RenderLayer. Quads with
-        // RenderLayer::Foreground (set by .needs_backdrop() or .layer()) are
-        // automatically offset to ensure clean separation from Background.
+        // z-offset is applied in SortedRenderData::from_items() from each quad's
+        // RenderLayer: Foreground quads (set by .needs_backdrop() or .layer()) are
+        // offset to keep them cleanly separated from Background. Nothing to do here.
         #[cfg(feature = "text")]
         let (render_data, text_ranges) = {
             use crate::compositor::state::{RenderBatch, SortedRenderData};
@@ -2287,8 +2268,6 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                // `background_buffer` is bound via `.slice()` fresh each frame — no
-                // stashed reference — so the reallocation signal is dropped here.
                 self.state.scale_and_upload_to_buffer_with_z_range(
                     device,
                     queue,
@@ -2320,7 +2299,6 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                // `solid_region_buffer` is bound via `.slice()` fresh each frame.
                 self.state.scale_and_upload_to_buffer(
                     device,
                     queue,
@@ -2541,9 +2519,6 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            // `background_buffer` and `solid_region_buffer` are bound via `.slice()`
-            // fresh each frame — no stashed reference — so the reallocation signal
-            // is dropped here.
             self.state.scale_and_upload_to_buffer_with_z_range(
                 device,
                 queue,

@@ -326,7 +326,6 @@ impl WebAccessibilityBridge {
             .create_element(tag_name)
             .map_err(|_| WebA11yError::ElementCreationFailed)?;
 
-        // Set role attribute
         let role_str = role_to_aria_string(attrs.role);
         if role_str != "none" {
             elem.set_attribute("role", role_str)
@@ -348,25 +347,21 @@ impl WebAccessibilityBridge {
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-description".to_string()))?;
         }
 
-        // Set disabled state
         if attrs.disabled {
             elem.set_attribute("aria-disabled", "true")
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-disabled".to_string()))?;
         }
 
-        // Set live region
         if attrs.live != Live::Off {
             elem.set_attribute("aria-live", live_to_aria_string(attrs.live))
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-live".to_string()))?;
         }
 
-        // Set value
         if let Some(value) = &attrs.value {
             elem.set_attribute("aria-valuenow", value)
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-valuenow".to_string()))?;
         }
 
-        // Set value range
         if let Some(min) = attrs.value_min {
             elem.set_attribute("aria-valuemin", &min.to_string())
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-valuemin".to_string()))?;
@@ -376,37 +371,31 @@ impl WebAccessibilityBridge {
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-valuemax".to_string()))?;
         }
 
-        // Set expanded state
         if let Some(expanded) = attrs.expanded {
             elem.set_attribute("aria-expanded", if expanded { "true" } else { "false" })
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-expanded".to_string()))?;
         }
 
-        // Set selected state
         if let Some(selected) = attrs.selected {
             elem.set_attribute("aria-selected", if selected { "true" } else { "false" })
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-selected".to_string()))?;
         }
 
-        // Set checked state
         if let Some(checked) = attrs.checked {
             elem.set_attribute("aria-checked", if checked { "true" } else { "false" })
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-checked".to_string()))?;
         }
 
-        // Set required state
         if attrs.required {
             elem.set_attribute("aria-required", "true")
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-required".to_string()))?;
         }
 
-        // Set keyboard shortcut
         if let Some(shortcut) = &attrs.keyboard_shortcut {
             elem.set_attribute("aria-keyshortcuts", shortcut)
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-keyshortcuts".to_string()))?;
         }
 
-        // Set heading level
         if let Role::Heading { level } = attrs.role {
             elem.set_attribute("aria-level", &level.to_string())
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-level".to_string()))?;

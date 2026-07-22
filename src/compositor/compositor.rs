@@ -3082,11 +3082,6 @@ impl Compositor {
                                 encoder,
                                 &device,
                                 &crate::backend::pipelines::BlitPositionedParams {
-                                    // The ViewTree RTT renders over a transparent
-                                    // clear, so its antialiased fringes hold
-                                    // premultiplied color; blitting them as
-                                    // straight alpha would weight the fringe by
-                                    // alpha twice and darken it against the scene.
                                     source_premultiplied: true,
                                     source: &rtt_target.view,
                                     target,
@@ -3295,11 +3290,6 @@ impl Compositor {
                                 encoder,
                                 &device,
                                 &crate::backend::pipelines::BlitPositionedParams {
-                                    // The ViewTree RTT renders over a transparent
-                                    // clear, so its antialiased fringes hold
-                                    // premultiplied color; blitting them as
-                                    // straight alpha would weight the fringe by
-                                    // alpha twice and darken it against the scene.
                                     source_premultiplied: true,
                                     source: &rtt_target.view,
                                     target,

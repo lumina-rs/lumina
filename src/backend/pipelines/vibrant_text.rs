@@ -320,7 +320,6 @@ impl VibrantTextPipeline {
             }],
         });
 
-        // Create sampler
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Vibrant Text Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,

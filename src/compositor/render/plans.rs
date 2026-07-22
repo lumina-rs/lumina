@@ -97,7 +97,7 @@ impl Compositor {
 
         Some(RenderPlan {
             steps: vec![
-                // Step 1: Transform previous frame into target buffer
+                // Transform previous frame into target buffer
                 RenderStep {
                     label: "Feedback: Transform previous",
                     target: RenderTarget::Feedback(target_buffer),
@@ -108,7 +108,7 @@ impl Compositor {
                     }),
                     load_op: transform_load_op,
                 },
-                // Step 2: Render new content on top
+                // Render new content on top
                 RenderStep {
                     label: "Feedback: Render content",
                     target: RenderTarget::Feedback(target_buffer),
@@ -116,7 +116,7 @@ impl Compositor {
                     effect: None,
                     load_op: LoadOp::Load,
                 },
-                // Step 3: Blit to output
+                // Blit to output
                 RenderStep {
                     label: "Feedback: Blit to output",
                     target: RenderTarget::Output,
@@ -172,7 +172,7 @@ impl Compositor {
 
         let mut steps = Vec::new();
 
-        // Step 1: Background to output
+        // Background to output
         steps.push(RenderStep {
             label: "Backdrop: Background to output",
             target: RenderTarget::Output,
@@ -181,7 +181,7 @@ impl Compositor {
             load_op: LoadOp::Clear(clear_color),
         });
 
-        // Step 2: Background to scene (for blur sampling)
+        // Background to scene (for blur sampling)
         steps.push(RenderStep {
             label: "Backdrop: Background to scene",
             target: RenderTarget::Scene,
@@ -363,7 +363,7 @@ impl Compositor {
 
         RenderPlan {
             steps: vec![
-                // Step 1: Background content
+                // Background content
                 RenderStep {
                     label: "SolidBackdrop: Background to output",
                     target: RenderTarget::Output,
@@ -371,7 +371,7 @@ impl Compositor {
                     effect: None,
                     load_op: LoadOp::Clear(clear_color),
                 },
-                // Step 2: Solid region quads
+                // Solid region quads
                 RenderStep {
                     label: "SolidBackdrop: Solid regions",
                     target: RenderTarget::Output,
@@ -381,7 +381,7 @@ impl Compositor {
                     effect: None,
                     load_op: LoadOp::Load,
                 },
-                // Step 3: Foreground content
+                // Foreground content
                 RenderStep {
                     label: "SolidBackdrop: Foreground to output",
                     target: RenderTarget::Output,
@@ -439,7 +439,7 @@ mod tests {
 
         assert_eq!(plan.steps.len(), 3);
 
-        // Step 0: Transform
+        // Transform
         assert_eq!(plan.steps[0].target, RenderTarget::Feedback(1)); // target is opposite of current (0)
         assert!(plan.steps[0].content.is_none());
         assert!(matches!(
@@ -447,12 +447,12 @@ mod tests {
             Some(Effect::FeedbackTransform { .. })
         ));
 
-        // Step 1: Render content
+        // Render content
         assert_eq!(plan.steps[1].target, RenderTarget::Feedback(1));
         assert_eq!(plan.steps[1].content, Some(ContentSelector::All));
         assert!(plan.steps[1].effect.is_none());
 
-        // Step 2: Blit to output
+        // Blit to output
         assert_eq!(plan.steps[2].target, RenderTarget::Output);
         assert!(plan.steps[2].content.is_none());
         assert!(matches!(plan.steps[2].effect, Some(Effect::Blit { .. })));
@@ -538,7 +538,7 @@ mod tests {
         // 6. Foreground to output
         assert_eq!(plan.steps.len(), 6);
 
-        // Step 0: Background to output
+        // Background to output
         assert_eq!(plan.steps[0].label, "Backdrop: Background to output");
         assert_eq!(plan.steps[0].target, RenderTarget::Output);
         assert_eq!(
@@ -546,11 +546,11 @@ mod tests {
             Some(ContentSelector::BelowContentBoundary)
         );
 
-        // Step 1: Background to scene
+        // Background to scene
         assert_eq!(plan.steps[1].label, "Backdrop: Background to scene");
         assert_eq!(plan.steps[1].target, RenderTarget::Scene);
 
-        // Step 2: Blit region to blur
+        // Blit region to blur
         assert_eq!(plan.steps[2].label, "Backdrop: Blit region to blur");
         assert_eq!(
             plan.steps[2].target,
@@ -561,18 +561,18 @@ mod tests {
         );
         assert!(matches!(plan.steps[2].effect, Some(Effect::Blit { .. })));
 
-        // Step 3: Blur region
+        // Blur region
         assert_eq!(plan.steps[3].label, "Backdrop: Blur region");
         assert!(matches!(plan.steps[3].effect, Some(Effect::Blur { .. })));
 
-        // Step 4: Composite region
+        // Composite region
         assert_eq!(plan.steps[4].label, "Backdrop: Composite region");
         assert!(matches!(
             plan.steps[4].effect,
             Some(Effect::MaterialComposite { .. })
         ));
 
-        // Step 5: Foreground to output
+        // Foreground to output
         assert_eq!(plan.steps[5].label, "Backdrop: Foreground to output");
         assert_eq!(
             plan.steps[5].content,
@@ -643,7 +643,7 @@ mod tests {
         // Should have 3 steps: background, solid regions, foreground
         assert_eq!(plan.steps.len(), 3);
 
-        // Step 0: Background to output
+        // Background to output
         assert_eq!(plan.steps[0].label, "SolidBackdrop: Background to output");
         assert_eq!(plan.steps[0].target, RenderTarget::Output);
         assert_eq!(
@@ -652,7 +652,7 @@ mod tests {
         );
         assert!(matches!(plan.steps[0].load_op, LoadOp::Clear(_)));
 
-        // Step 1: Solid regions
+        // Solid regions
         assert_eq!(plan.steps[1].label, "SolidBackdrop: Solid regions");
         assert_eq!(plan.steps[1].target, RenderTarget::Output);
         assert_eq!(
@@ -661,7 +661,7 @@ mod tests {
         );
         assert!(matches!(plan.steps[1].load_op, LoadOp::Load));
 
-        // Step 2: Foreground to output
+        // Foreground to output
         assert_eq!(plan.steps[2].label, "SolidBackdrop: Foreground to output");
         assert_eq!(plan.steps[2].target, RenderTarget::Output);
         assert_eq!(

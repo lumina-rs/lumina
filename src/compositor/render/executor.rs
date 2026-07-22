@@ -139,7 +139,6 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        // Clear per-frame blur result tracking (will be populated from cache or execution)
         self.state.blur_results_in_a.clear();
 
         // Determine which blur regions can reuse cached results.
@@ -426,10 +425,8 @@ impl Compositor {
         let step_label = format!("lumina::step::{}", step.target.debug_label());
         encoder.push_debug_group(&step_label);
 
-        // Resolve target texture view
         let target_view = self.resolve_target(&step.target, output)?;
 
-        // Render content if specified
         if let Some(ref selector) = step.content {
             self.render_content(
                 device,
@@ -450,7 +447,6 @@ impl Compositor {
             )?;
         }
 
-        // Apply effect if specified
         if let Some(ref effect) = step.effect {
             self.apply_effect(
                 device,
@@ -643,7 +639,6 @@ impl Compositor {
             return Ok(());
         }
 
-        // Select batches based on selector
         #[cfg(feature = "text")]
         let batches = ctx
             .sorted_data

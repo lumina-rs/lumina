@@ -123,7 +123,6 @@ pub fn build_node(
         node.set_description(desc.clone());
     }
 
-    // Set children
     if !children.is_empty() {
         node.set_children(children);
     }
@@ -137,7 +136,6 @@ pub fn build_node(
         node.set_hidden();
     }
 
-    // Set live region
     node.set_live(convert_live(attrs.live));
 
     // Set value properties
@@ -284,7 +282,6 @@ impl AccessibilityTreeBuilder {
         let node_id = self.get_or_create_node_id(view_id);
         let mut node = build_node(attrs, children, bounds, scale_factor);
 
-        // Set the text value
         if attrs.value.is_none() && !text.is_empty() {
             node.set_value(text.to_string());
         }
