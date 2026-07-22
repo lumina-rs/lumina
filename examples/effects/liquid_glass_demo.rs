@@ -626,11 +626,11 @@ impl App for LiquidGlassApp {
             .z(3.0)
             .queue();
 
-        // Use add_view_tree for background (includes text from ViewTree)
-        // Then add glass and UI quads on top.
+        // Accumulate the background tree first (includes text from ViewTree),
+        // then add glass and UI quads on top.
         let render_frame = frame.renderer.frame(clear_color, time)?;
         let render_frame = if let Some(ref mut tree) = self.background_tree {
-            render_frame.add_view_tree(tree)
+            render_frame.view_tree(tree)
         } else {
             render_frame
         };
