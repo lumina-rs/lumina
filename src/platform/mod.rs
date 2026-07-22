@@ -92,8 +92,11 @@ pub mod drm;
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub mod input;
 
-// Desktop integration module (non-WASM with desktop feature)
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+// Desktop integration module (non-WASM; clipboard alone also lives here)
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "desktop", feature = "clipboard")
+))]
 pub mod desktop;
 
 // Re-export DRM types for convenience
@@ -112,10 +115,12 @@ pub use drm::GbmBuffer;
 // Re-export desktop types for convenience
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use desktop::{
-    AppMenuBar, Clipboard, ClipboardError, ClipboardImage, FileDialog, FileDialogConfig,
-    FileFilter, MenuEntry, MenuError, MenuItemDef, MotionPreference, SubmenuDef, SystemPreferences,
-    SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
+    AppMenuBar, FileDialog, FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef,
+    MotionPreference, SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError,
+    TrayMenuEntry, TrayMenuItem,
 };
+#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
+pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
 
 /// Whether the host follows Apple keyboard conventions: ⌘ as the primary
 /// shortcut modifier, ⌥ for word-wise movement, ⌘+arrows for line/document

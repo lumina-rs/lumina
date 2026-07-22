@@ -36,14 +36,26 @@
 //! clipboard.set_text("Hello, World!")?;
 //! ```
 
+// The clipboard stands alone (`clipboard` feature) so text-editing builds can
+// paste without the rest of the desktop bundle; everything else is `desktop`.
+#[cfg(feature = "clipboard")]
 mod clipboard;
+#[cfg(feature = "desktop")]
 mod dialogs;
+#[cfg(feature = "desktop")]
 mod menu;
+#[cfg(feature = "desktop")]
 mod preferences;
+#[cfg(feature = "desktop")]
 mod tray;
 
+#[cfg(feature = "clipboard")]
 pub use clipboard::{Clipboard, ClipboardError, ClipboardImage};
+#[cfg(feature = "desktop")]
 pub use dialogs::{FileDialog, FileDialogConfig, FileFilter};
+#[cfg(feature = "desktop")]
 pub use menu::{AppMenuBar, MenuEntry, MenuError, MenuItemDef, SubmenuDef};
+#[cfg(feature = "desktop")]
 pub use preferences::{ColorScheme, MotionPreference, SystemPreferences};
+#[cfg(feature = "desktop")]
 pub use tray::{SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem};

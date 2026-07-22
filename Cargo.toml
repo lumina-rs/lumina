@@ -259,9 +259,12 @@ platform-full = ["platform-gbm"]
 
 # === Desktop Integration ===
 
+# System clipboard (text and images) on its own — an embedded/kiosk build with
+# a text field can paste without dragging in tray icons, menus, and dialogs
+clipboard = ["arboard"]
 # Desktop integration features (file dialogs, system tray, menus, clipboard)
 # Not available on wasm32
-desktop = ["rfd", "tray-icon", "muda", "arboard"]
+desktop = ["rfd", "tray-icon", "muda", "clipboard"]
 
 # === Text Rendering ===
 

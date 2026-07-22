@@ -72,7 +72,7 @@ use crate::text::commands::{DeleteText, InsertText, ReplaceSelection};
 use crate::text::undo::UndoManager;
 
 use crate::text::TextClipboard;
-#[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
 use crate::{Clipboard, ClipboardError};
 
 /// A text field with integrated IME and undo/redo support.
@@ -899,7 +899,7 @@ impl TextField {
     /// Copies selected text to clipboard.
     ///
     /// Does nothing if no text is selected or if composing.
-    #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
     pub fn copy(&self, clipboard: &mut Clipboard) -> Result<(), ClipboardError> {
         if self.is_composing() {
             return Ok(());
@@ -910,7 +910,7 @@ impl TextField {
     /// Cuts selected text to clipboard.
     ///
     /// Does nothing if no text is selected or if composing.
-    #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
     pub fn cut(&mut self, clipboard: &mut Clipboard) -> Result<(), ClipboardError> {
         if self.is_composing() {
             return Ok(());
@@ -923,7 +923,7 @@ impl TextField {
     /// Pastes text from clipboard.
     ///
     /// Does nothing if composing.
-    #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
     pub fn paste(&mut self, clipboard: &mut Clipboard) -> Result<bool, ClipboardError> {
         if self.is_composing() {
             return Ok(false);
@@ -963,7 +963,6 @@ impl TextField {
     /// assert_eq!(attrs.role, Role::TextField);
     /// assert!(attrs.editable);
     /// ```
-    #[cfg(feature = "a11y")]
     pub fn accessibility_attrs(
         &self,
         label: impl Into<String>,
@@ -1001,7 +1000,6 @@ impl TextField {
     ///
     /// assert_eq!(attrs.placeholder, Some("name@example.com".to_string()));
     /// ```
-    #[cfg(feature = "a11y")]
     pub fn accessibility_attrs_with_placeholder(
         &self,
         label: impl Into<String>,

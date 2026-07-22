@@ -9,7 +9,7 @@ env:
   CARGO_TERM_COLOR: always
   # All features except the unported Linux DRM stack and the embedded
   # profiles that include it (see the check job).
-  NON_DRM_FEATURES: desktop,a11y,text,default-fonts,blur,svg,platform-trait,serde,testing,hdr,debug-overlay,gpu-profiler,profiler,devtools,devtools-server,vulkan,metal,dx12,webgpu,gles,wasm,text-sdf
+  NON_DRM_FEATURES: desktop,clipboard,a11y,text,default-fonts,blur,svg,platform-trait,serde,testing,hdr,debug-overlay,gpu-profiler,profiler,devtools,devtools-server,vulkan,metal,dx12,webgpu,gles,wasm,text-sdf
 
 # Repo layout: lumina reaches fontdf via `path = "../fontdf"`. Cargo loads
 # path-dependency manifests during resolution even when the dependency is
