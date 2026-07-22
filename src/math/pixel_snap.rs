@@ -33,7 +33,8 @@ pub fn snap_rect_to_device(
     height: f32,
     scale: f32,
 ) -> (f32, f32, f32, f32) {
-    if !(scale > 0.0)
+    if !scale.is_finite()
+        || scale <= 0.0
         || !x.is_finite()
         || !y.is_finite()
         || !width.is_finite()

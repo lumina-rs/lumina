@@ -680,7 +680,7 @@ fn assert_pinstripe_bands(
 ) {
     for y_local in 2..quad_h - 2 {
         let band = y_local / band_px;
-        let expect_black = (band % 2 == 0) == first_band_is_black;
+        let expect_black = band.is_multiple_of(2) == first_band_is_black;
         let px = pixel_at(pixels, column_x, quad_y + y_local, image_width)
             .expect("scan column inside the image");
         let lum = pixel_luminance(px);

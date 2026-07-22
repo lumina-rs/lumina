@@ -6,7 +6,7 @@
 //! spanning items, a mixed explicit template with line placement, and
 //! column auto-flow.
 
-use lumina::api::{Color, GridPlacement, GridTrack, RepeatCount, Style, TrackBound, View};
+use lumina::api::{Color, GridPlacement, GridTrack, RepeatCount, TrackBound, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
 

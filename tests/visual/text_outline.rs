@@ -362,6 +362,9 @@ fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
         stroked.iter().any(|&a| a >= 254.0),
         "stroked SDF stem should be opaque"
     );
+    // x is a pixel coordinate feeding three consumers; an enumerate/skip/take
+    // chain would bury the `1..W-1` interior-columns intent.
+    #[expect(clippy::needless_range_loop)]
     for x in 1..(W as usize - 1) {
         let expected = dilated(&base, x, WIDTH);
         assert!(

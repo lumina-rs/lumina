@@ -441,8 +441,6 @@ fn extract_a11y_data(view: &View) -> Option<A11yInspectorData> {
     })
 }
 
-/// Extracts accessibility inspector data (stub when `a11y` feature is disabled).
-
 /// Configuration for the visual inspector.
 #[derive(Debug, Clone)]
 pub struct InspectorConfig {

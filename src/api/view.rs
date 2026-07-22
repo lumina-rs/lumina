@@ -447,7 +447,9 @@ pub struct View {
     /// interpret this. Libraries like lumina-ui use it to attach
     /// component-specific registrations; independent subsystems (a tooltip,
     /// a back handler) can coexist on one view because entries are keyed by
-    /// type. Boxed Vec so the common no-data view pays one pointer.
+    /// type. Boxed Vec so the common no-data view pays one pointer
+    /// (`Option<Vec>` would cost three words per view).
+    #[expect(clippy::box_collection)]
     pub(crate) user_data: Option<Box<Vec<Box<dyn Any>>>>,
 
     // === Drag and Drop ===
