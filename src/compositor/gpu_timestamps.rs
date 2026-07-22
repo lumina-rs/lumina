@@ -166,7 +166,7 @@ impl GpuTimestamps {
     /// ```
     pub(crate) fn begin_pass_query(
         &self,
-        label: &'static str,
+        label: &str,
         encoder: &mut wgpu::CommandEncoder,
     ) -> wgpu_profiler::GpuProfilerQuery {
         self.profiler.begin_pass_query(label, encoder)

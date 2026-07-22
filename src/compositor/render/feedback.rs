@@ -44,15 +44,15 @@ fn feedback_target_view(
 /// Every feedback pass shares this attachment shape — `Load`/`Store` color, no
 /// depth — so it lives in exactly one place: a change to how feedback trails
 /// composite can't reach one pass and silently miss the other three.
-fn draw_to_feedback_target<'pass>(
-    encoder: &'pass mut wgpu::CommandEncoder,
-    target: &'pass wgpu::TextureView,
+fn draw_to_feedback_target(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
     label: &str,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
     #[cfg(feature = "gpu-profiler")] profiler_label: &str,
-    draws: impl FnOnce(&mut wgpu::RenderPass<'pass>),
+    draws: impl FnOnce(&mut wgpu::RenderPass<'_>),
 ) {
     #[cfg(feature = "gpu-profiler")]
     let query = gpu_timestamps.map(|ts| ts.begin_pass_query(profiler_label, encoder));

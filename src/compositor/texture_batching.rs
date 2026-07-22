@@ -157,15 +157,15 @@ pub(crate) fn any_instance_has_texture(
 /// This replaces the repeated batching pattern across render paths. When
 /// `textures` is `Some` and any instance references a texture, draw calls are
 /// split per-texture. Otherwise a single draw call is issued (fast path).
-pub(crate) fn draw_textured_instances<'a>(
-    render_pass: &mut wgpu::RenderPass<'a>,
+pub(crate) fn draw_textured_instances(
+    render_pass: &mut wgpu::RenderPass<'_>,
     instances: &[QuadInstance],
     offset: u32,
     count: u32,
     materials: &MaterialCache,
-    textures: Option<&'a TextureManager>,
-    fallback_texture: Option<&'a wgpu::BindGroup>,
-    dummy: &'a wgpu::BindGroup,
+    textures: Option<&TextureManager>,
+    fallback_texture: Option<&wgpu::BindGroup>,
+    dummy: &wgpu::BindGroup,
 ) {
     if textures.is_some() && any_instance_has_texture(instances, offset, count, materials) {
         let batches = build_texture_batches(instances, offset, count, materials);
