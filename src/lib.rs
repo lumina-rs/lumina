@@ -64,8 +64,8 @@ pub mod web;
 // Feature-gated sub-modules: desktop (file dialogs, tray, etc.), DRM/KMS.
 pub mod platform;
 
-// Developer tooling module (requires dev-tools feature)
-#[cfg(feature = "dev-tools")]
+// Developer tooling module (requires devtools feature)
+#[cfg(feature = "devtools")]
 pub mod tools;
 
 // Test utilities (available in tests and with testing feature)
@@ -362,8 +362,8 @@ pub use platform::{
     TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
 
-// Developer tooling re-exports (requires dev-tools feature)
-#[cfg(feature = "dev-tools")]
+// Developer tooling re-exports (requires devtools feature)
+#[cfg(feature = "devtools")]
 pub use tools::{
     ColorPalette, HotReloadError, HotReloader, Inspector, InspectorConfig, InspectorData,
     MAX_SPRINGS, PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo,

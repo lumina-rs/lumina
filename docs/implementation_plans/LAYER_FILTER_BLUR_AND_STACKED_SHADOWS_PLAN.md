@@ -515,7 +515,7 @@ What shipped, including a few things the original §4 design didn't anticipate:
 - **Shareable themes:** the TOML theme format (`src/tools/style_format.rs`) gained a
   CSS-style `box_shadow` string in both directions (`StyleDef::to_style` /
   `with_box_shadows`), so stacked shadows survive plaintext theme round-trips.
-- **Tests:** lib green (3249 default / 3467 `dev-tools`); GPU visual suite 179/180 (the
+- **Tests:** lib green (3249 default / 3467 `devtools`); GPU visual suite 179/180 (the
   one failure, `sdf_vs_alpha_mask_aa::corner_pixels_match`, pre-exists on the base
   commit). 4 box-shadow goldens + a dedup test.
 - **`lumina-ui` impact:** breaking — removed flat `Style`/`StyleOverride` shadow fields

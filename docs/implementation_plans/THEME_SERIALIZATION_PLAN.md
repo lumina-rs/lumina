@@ -19,7 +19,7 @@ Two **separate, unconnected** theming systems exist:
 
 | System | Where | Form | Themes… | Serializable? | Documented? |
 |---|---|---|---|---|---|
-| **`style_format` TOML** | `lumina/src/tools/style_format.rs` (`dev-tools`) | plaintext TOML, hot-reload | individual **`Style`** values (per element) | **yes** | **no** (this doc is the first) |
+| **`style_format` TOML** | `lumina/src/tools/style_format.rs` (`devtools`) | plaintext TOML, hot-reload | individual **`Style`** values (per element) | **yes** | **no** (this doc is the first) |
 | **`Theme` trait** | `lumina-ui/src/theme/mod.rs` | Rust (`pub trait Theme`, ~3000 lines, 3 impls) | **widgets** semantically (button, slider, …) via per-widget sub-themes + platform abstractions | **no** | `THEME_SPECIFICATION.md`, `THEME_PLATFORM_PLAN.md` |
 
 The TOML system (`ThemeFile` = a `[colors]` palette + named `[styles.*]`) maps a

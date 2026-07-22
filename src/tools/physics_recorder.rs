@@ -38,7 +38,7 @@
 //! });
 //!
 //! // Export for bug reports (saves to .lumina/recordings/)
-//! #[cfg(feature = "dev-tools")]
+//! #[cfg(feature = "devtools")]
 //! recorder.save_to_file(None).ok();
 //! ```
 
@@ -70,7 +70,7 @@ impl Default for RecorderConfig {
 
 /// Registered spring metadata (stored once, not per-frame).
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "dev-tools", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "devtools", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringInfo {
     /// Display name for the spring
     pub name: String,
@@ -86,7 +86,7 @@ pub struct SpringInfo {
 /// Supports both 1D and 2D springs.
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
-#[cfg_attr(feature = "dev-tools", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "devtools", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringSnapshot {
     /// Position [x, y] - for 1D springs, use [value, 0.0]
     pub position: [f32; 2],
@@ -174,7 +174,7 @@ pub struct PhysicsFrame {
 }
 
 /// Serializable version of PhysicsFrame (uses Vec instead of fixed array).
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PhysicsFrameSerde {
     timestamp_ms: u32,
@@ -182,7 +182,7 @@ struct PhysicsFrameSerde {
     springs: Vec<SpringSnapshot>,
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 impl From<&PhysicsFrame> for PhysicsFrameSerde {
     fn from(frame: &PhysicsFrame) -> Self {
         Self {
@@ -193,7 +193,7 @@ impl From<&PhysicsFrame> for PhysicsFrameSerde {
     }
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 impl From<PhysicsFrameSerde> for PhysicsFrame {
     fn from(serde: PhysicsFrameSerde) -> Self {
         let mut frame = PhysicsFrame {
@@ -243,7 +243,7 @@ pub struct RecordingExport {
 }
 
 /// Serializable version of RecordingExport.
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct RecordingExportSerde {
     springs: Vec<SpringInfo>,
@@ -251,7 +251,7 @@ struct RecordingExportSerde {
     duration_ms: u32,
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 impl From<&RecordingExport> for RecordingExportSerde {
     fn from(export: &RecordingExport) -> Self {
         Self {
@@ -262,7 +262,7 @@ impl From<&RecordingExport> for RecordingExportSerde {
     }
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 impl From<RecordingExportSerde> for RecordingExport {
     fn from(serde: RecordingExportSerde) -> Self {
         Self {
@@ -578,14 +578,14 @@ impl PhysicsRecorder {
     }
 
     /// Export recording as JSON string.
-    #[cfg(feature = "dev-tools")]
+    #[cfg(feature = "devtools")]
     pub fn export_json(&self) -> Result<String, serde_json::Error> {
         let serde_export = RecordingExportSerde::from(&self.export());
         serde_json::to_string_pretty(&serde_export)
     }
 
     /// Export recording as compact JSON (no pretty printing).
-    #[cfg(feature = "dev-tools")]
+    #[cfg(feature = "devtools")]
     pub fn export_json_compact(&self) -> Result<String, serde_json::Error> {
         let serde_export = RecordingExportSerde::from(&self.export());
         serde_json::to_string(&serde_export)
@@ -593,7 +593,7 @@ impl PhysicsRecorder {
 
     /// Import recording from JSON string.
     /// Replaces current recording data.
-    #[cfg(feature = "dev-tools")]
+    #[cfg(feature = "devtools")]
     pub fn import_json(&mut self, json: &str) -> Result<(), serde_json::Error> {
         let serde_data: RecordingExportSerde = serde_json::from_str(json)?;
         let data: RecordingExport = serde_data.into();
@@ -620,7 +620,7 @@ impl PhysicsRecorder {
     ///
     /// If no path is provided, saves to `.lumina/recordings/physics_recording.json`.
     /// Returns the path where the file was saved.
-    #[cfg(feature = "dev-tools")]
+    #[cfg(feature = "devtools")]
     pub fn save_to_file(
         &self,
         path: Option<&std::path::Path>,
@@ -646,7 +646,7 @@ impl PhysicsRecorder {
     /// Load recording from a file.
     ///
     /// If no path is provided, loads from `.lumina/recordings/physics_recording.json`.
-    #[cfg(feature = "dev-tools")]
+    #[cfg(feature = "devtools")]
     pub fn load_from_file(&mut self, path: Option<&std::path::Path>) -> std::io::Result<()> {
         let path = path
             .map(std::path::PathBuf::from)

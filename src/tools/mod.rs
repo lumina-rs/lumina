@@ -2,7 +2,7 @@
 //!
 //! This module provides hot-reload styles, visual inspector, and physics recorder
 //! for development workflows. All tools in this module are feature-gated behind
-//! the `dev-tools` feature flag and are not included in production builds.
+//! the `devtools` feature flag and are not included in production builds.
 //!
 //! # Features
 //!
@@ -12,11 +12,11 @@
 //!
 //! # Usage
 //!
-//! Enable the `dev-tools` feature in your `Cargo.toml`:
+//! Enable the `devtools` feature in your `Cargo.toml`:
 //!
 //! ```toml
 //! [dependencies]
-//! lumina = { version = "0.1", features = ["dev-tools"] }
+//! lumina = { version = "0.1", features = ["devtools"] }
 //! ```
 //!
 //! ## Hot-Reload Styles

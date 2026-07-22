@@ -33,7 +33,7 @@ use lumina::{
     AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, View, ViewTree,
 };
 
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 use lumina::{Inspector, Key};
 
 use winit::event::WindowEvent;
@@ -52,8 +52,8 @@ struct BackdropApp {
     /// ViewTree is the single source of truth for foreground panel layout.
     /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
     view_tree: Option<ViewTree>,
-    /// Inspector for debugging layout (only available with dev-tools feature)
-    #[cfg(feature = "dev-tools")]
+    /// Inspector for debugging layout (only available with devtools feature)
+    #[cfg(feature = "devtools")]
     inspector: Inspector,
     #[allow(dead_code)]
     mouse_pos: (f32, f32),
@@ -68,7 +68,7 @@ impl BackdropApp {
             blur_radius: 16.0,
             blur_enabled: true,
             view_tree: None,
-            #[cfg(feature = "dev-tools")]
+            #[cfg(feature = "devtools")]
             inspector: Inspector::new(),
             mouse_pos: (0.0, 0.0),
         }
@@ -245,7 +245,7 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
     tree
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(feature = "devtools")]
 fn keycode_to_key(keycode: KeyCode) -> Option<Key> {
     match keycode {
         KeyCode::F12 => Some(Key::F12),
@@ -276,7 +276,7 @@ impl App for BackdropApp {
         println!("Controls:");
         println!("  Space: Toggle blur on/off");
         println!("  Up/Down: Adjust blur strength (sigma)");
-        #[cfg(feature = "dev-tools")]
+        #[cfg(feature = "devtools")]
         {
             println!("  F12: Toggle visual inspector");
             println!("       Hover: highlight element (blue=bounds, green=padding, orange=margin)");
@@ -285,7 +285,7 @@ impl App for BackdropApp {
         println!("  Q/Escape: Quit");
         println!();
         println!("Blur radius: {:.1}", self.blur_radius);
-        #[cfg(feature = "dev-tools")]
+        #[cfg(feature = "devtools")]
         println!("Inspector: DISABLED (press F12 to enable)");
         Ok(())
     }
@@ -299,7 +299,7 @@ impl App for BackdropApp {
         match event {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 // Try inspector first (F12).
-                #[cfg(feature = "dev-tools")]
+                #[cfg(feature = "devtools")]
                 if let PhysicalKey::Code(keycode) = event.physical_key
                     && let Some(key) = keycode_to_key(keycode)
                 {
@@ -359,14 +359,14 @@ impl App for BackdropApp {
                 let (x, y) = cx.renderer.to_logical(position.x as f32, position.y as f32);
                 self.mouse_pos = (x, y);
 
-                #[cfg(feature = "dev-tools")]
+                #[cfg(feature = "devtools")]
                 if let Some(view_tree) = &self.view_tree {
                     self.inspector.update_hover(x, y, view_tree);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() && *button == winit::event::MouseButton::Left {
-                    #[cfg(feature = "dev-tools")]
+                    #[cfg(feature = "devtools")]
                     if self.inspector.is_enabled()
                         && let Some(view_tree) = &self.view_tree
                     {
@@ -417,7 +417,7 @@ impl App for BackdropApp {
             .unwrap_or_default();
 
         // Add inspector overlay (quads + text) if enabled.
-        #[cfg(feature = "dev-tools")]
+        #[cfg(feature = "devtools")]
         let foreground = {
             let mut fg = foreground;
             if let Some(view_tree) = &self.view_tree {

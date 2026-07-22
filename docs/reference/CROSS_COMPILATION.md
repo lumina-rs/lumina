@@ -201,7 +201,7 @@ pcmanfm --desktop-off
 | Kiosk with text | `embedded` | DRM/KMS + text rendering |
 | Icon-only display | `embedded-minimal` | Smallest binary, no text |
 | Kiosk with touch | `embedded` | Includes evdev touch support |
-| Full-featured | `embedded,blur,dev-tools` | For development/debugging |
+| Full-featured | `embedded,blur,devtools` | For development/debugging |
 
 ## Troubleshooting
 

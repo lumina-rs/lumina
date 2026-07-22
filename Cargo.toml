@@ -224,12 +224,12 @@ profiler = ["gpu-profiler"]
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools
-dev-tools = ["dep:serde", "dep:serde_json", "dep:toml", "dep:notify"]
+devtools = ["dep:serde", "dep:serde_json", "dep:toml", "dep:notify"]
 
-# DevTools support — enables dev-tools + debug-overlay for downstream crates
+# DevTools support — enables devtools + debug-overlay for downstream crates
 # (e.g. lumina-ui) that embed DevToolsServer. lumina itself does NOT depend on
 # lumina-devtools (that would be circular); downstream crates add it directly.
-devtools-server = ["dev-tools", "debug-overlay"]
+devtools-server = ["devtools", "debug-overlay"]
 
 # === Graphics Backends ===
 
@@ -276,7 +276,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "blur", "dev-tools", "platform-full", "text-sdf", "svg", "profiler"]
+full = ["desktop", "a11y", "text", "blur", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
 
 # Security-relevant Clippy lints — production code denies unwrap/expect via lib.rs
 [lints.clippy]
@@ -428,7 +428,7 @@ path = "examples/performance/late_latch_demo.rs"
 [[example]]
 name = "physics_recorder_demo"
 path = "examples/performance/physics_recorder_demo.rs"
-required-features = ["dev-tools"]
+required-features = ["devtools"]
 
 [[example]]
 name = "debug_overlay_demo"
