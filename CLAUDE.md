@@ -218,6 +218,7 @@ Web is a first-class target. All code must work on `wasm32-unknown-unknown`. Web
 ### Code Standards
 
 - **No unused code** - Delete it, don't comment it out
+- **Comments explain _why_, not _what_** - Never add restatements of the next line, echoes of a well-named symbol, per-callsite reasoning that belongs once at the definition, `Step N`/`--- section ---` scaffolding, or bug-history narration ("used to…", "for now", "now handled automatically", `HACK:`). Keep only what the code can't say: invariants, ordering/borrow/platform quirks, magic-number units/formulas, and why an empty block or absent code is intentional.
 - **Minimal dependencies** - Justify each one
 - **Document public items** - `#![warn(missing_docs)]`
 - **Keep modules <1000 lines** - Split by type, responsibility, or independence
