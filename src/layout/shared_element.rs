@@ -409,7 +409,13 @@ impl SharedElementTransition {
 
     /// Whether this transition mirrors a screen transition's progress (and so
     /// lives and dies with the screen slot).
-    pub(super) fn is_screen_synced(&self) -> bool {
+    ///
+    /// Consumers use this to scope their completion handshake: a standalone
+    /// transition is theirs to [`clear`](super::ViewTree::clear_shared_transition)
+    /// after observing [`is_completed`](Self::is_completed); a screen-synced one
+    /// is cleared by
+    /// [`clear_screen_transition`](super::ViewTree::clear_screen_transition).
+    pub fn is_screen_synced(&self) -> bool {
         matches!(self.driver, MorphDriver::ScreenSync)
     }
 
