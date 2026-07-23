@@ -4,7 +4,10 @@
 
 The content layer cache (`src/compositor/content_layer.rs`) renders `Overflow::Scroll` containers to offscreen textures (RTTs) and blits them to the screen. The cache is keyed by the scroll container's stable string key and validated by `rebuild_counter`.
 
-Three bugs exist in this system. Bug 1 has been fixed. Bugs 2 and 3 remain.
+All three bugs are fixed. The scroll-cache overhaul
+(`../completed/SCROLL_CONTENT_LAYER_CACHE_PLAN.md`, merged f69950b) supersedes
+this document — it found and fixed a larger set of six bugs in the same
+system; this earlier write-up is kept for the diagnosis narrative.
 
 ## Bug 1: Cache eviction uses wrong counter (FIXED)
 

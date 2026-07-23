@@ -465,7 +465,7 @@ dismiss path does (`resolver.rs:665` `reg.visible.set(false)`).
   `src/api/text_content.rs`); there is **no tree-wide layout-direction primitive**,
   so the caller (lumina-ui) supplies `trailing_sign` at `begin`. Adding a
   tree-wide layout direction so it can be derived automatically is a small,
-  optional prerequisite — see `docs/RTL_SUPPORT.md`.
+  optional prerequisite — see `docs/implementation_plans/RTL_SUPPORT.md`.
 - **Reduced motion / `NavTransition::None`.** `ScreenTransitionStyle::None`
   begins already `Completed`; the next frame commits with no animation. The
   accessibility "reduce motion" setting maps any style to `None` at the
