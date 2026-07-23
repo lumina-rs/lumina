@@ -675,30 +675,29 @@ impl HeadlessContext {
     #[cfg(feature = "svg")]
     pub fn resolve_svg_images(&mut self, tree: &mut crate::layout::ViewTree, scale: f32) {
         let requests = tree.collect_svg_image_requests(scale);
-        if requests.is_empty() {
-            return;
-        }
-        let Some(layout) = self.compositor.texture_bind_group_layout() else {
-            return;
-        };
-        let mut resolved = std::collections::HashMap::new();
-        for request in requests {
-            match self.textures.load_svg_cached(
-                &self.device,
-                &self.queue,
-                layout,
-                &request.source.data,
-                request.source.hash,
-                request.width,
-                request.height,
-            ) {
-                Ok(id) => {
-                    resolved.insert(request.view_id, id);
+        if !requests.is_empty()
+            && let Some(layout) = self.compositor.texture_bind_group_layout()
+        {
+            let mut resolved = std::collections::HashMap::new();
+            for request in requests {
+                match self.textures.load_svg_cached(
+                    &self.device,
+                    &self.queue,
+                    layout,
+                    &request.source.data,
+                    request.source.hash,
+                    request.width,
+                    request.height,
+                ) {
+                    Ok(id) => {
+                        resolved.insert(request.view_id, id);
+                    }
+                    Err(e) => tracing::warn!("SVG image rasterization failed: {e}"),
                 }
-                Err(e) => tracing::warn!("SVG image rasterization failed: {e}"),
             }
+            tree.apply_svg_textures(&resolved);
         }
-        tree.apply_svg_textures(&resolved);
+        self.textures.finish_svg_resolve();
     }
 
     /// Clears the render target to a solid color.

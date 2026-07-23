@@ -59,6 +59,12 @@ The ~18 `IconSource::Texture(icons.X)` call sites become `icons.X` (now an
 
 ## Bounds
 
-The cache is unbounded (icon sets touch a handful of sizes; revisit if a caller
-animates icon size continuously). A DPI change re-rasterizes on demand (new
-physical size → new cache key); stale entries at the old DPI are left resident.
+The cache is bounded by a byte budget (16MiB default,
+`TextureManager::set_svg_cache_budget`). Each resolve pass ends with
+`finish_svg_resolve`, which evicts least-recently-used entries that were *not*
+requested during that pass until the resident bytes fit the budget. Entries in
+the current working set are never evicted, so a live set larger than the budget
+stays fully resident — the budget bounds only stale data (sizes minted during a
+window resize over a percent-sized SVG, content hashes that stopped appearing,
+old-DPI entries after a monitor change). An evicted size that reappears simply
+re-rasterizes on its next resolve.

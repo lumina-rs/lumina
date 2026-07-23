@@ -162,10 +162,42 @@ pub struct TextureManager {
     /// Shared sampler with mipmapping enabled
     mipmap_sampler: wgpu::Sampler,
     /// Rasterized SVGs keyed by (content hash, physical width, physical
-    /// height). Unbounded: real UIs touch a handful of sizes per icon.
+    /// height). Bounded by [`svg_cache_budget`](Self::set_svg_cache_budget):
+    /// entries not used in the current resolve pass are evicted LRU-first
+    /// once the resident bytes exceed the budget.
     #[cfg(feature = "svg")]
-    svg_cache: HashMap<(u64, u32, u32), TextureId>,
+    svg_cache: HashMap<(u64, u32, u32), SvgCacheEntry>,
+    /// RGBA bytes currently resident in `svg_cache`.
+    #[cfg(feature = "svg")]
+    svg_cache_bytes: u64,
+    /// Eviction threshold for `svg_cache` in bytes. Only *stale* entries
+    /// (not used in the current resolve pass) count against it — a live
+    /// working set larger than the budget stays fully resident.
+    #[cfg(feature = "svg")]
+    svg_cache_budget: u64,
+    /// Monotonic resolve-pass counter, advanced by
+    /// [`finish_svg_resolve`](Self::finish_svg_resolve). Cache hits stamp
+    /// their entry with the current value, which is what protects them
+    /// from eviction within the pass.
+    #[cfg(feature = "svg")]
+    svg_pass: u64,
 }
+
+/// A cached rasterized-SVG texture with LRU bookkeeping.
+#[cfg(feature = "svg")]
+struct SvgCacheEntry {
+    texture: TextureId,
+    /// GPU size of the texture: width × height × 4 (RGBA8).
+    bytes: u64,
+    /// The resolve pass that last requested this entry.
+    last_used: u64,
+}
+
+/// Default [`svg_cache`](TextureManager) eviction budget. Generous for icon
+/// sets (a 96×96 icon is ~36KB) while keeping the debris of a resize drag
+/// over a large SVG from staying resident forever.
+#[cfg(feature = "svg")]
+const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
 
 /// A loaded GPU texture with metadata.
 struct ManagedTexture {
@@ -217,6 +249,12 @@ impl TextureManager {
             mipmap_sampler,
             #[cfg(feature = "svg")]
             svg_cache: HashMap::new(),
+            #[cfg(feature = "svg")]
+            svg_cache_bytes: 0,
+            #[cfg(feature = "svg")]
+            svg_cache_budget: SVG_CACHE_DEFAULT_BUDGET,
+            #[cfg(feature = "svg")]
+            svg_pass: 0,
         }
     }
 
@@ -649,9 +687,11 @@ impl TextureManager {
     /// hash and size.
     ///
     /// The first call for a given `(content_hash, width, height)` rasterizes
-    /// and uploads a texture; later calls return the existing [`TextureId`].
-    /// The cache persists for the manager's lifetime, so per-frame resolve
-    /// passes are cheap once an image has been shown at a size.
+    /// and uploads a texture; later calls return the existing [`TextureId`],
+    /// so per-frame resolve passes are cheap once an image has been shown at
+    /// a size. Entries that fall out of use are evicted once the cache
+    /// exceeds its byte budget — see
+    /// [`finish_svg_resolve`](Self::finish_svg_resolve).
     ///
     /// `content_hash` must be a hash of `svg_data` (see
     /// [`SvgImageSource`](crate::api::SvgImageSource), which computes it once
@@ -673,8 +713,9 @@ impl TextureManager {
         physical_height: u32,
     ) -> Result<TextureId, TextureError> {
         let key = (content_hash, physical_width, physical_height);
-        if let Some(&id) = self.svg_cache.get(&key) {
-            return Ok(id);
+        if let Some(entry) = self.svg_cache.get_mut(&key) {
+            entry.last_used = self.svg_pass;
+            return Ok(entry.texture);
         }
         let id = self.load_svg(
             device,
@@ -686,8 +727,57 @@ impl TextureManager {
             1.0,
             Some("SVG image"),
         )?;
-        self.svg_cache.insert(key, id);
+        let bytes = u64::from(physical_width) * u64::from(physical_height) * 4;
+        self.svg_cache.insert(
+            key,
+            SvgCacheEntry {
+                texture: id,
+                bytes,
+                last_used: self.svg_pass,
+            },
+        );
+        self.svg_cache_bytes += bytes;
         Ok(id)
+    }
+
+    /// Marks the end of an SVG resolve pass: evicts stale cache entries
+    /// beyond the byte budget, LRU-first, and advances the recency clock.
+    ///
+    /// `Renderer::resolve_svg_images` / `HeadlessContext::resolve_svg_images`
+    /// call this once per pass. Entries requested during the pass that just
+    /// completed are never evicted, so a live working set larger than the
+    /// budget stays resident — the budget bounds only how much
+    /// no-longer-displayed data survives (e.g. sizes minted during a window
+    /// resize over a large SVG).
+    #[cfg(feature = "svg")]
+    pub fn finish_svg_resolve(&mut self) {
+        while self.svg_cache_bytes > self.svg_cache_budget {
+            let stale = self
+                .svg_cache
+                .iter()
+                .filter(|(_, entry)| entry.last_used < self.svg_pass)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| *key);
+            let Some(key) = stale else {
+                break;
+            };
+            if let Some(entry) = self.svg_cache.remove(&key) {
+                self.svg_cache_bytes -= entry.bytes;
+                self.textures.remove(&entry.texture.0);
+                self.bind_groups.remove(&entry.texture.0);
+            }
+        }
+        self.svg_pass += 1;
+    }
+
+    /// Sets the byte budget for stale rasterized-SVG textures (default 16MiB).
+    ///
+    /// See [`finish_svg_resolve`](Self::finish_svg_resolve) for the eviction
+    /// contract. Raise it for apps that render large SVG artwork at many
+    /// sizes; the icon sets of a typical UI stay well under the default.
+    #[cfg(feature = "svg")]
+    pub fn set_svg_cache_budget(&mut self, bytes: u64) {
+        self.svg_cache_budget = bytes;
     }
 
     /// Re-rasterizes an SVG at a new size or scale factor.
@@ -1085,7 +1175,18 @@ impl TextureManager {
         }
         self.bind_groups.remove(&id.0);
         #[cfg(feature = "svg")]
-        self.svg_cache.retain(|_, cached| *cached != id);
+        {
+            let mut freed = 0;
+            self.svg_cache.retain(|_, entry| {
+                if entry.texture == id {
+                    freed += entry.bytes;
+                    false
+                } else {
+                    true
+                }
+            });
+            self.svg_cache_bytes -= freed;
+        }
         Ok(())
     }
 }

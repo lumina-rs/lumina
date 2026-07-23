@@ -454,3 +454,63 @@ fn svg_image_view_resolves_and_renders_tinted() {
         pixels[outside]
     );
 }
+
+/// Stale SVG cache entries beyond the byte budget are evicted LRU-first;
+/// entries used in the current pass survive even over budget.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+#[cfg(feature = "svg")]
+fn svg_cache_evicts_stale_lru_within_budget() {
+    use lumina::TextureManager;
+
+    let config = HeadlessConfig::new(64, 64).force_software(true);
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+        <rect width='16' height='16' fill='#ffffff'/></svg>";
+    const HASH: u64 = 7;
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+    // Room for one 40x40 (6400B) but not also a 32x32 (4096B).
+    textures.set_svg_cache_budget(10_000);
+
+    let load = |t: &mut TextureManager, px: u32| {
+        t.load_svg_cached(ctx.device(), ctx.queue(), layout, SVG, HASH, px, px)
+            .expect("rasterize")
+    };
+
+    // Pass 1: only the 32px entry exists — under budget, survives.
+    let small = load(&mut textures, 32);
+    textures.finish_svg_resolve();
+    assert!(textures.dimensions(small).is_some());
+
+    // Pass 2: a 40px entry pushes the total to 10496B — the stale 32px
+    // entry is evicted, the just-used 40px entry stays.
+    let large = load(&mut textures, 40);
+    textures.finish_svg_resolve();
+    assert!(
+        textures.dimensions(small).is_none(),
+        "stale over-budget entry must be evicted and its GPU texture freed"
+    );
+    assert!(
+        textures.dimensions(large).is_some(),
+        "the current pass's entry must survive"
+    );
+
+    // Pass 3: both sizes requested in one pass. 10496B exceeds the budget,
+    // but both were used this pass — neither may be evicted.
+    let resmall = load(&mut textures, 32);
+    let relarge = load(&mut textures, 40);
+    textures.finish_svg_resolve();
+    assert_ne!(
+        resmall, small,
+        "an evicted size re-rasterizes to a fresh texture"
+    );
+    assert_eq!(relarge, large, "the resident size is a cache hit");
+    assert!(textures.dimensions(resmall).is_some());
+    assert!(textures.dimensions(relarge).is_some());
+}
