@@ -1903,6 +1903,23 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // which prevents edge flickering at high refresh rates (120Hz+).
     let aa_width = max(fwidth(dist), 0.5);
 
+    // Isotropic (L2) footprint, for coverage that must stay uniform across edge
+    // orientation. fwidth is the L1 gradient sum, so on a normalised SDF it is
+    // ~1 on an axis-aligned edge but ~sqrt(2) on a 45-degree one. The border
+    // partition below divides coverage by the footprint, and the middle of every
+    // rounded corner runs at 45 degrees — an L1 footprint there renders the
+    // annulus ~0.71x as opaque as the straight sides, pinching the corners.
+    // length(grad) is the true per-pixel distance step at any orientation.
+    let aa_iso = max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5);
+
+    // Local-space span of one device pixel along x and y, captured here in
+    // uniform control flow for the border-coverage supersampling below.
+    // Derivatives are illegal past the interior-elision early return, so they
+    // must be taken now; skewed_pos is the space the SDF is evaluated in, so
+    // offsets built from these axes land at the right sub-pixel positions.
+    let px_dx = dpdx(skewed_pos);
+    let px_dy = dpdy(skewed_pos);
+
     // -------------------------------------------------------------------------
     // 2. Base color, texture, and gradient
     // -------------------------------------------------------------------------
@@ -2099,23 +2116,6 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     var final_color = fill_color;
 
     if mat.border_width > 0.0 {
-        // Conserved partitioned coverage. The shape's coverage splits into the
-        // border annulus and the inner fill, so the two never double-count and
-        // the border reaches full opacity when it lands on the pixel grid.
-        //
-        // The old `outer_coverage * inner_coverage` product could not: for a
-        // hairline border (width <= the AA footprint) both factors sit below
-        // 1.0 at the band centre, capping alpha near 0.7 — the stroke stayed
-        // semi-transparent, desaturating toward the background, and its peak
-        // swung with each side's sub-pixel alignment. Around a rounded corner
-        // that swing read as an amber "fringe" where the straight edges looked
-        // washed-out grey (an accent-coloured 1px border on white).
-        //
-        // Coverage here is an analytic one-pixel box filter (linear ramp of
-        // full width `px`, floored for high-refresh stability) rather than the
-        // two-pixel-wide smoothstep — tight enough that a grid-aligned hairline
-        // covers a whole pixel, and graceful (0.5 + 0.5) when it straddles.
-        //
         // Quantise the width to a whole number of device pixels so every equal
         // border renders the same device thickness regardless of sub-pixel
         // position — the "invasion of the border snappers" bug is deriving the
@@ -2129,15 +2129,59 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         let dev_bw = mat.border_width * frame.scale;
         let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0) / frame.scale;
         let inner_dist = dist + bw;
-        // aa_width, not a fresh fwidth(dist): the interior-elision early
-        // return above makes this flow non-uniform, and WebGPU's uniformity
-        // analysis rejects derivatives here. Same quantity either way.
-        let px = aa_width;
-        let outer_cov = clamp(0.5 - dist / px, 0.0, 1.0);       // inside the shape
-        let inner_cov = clamp(0.5 - inner_dist / px, 0.0, 1.0); // inside the fill
-        let border_alpha = outer_cov - inner_cov;               // the annulus, always >= 0
+        let px = aa_iso;
 
-        // Blend border color over the (inner) fill.
+        // The border is a conserved partition of the shape's coverage: the annulus
+        // takes outer_cov - inner_cov and the fill takes inner_cov, so the two
+        // never double-count and a grid-aligned hairline saturates. The coverages
+        // are a one-pixel box filter of the signed distance — analytically exact
+        // for a straight edge, but it over-counts a convex curved edge, which
+        // pinches the border and lets the fill encroach at rounded corners.
+        //
+        // Recover the true area coverage there by supersampling: average an
+        // 8x grid of sub-pixel offsets, evaluating the real SDF at each. Curvature
+        // is captured for every shape with no per-shape math. Confine the 8x eval
+        // to the stroke band — interior and exterior are flat, so one sample is
+        // exact and the band gate keeps the cost off the rest of the quad. Eight
+        // samples give 0.125 coverage steps, so a border animating sub-pixel on a
+        // 1x display resolves smoothly instead of crawling between coarse levels.
+        var outer_cov: f32;
+        var inner_cov: f32;
+        if abs(dist + 0.5 * bw) < 0.5 * bw + 2.0 * px {
+            // D3D standard 8x MSAA sample positions, in pixel units (1/16 grid).
+            var offs = array<vec2<f32>, 8>(
+                vec2<f32>(0.0625, -0.1875),
+                vec2<f32>(-0.0625, 0.1875),
+                vec2<f32>(0.3125, 0.0625),
+                vec2<f32>(-0.1875, -0.3125),
+                vec2<f32>(-0.3125, 0.3125),
+                vec2<f32>(-0.4375, -0.0625),
+                vec2<f32>(0.1875, 0.4375),
+                vec2<f32>(0.4375, -0.4375),
+            );
+            // Point-sample the geometry (hard inside/outside test) at each offset;
+            // the average across the grid IS the reconstruction filter, giving the
+            // true fractional pixel area. A per-sample box filter would blur twice
+            // — a 1px AA then averaged over the offset spread — and desaturate.
+            var oc = 0.0;
+            var ic = 0.0;
+            for (var i = 0u; i < 8u; i = i + 1u) {
+                let sp = skewed_pos + offs[i].x * px_dx + offs[i].y * px_dy;
+                let d = calculate_shape_sdf(
+                    sp, half_size, radii, in.shape_type,
+                    in.polygon_id, in.vertex_count, mat.corner_smoothing
+                );
+                oc = oc + select(0.0, 1.0, d < 0.0);       // inside the shape
+                ic = ic + select(0.0, 1.0, d + bw < 0.0);  // inside the fill
+            }
+            outer_cov = oc * 0.125;
+            inner_cov = ic * 0.125;
+        } else {
+            outer_cov = clamp(0.5 - dist / px, 0.0, 1.0);
+            inner_cov = clamp(0.5 - inner_dist / px, 0.0, 1.0);
+        }
+        let border_alpha = outer_cov - inner_cov;
+
         let border_contribution = vec4<f32>(mat.border_color.rgb, mat.border_color.a * border_alpha);
         let fill_contribution = vec4<f32>(fill_color.rgb, fill_color.a * inner_cov);
 

@@ -56,6 +56,66 @@ fn peak_luma(px: &[u8], w: u32, x0: u32, x1: u32, y0: u32, y1: u32) -> u8 {
 /// The old `outer * inner` product capped a grid-aligned 2px stroke at 0.844
 /// coverage — sRGB byte ~237 — so both the absolute-saturation and the
 /// corner-vs-edge uniformity assertions below would fail on it.
+/// A 1px border must stay as solid at its rounded corners as on its straight
+/// sides. A single-sample box filter of the signed distance is exact for a
+/// straight edge but over-counts a convex curved edge, so it pinches the border
+/// and lets the fill encroach at rounded corners — the corner reads thin and
+/// washed while the axis-aligned sides stay saturated. The border coverage
+/// supersamples the true area across the stroke band (an 8x grid of the real
+/// SDF), which is curvature-exact, so the corner peak matches the edge.
+/// Guards the 1px case the 2px `..._perimeter` test can't: a 2px stroke
+/// saturates even with the pinch.
+#[test]
+#[ignore = "requires GPU backend"]
+fn thin_border_corner_matches_straight_edge() {
+    // 1px white border, large radius so the top-left arc has a clean 45-degree
+    // run. Corner center = (left+R, top+R) = (70,70); the 45-degree outer point
+    // is at (70 - R/sqrt2, 70 - R/sqrt2) ~= (41.7, 41.7).
+    let r = 40.0f32;
+    let rect = View::new().with_style(move |s| {
+        s.absolute()
+            .top(30.0)
+            .left(30.0)
+            .width(140.0)
+            .height(140.0)
+            .corner_radius(r)
+            .background(Color::BLACK)
+            .border(1.0, Color::WHITE)
+    });
+    let root = View::new()
+        .with_style(|s| s.width(200.0).height(200.0))
+        .child(rect);
+    let px = render_pixels(200, 200, root);
+    let w = 200usize;
+
+    // Peak opacity, not column sum: the band's *integral* is conserved either
+    // way, so column-sum is blind to the pinch. What the eye reads as
+    // "thin/washed" is the peak dropping below saturation at the 45-degree corner.
+    let peak = |x0: usize, x1: usize, y0: usize, y1: usize| -> u8 {
+        let mut m = 0u8;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                m = m.max(px[(y * w + x) * 4]);
+            }
+        }
+        m
+    };
+    let edge = peak(98, 103, 26, 40); // mid top straight edge, band ~y=30
+    let corner = peak(38, 46, 38, 46); // 45-degree arc point ~(42,42)
+
+    // Supersampling holds both at full saturation (255/255); a single-sample box
+    // filter pinches the corner to ~219 here.
+    assert!(
+        edge >= 250,
+        "straight edge of a 1px border must saturate; got {edge}"
+    );
+    assert!(
+        corner >= 250 && edge - corner <= 5,
+        "1px border corner must stay uniform with the straight edge; \
+         edge={edge} corner={corner} (a single-sample box filter pinches it to ~219)"
+    );
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn border_saturates_and_is_uniform_around_perimeter() {
