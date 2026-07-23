@@ -296,7 +296,7 @@ impl Ghost {
     pub(super) fn layer_transform(&self) -> LayerTransform {
         let (opacity, scale, offset_x, offset_y) = self.away.interpolate(self.progress());
         LayerTransform {
-            scale,
+            scale: LayerTransform::uniform_scale(scale),
             anchor: [
                 self.anchor_bounds.x + self.anchor_bounds.width * self.away.scale_anchor[0],
                 self.anchor_bounds.y + self.anchor_bounds.height * self.away.scale_anchor[1],
@@ -417,6 +417,12 @@ impl InteractionContext {
         // the `&mut tree` writes below.
         let keys: Vec<Cow<'static, str>> = self.presence.keys().cloned().collect();
         for key in keys {
+            // A key suppressed by an in-flight shared-element morph belongs to
+            // the morph: writing a presence transform here would overwrite the
+            // opacity-0 suppression and double the flying hero.
+            if tree.shared_element_owns_key(&key) {
+                continue;
+            }
             let Some(id) = tree.find_view_by_key(&key) else {
                 continue;
             };

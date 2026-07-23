@@ -234,7 +234,7 @@ fn ghost_layer_transform_interpolates_away_state_about_anchor() {
     // At progress 1.0 (last live frame) the transform is identity.
     let xform = ghost.layer_transform();
     assert_eq!(xform.opacity, 1.0);
-    assert_eq!(xform.scale, 1.0);
+    assert_eq!(xform.scale, [1.0, 1.0]);
     assert_eq!(xform.offset, [0.0, 0.0]);
     assert_eq!(xform.z_offset, 0.0);
     assert_eq!(
@@ -247,7 +247,8 @@ fn ghost_layer_transform_interpolates_away_state_about_anchor() {
     ghost.spring.current = 0.5;
     let xform = ghost.layer_transform();
     assert!((xform.opacity - 0.5).abs() < 1e-6);
-    assert!((xform.scale - 0.75).abs() < 1e-6);
+    assert!((xform.scale[0] - 0.75).abs() < 1e-6);
+    assert!((xform.scale[1] - 0.75).abs() < 1e-6);
 }
 
 // === collect_presence_children ===

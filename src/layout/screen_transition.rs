@@ -61,10 +61,12 @@ pub const SCREEN_TRANSITION_Z: f32 = 500.0;
 /// its layer's quads in the clipped path, or sort it over the other screen in the
 /// flat path). A screen's own z budget is ~`0..100` (it is itself a main-tree-shaped
 /// tree), so a screen would need cumulative `z_index` past this span — multiple
-/// deeply-stacked elements — before clamping merges their relative order. With
-/// two layers this is the full `[SCREEN_TRANSITION_Z, 1000)` band split in half,
-/// keeping the front screen below the overlay band at `1000`.
-pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 250.0;
+/// deeply-stacked elements — before clamping merges their relative order. The
+/// two layers fill `[SCREEN_TRANSITION_Z, 900)`; the band above, `[900, 1000)`,
+/// belongs to shared-element morphs
+/// ([`SHARED_ELEMENT_Z`](super::shared_element::SHARED_ELEMENT_Z)), which must
+/// clear both screens while staying below the overlay band at `1000`.
+pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 200.0;
 
 /// Epsilon below a layer's upper z bound that screen content is clamped to, so a
 /// clamped value stays strictly inside `[base_z, base_z + SCREEN_TRANSITION_LAYER_SPAN)`
@@ -588,7 +590,7 @@ pub fn collect_screen_transition_render_data(
             .cached_bounds()
             .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
         let xform = LayerTransform {
-            scale,
+            scale: LayerTransform::uniform_scale(scale),
             anchor: [
                 bounds.x + bounds.width * away.scale_anchor[0],
                 bounds.y + bounds.height * away.scale_anchor[1],
@@ -667,7 +669,7 @@ pub fn collect_screen_transition_clipped(
             .cached_bounds()
             .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
         let xform = LayerTransform {
-            scale,
+            scale: LayerTransform::uniform_scale(scale),
             anchor: [
                 bounds.x + bounds.width * away.scale_anchor[0],
                 bounds.y + bounds.height * away.scale_anchor[1],
@@ -896,9 +898,12 @@ mod tests {
     fn clamp_bands_are_contiguous_and_below_overlays() {
         // Each screen's content is clamped into [base, base + SPAN). The two
         // bands must be contiguous (back's top == front's base, so the front
-        // screen's whole band sits above the back's) and the front band's top
-        // must stay below the overlay band at 1000 — guaranteeing correct
-        // layering regardless of a screen's internal z-index.
+        // screen's whole band sits above the back's), the front band's top
+        // must meet the shared-element band (flying heroes clear both
+        // screens), and the shared band's top must meet the overlay band at
+        // 1000 — guaranteeing correct layering regardless of a screen's or a
+        // morph's internal z-index.
+        use super::super::shared_element::{SHARED_ELEMENT_BAND_SPAN, SHARED_ELEMENT_Z};
         const OVERLAY_Z: f32 = 1000.0;
         let back_base = SCREEN_TRANSITION_Z;
         let front_base = SCREEN_TRANSITION_Z + SCREEN_TRANSITION_LAYER_SPAN;
@@ -909,9 +914,14 @@ mod tests {
             front_base,
             "back band top must meet front band base (contiguous, non-overlapping)"
         );
-        assert!(
-            front_top <= OVERLAY_Z,
-            "front band must stay below the overlay band"
+        assert_eq!(
+            front_top, SHARED_ELEMENT_Z,
+            "front screen band top must meet the shared-element band base"
+        );
+        assert_eq!(
+            SHARED_ELEMENT_Z + SHARED_ELEMENT_BAND_SPAN,
+            OVERLAY_Z,
+            "shared-element band top must meet the overlay band"
         );
     }
 

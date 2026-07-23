@@ -80,6 +80,7 @@ fn clipped_backdrop_alpha_mask_rounded() {
             quads: background_quads,
             overlay_index: None,
             screen_layer: None,
+            shared_element: false,
             scroll_container_key: None,
         },
         // Alpha-mask group — glass panel clipped to rounded rect
@@ -96,6 +97,7 @@ fn clipped_backdrop_alpha_mask_rounded() {
             quads: glass_quads,
             overlay_index: None,
             screen_layer: None,
+            shared_element: false,
             scroll_container_key: None,
         },
     ];

@@ -126,6 +126,16 @@ fn generate_text_recursive(
     apply_transform: bool,
     state: Option<&InteractionContext>,
 ) {
+    // Mirror of the quad walk's suppression gate: full invisibility (a
+    // shared-element morph hiding its live destination at opacity 0) holds on
+    // the flat path even though the rest of the NodeTransform substrate is
+    // clipped-path-only.
+    if tree
+        .get_node_transform(view.id())
+        .is_some_and(|nt| nt.opacity == 0.0)
+    {
+        return;
+    }
     let TraversalPosition {
         parent_x,
         parent_y,

@@ -358,7 +358,7 @@ fn capture_fade_subtree(
 
     // Fallback: per-quad premultiply, byte-identical to the opacity fold.
     let premultiply = LayerTransform {
-        scale: 1.0,
+        scale: [1.0, 1.0],
         anchor: [0.0, 0.0],
         offset: [0.0, 0.0],
         opacity,

@@ -794,3 +794,191 @@ fn golden_presence_reorder() {
 
     compare_presence_frames(&mut ctx, &mut tree, "presence_reorder");
 }
+
+// ============================================================================
+// Shared element transitions (hero morphs)
+// ============================================================================
+//
+// Frame sequences of the card→detail morph: the container quad lerps
+// geometrically (rect, radius, background) while the frozen endpoint content
+// cross-fades. Rendered through `render_clipped_view_tree` — the path that
+// carries the rounded morph clip and the dedicated shared-element phase —
+// with `update_shared_transition` driving the spring exactly as the
+// production frame loop does. Fixtures carry text so the text lanes morph in
+// the baselines, not just quads.
+
+const HERO_W: u32 = 320;
+const HERO_H: u32 = 240;
+const HERO_CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.08,
+    g: 0.09,
+    b: 0.11,
+    a: 1.0,
+};
+/// Slow enough that ten frames at 20 fps sweep the whole flight.
+const HERO_SPRING: Transition = Transition::spring(150.0, 1.0);
+
+/// The old route: a small red rounded card with a label, top-left.
+fn hero_card_route() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.16, 0.13, 0.19))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(16.0)
+        })
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(110.0)
+                        .height(52.0)
+                        .background(Color::srgb(0.85, 0.25, 0.25))
+                        .corner_radius(14.0)
+                        .padding(10.0)
+                })
+                .child(
+                    View::new()
+                        .text("Card")
+                        .font_size(15.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// The new route: a wide blue square-cornered header with a larger label,
+/// lower down.
+fn hero_detail_route() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.10, 0.16, 0.15))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+        })
+        .child(View::new().with_style(|s| s.width(10.0).height(100.0)))
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(300.0)
+                        .height(120.0)
+                        .background(Color::srgb(0.20, 0.35, 0.85))
+                        .padding(14.0)
+                })
+                .child(
+                    View::new()
+                        .text("Detail")
+                        .font_size(24.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+fn hero_ctx() -> HeadlessContext {
+    let config = HeadlessConfig::new(HERO_W, HERO_H).with_text();
+    pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext")
+}
+
+fn hero_layout(ctx: &mut HeadlessContext, tree: &mut ViewTree) {
+    let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+    tree.compute_layout_with_text(HERO_W as f32, HERO_H as f32, measurer)
+        .expect("Layout failed");
+}
+
+/// Ticks the shared-element (and any screen) transition and renders
+/// `FRAME_COUNT` frames, comparing each against its committed baseline.
+fn compare_hero_frames(ctx: &mut HeadlessContext, tree: &mut ViewTree, name: &str) {
+    let dt = 1.0 / FPS;
+    for frame in 0..FRAME_COUNT {
+        tree.update_screen_transition(dt);
+        tree.update_shared_transition(dt);
+        let pixels = ctx
+            .render_clipped_view_tree(tree, HERO_CLEAR)
+            .expect("Render failed");
+        let result = GoldenTest::new("tests/golden/animations")
+            .with_tolerance(2)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .compare(&format!("{name}_{frame:02}"), &pixels, HERO_W, HERO_H)
+            .expect("Golden comparison failed");
+        assert!(
+            result.matches,
+            "{name} frame {frame}: {} differing pixels ({:.2}%)",
+            result.differing_pixels,
+            result.diff_percentage()
+        );
+    }
+}
+
+/// Golden sequence: the card→detail morph across a rebuild. The red rounded
+/// card grows into the blue square header — silhouette continuous (radius
+/// sweeps 14→0, background lerps red→blue) while "Card" fades out and
+/// "Detail" fades in; the suppressed live destination never double-renders.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shared_element_morph() {
+    let mut ctx = hero_ctx();
+    let mut tree = ViewTree::new(hero_card_route()).expect("Failed to create tree");
+    hero_layout(&mut ctx, &mut tree);
+    // Warm the fragment cache (the state a live app is in at a route change).
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    tree.begin_shared_transition(HERO_SPRING);
+    tree.set_root(hero_detail_route()).expect("set_root failed");
+    hero_layout(&mut ctx, &mut tree);
+    // One warm render + cache pass so the destination's content binds on the
+    // first ticked frame (production reaches this state one frame after the
+    // rebuild).
+    let _ = ctx
+        .render_clipped_view_tree(&tree, HERO_CLEAR)
+        .expect("warm render");
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    compare_hero_frames(&mut ctx, &mut tree, "shared_element_morph");
+}
+
+/// Golden sequence: the hero riding a screen push. Both screens slide on the
+/// shared spring while the card flies from the outgoing screen's layout to
+/// the incoming screen's — above both screens, with both live copies hidden.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shared_element_push() {
+    use lumina::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle};
+
+    let mut ctx = hero_ctx();
+    let mut outgoing = ViewTree::new(hero_card_route()).expect("outgoing tree");
+    hero_layout(&mut ctx, &mut outgoing);
+    let mut incoming = ViewTree::new(hero_detail_route()).expect("incoming tree");
+    hero_layout(&mut ctx, &mut incoming);
+
+    let mut main = ViewTree::new(View::new().with_style(|s| {
+        s.background(Color::srgb(0.08, 0.09, 0.11))
+            .width_percent(100.0)
+            .height_percent(100.0)
+    }))
+    .expect("main tree");
+    hero_layout(&mut ctx, &mut main);
+
+    main.begin_screen_transition(ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        HERO_SPRING,
+    ));
+    assert!(
+        main.shared_transition().is_some(),
+        "screen push should auto-match the tagged hero"
+    );
+
+    compare_hero_frames(&mut ctx, &mut main, "shared_element_push");
+}

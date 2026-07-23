@@ -32,8 +32,11 @@ use super::types::{ClippedQuadGroup, PositionedText};
 /// quad, text run, and clip region the layer produced.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerTransform {
-    /// Uniform scale factor (`1.0` = no scaling).
-    pub scale: f32,
+    /// Per-axis scale factors (`[1.0, 1.0]` = no scaling). Overlay and
+    /// screen-transition layers scale uniformly (`[s, s]`); shared-element
+    /// morphs rect-map a fragment onto an interpolated box, which needs
+    /// independent x/y factors.
+    pub scale: [f32; 2],
     /// Absolute logical-pixel point that scaling pivots around.
     pub anchor: [f32; 2],
     /// Translation in logical pixels, applied after scaling.
@@ -47,6 +50,13 @@ pub struct LayerTransform {
 }
 
 impl LayerTransform {
+    /// A uniform scale, for the layers (overlays, screens, ghosts) that scale
+    /// both axes together.
+    #[inline]
+    pub fn uniform_scale(scale: f32) -> [f32; 2] {
+        [scale, scale]
+    }
+
     /// Returns whether the scale component meaningfully differs from identity.
     ///
     /// Mirrors the `(scale - 1.0).abs() > 0.001` guard the overlay paths have
@@ -54,7 +64,7 @@ impl LayerTransform {
     /// so unscaled layers don't accumulate floating-point drift.
     #[inline]
     fn has_scale(&self) -> bool {
-        (self.scale - 1.0).abs() > 0.001
+        (self.scale[0] - 1.0).abs() > 0.001 || (self.scale[1] - 1.0).abs() > 0.001
     }
 
     /// Applies the transform to a single quad in place.
@@ -62,10 +72,10 @@ impl LayerTransform {
         if self.has_scale() {
             let dx = quad.position[0] - self.anchor[0];
             let dy = quad.position[1] - self.anchor[1];
-            quad.position[0] = self.anchor[0] + dx * self.scale;
-            quad.position[1] = self.anchor[1] + dy * self.scale;
-            quad.size[0] *= self.scale;
-            quad.size[1] *= self.scale;
+            quad.position[0] = self.anchor[0] + dx * self.scale[0];
+            quad.position[1] = self.anchor[1] + dy * self.scale[1];
+            quad.size[0] *= self.scale[0];
+            quad.size[1] *= self.scale[1];
         }
 
         quad.position[0] += self.offset[0];
@@ -92,15 +102,21 @@ impl LayerTransform {
     /// Scales the position, font size, and line height around the anchor;
     /// translates; multiplies the text alpha; offsets the z-index; and keeps any
     /// `clip_bounds` glued to the text by transforming them the same way.
+    ///
+    /// Under an anisotropic scale, glyph *positions* map per-axis but glyphs
+    /// themselves are not stretched: font size and line height scale by the
+    /// vertical factor. Anisotropic consumers (shared-element morphs)
+    /// cross-fade their fragments, so a fragment is only strongly visible near
+    /// its own endpoint — where its rect-map is near-identity.
     pub fn apply_text(&self, text: &mut PositionedText) {
         let has_scale = self.has_scale();
         if has_scale {
             let dx = text.x - self.anchor[0];
             let dy = text.y - self.anchor[1];
-            text.x = self.anchor[0] + dx * self.scale;
-            text.y = self.anchor[1] + dy * self.scale;
-            text.font_size *= self.scale;
-            text.line_height *= self.scale;
+            text.x = self.anchor[0] + dx * self.scale[0];
+            text.y = self.anchor[1] + dy * self.scale[1];
+            text.font_size *= self.scale[1];
+            text.line_height *= self.scale[1];
         }
 
         text.x += self.offset[0];
@@ -111,16 +127,22 @@ impl LayerTransform {
 
         if let Some(ref mut cb) = text.clip_bounds {
             if has_scale {
-                let dx = cb[0] - self.anchor[0];
-                let dy = cb[1] - self.anchor[1];
-                cb[0] = self.anchor[0] + dx * self.scale;
-                cb[1] = self.anchor[1] + dy * self.scale;
-                cb[2] *= self.scale;
-                cb[3] *= self.scale;
+                self.scale_rect(cb);
             }
             cb[0] += self.offset[0];
             cb[1] += self.offset[1];
         }
+    }
+
+    /// Scales an `[x, y, w, h]` rect around the anchor, per-axis.
+    #[inline]
+    fn scale_rect(&self, rect: &mut [f32; 4]) {
+        let dx = rect[0] - self.anchor[0];
+        let dy = rect[1] - self.anchor[1];
+        rect[0] = self.anchor[0] + dx * self.scale[0];
+        rect[1] = self.anchor[1] + dy * self.scale[1];
+        rect[2] *= self.scale[0];
+        rect[3] *= self.scale[1];
     }
 
     /// Applies the transform to a clipped group's clip regions in place.
@@ -137,12 +159,7 @@ impl LayerTransform {
 
         if let Some(ref mut clip) = group.clip_rect {
             if has_scale {
-                let dx = clip[0] - self.anchor[0];
-                let dy = clip[1] - self.anchor[1];
-                clip[0] = self.anchor[0] + dx * self.scale;
-                clip[1] = self.anchor[1] + dy * self.scale;
-                clip[2] *= self.scale;
-                clip[3] *= self.scale;
+                self.scale_rect(clip);
             }
             clip[0] += self.offset[0];
             clip[1] += self.offset[1];
@@ -150,12 +167,7 @@ impl LayerTransform {
 
         for shape in &mut group.clip_shapes {
             if has_scale {
-                let dx = shape.bounds[0] - self.anchor[0];
-                let dy = shape.bounds[1] - self.anchor[1];
-                shape.bounds[0] = self.anchor[0] + dx * self.scale;
-                shape.bounds[1] = self.anchor[1] + dy * self.scale;
-                shape.bounds[2] *= self.scale;
-                shape.bounds[3] *= self.scale;
+                self.scale_rect(&mut shape.bounds);
             }
             shape.bounds[0] += self.offset[0];
             shape.bounds[1] += self.offset[1];
@@ -163,12 +175,7 @@ impl LayerTransform {
 
         if let Some(ref mut mask) = group.alpha_mask {
             if has_scale {
-                let dx = mask.bounds[0] - self.anchor[0];
-                let dy = mask.bounds[1] - self.anchor[1];
-                mask.bounds[0] = self.anchor[0] + dx * self.scale;
-                mask.bounds[1] = self.anchor[1] + dy * self.scale;
-                mask.bounds[2] *= self.scale;
-                mask.bounds[3] *= self.scale;
+                self.scale_rect(&mut mask.bounds);
             }
             mask.bounds[0] += self.offset[0];
             mask.bounds[1] += self.offset[1];
@@ -180,12 +187,7 @@ impl LayerTransform {
         // transition) would render its layer at the pre-transform position.
         if let Some(ref mut filter) = group.filter {
             if has_scale {
-                let dx = filter.bounds[0] - self.anchor[0];
-                let dy = filter.bounds[1] - self.anchor[1];
-                filter.bounds[0] = self.anchor[0] + dx * self.scale;
-                filter.bounds[1] = self.anchor[1] + dy * self.scale;
-                filter.bounds[2] *= self.scale;
-                filter.bounds[3] *= self.scale;
+                self.scale_rect(&mut filter.bounds);
             }
             filter.bounds[0] += self.offset[0];
             filter.bounds[1] += self.offset[1];
@@ -210,7 +212,7 @@ mod tests {
     #[test]
     fn identity_only_offsets_z() {
         let t = LayerTransform {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             anchor: [50.0, 50.0],
             offset: [0.0, 0.0],
             opacity: 1.0,
@@ -228,7 +230,7 @@ mod tests {
     #[test]
     fn offset_translates_position_not_size() {
         let t = LayerTransform {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             anchor: [0.0, 0.0],
             offset: [100.0, -25.0],
             opacity: 1.0,
@@ -246,7 +248,7 @@ mod tests {
         // A quad whose top-left sits exactly on the anchor doesn't move; one
         // offset from the anchor moves proportionally, and its size scales.
         let t = LayerTransform {
-            scale: 2.0,
+            scale: [2.0, 2.0],
             anchor: [100.0, 100.0],
             offset: [0.0, 0.0],
             opacity: 1.0,
@@ -268,7 +270,7 @@ mod tests {
     #[test]
     fn opacity_multiplies_background_and_borders() {
         let t = LayerTransform {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             anchor: [0.0, 0.0],
             offset: [0.0, 0.0],
             opacity: 0.5,
@@ -298,7 +300,7 @@ mod tests {
     #[test]
     fn text_clip_bounds_follow_offset_and_scale() {
         let t = LayerTransform {
-            scale: 2.0,
+            scale: [2.0, 2.0],
             anchor: [0.0, 0.0],
             offset: [10.0, 5.0],
             opacity: 0.5,
@@ -348,7 +350,7 @@ mod tests {
     #[test]
     fn clip_regions_track_quads() {
         let t = LayerTransform {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             anchor: [0.0, 0.0],
             offset: [30.0, 40.0],
             opacity: 1.0,
@@ -372,6 +374,7 @@ mod tests {
             quads: Vec::new(),
             overlay_index: None,
             screen_layer: None,
+            shared_element: false,
             scroll_container_key: None,
         };
         t.apply_clip(&mut group);
@@ -383,7 +386,7 @@ mod tests {
     #[test]
     fn pure_z_offset_leaves_clip_untouched() {
         let t = LayerTransform {
-            scale: 1.0,
+            scale: [1.0, 1.0],
             anchor: [0.0, 0.0],
             offset: [0.0, 0.0],
             opacity: 1.0,

@@ -60,6 +60,7 @@ fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
         quads,
         overlay_index: None,
         screen_layer: None,
+        shared_element: false,
         scroll_container_key: None,
     }
 }

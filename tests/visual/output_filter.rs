@@ -45,6 +45,7 @@ fn clipped_scene() -> Vec<ClippedQuadGroup> {
         quads: scene(),
         overlay_index: None,
         screen_layer: None,
+        shared_element: false,
         scroll_container_key: None,
     }]
 }

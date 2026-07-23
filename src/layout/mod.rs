@@ -43,6 +43,7 @@ mod presence;
 pub(crate) mod scene_cache;
 mod screen_transition;
 mod scroll;
+mod shared_element;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;
 mod text_measurer;
@@ -73,6 +74,11 @@ pub use scroll::{
     DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD, MAX_MOMENTUM_VELOCITY,
     OverscrollMode, RUBBER_BAND_COEFFICIENT, Scroller, VELOCITY_THRESHOLD, VELOCITY_WINDOW,
     reveal_delta,
+};
+pub use shared_element::{
+    BorderSnapshot, FrozenFragment, MorphDriver, MorphFrame, SHARED_ELEMENT_BAND_SPAN,
+    SHARED_ELEMENT_Z, SharedElementMorph, SharedElementSnapshot, SharedElementTransition,
+    collect_shared_element_clipped, collect_shared_element_render_data,
 };
 pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;

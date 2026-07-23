@@ -103,6 +103,7 @@ fn clipped_backdrop_nested_two_panels() {
         quads,
         overlay_index: None,
         screen_layer: None,
+        shared_element: false,
         scroll_container_key: None,
     }];
 
