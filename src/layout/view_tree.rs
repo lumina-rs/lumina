@@ -12,8 +12,10 @@ use web_time::Instant;
 use glam::Vec2;
 use taffy::prelude::*;
 
-use super::overlay::{OverlayLayer, OverlayResolver};
-use super::screen_transition::{ScreenTransition, ScreenTransitionResolution};
+use super::overlay::{DISMISS_THRESHOLD, InteractiveDismiss, OverlayLayer, OverlayResolver};
+use super::screen_transition::{
+    DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, ScreenTransition, ScreenTransitionResolution,
+};
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
@@ -1365,6 +1367,12 @@ impl ViewTree {
             match screen_resolution {
                 ScreenTransitionResolution::Begin(transition) => {
                     self.begin_screen_transition(*transition);
+                }
+                ScreenTransitionResolution::Drive(progress) => {
+                    self.set_screen_transition_progress(progress);
+                }
+                ScreenTransitionResolution::Release(velocity) => {
+                    self.release_screen_transition(velocity);
                 }
                 ScreenTransitionResolution::Keep => {}
                 ScreenTransitionResolution::Clear => {
@@ -2922,6 +2930,40 @@ impl ViewTree {
 
         // Tick overlay entry/exit animations
         for overlay in &mut self.overlays {
+            match overlay.interactive_dismiss {
+                Some(InteractiveDismiss {
+                    progress,
+                    released: None,
+                }) => {
+                    // Finger-driven: pin progress and mirror it into the
+                    // spring's position so a release springs from where the
+                    // finger left it. Keep frames flowing while held.
+                    overlay.animation_progress = progress.clamp(0.0, 1.0);
+                    overlay
+                        .animation_spring
+                        .set_position(overlay.animation_progress);
+                    any_animating = true;
+                    continue;
+                }
+                Some(InteractiveDismiss {
+                    released: Some(velocity),
+                    ..
+                }) => {
+                    // A decisive fling wins in its own direction (negative =
+                    // toward dismiss); only a slow release falls back to
+                    // position vs threshold. The spring takes over below in
+                    // this same frame.
+                    overlay.is_closing = if velocity.abs() > FLING_DECISIVE {
+                        velocity < 0.0
+                    } else {
+                        overlay.animation_progress < DISMISS_THRESHOLD
+                    };
+                    overlay.animation_spring.set_velocity(velocity);
+                    overlay.interactive_dismiss = None;
+                }
+                None => {}
+            }
+
             // Set spring target based on closing state
             if overlay.is_closing {
                 overlay.animation_spring.set_target(0.0);
@@ -3142,10 +3184,16 @@ impl ViewTree {
     /// runs). Without checking this from the frame scheduler, a newly-resolved
     /// overlay (e.g. a context menu opened by right-click) would render at
     /// opacity 0 on its first frame, and no further frame would be requested
-    /// until the next external input event arrived.
+    /// until the next external input event arrived. An overlay under an
+    /// interactive dismiss drag always owes a frame — the pin (or the pending
+    /// release decision) is applied by `update_overlay_animations`, even when
+    /// progress happens to sit at a resting value.
     pub fn has_pending_overlay_animation(&self) -> bool {
         const EPSILON: f32 = 1e-3;
         self.overlays.iter().any(|o| {
+            if o.interactive_dismiss.is_some() {
+                return true;
+            }
             if o.is_closing {
                 o.animation_progress > EPSILON
             } else {
@@ -3580,14 +3628,41 @@ impl ViewTree {
     /// Call once per frame, beside
     /// [`update_overlay_animations`](Self::update_overlay_animations). Sets the
     /// transition's state to [`Completed`](super::TransitionState::Completed)
-    /// once the spring settles. Returns `true` while a transition is animating
-    /// (so the caller keeps redraws flowing), mirroring
-    /// `update_overlay_animations`' contract. Returns `false` when there is no
-    /// transition or it has already settled.
+    /// — or [`Cancelled`](super::TransitionState::Cancelled) for an interactive
+    /// release that chose cancel — once the spring settles. Returns `true`
+    /// while a transition is animating (so the caller keeps redraws flowing),
+    /// mirroring `update_overlay_animations`' contract. Returns `false` when
+    /// there is no transition, it has already settled, or it is interactively
+    /// held (pointer moves drive frames while a finger is down).
     pub fn update_screen_transition(&mut self, dt: f32) -> bool {
         match self.screen_transition.as_mut() {
             Some(transition) => transition.tick(dt),
             None => false,
+        }
+    }
+
+    /// Drives an interactive screen transition's progress directly from a drag.
+    ///
+    /// Forwards to [`ScreenTransition::set_progress`]; a no-op when there is no
+    /// transition or it is not interactively held. Applied by
+    /// [`compute_layout_with_text`](Self::compute_layout_with_text) for
+    /// [`ScreenTransitionResolution::Drive`].
+    pub fn set_screen_transition_progress(&mut self, progress: f32) {
+        if let Some(transition) = self.screen_transition.as_mut() {
+            transition.set_progress(progress);
+        }
+    }
+
+    /// Ends an interactive screen transition's drag with the finger's release
+    /// velocity (progress-units/sec), handing progress off to the spring with
+    /// [`DEFAULT_RELEASE_THRESHOLD`](super::screen_transition::DEFAULT_RELEASE_THRESHOLD).
+    ///
+    /// A no-op when there is no transition or it is not interactively held.
+    /// Applied by [`compute_layout_with_text`](Self::compute_layout_with_text)
+    /// for [`ScreenTransitionResolution::Release`].
+    pub fn release_screen_transition(&mut self, velocity: f32) {
+        if let Some(transition) = self.screen_transition.as_mut() {
+            transition.release(velocity, DEFAULT_RELEASE_THRESHOLD);
         }
     }
 

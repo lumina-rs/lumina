@@ -61,11 +61,12 @@ pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use interaction_state::InteractionContext;
 pub use layer_transform::LayerTransform;
-pub use overlay::{Backdrop, OverlayLayer, OverlayResolver};
+pub use overlay::{Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayLayer, OverlayResolver};
 pub use screen_transition::{
-    NavDirection, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
-    ScreenTransitionResolution, ScreenTransitionStyle, TransitionState,
-    collect_screen_transition_clipped, collect_screen_transition_render_data,
+    DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, NavDirection, SCREEN_TRANSITION_LAYER_SPAN,
+    SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
+    ScreenTransitionStyle, TransitionState, collect_screen_transition_clipped,
+    collect_screen_transition_render_data,
 };
 pub use scroll::{
     DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD, MAX_MOMENTUM_VELOCITY,

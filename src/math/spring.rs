@@ -312,6 +312,20 @@ impl Spring1D {
         self.target = target;
     }
 
+    /// Jams the current position — e.g. driven directly by a drag — leaving
+    /// target and velocity untouched. The next [`update`](Self::update) springs
+    /// from here toward the target.
+    pub fn set_position(&mut self, position: f32) {
+        self.current = position;
+    }
+
+    /// Seeds the velocity mid-flight — e.g. the fling velocity at the end of a
+    /// drag, so a fast flick carries its momentum into the release animation.
+    /// The builder-time equivalent is [`with_velocity`](Self::with_velocity).
+    pub fn set_velocity(&mut self, velocity: f32) {
+        self.velocity = velocity;
+    }
+
     /// Updates the spring physics.
     ///
     /// # Arguments
@@ -545,6 +559,29 @@ mod proptests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spring1d_set_position_leaves_target_and_velocity() {
+        let mut spring = Spring1D::new(0.0);
+        spring.set_target(1.0);
+        spring.set_velocity(3.0);
+        spring.set_position(0.4);
+        assert_eq!(spring.current, 0.4);
+        assert_eq!(spring.target, 1.0);
+        assert_eq!(spring.velocity, 3.0);
+    }
+
+    #[test]
+    fn spring1d_seeded_velocity_carries_into_update() {
+        // At rest exactly on target: only the seeded velocity can move it.
+        let mut spring = Spring1D::new(0.5);
+        spring.set_velocity(2.0);
+        spring.update(1.0 / 60.0);
+        assert!(
+            spring.current > 0.5,
+            "positive seeded velocity must push the spring forward"
+        );
+    }
 
     #[test]
     fn spring_reaches_target() {

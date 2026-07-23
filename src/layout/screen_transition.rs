@@ -198,14 +198,31 @@ impl ScreenTransitionStyle {
     }
 }
 
+/// A release fling faster than this — in progress-units/sec, i.e. full slide
+/// widths (or dismiss distances) per second — is decisive: its direction alone
+/// chooses complete vs cancel, overriding the position threshold. Only a slower
+/// release falls back to position. Shared by [`ScreenTransition::release`] and
+/// the overlay interactive-dismiss release so both gestures feel the same.
+pub const FLING_DECISIVE: f32 = 1.0;
+
+/// Default completion threshold for [`ScreenTransition::release`]: a slow
+/// release past this progress completes, below it cancels. Used by
+/// [`ViewTree::release_screen_transition`](super::ViewTree::release_screen_transition).
+pub const DEFAULT_RELEASE_THRESHOLD: f32 = 0.5;
+
 /// Whether a transition is still running or has settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionState {
-    /// The shared spring is still advancing toward `progress = 1`.
+    /// The shared spring is still advancing toward its target, or progress is
+    /// pinned under a finger (interactive, pre-release).
     Running,
-    /// The spring has settled; the consumer should commit the destination and
-    /// clear the transition.
+    /// Settled at `1.0`; the consumer should commit the destination and clear
+    /// the transition.
     Completed,
+    /// Settled at `0.0` after an interactive release chose cancel; the consumer
+    /// must NOT commit — it drops the transition and keeps the origin screen
+    /// live. Only interactive transitions can reach this state.
+    Cancelled,
 }
 
 /// A transient cross-animation between two whole screens.
@@ -214,7 +231,9 @@ pub enum TransitionState {
 /// [`ViewTree::begin_screen_transition`], ticked by
 /// [`ViewTree::update_screen_transition`], composited above the main tree but
 /// below overlays, and cleared by the consumer once
-/// [`state`](Self::state) is [`Completed`](TransitionState::Completed).
+/// [`state`](Self::state) has settled — [`Completed`](TransitionState::Completed)
+/// (commit the destination) or [`Cancelled`](TransitionState::Cancelled) (keep
+/// the origin; interactive transitions only).
 pub struct ScreenTransition {
     /// The screen being navigated away from.
     pub outgoing: ViewTree,
@@ -232,8 +251,14 @@ pub struct ScreenTransition {
     /// `+1.0` in LTR, `-1.0` in RTL. Supplied by the caller — lumina has no
     /// tree-wide layout direction yet.
     pub trailing_sign: f32,
-    /// The shared progress spring, targeting `1.0`.
+    /// The shared progress spring. A discrete transition targets `1.0` from
+    /// construction; an interactive one is inert until
+    /// [`release`](Self::release) picks `1.0` or `0.0`.
     spring: Spring1D,
+    /// `true` between [`new_interactive`](Self::new_interactive) and
+    /// [`release`](Self::release): the spring is inert and `progress` is driven
+    /// by [`set_progress`](Self::set_progress); `tick` is a no-op while set.
+    interactive_held: bool,
     /// Mirror of `spring.current` for the renderer to read without touching the
     /// spring. In `[0, 1]` for a critically-damped `Transition` (SMOOTH/SNAPPY/…);
     /// an under-damped one (e.g. `Transition::BOUNCY`, damping `0.7`) may overshoot
@@ -254,6 +279,7 @@ impl std::fmt::Debug for ScreenTransition {
             .field("trailing_sign", &self.trailing_sign)
             .field("progress", &self.progress)
             .field("state", &self.state)
+            .field("interactive_held", &self.interactive_held)
             .field("outgoing", &"<ViewTree>")
             .field("incoming", &"<ViewTree>")
             .finish()
@@ -300,7 +326,76 @@ impl ScreenTransition {
                 TransitionState::Running
             },
             spring,
+            interactive_held: false,
         }
+    }
+
+    /// Creates a screen transition paused at `progress = 0` under direct drag
+    /// control.
+    ///
+    /// The spring stays inert — `tick` is a no-op — until
+    /// [`release`](Self::release) hands the gesture off to it; drive progress
+    /// each pointer move with [`set_progress`](Self::set_progress). Unlike
+    /// [`new`](Self::new) there is no instant-complete special case for
+    /// [`ScreenTransitionStyle::None`]: an interactive transition must be able
+    /// to cancel, so it resolves only through `release`. Pass
+    /// [`Transition::INSTANT`] to make that resolution settle on the first tick
+    /// (the reduced-motion path).
+    ///
+    /// Same defaults as `new`: full-viewport (`region = None`), LTR
+    /// (`trailing_sign = +1.0`).
+    pub fn new_interactive(
+        outgoing: ViewTree,
+        incoming: ViewTree,
+        style: ScreenTransitionStyle,
+        direction: NavDirection,
+        transition: Transition,
+    ) -> Self {
+        Self {
+            outgoing,
+            incoming,
+            style,
+            direction,
+            region: None,
+            trailing_sign: 1.0,
+            progress: 0.0,
+            state: TransitionState::Running,
+            spring: Spring1D::new(0.0).configure(transition.stiffness, transition.damping),
+            interactive_held: true,
+        }
+    }
+
+    /// Drives progress directly from a drag, clamped to `[0, 1]`. The spring's
+    /// position follows so a release springs from where the finger left it.
+    /// No-op once released — the spring owns progress from then on.
+    pub fn set_progress(&mut self, progress: f32) {
+        if self.interactive_held {
+            self.progress = progress.clamp(0.0, 1.0);
+            self.spring.set_position(self.progress);
+        }
+    }
+
+    /// Ends the drag, handing progress off to the spring.
+    ///
+    /// A decisive fling (`|velocity| > `[`FLING_DECISIVE`]) wins in its own
+    /// direction — forward completes, backward cancels, regardless of position;
+    /// only a slower release falls back to position vs `threshold`.
+    /// (Position-or-velocity would complete a past-threshold drag flicked hard
+    /// backward — the opposite of what the finger said.) `velocity` is in
+    /// progress-units/sec: drag pixels per second divided by the slide width.
+    /// No-op unless interactively held.
+    pub fn release(&mut self, velocity: f32, threshold: f32) {
+        if !self.interactive_held {
+            return;
+        }
+        let complete = if velocity.abs() > FLING_DECISIVE {
+            velocity > 0.0
+        } else {
+            self.progress >= threshold
+        };
+        self.spring.set_velocity(velocity);
+        self.spring.set_target(if complete { 1.0 } else { 0.0 });
+        self.interactive_held = false;
     }
 
     /// Clips the transition to a sub-region (builder).
@@ -362,25 +457,47 @@ impl ScreenTransition {
         self.region.map(|r| r.width).unwrap_or(viewport.0)
     }
 
-    /// Whether the transition has settled and is awaiting commit + clear.
+    /// Whether the transition has settled at `1.0` and is awaiting commit +
+    /// clear.
     pub fn is_completed(&self) -> bool {
         self.state == TransitionState::Completed
     }
 
-    /// Advances the shared spring by `dt`, mirroring it into `progress` and
-    /// flipping `state` to [`Completed`](TransitionState::Completed) once
-    /// settled. Returns `true` while still animating.
+    /// Whether an interactive release settled at cancel — the consumer drops
+    /// the transition without committing.
+    pub fn is_cancelled(&self) -> bool {
+        self.state == TransitionState::Cancelled
+    }
+
+    /// Whether the transition has settled either way
+    /// ([`Completed`](TransitionState::Completed) or
+    /// [`Cancelled`](TransitionState::Cancelled)).
+    pub fn is_settled(&self) -> bool {
+        self.state != TransitionState::Running
+    }
+
+    /// Advances the shared spring by `dt`, mirroring it into `progress` and,
+    /// once settled, flipping `state` to
+    /// [`Completed`](TransitionState::Completed) (rested at `1.0`) or
+    /// [`Cancelled`](TransitionState::Cancelled) (rested at `0.0` after an
+    /// interactive cancel). Returns `true` while still animating. A no-op while
+    /// interactively held — the finger owns progress until
+    /// [`release`](Self::release).
     ///
     /// Called by [`ViewTree::update_screen_transition`]; not public on its own
     /// because the slot lives on the tree.
     pub(super) fn tick(&mut self, dt: f32) -> bool {
-        if self.state == TransitionState::Completed {
+        if self.interactive_held || self.state != TransitionState::Running {
             return false;
         }
         let animating = self.spring.update(dt);
         self.progress = self.spring.current;
         if !animating {
-            self.state = TransitionState::Completed;
+            self.state = if self.spring.target >= 0.5 {
+                TransitionState::Completed
+            } else {
+                TransitionState::Cancelled
+            };
         }
         animating
     }
@@ -398,6 +515,14 @@ pub enum ScreenTransitionResolution {
     /// [`ViewTree::begin_screen_transition`]). Boxed because a transition owns
     /// two whole `ViewTree`s.
     Begin(Box<ScreenTransition>),
+    /// Set the interactive transition's progress to this value this frame (the
+    /// finger moved). Applied via [`ScreenTransition::set_progress`]; the
+    /// resolver returns this because it cannot mutate the tree itself.
+    Drive(f32),
+    /// End the interactive drag with this release velocity (progress-units/sec).
+    /// Applied via [`ScreenTransition::release`] with
+    /// [`DEFAULT_RELEASE_THRESHOLD`].
+    Release(f32),
     /// Leave the in-flight transition untouched (spring and trees preserved); no
     /// per-frame rebuild of both screens.
     Keep,
@@ -409,6 +534,8 @@ impl std::fmt::Debug for ScreenTransitionResolution {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Begin(t) => f.debug_tuple("Begin").field(t).finish(),
+            Self::Drive(p) => f.debug_tuple("Drive").field(p).finish(),
+            Self::Release(v) => f.debug_tuple("Release").field(v).finish(),
             Self::Keep => f.write_str("Keep"),
             Self::Clear => f.write_str("Clear"),
         }
@@ -860,5 +987,148 @@ mod tests {
             Transition::SMOOTH,
         );
         assert_eq!(t.slide_width((VW, 600.0)), VW);
+    }
+
+    // ---- interactive lifecycle -----------------------------------------------
+
+    fn interactive() -> ScreenTransition {
+        ScreenTransition::new_interactive(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Pop,
+            Transition::SNAPPY,
+        )
+    }
+
+    fn settle(t: &mut ScreenTransition) {
+        let mut frames = 0;
+        while t.tick(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 600, "spring must settle");
+        }
+    }
+
+    #[test]
+    fn interactive_hold_pins_progress_and_tick_is_inert() {
+        let mut t = interactive();
+        assert_eq!(t.state, TransitionState::Running);
+        assert!(!t.is_settled());
+
+        t.set_progress(0.4);
+        assert_eq!(t.progress, 0.4);
+        for _ in 0..10 {
+            assert!(!t.tick(1.0 / 60.0), "tick must be inert while held");
+        }
+        assert_eq!(t.progress, 0.4, "tick must not move a held transition");
+        assert_eq!(t.state, TransitionState::Running);
+
+        t.set_progress(1.5);
+        assert_eq!(t.progress, 1.0, "progress clamps to [0, 1]");
+        t.set_progress(-0.5);
+        assert_eq!(t.progress, 0.0);
+    }
+
+    #[test]
+    fn slow_release_past_threshold_completes() {
+        let mut t = interactive();
+        t.set_progress(0.7);
+        t.release(0.0, 0.5);
+        settle(&mut t);
+        assert_eq!(t.state, TransitionState::Completed);
+        assert!((t.progress - 1.0).abs() < 1e-3);
+        assert!(t.is_completed() && t.is_settled() && !t.is_cancelled());
+    }
+
+    #[test]
+    fn slow_release_below_threshold_cancels() {
+        let mut t = interactive();
+        t.set_progress(0.3);
+        t.release(0.0, 0.5);
+        settle(&mut t);
+        assert_eq!(t.state, TransitionState::Cancelled);
+        assert!(t.progress.abs() < 1e-3);
+        assert!(t.is_cancelled() && t.is_settled() && !t.is_completed());
+    }
+
+    #[test]
+    fn forward_fling_completes_a_short_drag() {
+        let mut t = interactive();
+        t.set_progress(0.15);
+        t.release(FLING_DECISIVE * 2.0, 0.5);
+        settle(&mut t);
+        assert_eq!(t.state, TransitionState::Completed);
+    }
+
+    #[test]
+    fn backward_fling_cancels_a_long_drag() {
+        let mut t = interactive();
+        t.set_progress(0.85);
+        t.release(-FLING_DECISIVE * 2.0, 0.5);
+        settle(&mut t);
+        assert_eq!(
+            t.state,
+            TransitionState::Cancelled,
+            "a decisive backward fling must override position"
+        );
+    }
+
+    #[test]
+    fn set_progress_after_release_is_ignored() {
+        let mut t = interactive();
+        t.set_progress(0.7);
+        t.release(0.0, 0.5);
+        t.set_progress(0.1);
+        assert_eq!(t.progress, 0.7, "the spring owns progress after release");
+        settle(&mut t);
+        assert_eq!(t.state, TransitionState::Completed);
+    }
+
+    #[test]
+    fn release_is_idempotent() {
+        let mut t = interactive();
+        t.set_progress(0.7);
+        t.release(0.0, 0.5);
+        // A second release (e.g. a duplicate End event) must not re-decide.
+        t.release(-FLING_DECISIVE * 2.0, 0.5);
+        settle(&mut t);
+        assert_eq!(t.state, TransitionState::Completed);
+    }
+
+    #[test]
+    fn instant_transition_release_settles_in_one_tick() {
+        // The reduced-motion path: Transition::INSTANT snaps on the first tick.
+        let mut t = ScreenTransition::new_interactive(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Pop,
+            Transition::INSTANT,
+        );
+        t.set_progress(0.3);
+        t.release(0.0, 0.5);
+        assert!(!t.tick(1.0 / 60.0));
+        assert_eq!(t.state, TransitionState::Cancelled);
+        assert_eq!(t.progress, 0.0);
+    }
+
+    #[test]
+    fn discrete_transition_never_cancels() {
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SNAPPY,
+        );
+        // Interactive entry points are no-ops on a discrete transition.
+        t.set_progress(0.2);
+        assert_eq!(
+            t.progress, 0.0,
+            "set_progress must not touch a discrete transition"
+        );
+        t.release(-FLING_DECISIVE * 2.0, 0.5);
+        settle(&mut t);
+        assert_eq!(t.state, TransitionState::Completed);
     }
 }

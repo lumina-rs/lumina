@@ -282,6 +282,37 @@ pub struct OverlayLayer {
     /// When `true`, the spring animates toward 0. When animation completes,
     /// the overlay is automatically removed.
     pub is_closing: bool,
+
+    /// Live drag state for swipe-to-dismiss; `None` outside a drag.
+    ///
+    /// Set fresh from the owning registration each frame while a finger is
+    /// down, and deliberately NOT migrated by
+    /// [`ViewTree::set_overlay`](super::ViewTree::set_overlay) — the
+    /// registration's signal is the source of truth during a drag.
+    pub interactive_dismiss: Option<InteractiveDismiss>,
+}
+
+/// Below this settled progress a slow-released dismiss drag closes the overlay;
+/// at or above it the overlay springs back open. A decisive fling overrides
+/// position — see [`FLING_DECISIVE`](super::screen_transition::FLING_DECISIVE).
+pub const DISMISS_THRESHOLD: f32 = 0.5;
+
+/// Live drag state for an overlay's swipe-to-dismiss gesture.
+///
+/// While `released` is `None`, the finger owns the overlay:
+/// [`ViewTree::update_overlay_animations`](super::ViewTree::update_overlay_animations)
+/// pins [`animation_progress`](OverlayLayer::animation_progress) to `progress`
+/// instead of running the spring. Setting `released` hands off to the spring —
+/// toward removal or back to fully open — after which the field clears.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteractiveDismiss {
+    /// Finger-driven progress in `[0, 1]`, in
+    /// [`animation_progress`](OverlayLayer::animation_progress)'s sense:
+    /// `1.0` = fully open, `0.0` = dismissed.
+    pub progress: f32,
+    /// Release velocity in progress-units/sec once the finger lifts (negative =
+    /// toward dismiss); `None` while still dragging.
+    pub released: Option<f32>,
 }
 
 impl std::fmt::Debug for OverlayLayer {
@@ -297,6 +328,7 @@ impl std::fmt::Debug for OverlayLayer {
             .field("layout_size", &self.layout_size)
             .field("animation_progress", &self.animation_progress)
             .field("is_closing", &self.is_closing)
+            .field("interactive_dismiss", &self.interactive_dismiss)
             .finish()
     }
 }
@@ -331,6 +363,7 @@ impl OverlayLayer {
             animation_spring: Spring1D::new(0.0).configure(300.0, 1.0), // Smooth
             animation_progress: 0.0,
             is_closing: false,
+            interactive_dismiss: None,
         }
     }
 

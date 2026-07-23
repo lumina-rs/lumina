@@ -308,8 +308,9 @@ pub use engine::{
 // Layout re-exports (always available)
 pub use layout::{
     AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
-    DECELERATION_NORMAL, FocusDirection, FocusState, ForeignViewport, INPUT_GRACE_PERIOD,
-    InteractionContext, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
+    DECELERATION_NORMAL, DEFAULT_RELEASE_THRESHOLD, DISMISS_THRESHOLD, FLING_DECISIVE,
+    FocusDirection, FocusState, ForeignViewport, INPUT_GRACE_PERIOD, InteractionContext,
+    InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
     NodeTransform, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
     RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,

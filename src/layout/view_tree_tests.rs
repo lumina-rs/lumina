@@ -3555,6 +3555,232 @@ fn update_overlay_animations_removes_closing_overlay_when_done() {
     assert_eq!(tree.overlay_count(), 0);
 }
 
+// === Overlay Interactive Dismiss Tests ===
+
+/// Opens an overlay under `key` and settles its entry animation.
+fn open_overlay(tree: &mut ViewTree, key: &str) {
+    use crate::layout::OverlayLayer;
+    tree.set_overlay(OverlayLayer::new(key, ViewTree::new(View::new()).unwrap()));
+    for _ in 0..200 {
+        if !tree.update_overlay_animations(0.016) {
+            break;
+        }
+    }
+    assert!(tree.overlay(key).unwrap().animation_progress > 0.99);
+}
+
+/// Re-declares the overlay with drag state, as a resolver does each frame: a
+/// fresh layer whose `interactive_dismiss` comes from the registration while
+/// `set_overlay` migrates spring/progress/closing state from the old layer.
+fn declare_with_dismiss(
+    tree: &mut ViewTree,
+    key: &str,
+    dismiss: crate::layout::InteractiveDismiss,
+) {
+    use crate::layout::OverlayLayer;
+    let mut layer = OverlayLayer::new(key, ViewTree::new(View::new()).unwrap());
+    layer.interactive_dismiss = Some(dismiss);
+    tree.set_overlay(layer);
+}
+
+fn settle_overlays(tree: &mut ViewTree) {
+    for _ in 0..600 {
+        if !tree.update_overlay_animations(0.016) {
+            return;
+        }
+    }
+    panic!("overlay animations must settle");
+}
+
+#[test]
+fn interactive_dismiss_pins_overlay_progress_while_held() {
+    use crate::layout::InteractiveDismiss;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    open_overlay(&mut tree, "sheet");
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.6,
+            released: None,
+        },
+    );
+    // Held: progress pinned to the finger, frames keep flowing.
+    for _ in 0..10 {
+        assert!(tree.update_overlay_animations(0.016));
+        assert_eq!(tree.overlay("sheet").unwrap().animation_progress, 0.6);
+    }
+    assert!(
+        !tree.overlay("sheet").unwrap().is_closing,
+        "a held drag is not a close"
+    );
+}
+
+#[test]
+fn interactive_dismiss_release_below_threshold_removes_overlay() {
+    use crate::layout::InteractiveDismiss;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    open_overlay(&mut tree, "sheet");
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.3,
+            released: None,
+        },
+    );
+    tree.update_overlay_animations(0.016);
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.3,
+            released: Some(0.0),
+        },
+    );
+    settle_overlays(&mut tree);
+    assert_eq!(
+        tree.overlay_count(),
+        0,
+        "a slow release below the threshold dismisses and removes the overlay"
+    );
+}
+
+#[test]
+fn interactive_dismiss_release_above_threshold_springs_back_open() {
+    use crate::layout::InteractiveDismiss;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    open_overlay(&mut tree, "sheet");
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.8,
+            released: None,
+        },
+    );
+    tree.update_overlay_animations(0.016);
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.8,
+            released: Some(0.0),
+        },
+    );
+    settle_overlays(&mut tree);
+    let overlay = tree
+        .overlay("sheet")
+        .expect("overlay must survive a cancel");
+    assert!(!overlay.is_closing);
+    assert!((overlay.animation_progress - 1.0).abs() < 1e-2);
+    assert_eq!(
+        overlay.interactive_dismiss, None,
+        "drag state clears on release"
+    );
+}
+
+#[test]
+fn interactive_dismiss_open_fling_reopens_from_low_progress() {
+    use crate::layout::{FLING_DECISIVE, InteractiveDismiss};
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    open_overlay(&mut tree, "sheet");
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.1,
+            released: None,
+        },
+    );
+    tree.update_overlay_animations(0.016);
+
+    // Nearly dismissed, but flicked decisively back open (positive = toward
+    // open): velocity must override position.
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.1,
+            released: Some(FLING_DECISIVE * 2.0),
+        },
+    );
+    settle_overlays(&mut tree);
+    let overlay = tree
+        .overlay("sheet")
+        .expect("a decisive open fling must cancel the dismiss");
+    assert!((overlay.animation_progress - 1.0).abs() < 1e-2);
+}
+
+#[test]
+fn interactive_dismiss_dismiss_fling_removes_from_high_progress() {
+    use crate::layout::{FLING_DECISIVE, InteractiveDismiss};
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    open_overlay(&mut tree, "sheet");
+
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.9,
+            released: None,
+        },
+    );
+    tree.update_overlay_animations(0.016);
+
+    // Barely dragged, but flicked decisively toward dismiss (negative).
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 0.9,
+            released: Some(-FLING_DECISIVE * 2.0),
+        },
+    );
+    settle_overlays(&mut tree);
+    assert_eq!(
+        tree.overlay_count(),
+        0,
+        "a decisive dismiss fling must override position"
+    );
+}
+
+#[test]
+fn held_interactive_dismiss_always_reports_pending_animation() {
+    use crate::layout::InteractiveDismiss;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    open_overlay(&mut tree, "sheet");
+    assert!(!tree.has_pending_overlay_animation(), "settled and open");
+
+    // Finger down at the very start of the drag: progress still at the resting
+    // value, but the pin (and later the release decision) is applied by
+    // update_overlay_animations — a frame is owed regardless of progress.
+    declare_with_dismiss(
+        &mut tree,
+        "sheet",
+        InteractiveDismiss {
+            progress: 1.0,
+            released: None,
+        },
+    );
+    assert!(
+        tree.has_pending_overlay_animation(),
+        "a held drag owes frames even at resting progress"
+    );
+}
+
 // === Screen Transition Slot Tests ===
 
 #[test]
@@ -3778,6 +4004,120 @@ fn resolver_begin_then_keep_preserves_spring() {
     assert_eq!(
         after_keep, advanced,
         "Keep must preserve the running spring"
+    );
+}
+
+#[test]
+fn interactive_transition_drive_and_release_via_tree() {
+    use crate::layout::{NavDirection, ScreenTransitionStyle, TransitionState};
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.begin_screen_transition(crate::layout::ScreenTransition::new_interactive(
+        ViewTree::new(View::new()).unwrap(),
+        ViewTree::new(View::new()).unwrap(),
+        ScreenTransitionStyle::slide(),
+        NavDirection::Pop,
+        crate::Transition::SNAPPY,
+    ));
+
+    // Held: the finger owns progress; ticking is inert.
+    tree.set_screen_transition_progress(0.4);
+    assert!(!tree.update_screen_transition(0.016));
+    let st = tree.screen_transition().unwrap();
+    assert_eq!(st.progress, 0.4);
+    assert_eq!(st.state, TransitionState::Running);
+
+    // Released below threshold with no fling: springs back and cancels.
+    tree.release_screen_transition(0.0);
+    let mut animating = true;
+    for _ in 0..600 {
+        animating = tree.update_screen_transition(0.016);
+        if !animating {
+            break;
+        }
+    }
+    assert!(!animating, "spring should settle");
+    let st = tree.screen_transition().unwrap();
+    assert_eq!(st.state, TransitionState::Cancelled);
+    assert!(st.progress.abs() < 1e-3);
+    assert!(st.is_cancelled());
+}
+
+#[test]
+fn resolver_drive_and_release_arms_route_to_transition() {
+    use crate::layout::{
+        NavDirection, OverlayResolver, ScreenTransition, ScreenTransitionResolution,
+        ScreenTransitionStyle, TransitionState,
+    };
+    use std::cell::Cell;
+
+    // Scripted resolver: Begin an interactive transition, then Drive it, then
+    // Release it — one step per layout, like a pan handler feeding signals.
+    struct GestureResolver {
+        step: Cell<u32>,
+    }
+    impl OverlayResolver for GestureResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _m: &mut dyn TextMeasurer,
+            _vp: (f32, f32),
+        ) -> Vec<crate::layout::OverlayLayer> {
+            Vec::new()
+        }
+        fn resolve_screen_transition(
+            &self,
+            _tree: &ViewTree,
+            _m: &mut dyn TextMeasurer,
+            _vp: (f32, f32),
+        ) -> ScreenTransitionResolution {
+            let step = self.step.get();
+            self.step.set(step + 1);
+            match step {
+                0 => {
+                    ScreenTransitionResolution::Begin(Box::new(ScreenTransition::new_interactive(
+                        ViewTree::new(View::new()).unwrap(),
+                        ViewTree::new(View::new()).unwrap(),
+                        ScreenTransitionStyle::slide(),
+                        NavDirection::Pop,
+                        crate::Transition::SNAPPY,
+                    )))
+                }
+                1 => ScreenTransitionResolution::Drive(0.7),
+                2 => ScreenTransitionResolution::Release(0.0),
+                _ => ScreenTransitionResolution::Keep,
+            }
+        }
+    }
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(GestureResolver { step: Cell::new(0) })));
+    let mut measurer = MockMeasurer;
+
+    // Layout 1: Begin — installed, held at 0.
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert_eq!(tree.screen_transition().unwrap().progress, 0.0);
+
+    // Layout 2: Drive — progress pinned to the drag.
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert_eq!(tree.screen_transition().unwrap().progress, 0.7);
+
+    // Layout 3: Release — past threshold, so the spring completes.
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    let mut animating = true;
+    for _ in 0..600 {
+        animating = tree.update_screen_transition(0.016);
+        if !animating {
+            break;
+        }
+    }
+    assert!(!animating, "spring should settle");
+    assert_eq!(
+        tree.screen_transition().unwrap().state,
+        TransitionState::Completed
     );
 }
 
