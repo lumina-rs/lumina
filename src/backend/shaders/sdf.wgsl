@@ -1478,7 +1478,6 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
     local_t = pow(local_t, easing);
 
     // Alpha always mixes linearly — it is coverage, never gamma-encoded.
-    // Keep this branch in sync with gradient_sample in gradient_utils.wgsl.
     var result: vec4<f32>;
 
     if color_space == COLORSPACE_OKLAB {

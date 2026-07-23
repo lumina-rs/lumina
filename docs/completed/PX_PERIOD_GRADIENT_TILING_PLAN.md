@@ -202,8 +202,15 @@ Covered in step 4; the two invariants that matter:
 
 - Radial/conic px periods (slot reserved: radial `params1[2]`); no consumer.
 - Analytic stop-edge AA (documented floor instead; follow-up).
-- De-duplicating the gradient WGSL block across `gradient_utils.wgsl` and
-  `sdf.wgsl` — worth doing, separately.
+- ~~De-duplicating the gradient WGSL block across `gradient_utils.wgsl` and
+  `sdf.wgsl` — worth doing, separately.~~ **Resolved 2026-07-23 by deletion.**
+  There was never a second live copy: no Rust ever included
+  `gradient_utils.wgsl`, so `sdf.wgsl` was the only compiled gradient block and
+  the "duplicate" was an unbuilt reference copy that had already drifted (it
+  never received `aa3afa8`'s repeating/mirrored stop-range scaling). Nothing to
+  de-duplicate into — an include system for a block with one consumer would be
+  the abstraction, not the fix. If a second shader ever needs gradients, that is
+  when composition earns its keep.
 - Px-tiled **texture** materials (the 2D-bitmap sibling: brushed metal, dot
   grids, checkerboards) — its own plan when a 2D consumer exists.
 - The lumina-ui consumers in §5.

@@ -306,9 +306,11 @@ The real decision flagged in §7.3 item 11. SDR only.
 
 ## 7. Risks
 
-- **The WGSL duplication** (`gradient_utils.wgsl` vs `sdf.wgsl` copy) is the most
+- ~~**The WGSL duplication** (`gradient_utils.wgsl` vs `sdf.wgsl` copy) is the most
   likely divergence point; both edits must land in one commit with the golden as the
-  tripwire.
+  tripwire.~~ **Gone 2026-07-23:** `gradient_utils.wgsl` was never compiled — no
+  Rust included it — so it was deleted rather than synchronised. See
+  [`PX_PERIOD_GRADIENT_TILING_PLAN.md`](PX_PERIOD_GRADIENT_TILING_PLAN.md) §7.
 - **Missed writer pipeline in 4.2** shows up as one element rendering at the wrong
   brightness in `Srgb` mode. The mixed-content golden (quad + text + gradient + layer
   composite) is designed to catch exactly this; extend it before adding any new

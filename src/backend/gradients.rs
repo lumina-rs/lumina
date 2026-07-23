@@ -1037,8 +1037,8 @@ mod tests {
 
     #[test]
     fn colorspace_discriminants_are_shader_abi() {
-        // These values are read by name (COLORSPACE_*) in gradient_utils.wgsl
-        // and sdf.wgsl — append-only, never reorder.
+        // These values are read by name (COLORSPACE_*) in sdf.wgsl —
+        // append-only, never reorder.
         assert_eq!(ColorSpace::LinearSrgb as u32, 0);
         assert_eq!(ColorSpace::Oklab as u32, 1);
         assert_eq!(ColorSpace::Srgb as u32, 2);
