@@ -2129,7 +2129,10 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         let dev_bw = mat.border_width * frame.scale;
         let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0) / frame.scale;
         let inner_dist = dist + bw;
-        let px = max(fwidth(dist), 0.5);
+        // aa_width, not a fresh fwidth(dist): the interior-elision early
+        // return above makes this flow non-uniform, and WebGPU's uniformity
+        // analysis rejects derivatives here. Same quantity either way.
+        let px = aa_width;
         let outer_cov = clamp(0.5 - dist / px, 0.0, 1.0);       // inside the shape
         let inner_cov = clamp(0.5 - inner_dist / px, 0.0, 1.0); // inside the fill
         let border_alpha = outer_cov - inner_cov;               // the annulus, always >= 0
