@@ -521,6 +521,15 @@ impl ViewTree {
             self.captured_view = Some(view_id);
         }
 
+        // Arm a pending pan on the nearest ancestor (or self) registering a
+        // matching pan config. Pointer-down dispatch targets only the topmost
+        // interactive view, so the recognizer arms here in dispatch rather
+        // than in a handler; the pressed child's press proceeds untouched
+        // unless the pan later crosses its threshold and steals the sequence.
+        if event.button == 0 {
+            self.arm_pan(view_id, &event);
+        }
+
         if let Some(result) = self.call_handler(
             view_id,
             |h| h.on_pointer_down.as_ref(),
@@ -529,9 +538,9 @@ impl ViewTree {
         ) {
             return self.handle_result(result, view_id);
         }
-        // If a drag was started but on_pointer_down didn't consume, still report consumed
-        // so the event loop knows this view is interactive.
-        self.drag_interaction.is_some()
+        // If a drag or pan was started but on_pointer_down didn't consume, still
+        // report consumed so the event loop knows this view is interactive.
+        self.drag_interaction.is_some() || self.pan_interaction.is_some()
     }
 
     fn handle_pointer_up(
@@ -540,6 +549,16 @@ impl ViewTree {
         view_id: ViewId,
         mut event: PointerEvent,
     ) -> bool {
+        // An active pan owns the lift: End fires with the release velocity,
+        // capture releases, and no click synthesizes (pointer_down_view was
+        // cleared at the steal). A still-pending pan disarms quietly and the
+        // press resolves normally below.
+        if self.pan_interaction.is_some()
+            && let Some(handled) = self.finish_pan_up(&event)
+        {
+            return handled;
+        }
+
         // If a drag interaction is active, handle the drop/cancel
         if self.drag_interaction.is_some() {
             return self.handle_drag_up(state, event.x, event.y);
@@ -689,6 +708,13 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: &PointerEvent,
     ) -> bool {
+        // An active pan aborts as a release-to-cancel: Cancel fires so the
+        // handler can spring back. A pending pan just disarms and the normal
+        // cancel path below cleans up the press.
+        if self.cancel_pan(state) {
+            return true;
+        }
+
         // An in-flight drag-and-drop cancels exactly like Escape: no drop.
         if self.drag_interaction.is_some() {
             return self.handle_drag_escape(state);
@@ -722,6 +748,15 @@ impl ViewTree {
         view_id: ViewId,
         event: PointerEvent,
     ) -> bool {
+        // An armed pan gets first look: at its threshold it may steal the
+        // sequence. Pending-below-threshold, rejected, and declined pans fall
+        // through to normal dispatch.
+        if self.pan_interaction.is_some()
+            && let Some(handled) = self.drive_pan_move(state, &event)
+        {
+            return handled;
+        }
+
         // If a drag interaction is active, drive the state machine instead of normal move handling
         if self.drag_interaction.is_some() {
             return self.handle_drag_move(state, event.x, event.y);
@@ -953,6 +988,17 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: KeyEvent,
     ) -> bool {
+        // Escape during a pan cancels the gesture (a pending pan just disarms
+        // and Escape falls through to its other meanings).
+        if let KeyEvent::Down {
+            key: Key::Escape, ..
+        } = &event
+            && self.pan_interaction.is_some()
+            && self.cancel_pan(state)
+        {
+            return true;
+        }
+
         // Escape during drag cancels the drag
         if let KeyEvent::Down {
             key: Key::Escape, ..
@@ -1647,6 +1693,204 @@ impl ViewTree {
                 }
             }
         }
+    }
+
+    // ==========================================================================
+    // Pan Gesture Dispatch
+    // ==========================================================================
+
+    /// Arms a pending pan on the nearest ancestor (or self) of the pressed
+    /// view that registers a pan config whose edge filter matches the press.
+    ///
+    /// The nearest pan config decides: if its filter rejects the press, no
+    /// farther ancestor competes (a sheet's body pan shadows a navigation
+    /// stack's edge pan behind it, exactly as its backdrop shadows clicks).
+    fn arm_pan(&mut self, view_id: ViewId, event: &PointerEvent) {
+        if self.pan_interaction.is_some() {
+            return;
+        }
+        let mut cursor = Some(view_id);
+        while let Some(id) = cursor {
+            let gesture = self
+                .view_at(id)
+                .and_then(|v| v.pan_config())
+                .map(|c| c.gesture);
+            if let Some(gesture) = gesture {
+                if self.pan_press_within_edge(id, gesture, event.x, event.y) {
+                    self.pan_interaction = Some(super::pan::PanInteraction::new(
+                        id,
+                        gesture,
+                        event.x,
+                        event.y,
+                        Instant::now(),
+                    ));
+                }
+                return;
+            }
+            cursor = self.find_parent(id);
+        }
+    }
+
+    /// Whether a press at `(x, y)` satisfies the gesture's edge filter against
+    /// the pan view's rendered bounds. Logical edges resolve LTR (`Leading` =
+    /// left) until the engine exposes a resolved layout direction.
+    fn pan_press_within_edge(
+        &self,
+        view_id: ViewId,
+        gesture: crate::api::PanGesture,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        use crate::api::PanEdge;
+        let Some(edge) = gesture.edge else {
+            return true;
+        };
+        let Some(bounds) = self.get_rendered_bounds(view_id) else {
+            return false;
+        };
+        let w = gesture.edge_width;
+        match edge {
+            PanEdge::Leading => x <= bounds.x + w,
+            PanEdge::Trailing => x >= bounds.x + bounds.width - w,
+            PanEdge::Top => y <= bounds.y + w,
+            PanEdge::Bottom => y >= bounds.y + bounds.height - w,
+        }
+    }
+
+    /// Fires the pan handler on the pan view. `None` if the view or its config
+    /// vanished mid-gesture.
+    fn fire_pan_handler(
+        &self,
+        view_id: ViewId,
+        phase: crate::api::PanPhase,
+    ) -> Option<EventResult> {
+        let config = self.view_at(view_id)?.pan_config()?;
+        Some((config.handler)(phase))
+    }
+
+    /// Drives an armed pan with a pointer move. `Some(handled)` when the pan
+    /// consumed the move (active, or just stole the sequence); `None` when
+    /// dispatch should proceed normally (still pending, axis rejected, or
+    /// `Begin` declined).
+    fn drive_pan_move(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) -> Option<bool> {
+        use super::pan::PanAction;
+        use crate::api::PanPhase;
+
+        let action = self
+            .pan_interaction
+            .as_mut()?
+            .handle_move(event.x, event.y, Instant::now());
+        match action {
+            PanAction::None => None,
+            PanAction::Rejected => {
+                self.pan_interaction = None;
+                None
+            }
+            PanAction::ThresholdCrossed => {
+                // An already-active drag-and-drop keeps the sequence — the pan
+                // lost the race. (A still-pending drag has fired no callbacks
+                // and is dropped at the steal below.)
+                if let Some(drag) = &self.drag_interaction
+                    && drag.phase() == crate::api::drag::DragState::Active
+                {
+                    self.pan_interaction = None;
+                    return None;
+                }
+
+                let pan = self.pan_interaction.as_ref()?;
+                let pan_view = pan.pan_view();
+                let (x, y) = pan.start();
+                let accepted = !matches!(
+                    self.fire_pan_handler(pan_view, PanPhase::Begin { x, y }),
+                    None | Some(EventResult::Propagate)
+                );
+                if !accepted {
+                    self.pan_interaction = None;
+                    return None;
+                }
+
+                // Steal the sequence: capture moves to the pan view and the
+                // child's in-flight press is cancelled so no click fires on
+                // lift.
+                self.drag_interaction = None;
+                self.clear_press_feedback(state);
+                self.pointer_down_view = None;
+                self.captured_view = Some(pan_view);
+                if let Some(pan) = self.pan_interaction.as_mut() {
+                    pan.activate();
+                }
+                Some(true)
+            }
+            PanAction::Update {
+                translation_x,
+                translation_y,
+            } => {
+                let pan_view = self.pan_interaction.as_ref()?.pan_view();
+                self.fire_pan_handler(
+                    pan_view,
+                    PanPhase::Update {
+                        translation_x,
+                        translation_y,
+                    },
+                );
+                Some(true)
+            }
+            // End and Disarm are produced only by handle_up.
+            PanAction::End { .. } | PanAction::Disarm => None,
+        }
+    }
+
+    /// Completes an armed pan on pointer lift. `Some(true)` when an active pan
+    /// consumed the lift; `None` when the pan was still pending (it disarms,
+    /// and the press resolves normally — tap and click fire).
+    fn finish_pan_up(&mut self, event: &PointerEvent) -> Option<bool> {
+        use super::pan::PanAction;
+        use crate::api::PanPhase;
+
+        let pan = self.pan_interaction.take()?;
+        let pan_view = pan.pan_view();
+        match pan.handle_up(event.x, event.y, Instant::now()) {
+            PanAction::End {
+                translation_x,
+                translation_y,
+                velocity_x,
+                velocity_y,
+            } => {
+                self.fire_pan_handler(
+                    pan_view,
+                    PanPhase::End {
+                        translation_x,
+                        translation_y,
+                        velocity_x,
+                        velocity_y,
+                    },
+                );
+                self.captured_view = None;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Cancels an armed pan (capture lost or Escape). Returns `true` when an
+    /// active pan consumed the abort — `Cancel` fires so the handler can
+    /// spring back, and the steal's capture releases. A pending pan is
+    /// dropped quietly and the caller's own cleanup proceeds.
+    fn cancel_pan(&mut self, state: &mut super::InteractionContext) -> bool {
+        let Some(pan) = self.pan_interaction.take() else {
+            return false;
+        };
+        if !pan.is_active() {
+            return false;
+        }
+        self.fire_pan_handler(pan.pan_view(), crate::api::PanPhase::Cancel);
+        self.captured_view = None;
+        state.clear_pressed();
+        true
     }
 }
 
@@ -4535,6 +4779,387 @@ mod tests {
             assert!(
                 scrolled.load(Ordering::SeqCst),
                 "a scroll over the overlay's empty region reaches the main tree"
+            );
+        }
+    }
+
+    // ======================================================================
+    // Pan gesture recognizer
+    // ======================================================================
+
+    mod pan_gesture {
+        use super::*;
+        use crate::api::{PanAxis, PanEdge, PanGesture, PanPhase};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        /// A recording handler: appends every phase, accepts Begin, releases on
+        /// End/Cancel.
+        fn recording_handler(
+            phases: Rc<RefCell<Vec<PanPhase>>>,
+        ) -> impl Fn(PanPhase) -> EventResult + 'static {
+            move |phase| {
+                phases.borrow_mut().push(phase);
+                match phase {
+                    PanPhase::End { .. } | PanPhase::Cancel => EventResult::Release,
+                    _ => EventResult::Consume,
+                }
+            }
+        }
+
+        /// A 400×300 screen container with a leading-edge horizontal pan and a
+        /// clickable 100×50 button at the top-left corner — the button overlaps
+        /// the edge strip, exactly the arbitration case.
+        fn edge_pan_tree(
+            handler: impl Fn(PanPhase) -> EventResult + 'static,
+        ) -> (super::super::ViewTree, Arc<AtomicU32>) {
+            let clicks = Arc::new(AtomicU32::new(0));
+            let clicks_in = clicks.clone();
+            let btn = View::new()
+                .key("btn")
+                .style(Style::new().width(100.0).height(50.0))
+                .on_click(move || {
+                    clicks_in.fetch_add(1, Ordering::SeqCst);
+                });
+            let root = View::new()
+                .key("screen")
+                .style(Style::new().width(400.0).height(300.0))
+                .on_pan(
+                    PanGesture::new(PanAxis::Horizontal).from_edge(PanEdge::Leading),
+                    handler,
+                )
+                .child(btn);
+            let mut tree = super::super::ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 300.0).unwrap();
+            (tree, clicks)
+        }
+
+        #[test]
+        fn edge_swipe_steals_from_child_press_and_suppresses_click() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+            let screen_id = tree.find_view_by_key("screen").unwrap();
+
+            // Press on the button, inside the 20px edge strip.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            assert!(tree.pan_interaction.is_some(), "pan armed on the ancestor");
+            assert!(
+                state.is_pressed("btn"),
+                "child press proceeds while pending"
+            );
+            assert!(phases.borrow().is_empty(), "no Begin before the threshold");
+
+            // Crossing the threshold fires Begin and steals the sequence.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(30.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(
+                phases.borrow().as_slice(),
+                &[PanPhase::Begin { x: 10.0, y: 25.0 }]
+            );
+            assert_eq!(
+                tree.captured_view,
+                Some(screen_id),
+                "capture moves to the pan view"
+            );
+            assert!(
+                !state.is_pressed("btn"),
+                "the steal cancels the child press"
+            );
+
+            // Subsequent moves update with translation from the press point.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(60.0, 28.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(
+                phases.borrow().last(),
+                Some(&PanPhase::Update {
+                    translation_x: 50.0,
+                    translation_y: 3.0
+                })
+            );
+
+            // Lift ends the pan; the button never clicks.
+            tree.handle_pointer_event(&mut state, pointer_event(80.0, 25.0), PointerEventKind::Up);
+            assert!(matches!(
+                phases.borrow().last(),
+                Some(&PanPhase::End {
+                    translation_x: 70.0,
+                    ..
+                })
+            ));
+            assert_eq!(tree.captured_view, None, "capture released on End");
+            assert!(tree.pan_interaction.is_none());
+            assert_eq!(
+                clicks.load(Ordering::SeqCst),
+                0,
+                "no click after a stolen press"
+            );
+        }
+
+        #[test]
+        fn sub_threshold_tap_clicks_normally() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(12.0, 25.0),
+                PointerEventKind::Move,
+            );
+            tree.handle_pointer_event(&mut state, pointer_event(12.0, 25.0), PointerEventKind::Up);
+
+            assert_eq!(clicks.load(Ordering::SeqCst), 1, "a tap stays a tap");
+            assert!(phases.borrow().is_empty(), "no phase ever fired");
+            assert!(
+                tree.pan_interaction.is_none(),
+                "pending pan disarmed on lift"
+            );
+        }
+
+        #[test]
+        fn begin_propagate_declines_and_child_keeps_the_sequence() {
+            let begins = Rc::new(RefCell::new(0u32));
+            let begins_in = begins.clone();
+            let (mut tree, clicks) = edge_pan_tree(move |phase| {
+                if matches!(phase, PanPhase::Begin { .. }) {
+                    *begins_in.borrow_mut() += 1;
+                }
+                EventResult::Propagate
+            });
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(40.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(*begins.borrow(), 1, "Begin offered exactly once");
+            assert!(tree.pan_interaction.is_none(), "declined pan disarms");
+            assert!(
+                state.is_pressed("btn"),
+                "child press undisturbed by a declined pan"
+            );
+
+            tree.handle_pointer_event(&mut state, pointer_event(40.0, 25.0), PointerEventKind::Up);
+            assert_eq!(clicks.load(Ordering::SeqCst), 1, "the click survives");
+        }
+
+        #[test]
+        fn press_outside_the_edge_strip_never_arms() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, _clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            // Press mid-screen, far from the leading edge.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(200.0, 150.0),
+                PointerEventKind::Down,
+            );
+            assert!(
+                tree.pan_interaction.is_none(),
+                "edge filter rejects the press"
+            );
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(260.0, 150.0),
+                PointerEventKind::Move,
+            );
+            assert!(phases.borrow().is_empty());
+        }
+
+        #[test]
+        fn cross_axis_movement_rejects_the_pan() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, _clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            // Mostly-vertical movement past the threshold: a scroll, not a swipe.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(12.0, 45.0),
+                PointerEventKind::Move,
+            );
+            assert!(tree.pan_interaction.is_none(), "cross axis won the race");
+            assert!(phases.borrow().is_empty(), "no Begin for a rejected pan");
+        }
+
+        #[test]
+        fn escape_cancels_an_active_pan() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(40.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert!(tree.pan_interaction.as_ref().is_some_and(|p| p.is_active()));
+
+            let consumed = tree.handle_key_event(
+                &mut state,
+                KeyEvent::Down {
+                    key: Key::Escape,
+                    modifiers: Modifiers::default(),
+                },
+            );
+            assert!(consumed, "Escape is consumed by the active pan");
+            assert_eq!(phases.borrow().last(), Some(&PanPhase::Cancel));
+            assert_eq!(tree.captured_view, None, "the steal's capture releases");
+            assert!(tree.pan_interaction.is_none());
+
+            // The lift after a cancelled pan is inert — no click, no End.
+            tree.handle_pointer_event(&mut state, pointer_event(40.0, 25.0), PointerEventKind::Up);
+            assert_eq!(clicks.load(Ordering::SeqCst), 0);
+            assert_eq!(phases.borrow().last(), Some(&PanPhase::Cancel));
+        }
+
+        #[test]
+        fn pointer_cancel_aborts_an_active_pan() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, _clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(40.0, 25.0),
+                PointerEventKind::Move,
+            );
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(40.0, 25.0),
+                PointerEventKind::Cancel,
+            );
+            assert_eq!(phases.borrow().last(), Some(&PanPhase::Cancel));
+            assert_eq!(tree.captured_view, None);
+            assert!(tree.pan_interaction.is_none());
+        }
+
+        #[test]
+        fn edgeless_pan_arms_anywhere() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let handler = recording_handler(phases.clone());
+            let root = View::new()
+                .key("sheet")
+                .style(Style::new().width(400.0).height(300.0))
+                .on_pan(PanGesture::new(PanAxis::Vertical), handler);
+            let mut tree = super::super::ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 300.0).unwrap();
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(200.0, 150.0),
+                PointerEventKind::Down,
+            );
+            assert!(
+                tree.pan_interaction.is_some(),
+                "no edge filter — arms anywhere"
+            );
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(200.0, 180.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(
+                phases.borrow().first(),
+                Some(&PanPhase::Begin { x: 200.0, y: 150.0 })
+            );
+        }
+
+        #[test]
+        fn pan_survives_a_keyed_rebuild() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, _clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(30.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert!(tree.pan_interaction.as_ref().is_some_and(|p| p.is_active()));
+
+            // Per-frame rebuild with the same keys, as a live app does.
+            let phases_in = phases.clone();
+            let root = View::new()
+                .key("screen")
+                .style(Style::new().width(400.0).height(300.0))
+                .on_pan(
+                    PanGesture::new(PanAxis::Horizontal).from_edge(PanEdge::Leading),
+                    recording_handler(phases_in),
+                )
+                .child(
+                    View::new()
+                        .key("btn")
+                        .style(Style::new().width(100.0).height(50.0))
+                        .on_click(|| {}),
+                );
+            tree.set_root(root).unwrap();
+            tree.compute_layout(400.0, 300.0).unwrap();
+
+            assert!(
+                tree.pan_interaction.as_ref().is_some_and(|p| p.is_active()),
+                "the pan interaction survives the rebuild by key"
+            );
+
+            // And keeps delivering updates against the rebuilt view.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(60.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(
+                phases.borrow().last(),
+                Some(&PanPhase::Update {
+                    translation_x: 50.0,
+                    translation_y: 0.0
+                })
             );
         }
     }

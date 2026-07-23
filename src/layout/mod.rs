@@ -38,6 +38,7 @@ mod interaction_state;
 mod layer_transform;
 pub(crate) mod lis;
 mod overlay;
+mod pan;
 mod presence;
 pub(crate) mod scene_cache;
 mod screen_transition;

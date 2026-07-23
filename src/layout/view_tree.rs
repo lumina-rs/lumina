@@ -217,6 +217,10 @@ pub struct ViewTree {
     pub(super) captured_view: Option<ViewId>,
     /// Active drag-and-drop interaction, if any.
     pub(super) drag_interaction: Option<super::drag::DragInteraction>,
+    /// The armed or active pan gesture, if any. Armed on pointer-down by the
+    /// ancestor scan in `handle_pointer_down`; drives `PanPhase` delivery from
+    /// `handle_pointer_move`/`up`/`cancel`. One pointer sequence, one pan.
+    pub(super) pan_interaction: Option<super::pan::PanInteraction>,
     /// Bitmask of currently held mouse buttons (bit 0 = left, 1 = right, 2 = middle)
     pub(super) buttons_down: u8,
     /// The in-flight touch sequence (single-pointer touch model).
@@ -405,6 +409,7 @@ impl ViewTree {
             pointer_down_time: now,
             captured_view: None,
             drag_interaction: None,
+            pan_interaction: None,
             buttons_down: 0,
             active_touch: None,
             // Render transform
@@ -744,6 +749,19 @@ impl ViewTree {
             });
         }
 
+        // Remap the pan interaction the same way; a pan whose view vanished
+        // has no handler left to fire and is dropped.
+        if let Some(mut pan) = self.pan_interaction.take() {
+            let survived = pan.remap_view_id(|old_id| {
+                let key = Self::find_key_for_id(&old_key_to_id, old_id)?;
+                let &new_id = self.key_to_id.get(&key)?;
+                Some(new_id)
+            });
+            if survived {
+                self.pan_interaction = Some(pan);
+            }
+        }
+
         Ok(())
     }
 
@@ -1017,6 +1035,14 @@ impl ViewTree {
                 Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
             });
             self.drag_interaction = Some(drag);
+        }
+        if let Some(mut pan) = self.pan_interaction.take() {
+            let survived = pan.remap_view_id(|id| {
+                Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
+            });
+            if survived {
+                self.pan_interaction = Some(pan);
+            }
         }
 
         // 12. Update scene cache for the patched subtree

@@ -23,6 +23,7 @@ pub mod events;
 pub mod file_drop;
 mod filter;
 mod foreign_texture;
+pub mod gesture;
 pub mod ime;
 pub mod ime_driver;
 mod motion;
@@ -64,6 +65,7 @@ pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
 pub use filter::{ColorMatrix, Filter, FilterChain, FilterSegment};
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
+pub use gesture::{DEFAULT_PAN_EDGE_WIDTH, PanAxis, PanEdge, PanGesture, PanPhase};
 pub use ime::{
     ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeState, ImeSurroundingText, PreeditStyle,
 };

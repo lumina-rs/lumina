@@ -15,7 +15,8 @@ use crate::api::text_content::{
 };
 use crate::api::transition::Transition;
 use crate::api::{
-    ChildAnimation, Color, ForeignTextureId, Shape, Style, TextureId, ViewPresence, ViewTransition,
+    ChildAnimation, Color, ForeignTextureId, PanGesture, PanPhase, Shape, Style, TextureId,
+    ViewPresence, ViewTransition,
 };
 
 /// A continuous animation evaluated each frame during quad generation.
@@ -457,6 +458,10 @@ pub struct View {
     /// Contains drag source and/or drop target registrations.
     pub(crate) drag: Option<Box<crate::api::drag::DragConfig>>,
 
+    /// Pan-gesture registration (None for most views to save memory). Read by
+    /// the engine recognizer, which arms on pointer-down via ancestor scan.
+    pub(crate) pan: Option<Box<crate::api::gesture::PanConfig>>,
+
     /// Explicit hit-test opt-in. Marks this view as an interaction target even
     /// when it declares no interactive styles, handlers, user data, or drag —
     /// for views that drive their own interaction (e.g. ripples resolved
@@ -532,6 +537,7 @@ impl View {
             ime_content: None,
             user_data: None,
             drag: None,
+            pan: None,
             animation: None,
             foreign_texture_id: None,
             svg_image: None,
@@ -1096,6 +1102,7 @@ impl View {
             || self.handlers.is_some()
             || self.user_data.is_some()
             || self.drag.is_some()
+            || self.pan.is_some()
             || self.hit_testable
     }
 
@@ -2596,6 +2603,60 @@ impl View {
     #[inline]
     pub(crate) fn drag_config(&self) -> Option<&crate::api::drag::DragConfig> {
         self.drag.as_deref()
+    }
+
+    // === Pan Gesture ===
+
+    /// Recognizes a pan on this view, delivering [`PanPhase`]s to `handler`.
+    ///
+    /// The engine owns arming, capture, and velocity estimation; the handler
+    /// only drives a transition or overlay. A press anywhere in this view's
+    /// subtree can start the pan — interactive children keep working, because
+    /// the gesture begins only after movement on the pan axis crosses the
+    /// threshold, and only then steals the sequence (cancelling the child's
+    /// in-flight press so no click fires). Return
+    /// [`EventResult::Propagate`] from [`PanPhase::Begin`] to decline the
+    /// gesture — the recognizer disarms and the child press continues
+    /// undisturbed.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{PanAxis, PanEdge, PanGesture, PanPhase, View};
+    ///
+    /// // iOS-style edge back-swipe strip on a screen container.
+    /// View::new().on_pan(
+    ///     PanGesture::new(PanAxis::Horizontal).from_edge(PanEdge::Leading),
+    ///     |phase| match phase {
+    ///         PanPhase::Begin { .. } => EventResult::Consume,
+    ///         PanPhase::Update { translation_x, .. } => {
+    ///             // drive transition progress from translation_x
+    ///             EventResult::Consume
+    ///         }
+    ///         PanPhase::End { velocity_x, .. } => {
+    ///             // release with velocity_x
+    ///             EventResult::Release
+    ///         }
+    ///         PanPhase::Cancel => EventResult::Release,
+    ///     },
+    /// )
+    /// ```
+    pub fn on_pan<F: Fn(PanPhase) -> EventResult + 'static>(
+        mut self,
+        gesture: PanGesture,
+        handler: F,
+    ) -> Self {
+        self.pan = Some(Box::new(crate::api::gesture::PanConfig {
+            gesture,
+            handler: Box::new(handler),
+        }));
+        self
+    }
+
+    /// Returns the pan configuration, if any.
+    #[inline]
+    pub(crate) fn pan_config(&self) -> Option<&crate::api::gesture::PanConfig> {
+        self.pan.as_deref()
     }
 }
 
