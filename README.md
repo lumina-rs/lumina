@@ -513,7 +513,7 @@ Lumina's architecture eliminates entire vulnerability classes by design:
 - **No C dependencies in core** — no bindgen, no FFI surface area to audit
 - **No browser engine** — XSS, CSRF, clickjacking, prototype pollution, and DOM-based attacks are structurally impossible
 
-For the full security posture and ongoing hardening work, see `docs/SECURITY_AUDIT.md`.
+For the full security posture and ongoing hardening work, see `docs/analyses/SECURITY_AUDIT.md`.
 
 Found a security issue? Please report it privately via GitHub Security Advisories on the repository.
 

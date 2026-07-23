@@ -388,7 +388,7 @@ which broadens an already-working local safety net rather than adding capability
 - **What this does *not* fix.** Bind-group cache pointer reuse
   (`2fac84d`'s root cause) is a different mechanism and needs its own
   treatment. Adjacent bug class, documented separately in
-  [`BIND_GROUP_CACHE_IDENTITY.md`](BIND_GROUP_CACHE_IDENTITY.md).
+  [`BIND_GROUP_CACHE_IDENTITY.md`](../implementation_plans/BIND_GROUP_CACHE_IDENTITY.md).
 
 ---
 
@@ -492,7 +492,7 @@ format bug on the RTT and non-text paths uncovered during the migration.
 
 ## See Also
 
-- `docs/SCROLL_RTT_CACHE_BUGS.md` — adjacent bug class around cache
+- `docs/investigations/SCROLL_RTT_CACHE_BUGS.md` — adjacent bug class around cache
   invalidation, not buffer ownership per se, but similar "we keep
   rediscovering the same shape" energy.
 - CLAUDE.md → **wgpu Execution Model** — the existing advisory note this
