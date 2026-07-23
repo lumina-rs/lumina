@@ -3006,13 +3006,19 @@ impl ViewTree {
                     continue;
                 }
                 Some(InteractiveDismiss {
+                    progress,
                     released: Some(velocity),
-                    ..
                 }) => {
-                    // A decisive fling wins in its own direction (negative =
-                    // toward dismiss); only a slow release falls back to
-                    // position vs threshold. The spring takes over below in
-                    // this same frame.
+                    // The record's progress is the finger's FINAL position —
+                    // the lift may land past the last pinned frame — so pin it
+                    // before deciding. A decisive fling wins in its own
+                    // direction (negative = toward dismiss); only a slow
+                    // release falls back to position vs threshold. The spring
+                    // takes over below in this same frame.
+                    overlay.animation_progress = progress.clamp(0.0, 1.0);
+                    overlay
+                        .animation_spring
+                        .set_position(overlay.animation_progress);
                     overlay.is_closing = if velocity.abs() > FLING_DECISIVE {
                         velocity < 0.0
                     } else {
@@ -3510,11 +3516,29 @@ impl ViewTree {
             {
                 layer.tree.captured_view = Some(new_id);
             }
+
             // Transfer click counting state
             layer.tree.click_count = old_tree.click_count;
             layer.tree.last_click_time = old_tree.last_click_time;
             layer.tree.last_click_pos = old_tree.last_click_pos;
             layer.tree.last_click_button = old_tree.last_click_button;
+
+            // Transfer the armed/active pan gesture the same way as
+            // captured_view. Overlay trees are rebuilt every frame, so
+            // without this a swipe on an overlay surface (sheet dismiss) is
+            // disarmed one frame after it begins. A pan whose view has no key
+            // in the new tree is dropped — its handler is unreachable.
+            if let Some(mut pan) = self.overlays[pos].tree.pan_interaction.take() {
+                let old_keys = &self.overlays[pos].tree.key_to_id;
+                let survived = pan.remap_view_id(|old_id| {
+                    let key = Self::find_key_for_id(old_keys, old_id)?;
+                    let &new_id = layer.tree.key_to_id.get(&key)?;
+                    Some(new_id)
+                });
+                if survived {
+                    layer.tree.pan_interaction = Some(pan);
+                }
+            }
 
             // Migrate in-flight presence exit ghosts so a resolver rebuilding
             // the overlay tree each frame doesn't drop exits mid-animation,

@@ -798,6 +798,27 @@ impl ViewTree {
             return TouchMode::Owned;
         }
 
+        // An armed pan recognizer is mid-arbitration and gets first claim:
+        // deliver the movement as a pointer move — the recognizer steals at
+        // its threshold (capture ⇒ the sequence is owned), rejects on a
+        // cross-axis win (fall through to the scroll offer), or stays pending
+        // (keep waiting). Offering the movement to the scroll pipeline first
+        // would let a blocking overlay swallow it and cancel the very gesture
+        // the recognizer was about to claim — a sheet's own swipe-to-dismiss
+        // would lose every fast drag.
+        if self.any_armed_pan() {
+            let event = self.touch_pointer_event(x, y);
+            self.handle_pointer_event(state, event, PointerEventKind::Move);
+            if self.captured_view.is_some()
+                || self.overlays.iter().any(|o| o.tree.captured().is_some())
+            {
+                return TouchMode::Owned;
+            }
+            if self.any_armed_pan() {
+                return TouchMode::Tap;
+            }
+        }
+
         // The slop distance itself is consumed by the arbitration (content
         // must not jump); the scroll starts from this event's movement.
         if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started) {
@@ -809,6 +830,16 @@ impl ViewTree {
             self.handle_pointer_event(state, event, PointerEventKind::Move);
             TouchMode::Owned
         }
+    }
+
+    /// Whether any tree — main or overlay — has an armed (pending or active)
+    /// pan recognizer for the current pointer sequence.
+    fn any_armed_pan(&self) -> bool {
+        self.pan_interaction.is_some()
+            || self
+                .overlays
+                .iter()
+                .any(|o| o.tree.pan_interaction.is_some())
     }
 
     /// Dispatches finger movement as a precise scroll event with gesture

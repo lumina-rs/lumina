@@ -3757,6 +3757,75 @@ fn interactive_dismiss_dismiss_fling_removes_from_high_progress() {
 }
 
 #[test]
+fn overlay_pan_survives_set_overlay_rebuild() {
+    use crate::api::{PanAxis, PanGesture};
+    use crate::layout::OverlayLayer;
+
+    // A keyed pan surface, as a presentation resolver builds each frame.
+    fn sheet_tree() -> ViewTree {
+        let surface = View::new()
+            .key("surface")
+            .style(crate::api::Style::new().width(400.0).height(300.0))
+            .on_pan(PanGesture::new(PanAxis::Vertical), |_phase| {
+                EventResult::Consume
+            });
+        let mut tree = ViewTree::new(surface).unwrap();
+        tree.compute_layout(400.0, 300.0).unwrap();
+        tree
+    }
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.compute_layout(400.0, 300.0).unwrap();
+    tree.set_overlay(OverlayLayer::new("sheet", sheet_tree()).blocks_pointer(true));
+    let mut state = crate::layout::InteractionContext::new();
+
+    // Press on the overlay arms a pending pan in ITS tree.
+    let down = PointerEvent {
+        x: 200.0,
+        y: 150.0,
+        button: 0,
+        click_count: 1,
+        pointer_type: PointerType::Touch,
+        buttons_down: 1,
+        ..PointerEvent::default()
+    };
+    tree.handle_pointer_event(&mut state, down, PointerEventKind::Down);
+    assert!(
+        tree.overlay("sheet")
+            .unwrap()
+            .tree
+            .pan_interaction
+            .is_some(),
+        "press arms the overlay pan"
+    );
+
+    // The resolver re-declares the overlay next frame: the armed pan must
+    // migrate to the fresh tree (by key), exactly like captured_view.
+    tree.set_overlay(OverlayLayer::new("sheet", sheet_tree()).blocks_pointer(true));
+    assert!(
+        tree.overlay("sheet")
+            .unwrap()
+            .tree
+            .pan_interaction
+            .is_some(),
+        "the armed pan survives the per-frame overlay rebuild"
+    );
+
+    // And a rebuild whose tree lost the surface drops the pan cleanly.
+    let mut keyless = ViewTree::new(View::new()).unwrap();
+    keyless.compute_layout(400.0, 300.0).unwrap();
+    tree.set_overlay(OverlayLayer::new("sheet", keyless).blocks_pointer(true));
+    assert!(
+        tree.overlay("sheet")
+            .unwrap()
+            .tree
+            .pan_interaction
+            .is_none(),
+        "a pan whose view vanished is dropped, not strand-armed"
+    );
+}
+
+#[test]
 fn held_interactive_dismiss_always_reports_pending_animation() {
     use crate::layout::InteractiveDismiss;
 
