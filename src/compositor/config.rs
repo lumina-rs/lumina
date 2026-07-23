@@ -1232,10 +1232,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let quad = Material::new()
-            .backdrop_blur(input)
-            .build()
-            .unwrap();
+        let quad = Material::new().backdrop_blur(input).build().unwrap();
         let output = BackdropConfig::from_material(&quad);
 
         assert!(
