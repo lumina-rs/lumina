@@ -3065,6 +3065,15 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.queue_scene_text(st_text);
         }
 
+        // Shared-element morphs: flying heroes in the band above both screens
+        // and below overlays. Frozen content, so the flat path's z-sort
+        // interleaves them correctly with everything else.
+        if let Some(se) = tree.shared_transition() {
+            let (se_quads, se_text) = crate::layout::collect_shared_element_render_data(se);
+            quads.extend(se_quads);
+            self.queue_scene_text(se_text);
+        }
+
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
@@ -3128,7 +3137,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             // Offset z-indices for overlay content (+1 to be above backdrop)
             let z_offset = base_z + 1.0;
             let xform = LayerTransform {
-                scale,
+                scale: LayerTransform::uniform_scale(scale),
                 anchor: [anchor_x, anchor_y],
                 offset: [offset_x, offset_y],
                 opacity,
@@ -3193,6 +3202,18 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.queue_scene_text(st_text);
         }
 
+        // Shared-element morphs: one group per flying hero, clipped to its
+        // interpolated rounded rect and tagged `shared_element` so the
+        // compositor renders the shared phase between the screen phases and
+        // the overlays.
+        if let Some(se) = tree.shared_transition() {
+            let (se_groups, se_text) = crate::layout::collect_shared_element_clipped(se);
+            if let Some(ref mut groups) = self.clipped_groups {
+                groups.extend(se_groups);
+            }
+            self.queue_scene_text(se_text);
+        }
+
         for (i, overlay) in tree.overlays_mut().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
@@ -3235,6 +3256,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                         quads: vec![backdrop_quad],
                         overlay_index: Some(i),
                         screen_layer: None,
+                        shared_element: false,
                         scroll_container_key: None,
                     });
                 }
@@ -3261,7 +3283,7 @@ impl<'r, 'window> Frame<'r, 'window> {
 
             let z_offset = base_z + 1.0;
             let xform = LayerTransform {
-                scale,
+                scale: LayerTransform::uniform_scale(scale),
                 anchor: [anchor_x, anchor_y],
                 offset: [offset_x, offset_y],
                 opacity,

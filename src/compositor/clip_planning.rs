@@ -56,6 +56,9 @@ pub(super) struct ClippedGroupRange {
     /// Screen-transition layer (`Some(0)` beneath, `Some(1)` on-top), for the
     /// dedicated screen-transition phases between main and overlays.
     pub(super) screen_layer: Option<u8>,
+    /// Shared-element morph group, for the dedicated shared-element phase
+    /// between the screen-transition phases and the overlays.
+    pub(super) shared_element: bool,
     /// Key of the scroll container this group belongs to, for RTT routing.
     pub(super) scroll_container_key: Option<String>,
     /// The group's z-band within the main phase (see [`super::z_band`]): the
@@ -322,9 +325,18 @@ pub(super) fn in_screen_transition_band(z: f32, num_screen_layers: usize) -> boo
     z >= lo && z < hi
 }
 
+/// True when `z` falls inside the live shared-element band. Always false when
+/// no morph is in flight.
+#[cfg(feature = "text")]
+pub(super) fn in_shared_element_band(z: f32, has_shared_phase: bool) -> bool {
+    let lo = crate::layout::SHARED_ELEMENT_Z;
+    let hi = lo + crate::layout::SHARED_ELEMENT_BAND_SPAN;
+    has_shared_phase && (lo..hi).contains(&z)
+}
+
 /// True when a queued text item belongs to the *main* text phase: not carved
 /// into a filter layer's RTT, not scroll-container text, not overlay text,
-/// and not inside a live screen-transition band.
+/// and not inside a live screen-transition or shared-element band.
 ///
 /// Shared by the z-band cut computation and the phase partition in
 /// `render_clipped_quads` so the two can never disagree about which text the
@@ -333,11 +345,13 @@ pub(super) fn in_screen_transition_band(z: f32, num_screen_layers: usize) -> boo
 pub(super) fn is_main_phase_text(
     t: &crate::compositor::state::QueuedText,
     num_screen_layers: usize,
+    has_shared_phase: bool,
 ) -> bool {
     !is_filter_carved_text(t)
         && t.scroll_container_key.is_none()
         && t.z_index < OVERLAY_Z_OFFSET
         && !in_screen_transition_band(t.z_index, num_screen_layers)
+        && !in_shared_element_band(t.z_index, has_shared_phase)
 }
 
 /// Per-phase z-band cuts for one frame of clipped rendering (see
@@ -350,6 +364,8 @@ pub(super) struct PhaseCuts {
     pub(super) main: Vec<f32>,
     /// Indexed by screen-transition layer.
     pub(super) screen: Vec<Vec<f32>>,
+    /// The shared-element phase (all morphs render in one phase).
+    pub(super) shared: Vec<f32>,
     /// Indexed by overlay.
     pub(super) overlay: Vec<Vec<f32>>,
     /// Keyed by scroll container.
@@ -358,12 +374,13 @@ pub(super) struct PhaseCuts {
 
 impl PhaseCuts {
     /// The cut list banding a group routed by this phase metadata. Scroll
-    /// routing wins (scroll groups are never overlay/screen groups), then
-    /// screen layer, then overlay, then main.
+    /// routing wins (scroll groups are never overlay/screen/shared groups),
+    /// then screen layer, then shared element, then overlay, then main.
     pub(super) fn for_group(
         &self,
         overlay_index: Option<usize>,
         screen_layer: Option<u8>,
+        shared_element: bool,
         scroll_key: Option<&str>,
     ) -> &[f32] {
         if let Some(key) = scroll_key {
@@ -373,6 +390,8 @@ impl PhaseCuts {
                 .get(layer as usize)
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
+        } else if shared_element {
+            &self.shared
         } else if let Some(idx) = overlay_index {
             self.overlay.get(idx).map(Vec::as_slice).unwrap_or(&[])
         } else {
@@ -443,6 +462,7 @@ pub(super) fn compute_phase_cuts(
     queued_text: &[crate::compositor::state::QueuedText],
     groups: &[crate::layout::ClippedQuadGroup],
     num_screen_layers: usize,
+    has_shared_phase: bool,
     num_overlays: usize,
 ) -> PhaseCuts {
     // Lazy z-value streams: `compute_cuts` consumes each exactly once (a fold
@@ -473,10 +493,13 @@ pub(super) fn compute_phase_cuts(
     }
 
     let main = super::z_band::compute_cuts(
-        text_z_where(queued_text, |t| is_main_phase_text(t, num_screen_layers)),
+        text_z_where(queued_text, |t| {
+            is_main_phase_text(t, num_screen_layers, has_shared_phase)
+        }),
         quad_z_where(groups, |g| {
             g.overlay_index.is_none()
                 && g.screen_layer.is_none()
+                && !g.shared_element
                 && g.scroll_container_key.is_none()
         }),
     );
@@ -492,6 +515,17 @@ pub(super) fn compute_phase_cuts(
             )
         })
         .collect();
+
+    let shared = if has_shared_phase {
+        super::z_band::compute_cuts(
+            text_z_where(queued_text, |t| {
+                in_shared_element_band(t.z_index, has_shared_phase)
+            }),
+            quad_z_where(groups, |g| g.shared_element),
+        )
+    } else {
+        Vec::new()
+    };
 
     let overlay = (0..num_overlays)
         .map(|idx| {
@@ -517,6 +551,7 @@ pub(super) fn compute_phase_cuts(
                 t.scroll_container_key.as_deref() == Some(key)
                     && t.z_index < OVERLAY_Z_OFFSET
                     && !in_screen_transition_band(t.z_index, num_screen_layers)
+                    && !in_shared_element_band(t.z_index, has_shared_phase)
             }),
             quad_z_where(groups, |g| g.scroll_container_key.as_deref() == Some(key)),
         );
@@ -528,6 +563,7 @@ pub(super) fn compute_phase_cuts(
     PhaseCuts {
         main,
         screen,
+        shared,
         overlay,
         scroll,
     }

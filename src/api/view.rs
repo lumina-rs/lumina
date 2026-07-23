@@ -405,6 +405,10 @@ pub struct View {
     /// - Enable O(1) lookup via `ViewTree::view_by_key()`
     /// - Support external maps that persist across rebuilds
     pub(crate) key: Option<Cow<'static, str>>,
+    /// Shared-element identity for hero morphs: views carrying the same id in
+    /// the old and new tree of an armed rebuild (or across a screen
+    /// transition) morph from one to the other.
+    pub(crate) transition_id: Option<Cow<'static, str>>,
     /// Style properties
     pub(crate) style: Style,
     /// Child views
@@ -520,6 +524,7 @@ impl View {
         Self {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             key: None,
+            transition_id: None,
             style: Style::new(),
             children: Vec::new(),
             text_content: None,
@@ -1078,6 +1083,41 @@ impl View {
     #[inline]
     pub fn get_key(&self) -> Option<&str> {
         self.key.as_deref()
+    }
+
+    /// Tags this view as a shared element for hero morphs.
+    ///
+    /// Views carrying the same id in the old and new tree of an armed rebuild
+    /// ([`ViewTree::begin_shared_transition`](crate::layout::ViewTree::begin_shared_transition)
+    /// then `set_root`), or in the outgoing and incoming screens of a screen
+    /// transition, morph from one laid-out geometry to the other.
+    ///
+    /// A transition id must be unique within its tree; a duplicated id is
+    /// skipped for that rebuild (logged, never guessed). An id present in
+    /// only one tree does not morph — the element enters or exits through
+    /// whatever presence animation its container declares.
+    ///
+    /// If the view has no [`key`](Self::key), the id becomes its key: shared
+    /// elements ride the engine's one identity system (the scene-fragment
+    /// cache, interaction state, and node transforms are all key-addressed).
+    /// With the id doubling as the key on both sides, key-addressed state
+    /// (scroll offsets, interaction springs) carries from the old element to
+    /// the new — the standing key-continuity contract. Give the two views
+    /// distinct explicit keys to share only the transition id.
+    #[inline]
+    pub fn transition_id(mut self, id: impl Into<Cow<'static, str>>) -> Self {
+        let id = id.into();
+        if self.key.is_none() {
+            self.key = Some(id.clone());
+        }
+        self.transition_id = Some(id);
+        self
+    }
+
+    /// Returns the view's shared-element transition id, if set.
+    #[inline]
+    pub fn get_transition_id(&self) -> Option<&str> {
+        self.transition_id.as_deref()
     }
 
     /// Returns true if this view should be tracked for interactive states.

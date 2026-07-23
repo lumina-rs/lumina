@@ -4226,6 +4226,13 @@ impl Compositor {
             .map(|l| l as usize + 1)
             .max()
             .unwrap_or(0);
+        // All shared-element morphs render in one dedicated phase between the
+        // screen layers and the overlays; 0 or 1 phases total.
+        let has_shared_phase = groups
+            .iter()
+            .filter(|g| !g.quads.is_empty() || g.filter.is_some())
+            .any(|g| g.shared_element);
+        let num_shared_phases = usize::from(has_shared_phase);
 
         // Z-band cuts, per phase: the text z values some quad in the same
         // phase rises above. Each cut splits its phase so text renders at its
@@ -4238,12 +4245,14 @@ impl Compositor {
             &self.state.queued_text,
             groups,
             num_screen_layers,
+            has_shared_phase,
             num_overlays,
         );
         #[cfg(not(feature = "text"))]
         let phase_cuts = PhaseCuts {
             main: Vec::new(),
             screen: Vec::new(),
+            shared: Vec::new(),
             overlay: Vec::new(),
             scroll: std::collections::HashMap::new(),
         };
@@ -4256,6 +4265,7 @@ impl Compositor {
             Option<crate::layout::AlphaMaskRegion>,
             Option<usize>,
             Option<u8>,
+            bool,
             Vec<crate::backend::buffers::QuadInstance>,
             Option<String>,
             Option<crate::layout::FilterRegion>,
@@ -4295,6 +4305,7 @@ impl Compositor {
             let cuts = phase_cuts.for_group(
                 group.overlay_index,
                 group.screen_layer,
+                group.shared_element,
                 group.scroll_container_key.as_deref(),
             );
             let bandable = !cuts.is_empty() && group.filter.is_none() && group.alpha_mask.is_none();
@@ -4326,6 +4337,7 @@ impl Compositor {
                         group.alpha_mask.clone(),
                         group.overlay_index,
                         group.screen_layer,
+                        group.shared_element,
                         band_instances,
                         group.scroll_container_key.clone(),
                         group.filter.clone(),
@@ -4339,6 +4351,7 @@ impl Compositor {
                     group.alpha_mask.clone(),
                     group.overlay_index,
                     group.screen_layer,
+                    group.shared_element,
                     instances,
                     group.scroll_container_key.clone(),
                     group.filter.clone(),
@@ -4529,7 +4542,9 @@ impl Compositor {
         // text into max_z the same way (`SortedRenderData::from_items`).
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, _, instances, _, _, _)| instances.iter().map(|q| q.position[2]))
+            .flat_map(|(_, _, _, _, _, _, instances, _, _, _)| {
+                instances.iter().map(|q| q.position[2])
+            })
             .fold(1.0_f32, |acc, z| acc.max(z));
         #[cfg(feature = "text")]
         let max_z = self
@@ -4561,6 +4576,7 @@ impl Compositor {
             alpha_mask,
             overlay_index,
             screen_layer,
+            shared_element,
             instances,
             scroll_key,
             filter,
@@ -4670,7 +4686,12 @@ impl Compositor {
             // label) has no content z of its own and stays in band 0, where
             // the unbanded renderer drew it.
             let z_band = {
-                let cuts = phase_cuts.for_group(overlay_index, screen_layer, scroll_key.as_deref());
+                let cuts = phase_cuts.for_group(
+                    overlay_index,
+                    screen_layer,
+                    shared_element,
+                    scroll_key.as_deref(),
+                );
                 let min_z = instances
                     .iter()
                     .map(|q| q.position[2])
@@ -4694,6 +4715,7 @@ impl Compositor {
                 strata,
                 overlay_index,
                 screen_layer,
+                shared_element,
                 scroll_container_key: scroll_key,
                 z_band,
                 // Filled by the filtered-text phase below (matched to this group
@@ -5019,12 +5041,14 @@ impl Compositor {
             &queue_arc,
             scale,
             num_screen_layers,
+            has_shared_phase,
             num_overlays,
             &phase_cuts,
             &mut group_ranges,
         )?;
         #[cfg(not(feature = "text"))]
-        let text_plan = ClippedTextPlan::empty(1 + num_screen_layers + num_overlays);
+        let text_plan =
+            ClippedTextPlan::empty(1 + num_screen_layers + num_shared_phases + num_overlays);
 
         // =====================================================================
         // EXECUTE: Interleaved quad passes and text draw calls
@@ -5160,6 +5184,7 @@ impl Compositor {
             |gr| {
                 gr.overlay_index.is_none()
                     && gr.screen_layer.is_none()
+                    && !gr.shared_element
                     && gr.scroll_container_key.is_none()
                     && gr.z_band == 0
             },
@@ -5434,6 +5459,7 @@ impl Compositor {
                 |gr| {
                     gr.overlay_index.is_none()
                         && gr.screen_layer.is_none()
+                        && !gr.shared_element
                         && gr.scroll_container_key.is_none()
                         && gr.z_band == band_marker
                 },
@@ -5552,10 +5578,47 @@ impl Compositor {
             }
         }
 
+        // Shared-element phase: every flying morph's quads, then the morphs'
+        // text, interleaved per z-band. Renders after the screen phases (a
+        // hero flies above both screens) and before the overlay phases (a
+        // modal opened mid-morph still wins).
+        if has_shared_phase {
+            let phase = 1 + num_screen_layers;
+            let num_bands = text_plan.plain[phase].len();
+            for band in 0..num_bands {
+                let band_marker = band as u32;
+                self.render_clipped_quad_groups(
+                    encoder,
+                    &scene_view,
+                    &group_ranges,
+                    wgpu::LoadOp::Load,
+                    frame_uniforms_offset,
+                    width,
+                    height,
+                    scale,
+                    time,
+                    textures,
+                    needs_stencil,
+                    |gr| gr.shared_element && gr.z_band == band_marker,
+                )?;
+                self.draw_clipped_text_phase(
+                    &device,
+                    encoder,
+                    &scene_view,
+                    &text_plan.plain[phase][band],
+                    &text_plan.styled[phase][band],
+                    &text_plan.sdf[phase][band],
+                    &text_plan.vibrant[phase][band],
+                    width,
+                    height,
+                )?;
+            }
+        }
+
         // Phases after screen layers: per-overlay quads, then overlay text,
         // interleaved per z-band.
         for overlay_idx in 0..num_overlays {
-            let phase = 1 + num_screen_layers + overlay_idx;
+            let phase = 1 + num_screen_layers + num_shared_phases + overlay_idx;
             let num_bands = text_plan.plain[phase].len();
             for band in 0..num_bands {
                 let band_marker = band as u32;
@@ -5693,6 +5756,7 @@ impl Compositor {
         queue: &wgpu::Queue,
         scale: f32,
         num_screen_layers: usize,
+        has_shared_phase: bool,
         num_overlays: usize,
         phase_cuts: &PhaseCuts,
         group_ranges: &mut [ClippedGroupRange],
@@ -5734,22 +5798,30 @@ impl Compositor {
         // phases below.
         let (main_text, special_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
-            .partition(|t| is_main_phase_text(t, num_screen_layers));
+            .partition(|t| is_main_phase_text(t, num_screen_layers, has_shared_phase));
 
         let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = special_text
             .into_iter()
             .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
 
-        // Below-overlay specials are screen-transition text or scroll-container
-        // text. The screen band is carved first: a scroll-keyed item inside a
-        // live transition band belongs to the screen phase (it left the scroll
-        // flow with its screen), matching the group routing.
-        let (screen_text, scroll_text): (Vec<_>, Vec<_>) = if num_screen_layers > 0 {
+        // Below-overlay specials are screen-transition text, shared-element
+        // text, or scroll-container text. The screen and shared bands are
+        // carved first: a scroll-keyed item inside a live band belongs to its
+        // band's phase (it left the scroll flow with its screen/morph),
+        // matching the group routing.
+        let (screen_text, below_screen): (Vec<_>, Vec<_>) = if num_screen_layers > 0 {
             below_overlay
                 .into_iter()
                 .partition(|t| t.z_index >= screen_z && t.z_index < screen_band_hi)
         } else {
             (Vec::new(), below_overlay)
+        };
+        let (shared_text, scroll_text): (Vec<_>, Vec<_>) = if has_shared_phase {
+            below_screen.into_iter().partition(|t| {
+                crate::compositor::clip_planning::in_shared_element_band(t.z_index, true)
+            })
+        } else {
+            (Vec::new(), below_screen)
         };
 
         // Partitions one phase's text into its z-bands: band k renders
@@ -5776,9 +5848,10 @@ impl Compositor {
         // This mirrors the non-clipped path's accumulate_text_instances pattern.
         // =====================================================================
 
-        // Phases, in render order: main, screen layers, overlays — each
-        // indexed [phase][z_band] (band count varies per phase).
-        let num_phases = 1 + num_screen_layers + num_overlays;
+        // Phases, in render order: main, screen layers, shared elements,
+        // overlays — each indexed [phase][z_band] (band count varies per
+        // phase).
+        let num_phases = 1 + num_screen_layers + usize::from(has_shared_phase) + num_overlays;
         let mut phase_plain_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
         let mut phase_styled_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
         let mut phase_sdf_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
@@ -6111,6 +6184,35 @@ impl Compositor {
             phase_vibrant_groups.push(vg_bands);
         }
 
+        // Shared-element phase text, banded by the shared cuts. Pushed after
+        // the screen phases and before the overlays, matching the draw order.
+        if has_shared_phase {
+            let cuts = phase_cuts.shared.as_slice();
+            let mut pg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut sg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut sdfg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut vg_bands = Vec::with_capacity(cuts.len() + 1);
+            for band_text in band_partition(shared_text, cuts) {
+                let (pg, sg, sdfg, vg) = accumulate_phase(
+                    &band_text,
+                    &mut self.state,
+                    self.resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?,
+                    queue,
+                    scale,
+                )?;
+                pg_bands.push(pg);
+                sg_bands.push(sg);
+                sdfg_bands.push(sdfg);
+                vg_bands.push(vg);
+            }
+            phase_plain_groups.push(pg_bands);
+            phase_styled_groups.push(sg_bands);
+            phase_sdf_groups.push(sdfg_bands);
+            phase_vibrant_groups.push(vg_bands);
+        }
+
         // Phases after screen layers: per-overlay text, banded per overlay.
         let mut remaining_overlay_text = overlay_text;
         for overlay_idx in 0..num_overlays {
@@ -6151,9 +6253,9 @@ impl Compositor {
             phase_vibrant_groups.push(vg_bands);
         }
 
-        // The draw loops below index these as [main, screen layers, overlays]
-        // (each phase holding its z-bands) — accumulation order must have
-        // produced exactly that.
+        // The draw loops below index these as [main, screen layers, shared
+        // elements, overlays] (each phase holding its z-bands) — accumulation
+        // order must have produced exactly that.
         debug_assert_eq!(phase_plain_groups.len(), num_phases);
         debug_assert_eq!(phase_styled_groups.len(), num_phases);
         debug_assert_eq!(phase_sdf_groups.len(), num_phases);
@@ -9440,7 +9542,7 @@ impl Compositor {
                     // No target available: premultiply the content back into
                     // the scene (acquire already logged the pool exhaustion).
                     let premultiply = crate::layout::LayerTransform {
-                        scale: 1.0,
+                        scale: [1.0, 1.0],
                         anchor: [0.0, 0.0],
                         offset: [0.0, 0.0],
                         opacity: layer.opacity,
@@ -9461,6 +9563,7 @@ impl Compositor {
                         quads,
                         overlay_index,
                         screen_layer: None,
+                        shared_element: false,
                         scroll_container_key: None,
                     });
                     #[cfg(feature = "text")]

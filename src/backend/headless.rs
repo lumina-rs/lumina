@@ -1159,6 +1159,14 @@ impl HeadlessContext {
             self.compositor.queue_positioned_text(st_text);
         }
 
+        // Shared-element morphs (clipped path) — mirrors render_overlay_groups
+        // in renderer.rs.
+        if let Some(se) = tree.shared_transition() {
+            let (se_groups, se_text) = crate::layout::collect_shared_element_clipped(se);
+            groups.extend(se_groups);
+            self.compositor.queue_positioned_text(se_text);
+        }
+
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
 
@@ -1199,6 +1207,7 @@ impl HeadlessContext {
                         quads: vec![backdrop_quad],
                         overlay_index: Some(i),
                         screen_layer: None,
+                        shared_element: false,
                         scroll_container_key: None,
                     });
                 }
@@ -1220,7 +1229,7 @@ impl HeadlessContext {
 
             let z_offset = base_z + 1.0;
             let xform = LayerTransform {
-                scale,
+                scale: LayerTransform::uniform_scale(scale),
                 anchor: [anchor_x, anchor_y],
                 offset: [offset_x, offset_y],
                 opacity,
@@ -1351,6 +1360,16 @@ impl HeadlessContext {
             );
             self.compositor.queue_positioned_text(st_text);
             for quad in &st_quads {
+                all_quads.push(quad.to_instance(&mut self.compositor));
+            }
+        }
+
+        // Shared-element morphs: flying heroes above both screens (flat path
+        // z-sorts them into place).
+        if let Some(se) = tree.shared_transition() {
+            let (se_quads, se_text) = crate::layout::collect_shared_element_render_data(se);
+            self.compositor.queue_positioned_text(se_text);
+            for quad in &se_quads {
                 all_quads.push(quad.to_instance(&mut self.compositor));
             }
         }

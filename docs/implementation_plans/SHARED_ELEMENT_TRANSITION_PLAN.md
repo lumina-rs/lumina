@@ -1,6 +1,10 @@
 # Shared Element Transition Primitive (Hero Animation)
 
-> **Status:** **PROPOSED** — design doc awaiting sign-off. No code yet.
+> **Status:** **IMPLEMENTED (engine)** — Phases 1–3 (interpolator + substrate,
+> slot + rebuild lifecycle, screen-transition composition) shipped in lumina on
+> both render paths. Phase 4 (lumina-ui wiring: `SharedTransition` builder,
+> `transition_group`, demo) and Phase 5 (named refinements) pending. See
+> [Implementation status](#implementation-status) for as-built deltas.
 >
 > **Problem:** lumina-ui Phase 5.4 (Shared Element Transitions) needs the
 > classic hero animation: a card in a list morphs into the header of a detail
@@ -26,6 +30,64 @@
 > keys for identity, scene-fragment freezing for snapshots that outlive the
 > old tree, `Spring1D` for progress, `NodeTransform` for suppressing the live
 > destination, and the begin/update/clear slot lifecycle.
+
+---
+
+## Implementation status
+
+Phases 1–3 are implemented and tested on **both** render paths. The design
+below is accurate; this section records where reality diverged.
+
+### What shipped
+
+| Area | Where |
+|------|-------|
+| `SharedElementSnapshot`, `BorderSnapshot`, `FrozenFragment`, `SharedElementMorph::sample` → `MorphFrame`, `MorphDriver`, `SharedElementTransition`, both collect functions, the matching walk, capture/resolve/screen-match | `src/layout/shared_element.rs` |
+| `View::transition_id` (installs itself as the key when none set) | `src/api/view.rs` |
+| `LayerTransform.scale: f32 → [f32; 2]` + `uniform_scale` helper; per-axis `apply_quad`/`apply_text`/`apply_clip` via a shared `scale_rect` | `src/layout/layer_transform.rs` |
+| `ViewTree` slot + `begin/shared_transition/update/clear_shared_transition`, capture inside `set_root`, resolution at both layout tails, suppression bookkeeping, `shared_element_owns_key` | `src/layout/view_tree.rs` |
+| `SCREEN_TRANSITION_LAYER_SPAN` 250 → 200; three-band invariant test | `src/layout/screen_transition.rs` |
+| Flat + clipped render arms (renderer and headless mirrors) | `renderer.rs::render_overlays` / `render_overlay_groups`, `headless.rs` |
+| `ClippedQuadGroup.shared_element` marker + the dedicated compositor phase (cuts, text partition, draw loop between screens and overlays) | `src/layout/types.rs`, `src/compositor/clip_planning.rs`, `src/compositor/compositor.rs` |
+| Presence guard (morph-owned keys skipped) | `src/layout/presence.rs` |
+
+Verification: 23 unit tests (interpolation endpoints/midpoint, rect-map,
+radius clamp, border growth, matching order/duplicates/key-install, rebuild
+lifecycle, suppression + restore, lazy binding, reduced motion, interruption,
+band containment, clipped tagging, screen auto-match) + 4 GPU tests through
+the headless renderer on both paths (flight-start hides the destination,
+settled morph matches the plain destination tree, reduced-motion pixel-exact
+swap, hero riding a push above both screens), fixtures carrying text. Full
+suite green: 3767 lib + 284 stored goldens + 91 GPU feature tests, no
+regressions; clippy clean; no-text and wasm32 configs build.
+
+### Deltas from this plan
+
+- **The flat path needed an invisibility gate.** The plan assumed opacity-0
+  `NodeTransform` suppression "reuses existing plumbing" — true on the
+  clipped path, but the flat quad/text walks never consulted the
+  `NodeTransform` substrate at all (presence has the same gap), so the
+  destination double-rendered. Rather than folding the whole substrate into
+  the flat path, the flat walks now skip subtrees at `opacity == 0.0`
+  exactly: full invisibility is path-independent correctness; partial
+  fades/offsets remain clipped-path features.
+- **Screen-case fragments freeze eagerly, not lazily.** Screen trees render
+  through the *uncached* scene path, so lazy binding would never complete.
+  `match_screen_shared_elements` populates both screens' fragment caches
+  with one cached scene generation each at match time, run with a neutral
+  interaction state — a hero's hover styling is not carried into the flight
+  (v1 limit, disclosed).
+- **Per-morph sub-bands.** The band splits into `MORPH_SPAN = 10` sub-bands
+  (10 concurrent morphs; later ones share the top sub-band). Within a
+  sub-band the draw order container → `to` content → `from` content is
+  realized as z-thirds, with each fragment's internal z rebased to its own
+  minimum and clamped — the screen-transition clamp rule, applied per morph.
+- **`clear_screen_transition` clears a screen-synced shared slot.** Their
+  lifetimes are one; the suppressed trees live inside the screen slot being
+  dropped.
+- **Suppression restores the prior transform.** The suppressed key's
+  previous `NodeTransform` (if any) is recorded and reinstated at clear, not
+  merely removed.
 
 ---
 

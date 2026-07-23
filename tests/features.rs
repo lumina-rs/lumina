@@ -58,5 +58,8 @@ mod edit_decorations;
 #[path = "features/screen_transition.rs"]
 mod screen_transition;
 
+#[path = "features/shared_element.rs"]
+mod shared_element;
+
 #[path = "features/presence.rs"]
 mod presence;

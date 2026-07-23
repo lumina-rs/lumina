@@ -272,6 +272,13 @@ pub struct ClippedQuadGroup {
     /// occlude the text of the screen beneath it (the clipped path has no depth
     /// buffer, so cross-tree occlusion is achieved by phase order, not z).
     pub screen_layer: Option<u8>,
+    /// Marks a shared-element morph group for phased rendering. Like
+    /// [`screen_layer`](Self::screen_layer), this routes the group into a
+    /// dedicated compositor phase — the shared-element phase renders after
+    /// the screen-transition phases and before the overlays, so a flying
+    /// hero occludes both screens' content (text included) and stays beneath
+    /// any overlay opened mid-morph.
+    pub shared_element: bool,
     /// Key of the scroll container this group belongs to, if any.
     /// When set, the compositor can route this group through content layer
     /// caching (render to offscreen texture, blit with scroll offset).

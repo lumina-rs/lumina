@@ -14,6 +14,7 @@ use taffy::prelude::*;
 
 use super::overlay::{OverlayLayer, OverlayResolver};
 use super::screen_transition::{ScreenTransition, ScreenTransitionResolution};
+use super::shared_element::SharedElementTransition;
 use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
@@ -367,6 +368,23 @@ pub struct ViewTree {
     /// also keeps the common (no-transition) `ViewTree` small — the heap
     /// allocation only exists for the ~250 ms a transition is in flight.
     pub(super) screen_transition: Option<Box<ScreenTransition>>,
+    /// An in-flight shared-element transition: per-element morphs between two
+    /// laid-out geometries (see [`shared_element`](super::shared_element)),
+    /// composited in the band above the screen-transition layers and below
+    /// overlays. Installed by an armed rebuild resolving its matches (or by
+    /// [`begin_screen_transition`](Self::begin_screen_transition)'s
+    /// auto-match), advanced by
+    /// [`update_shared_transition`](Self::update_shared_transition), cleared
+    /// once the consumer observes completion. Boxed for the same reason as
+    /// the screen slot: the allocation exists only while a morph is in
+    /// flight.
+    pub(super) shared_element_transition: Option<Box<SharedElementTransition>>,
+    /// Armed by [`begin_shared_transition`](Self::begin_shared_transition):
+    /// the next `set_root` captures old-side shared-element snapshots.
+    pub(super) shared_armed: Option<crate::api::Transition>,
+    /// Old-side snapshots captured during an armed `set_root`, awaiting
+    /// new-endpoint resolution at the next layout.
+    pub(super) shared_pending: Option<super::shared_element::PendingSharedCapture>,
 }
 
 impl ViewTree {
@@ -439,6 +457,9 @@ impl ViewTree {
             resolver_overlay_keys: HashSet::new(),
             // Screen transition
             screen_transition: None,
+            shared_element_transition: None,
+            shared_armed: None,
+            shared_pending: None,
         };
         tree.build_layout_tree()?;
         Ok(tree)
@@ -699,6 +720,11 @@ impl ViewTree {
         // ghosts freeze. The saved node transforms seed a mid-fade removal's
         // ghost from the opacity it actually had.
         self.capture_presence_exits(&old_root, &old_node_transforms);
+
+        // Shared-element capture rides the same pre-build window for the same
+        // reason: the snapshots freeze scene fragments the cache cleanup is
+        // about to evict. Only runs when `begin_shared_transition` armed it.
+        self.capture_shared_elements(&old_root, &old_node_transforms);
 
         self.continuous_animation_count = count_continuous_animations(&self.root);
         self.build_layout_tree()?;
@@ -1269,6 +1295,10 @@ impl ViewTree {
             )?;
         }
         self.update_cached_bounds();
+
+        // An armed rebuild's shared-element matches resolve here — the first
+        // point the new tree's bounds exist (text-free layout path).
+        self.resolve_shared_pending();
         Ok(())
     }
 
@@ -1550,6 +1580,10 @@ impl ViewTree {
         self.refresh_wrapped_text_measurements(text_measurer);
 
         self.update_cached_bounds();
+
+        // An armed rebuild's shared-element matches resolve here — the first
+        // point the new tree's bounds exist.
+        self.resolve_shared_pending();
         Ok(())
     }
 
@@ -3563,6 +3597,12 @@ impl ViewTree {
     /// coalesces bursts into clean steps and bounds the number of live offscreen
     /// trees to one transition at a time.
     pub fn begin_screen_transition(&mut self, transition: ScreenTransition) {
+        // Auto-match shared elements between the two screens: tag views with
+        // `transition_id` and navigation heroes just work — no second call.
+        // The matched morphs ride the screen transition's own progress
+        // (`MorphDriver::ScreenSync`), so the hero cannot drift from the push
+        // it is riding. No-op under reduced motion or with nothing tagged.
+        let transition = self.match_screen_shared_elements(transition);
         self.screen_transition = Some(Box::new(transition));
     }
 
@@ -3597,7 +3637,137 @@ impl ViewTree {
     /// [`TransitionState::Completed`](super::TransitionState::Completed) and
     /// committing the destination as live main-tree content.
     pub fn clear_screen_transition(&mut self) -> Option<ScreenTransition> {
+        // A screen-synced shared-element transition lives and dies with the
+        // screen transition (its suppressed trees are inside the slot being
+        // dropped), so it is cleared here too.
+        if self
+            .shared_element_transition
+            .as_deref()
+            .is_some_and(SharedElementTransition::is_screen_synced)
+        {
+            self.clear_shared_transition();
+        }
         self.screen_transition.take().map(|boxed| *boxed)
+    }
+
+    // ==========================================================================
+    // Shared Element Transitions
+    // ==========================================================================
+
+    /// Arms shared-element matching for the **next** [`set_root`](Self::set_root).
+    ///
+    /// During that rebuild, every view tagged with
+    /// [`transition_id`](crate::View::transition_id) has its geometry, quad
+    /// style, and frozen content snapshotted; ids also present in the new tree
+    /// resolve into morphs at the following layout, and the transition begins
+    /// [`Running`](super::TransitionState::Running) with its own spring
+    /// configured from `transition`. While a morph is in flight its live
+    /// destination is hidden (an opacity-0 node transform, restored at
+    /// [`clear_shared_transition`](Self::clear_shared_transition)).
+    ///
+    /// Nothing matched — or reduced motion — produces an immediately-
+    /// [`Completed`](super::TransitionState::Completed) transition, so the
+    /// consumer's completion observation is uniform.
+    ///
+    /// # Interruption policy
+    ///
+    /// Arming while a transition is `Running` snap-commits it first: the
+    /// destination un-hides at its resting geometry and the snapshots drop —
+    /// the screen-transition coalescing policy.
+    pub fn begin_shared_transition(&mut self, transition: crate::api::Transition) {
+        self.clear_shared_transition();
+        self.shared_pending = None;
+        if self.motion_preference.prefers_reduced() {
+            // Instant swap, both directions: no snapshots, no suppression.
+            self.shared_element_transition = Some(Box::new(SharedElementTransition::completed()));
+            self.shared_armed = None;
+            return;
+        }
+        self.shared_armed = Some(transition);
+    }
+
+    /// Returns the in-flight shared-element transition, if any.
+    ///
+    /// Read by the renderer (to composite the morphs) and by the consumer
+    /// (to detect completion before clearing).
+    pub fn shared_transition(&self) -> Option<&SharedElementTransition> {
+        self.shared_element_transition.as_deref()
+    }
+
+    /// Advances the in-flight shared-element transition by `dt`.
+    ///
+    /// Call once per frame beside
+    /// [`update_screen_transition`](Self::update_screen_transition). Also
+    /// lazily binds new-endpoint content from the warm scene cache (a fresh
+    /// destination's fragment exists only after its first generated frame —
+    /// invisible in practice, since the new content's cross-fade alpha is
+    /// still near zero then). Returns `true` while a spring-driven transition
+    /// is animating; a screen-synced one mirrors the screen transition's
+    /// progress instead and never owes frames itself.
+    pub fn update_shared_transition(&mut self, dt: f32) -> bool {
+        let Some(mut transition) = self.shared_element_transition.take() else {
+            return false;
+        };
+        for morph in &mut transition.morphs {
+            if !morph.to_content_bound
+                && let Some(fragment) = self.scene_cache.get(&morph.to_key)
+            {
+                morph.to.fragment = super::shared_element::FrozenFragment::from_cached(fragment);
+                morph.to_content_bound = true;
+            }
+        }
+        let animating = if transition.is_screen_synced() {
+            // One timeline: mirror the screen transition. A cleared or
+            // interrupted screen slot snaps the morphs complete with it.
+            match self.screen_transition.as_deref() {
+                Some(st) => {
+                    transition.progress = st.progress;
+                    if st.is_completed() {
+                        transition.state = super::TransitionState::Completed;
+                    }
+                }
+                None => {
+                    transition.progress = 1.0;
+                    transition.state = super::TransitionState::Completed;
+                }
+            }
+            false
+        } else {
+            transition.tick(dt)
+        };
+        self.shared_element_transition = Some(transition);
+        animating
+    }
+
+    /// Removes and returns the shared-element transition slot, restoring the
+    /// node transforms its suppression replaced (the destination re-appears
+    /// at its resting geometry — pixel-identical to the settled morph).
+    ///
+    /// The consumer calls this after observing
+    /// [`Completed`](super::TransitionState::Completed).
+    pub fn clear_shared_transition(&mut self) -> Option<SharedElementTransition> {
+        let transition = self.shared_element_transition.take().map(|boxed| *boxed)?;
+        for (key, prior) in &transition.suppressed {
+            match prior {
+                Some(nt) => {
+                    self.set_node_transform_by_key(key, *nt);
+                }
+                None => {
+                    self.clear_node_transform_by_key(key);
+                }
+            }
+        }
+        Some(transition)
+    }
+
+    /// Whether `key` is suppressed by an in-flight shared-element transition.
+    /// Presence skips these keys so the two systems never fight over one
+    /// [`NodeTransform`](super::types::NodeTransform) slot — the morph wins
+    /// for its duration.
+    pub(super) fn shared_element_owns_key(&self, key: &str) -> bool {
+        self.shared_element_transition
+            .as_deref()
+            .is_some_and(|t| t.suppressed.iter().any(|(k, _)| k == key))
     }
 }
 

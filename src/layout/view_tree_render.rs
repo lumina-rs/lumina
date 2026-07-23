@@ -421,6 +421,16 @@ fn generate_quads_recursive(
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
 ) {
+    // The flat path does not fold the NodeTransform substrate (offset / scale
+    // / partial opacity live on the clipped path), but full invisibility is
+    // path-independent: a view suppressed to opacity 0 — a shared-element
+    // morph hiding its live destination — renders nothing anywhere.
+    if tree
+        .get_node_transform(view.id())
+        .is_some_and(|nt| nt.opacity == 0.0)
+    {
+        return;
+    }
     let TraversalPosition {
         parent_x,
         parent_y,
@@ -978,6 +988,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         quads: vec![quad],
         overlay_index: None,
         screen_layer: None,
+        shared_element: false,
         scroll_container_key,
     });
 }
@@ -1600,6 +1611,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1616,6 +1628,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
         ];
@@ -1640,6 +1653,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1656,6 +1670,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
         ];
@@ -1683,6 +1698,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1699,6 +1715,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1715,6 +1732,7 @@ mod tests {
                 }],
                 overlay_index: None,
                 screen_layer: None,
+                shared_element: false,
                 scroll_container_key: None,
             },
         ];

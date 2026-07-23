@@ -314,6 +314,7 @@ fn caret_renders_in_clipped_path() {
         }],
         overlay_index: None,
         screen_layer: None,
+        shared_element: false,
         scroll_container_key: None,
     }];
 
@@ -352,6 +353,7 @@ fn selection_renders_in_clipped_path() {
         }],
         overlay_index: None,
         screen_layer: None,
+        shared_element: false,
         scroll_container_key: None,
     }];
 
