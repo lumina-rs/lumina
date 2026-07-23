@@ -57,7 +57,10 @@ lifecycle, suppression + restore, lazy binding, reduced motion, interruption,
 band containment, clipped tagging, screen auto-match) + 4 GPU tests through
 the headless renderer on both paths (flight-start hides the destination,
 settled morph matches the plain destination tree, reduced-motion pixel-exact
-swap, hero riding a push above both screens), fixtures carrying text. Full
+swap, hero riding a push above both screens), fixtures carrying text. Two golden
+frame sequences (10 frames each, `tests/golden/animations/shared_element_*`):
+the card→detail rebuild morph and the hero riding a push over two visibly
+sliding screens — baselines visually inspected. Full
 suite green: 3767 lib + 284 stored goldens + 91 GPU feature tests, no
 regressions; clippy clean; no-text and wasm32 configs build.
 
