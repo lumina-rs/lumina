@@ -1,7 +1,13 @@
 # Catching error boundary — design of record
 
-**Status: design.** Nothing here is implemented. This doc decides the shape,
-names the open questions, and ends with a build recommendation.
+**Status: implemented as designed** — lumina-ui branch `error-boundary`
+(`error_boundary` in `src/widgets/error_boundary.rs`, `error_boundary_demo`
+example), zero engine changes, verified live: a rebuild panic contained,
+retry re-caught with a bumped count, reset-and-recover restores the subtree
+while sibling scopes keep running. V1 resolutions of the open questions:
+re-arm on parent rebuild (Q1), event-handler tier deferred (Q2),
+runner-installed hook with public `install_panic_capture()` for custom
+loops (Q3), no built-in escalation policy (Q4), named `error_boundary` (Q5).
 
 ## Problem
 
@@ -104,7 +110,8 @@ pub struct CaughtPanic {
     pub message: String,
     /// `file:line` from the panic hook, when the runner's hook is installed.
     pub location: Option<String>,
-    /// Catches since the last reset (1 on first catch). Lets a fallback
+    /// Catches since the boundary was created (1 on first catch),
+    /// surviving resets — that survival is what lets a fallback
     /// distinguish "failed" from "failed again after retry".
     pub count: u32,
 }
