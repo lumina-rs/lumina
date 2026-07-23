@@ -49,6 +49,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::Shadow;
 use crate::api::{Color, Quad, Transition, View};
 use crate::math::Spring1D;
 
@@ -96,6 +97,11 @@ pub struct SharedElementSnapshot {
     pub background: Color,
     /// Border edges of the element's own quad.
     pub border: BorderSnapshot,
+    /// Box-shadow stack of the element's own quad, in paint order. During
+    /// flight the container paints the interpolated stack; the frozen
+    /// fragments have their silhouette shadow stripped so elevation is
+    /// painted exactly once.
+    pub box_shadows: Vec<Shadow>,
     /// The element's effective opacity at capture: its style opacity times
     /// its [`NodeTransform`] opacity. A card removed mid-fade morphs from the
     /// opacity it actually had — the exit-ghost rule.
@@ -183,11 +189,22 @@ impl FrozenFragment {
     /// by its old scroll viewport, and must never collide with the live
     /// destination in the text hit-test or scroll caches (ghost rule).
     /// Nested overflow clips inside the fragment are dropped for the flight.
+    ///
+    /// Silhouette shadows are stripped too: the morph container paints the
+    /// interpolated stack, so a quad spanning the element's own bounds
+    /// keeping its shadow would double the elevation. Descendant shadows
+    /// stay — they are content and cross-fade.
     pub(super) fn from_cached(fragment: &CachedSceneFragment) -> Self {
         let quads = fragment
             .raw_quads
             .iter()
-            .map(|raw: &CachedRawQuad| raw.quad.clone())
+            .map(|raw: &CachedRawQuad| {
+                let mut quad = raw.quad.clone();
+                if spans_fragment_bounds(&quad, fragment) {
+                    strip_shadows(&mut quad);
+                }
+                quad
+            })
             .collect();
         let text = fragment
             .text
@@ -201,6 +218,27 @@ impl FrozenFragment {
             })
             .collect();
         Self { quads, text }
+    }
+}
+
+/// Whether a frozen quad occupies the element's own laid-out box (within
+/// float-accumulation noise) — the silhouette whose elevation the morph
+/// container takes over.
+fn spans_fragment_bounds(quad: &Quad, fragment: &CachedSceneFragment) -> bool {
+    const EPS: f32 = 0.1;
+    (quad.position[0] - fragment.position.0).abs() < EPS
+        && (quad.position[1] - fragment.position.1).abs() < EPS
+        && (quad.size[0] - fragment.size.0).abs() < EPS
+        && (quad.size[1] - fragment.size.1).abs() < EPS
+}
+
+/// Removes a quad's box shadows from both places they can live: the style
+/// list and an inline material (interaction effects mirror style shadows
+/// into one, and the inline material wins at instance conversion).
+fn strip_shadows(quad: &mut Quad) {
+    quad.style.box_shadows.clear();
+    if let Some(material) = quad.style.inline_material.take() {
+        quad.style.inline_material = Some(material.box_shadow(Vec::new()));
     }
 }
 
@@ -247,6 +285,10 @@ pub struct MorphFrame {
     pub background: Color,
     /// Interpolated border.
     pub border: BorderSnapshot,
+    /// Interpolated box-shadow stack, regrouped outer-first then inset:
+    /// the two classes paint in disjoint regions (outside vs inside the
+    /// shape), so their relative order is visually free.
+    pub box_shadows: Vec<Shadow>,
     /// Interpolated container opacity.
     pub opacity: f32,
     /// Rect-map for the `from` fragment (`from.bounds` → `rect`), alpha
@@ -285,6 +327,46 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// A shadow's zero-alpha twin: same geometry, invisible. The pad partner
+/// for a shadow present on only one endpoint, so it fades in place instead
+/// of popping (the CSS box-shadow transition rule).
+fn faded(shadow: Shadow) -> Shadow {
+    Shadow {
+        color: shadow.color.with_alpha(0.0),
+        ..shadow
+    }
+}
+
+/// Lerps two shadow stacks: outer pairs with outer and inset with inset,
+/// index-wise in paint order; a missing partner pads with [`faded`]. Output
+/// regroups as outers-then-insets (see [`MorphFrame::box_shadows`]).
+fn lerp_shadow_stacks(from: &[Shadow], to: &[Shadow], t: f32) -> Vec<Shadow> {
+    let mut out = Vec::new();
+    for inset in [false, true] {
+        let f: Vec<Shadow> = from.iter().filter(|s| s.inset == inset).copied().collect();
+        let g: Vec<Shadow> = to.iter().filter(|s| s.inset == inset).copied().collect();
+        for i in 0..f.len().max(g.len()) {
+            let (a, b) = match (f.get(i).copied(), g.get(i).copied()) {
+                (Some(a), Some(b)) => (a, b),
+                (Some(a), None) => (a, faded(a)),
+                (None, Some(b)) => (faded(b), b),
+                (None, None) => continue,
+            };
+            out.push(Shadow {
+                offset: [
+                    lerp(a.offset[0], b.offset[0], t),
+                    lerp(a.offset[1], b.offset[1], t),
+                ],
+                blur: lerp(a.blur, b.blur, t).max(0.0),
+                spread: lerp(a.spread, b.spread, t),
+                color: a.color.lerp(b.color, t),
+                inset,
+            });
+        }
+    }
+    out
+}
+
 impl SharedElementMorph {
     /// Samples the morph at `progress` (`0` = old endpoint, `1` = new).
     ///
@@ -308,6 +390,7 @@ impl SharedElementMorph {
             corner_radii,
             background: self.from.background.lerp(self.to.background, t),
             border: self.from.border.lerp(&self.to.border, t),
+            box_shadows: lerp_shadow_stacks(&self.from.box_shadows, &self.to.box_shadows, t),
             opacity: lerp(self.from.opacity, self.to.opacity, t),
             from_xform: rect_map(self.from.bounds, rect, (1.0 - t) * self.from.opacity),
             to_xform: rect_map(self.to.bounds, rect, t * self.to.opacity),
@@ -498,19 +581,27 @@ pub(super) fn find_view_by_key_in<'a>(view: &'a View, key: &str) -> Option<&'a V
         .find_map(|child| find_view_by_key_in(child, key))
 }
 
-/// Captures the style half of a snapshot off a view: its own quad's visual
-/// fields plus the effective opacity (style × node-transform).
-pub(super) fn snapshot_style(
-    view: &View,
-    node_opacity: f32,
-) -> ([f32; 4], Color, BorderSnapshot, f32) {
-    let style = &view.style;
-    (
-        style.corner_radii,
-        style.background,
-        BorderSnapshot::from_style(style),
-        (style.opacity * node_opacity).clamp(0.0, 1.0),
-    )
+impl SharedElementSnapshot {
+    /// Captures a snapshot: the view's own quad's visual fields, the
+    /// effective opacity (style × node-transform), and the given laid-out
+    /// bounds and frozen content.
+    pub(super) fn capture(
+        view: &View,
+        node_opacity: f32,
+        bounds: Rect,
+        fragment: FrozenFragment,
+    ) -> Self {
+        let style = &view.style;
+        Self {
+            bounds,
+            corner_radii: style.corner_radii,
+            background: style.background,
+            border: BorderSnapshot::from_style(style),
+            box_shadows: style.box_shadows.clone(),
+            opacity: (style.opacity * node_opacity).clamp(0.0, 1.0),
+            fragment,
+        }
+    }
 }
 
 /// Old-side snapshots captured during an armed `set_root`, held on the tree
@@ -553,15 +644,12 @@ fn snapshot_from_tree(
         .and_then(|id| tree.node_transforms.get(&id))
         .map(|nt| nt.opacity)
         .unwrap_or(1.0);
-    let (corner_radii, background, border, opacity) = snapshot_style(view, node_opacity);
-    Some(SharedElementSnapshot {
+    Some(SharedElementSnapshot::capture(
+        view,
+        node_opacity,
         bounds,
-        corner_radii,
-        background,
-        border,
-        opacity,
-        fragment: frozen,
-    })
+        frozen,
+    ))
 }
 
 impl super::view_tree::ViewTree {
@@ -614,17 +702,9 @@ impl super::view_tree::ViewTree {
                 .find(|(k, _)| *k == key)
                 .map(|(_, nt)| nt.opacity)
                 .unwrap_or(1.0);
-            let (corner_radii, background, border, opacity) = snapshot_style(view, node_opacity);
             old.push((
                 id,
-                SharedElementSnapshot {
-                    bounds,
-                    corner_radii,
-                    background,
-                    border,
-                    opacity,
-                    fragment: frozen,
-                },
+                SharedElementSnapshot::capture(view, node_opacity, bounds, frozen),
             ));
         }
         self.shared_pending = Some(PendingSharedCapture { transition, old });
@@ -671,19 +751,16 @@ impl super::view_tree::ViewTree {
             };
             let prior = self.node_transforms.get(&view_id).copied();
             let node_opacity = prior.map(|nt| nt.opacity).unwrap_or(1.0);
-            let (corner_radii, background, border, opacity) = snapshot_style(view, node_opacity);
             morphs.push(SharedElementMorph {
                 id,
                 to_key: key.clone(),
                 from,
-                to: SharedElementSnapshot {
+                to: SharedElementSnapshot::capture(
+                    view,
+                    node_opacity,
                     bounds,
-                    corner_radii,
-                    background,
-                    border,
-                    opacity,
-                    fragment: FrozenFragment::default(),
-                },
+                    FrozenFragment::default(),
+                ),
                 to_content_bound: false,
             });
             suppressed.push((key, prior));
@@ -787,6 +864,14 @@ fn container_quad(frame: &MorphFrame, z: f32) -> Quad {
     });
     style.corner_radii = frame.corner_radii;
     frame.border.apply_to(&mut style, frame.opacity);
+    style.box_shadows = frame
+        .box_shadows
+        .iter()
+        .map(|s| Shadow {
+            color: s.color.with_alpha(s.color.a * frame.opacity),
+            ..*s
+        })
+        .collect();
     Quad::new()
         .at(frame.rect.x, frame.rect.y)
         .z(z)
@@ -1020,6 +1105,7 @@ mod tests {
             corner_radii: radii,
             background,
             border: BorderSnapshot::default(),
+            box_shadows: Vec::new(),
             opacity,
             fragment: FrozenFragment::default(),
         }
@@ -1032,6 +1118,21 @@ mod tests {
             from: snapshot(Rect::new(24.0, 180.0, 320.0, 96.0), [12.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 800.0, 320.0), [0.0; 4], BLUE, 1.0),
             to_content_bound: true,
+        }
+    }
+
+    fn test_shadow(blur: f32, alpha: f32, inset: bool) -> Shadow {
+        Shadow {
+            offset: [0.0, blur / 2.0],
+            blur,
+            spread: 0.0,
+            color: Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: alpha,
+            },
+            inset,
         }
     }
 
@@ -1140,6 +1241,122 @@ mod tests {
         let f = m.sample(0.0);
         assert!((f.from_xform.opacity - 0.5).abs() < 1e-6);
         assert!((f.opacity - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shadow_stack_endpoints_reproduce_exactly() {
+        let mut m = card_morph();
+        m.from.box_shadows = vec![test_shadow(12.0, 0.5, false)];
+        m.to.box_shadows = vec![Shadow {
+            offset: [4.0, 16.0],
+            blur: 32.0,
+            spread: 2.0,
+            color: BLUE.with_alpha(0.3),
+            inset: false,
+        }];
+        assert_eq!(m.sample(0.0).box_shadows, m.from.box_shadows);
+        assert_eq!(m.sample(1.0).box_shadows, m.to.box_shadows);
+        let mid = m.sample(0.5).box_shadows;
+        assert_eq!(mid.len(), 1);
+        assert!((mid[0].blur - 22.0).abs() < 1e-6);
+        assert!((mid[0].offset[0] - 2.0).abs() < 1e-6);
+        assert!((mid[0].spread - 1.0).abs() < 1e-6);
+        assert!((mid[0].color.a - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shadow_missing_partner_fades_in_place() {
+        // A shadow present on only one endpoint keeps its geometry and fades,
+        // never popping or sliding to a default.
+        let mut m = card_morph();
+        m.from.box_shadows = vec![test_shadow(20.0, 0.8, false)];
+        let start = m.sample(0.0).box_shadows;
+        assert_eq!(start, m.from.box_shadows);
+        let mid = m.sample(0.5).box_shadows[0];
+        assert!((mid.blur - 20.0).abs() < 1e-6, "geometry held");
+        assert!((mid.color.a - 0.4).abs() < 1e-6, "alpha halves");
+        let end = m.sample(1.0).box_shadows[0];
+        assert!((end.color.a).abs() < 1e-6, "fully faded at the endpoint");
+        assert!((end.blur - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shadow_classes_pair_independently() {
+        // An inset listed before an outer must not pair with the other
+        // endpoint's outer; classes match within themselves.
+        let mut m = card_morph();
+        m.from.box_shadows = vec![test_shadow(6.0, 1.0, true), test_shadow(10.0, 0.6, false)];
+        m.to.box_shadows = vec![test_shadow(30.0, 0.2, false)];
+        let mid = m.sample(0.5).box_shadows;
+        assert_eq!(mid.len(), 2);
+        assert!(!mid[0].inset, "outers regroup first");
+        assert!((mid[0].blur - 20.0).abs() < 1e-6, "outer lerps with outer");
+        assert!((mid[0].color.a - 0.4).abs() < 1e-6);
+        assert!(mid[1].inset);
+        assert!(
+            (mid[1].blur - 6.0).abs() < 1e-6,
+            "unpaired inset holds shape"
+        );
+        assert!((mid[1].color.a - 0.5).abs() < 1e-6, "and fades");
+    }
+
+    #[test]
+    fn frozen_fragment_strips_silhouette_shadow_only() {
+        // The container paints the interpolated elevation; the element's own
+        // quad must not double it. A descendant's shadow is content and stays.
+        let silhouette = Quad::new().at(10.0, 20.0).size(100.0, 50.0).with_style(
+            Style::new()
+                .shadow(12.0, Color::BLACK.with_alpha(0.5), [0.0, 6.0])
+                .with_material(
+                    crate::Material::new().box_shadow(vec![test_shadow(12.0, 0.5, false)]),
+                ),
+        );
+        let child = Quad::new()
+            .at(20.0, 30.0)
+            .size(40.0, 20.0)
+            .with_style(Style::new().shadow(4.0, Color::BLACK.with_alpha(0.3), [0.0, 2.0]));
+        let fragment = CachedSceneFragment {
+            raw_quads: [silhouette, child]
+                .into_iter()
+                .map(|quad| CachedRawQuad {
+                    z: 0.0,
+                    clip: None,
+                    clip_shapes: Vec::new(),
+                    alpha_mask: None,
+                    filter: None,
+                    quad,
+                    scroll_key: None,
+                })
+                .collect(),
+            text: Vec::new(),
+            scroll_containers: Vec::new(),
+            position: (10.0, 20.0),
+            size: (100.0, 50.0),
+            context_hash: 0,
+            interaction_hash: 0,
+        };
+        let frozen = FrozenFragment::from_cached(&fragment);
+        assert!(frozen.quads[0].style.box_shadows.is_empty());
+        let inline = frozen.quads[0].style.inline_material.as_ref();
+        assert!(inline.is_some_and(|m| m.shadows().is_empty()));
+        assert_eq!(frozen.quads[1].style.box_shadows.len(), 1, "child keeps");
+    }
+
+    #[test]
+    fn container_quad_carries_dimmed_shadows() {
+        let mut m = card_morph();
+        m.from.box_shadows = vec![test_shadow(10.0, 0.8, false)];
+        m.to.box_shadows = vec![test_shadow(10.0, 0.8, false)];
+        m.from.opacity = 0.5;
+        m.to.opacity = 0.5;
+        let frame = m.sample(0.5);
+        let quad = container_quad(&frame, 0.0);
+        assert_eq!(quad.style.box_shadows.len(), 1);
+        let a = quad.style.box_shadows[0].color.a;
+        assert!(
+            (a - 0.4).abs() < 1e-6,
+            "shadow alpha dims by container opacity like the background, got {a}"
+        );
     }
 
     // ---- matching -----------------------------------------------------------

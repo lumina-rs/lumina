@@ -21,8 +21,8 @@ use super::types::{
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
     add_quad_to_group_with_scroll_key, apply_continuous_animation, apply_opacity_to_borders,
-    inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
-    per_edge_border_quads, resolve_deferred_shape,
+    apply_opacity_to_shadows, inject_interaction_effects, intersect_clip_rects,
+    is_child_outside_clip, merge_clip_groups, per_edge_border_quads, resolve_deferred_shape,
 };
 
 /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -724,6 +724,7 @@ fn generate_clipped_scene_recursive(
     // Opacity + corner radii
     effective_style.background.a *= opacity_mult;
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
+    apply_opacity_to_shadows(&mut effective_style, opacity_mult);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }

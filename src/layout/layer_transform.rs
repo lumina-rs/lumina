@@ -93,8 +93,56 @@ impl LayerTransform {
         {
             c.a *= self.opacity;
         }
+        self.apply_shadows(quad);
 
         quad.position[2] += self.z_offset;
+    }
+
+    /// Fades and scales a quad's box shadows with the quad. Shadows live in
+    /// two places — the style list and an inline material's copy (which wins
+    /// at instance conversion) — and skipping either leaves a faded or
+    /// scaled quad casting a full-strength, unscaled shadow.
+    fn apply_shadows(&self, quad: &mut Quad) {
+        let scaled = self.has_scale();
+        if self.opacity >= 1.0 && !scaled {
+            return;
+        }
+        // Blur and spread are scalar reaches with no axis; under anisotropic
+        // scale they take the mean.
+        let mean = (self.scale[0] + self.scale[1]) / 2.0;
+        let apply = |shadow: &crate::Shadow| crate::Shadow {
+            offset: if scaled {
+                [
+                    shadow.offset[0] * self.scale[0],
+                    shadow.offset[1] * self.scale[1],
+                ]
+            } else {
+                shadow.offset
+            },
+            blur: if scaled {
+                shadow.blur * mean
+            } else {
+                shadow.blur
+            },
+            spread: if scaled {
+                shadow.spread * mean
+            } else {
+                shadow.spread
+            },
+            color: shadow.color.with_alpha(shadow.color.a * self.opacity),
+            inset: shadow.inset,
+        };
+        for shadow in &mut quad.style.box_shadows {
+            *shadow = apply(shadow);
+        }
+        if let Some(material) = quad.style.inline_material.take() {
+            if material.shadows().is_empty() {
+                quad.style.inline_material = Some(material);
+            } else {
+                let shadows: Vec<crate::Shadow> = material.shadows().iter().map(apply).collect();
+                quad.style.inline_material = Some(material.box_shadow(shadows));
+            }
+        }
     }
 
     /// Applies the transform to a single positioned text run in place.
@@ -241,6 +289,61 @@ mod tests {
         assert_eq!(q.position[0], 110.0);
         assert_eq!(q.position[1], -5.0);
         assert_eq!(q.size, [30.0, 40.0]);
+    }
+
+    fn shadowed_quad() -> Quad {
+        let style = Style::new()
+            .background(Color::linear(1.0, 1.0, 1.0, 1.0))
+            .shadow(10.0, Color::linear(0.0, 0.0, 0.0, 0.8), [4.0, 6.0])
+            .with_material(crate::Material::new().box_shadow(vec![crate::Shadow {
+                offset: [4.0, 6.0],
+                blur: 10.0,
+                spread: 2.0,
+                color: Color::linear(0.0, 0.0, 0.0, 0.8),
+                inset: false,
+            }]));
+        Quad::new().at(0.0, 0.0).size(30.0, 40.0).with_style(style)
+    }
+
+    #[test]
+    fn shadows_fade_and_scale_with_the_quad() {
+        let t = LayerTransform {
+            scale: [2.0, 0.5],
+            anchor: [0.0, 0.0],
+            offset: [0.0, 0.0],
+            opacity: 0.5,
+            z_offset: 0.0,
+        };
+        let mut q = shadowed_quad();
+        t.apply_quad(&mut q);
+
+        let s = &q.style.box_shadows[0];
+        assert_eq!(s.offset, [8.0, 3.0], "offset scales per axis");
+        assert!((s.blur - 12.5).abs() < 1e-6, "blur scales by the mean");
+        assert!((s.color.a - 0.4).abs() < 1e-6, "alpha fades with the quad");
+
+        let m = q.style.inline_material.as_ref().expect("material kept");
+        let ms = &m.shadows()[0];
+        assert_eq!(ms.offset, [8.0, 3.0], "inline material copy stays in step");
+        assert!((ms.spread - 2.5).abs() < 1e-6, "spread scales by the mean");
+        assert!((ms.color.a - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn identity_transform_leaves_shadows_untouched() {
+        let t = LayerTransform {
+            scale: [1.0, 1.0],
+            anchor: [0.0, 0.0],
+            offset: [5.0, 5.0],
+            opacity: 1.0,
+            z_offset: 0.0,
+        };
+        let mut q = shadowed_quad();
+        let before = q.style.box_shadows.clone();
+        t.apply_quad(&mut q);
+        assert_eq!(q.style.box_shadows, before);
+        let m = q.style.inline_material.as_ref().expect("material kept");
+        assert_eq!(m.shadows()[0].color.a, 0.8);
     }
 
     #[test]

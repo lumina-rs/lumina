@@ -13294,3 +13294,79 @@ mod device_pixel_snapping {
         );
     }
 }
+
+#[test]
+fn suppressed_shadowed_view_casts_no_shadow() {
+    // A NodeTransform opacity-0 view (shared-element suppression, presence
+    // fades) must not leak its box shadow: the shadow rides the quad's
+    // style/material, not its background alpha, so a fade route that only
+    // dims fills leaves a full-strength shadow behind an invisible box.
+    // Both fade-capture outcomes must hide it: a flattened layer carries the
+    // fade in `opacity`; premultiplied quads must carry zero-alpha shadows.
+    use crate::api::Quad;
+
+    let shadowed = |key: &'static str| {
+        View::new().key(key).style(
+            Style::new()
+                .width(100.0)
+                .height(50.0)
+                .background(Color::WHITE)
+                .shadow(20.0, Color::BLACK.with_alpha(0.5), [0.0, 10.0]),
+        )
+    };
+    // Unclipped: fade-capture flattens into a layer. Clipped: a clip cannot
+    // ride a blit, so the capture falls back to per-quad premultiply — the
+    // route where a fill-only fade leaves the shadow behind.
+    let clipped = View::new()
+        .style(
+            Style::new()
+                .width(160.0)
+                .height(100.0)
+                .overflow(Overflow::Hidden),
+        )
+        .child(shadowed("clipped-hero"));
+    let root = View::new()
+        .style(Style::new().width(300.0).height(200.0).column())
+        .child(shadowed("hero"))
+        .child(clipped);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 200.0).unwrap();
+    for key in ["hero", "clipped-hero"] {
+        tree.set_node_transform_by_key(
+            key,
+            crate::layout::NodeTransform {
+                offset: (0.0, 0.0),
+                scale: 1.0,
+                opacity: 0.0,
+            },
+        );
+    }
+
+    let state = InteractionContext::new();
+    let scene =
+        tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
+
+    let casts_shadow = |quad: &Quad| {
+        quad.style.box_shadows.iter().any(|s| s.color.a > 0.0)
+            || quad
+                .style
+                .inline_material
+                .as_ref()
+                .is_some_and(|m| m.shadows().iter().any(|s| s.color.a > 0.0))
+    };
+    assert!(
+        scene
+            .quad_groups
+            .iter()
+            .flat_map(|group| &group.quads)
+            .all(|quad| !casts_shadow(quad)),
+        "an invisible view's shadow leaked into the direct quad output"
+    );
+    assert!(
+        scene
+            .fade_layers
+            .iter()
+            .all(|layer| layer.opacity == 0.0 || layer.quads.iter().all(|q| !casts_shadow(q))),
+        "an invisible view's shadow leaked through a fade layer"
+    );
+}

@@ -515,6 +515,7 @@ fn generate_quads_recursive(
         // Apply opacity transform to per-edge border colors
         quad_style.background.a *= opacity_mult;
         apply_opacity_to_borders(&mut quad_style, opacity_mult);
+        apply_opacity_to_shadows(&mut quad_style, opacity_mult);
         // Scale corner radii by combined scale (render transform + subtree scale)
         for radius in &mut quad_style.corner_radii {
             *radius *= combined_scale;
@@ -788,6 +789,7 @@ fn generate_animated_quads_recursive(
     // Apply render transform to style
     effective_style.background.a *= opacity_mult;
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
+    apply_opacity_to_shadows(&mut effective_style, opacity_mult);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }
@@ -1084,6 +1086,31 @@ pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
     .flatten()
     {
         c.a *= opacity_mult;
+    }
+}
+
+/// Applies opacity multiplier to a style's box shadows — both the style list
+/// and an inline material's copy (which wins at instance conversion). Without
+/// this a faded or suppressed view's shadow would render at full strength.
+/// Shadows referenced through a shared `material_id` are per-material, not
+/// per-instance, and cannot be dimmed here.
+pub(super) fn apply_opacity_to_shadows(style: &mut Style, opacity_mult: f32) {
+    if opacity_mult >= 1.0 {
+        return;
+    }
+    for shadow in &mut style.box_shadows {
+        shadow.color.a *= opacity_mult;
+    }
+    if let Some(material) = style.inline_material.take() {
+        let dimmed: Vec<crate::Shadow> = material
+            .shadows()
+            .iter()
+            .map(|s| crate::Shadow {
+                color: s.color.with_alpha(s.color.a * opacity_mult),
+                ..*s
+            })
+            .collect();
+        style.inline_material = Some(material.box_shadow(dimmed));
     }
 }
 

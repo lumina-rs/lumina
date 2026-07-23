@@ -706,7 +706,25 @@ one that supersedes another last:
 None changes the public arming surface: lumina-ui's `SharedTransition` /
 `transition_group` and the slot lifecycle stay as shipped.
 
-### 5.1 Geometric shadow lerp
+### 5.1 Geometric shadow lerp — SHIPPED
+
+Implemented as designed, with three as-built notes:
+
+- **The silhouette strip matches by bounds, not identity.** A frozen quad
+  whose rect spans the fragment's own bounds (±0.1px) loses its shadows in
+  `FrozenFragment::from_cached` — the element's own quad and any full-bleed
+  wrapper would each double the container's elevation; descendants keep
+  theirs.
+- **It uncovered a general opacity bug:** `LayerTransform::apply_quad` and
+  every generation-path opacity fold dimmed backgrounds and borders but not
+  box shadows (style list *or* inline-material copy) — so a suppressed hero
+  destination, a presence fade, or any faded overlay cast its shadow at
+  full strength. Fixed in `apply_quad` (which also now scales shadow
+  geometry with the quad) and mirrored at the three generation sites; a
+  scene-level regression test pins both fade-capture routes.
+- **Flattened fade layers cropped shadows:** `FadeLayer::from_content`
+  bounds ignored shadow extent; they now expand by the shader's reach
+  formula (`|offset| + 3σ + spread`).
 
 **Trigger** (open question 7): a shadowed hero's elevation currently lives in
 its fragments, so it cross-fades — two soft shadows at different geometries

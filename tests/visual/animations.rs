@@ -982,3 +982,97 @@ fn golden_shared_element_push() {
 
     compare_hero_frames(&mut ctx, &mut main, "shared_element_push");
 }
+
+/// The shadowed old route: an elevated white card on a warm light page —
+/// light backgrounds so the elevation is the visible claim.
+fn hero_card_route_shadowed() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.92, 0.91, 0.89))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(16.0)
+        })
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(110.0)
+                        .height(52.0)
+                        .background(Color::srgb(0.99, 0.98, 0.97))
+                        .corner_radius(14.0)
+                        .padding(10.0)
+                        .shadow(10.0, Color::srgba(0.1, 0.08, 0.06, 0.45), [0.0, 5.0])
+                })
+                .child(
+                    View::new()
+                        .text("Card")
+                        .font_size(15.0)
+                        .text_color(Color::srgb(0.15, 0.13, 0.11)),
+                ),
+        )
+}
+
+/// The shadowed new route: a wide floating header with a larger, cooler
+/// shadow on a cool light page.
+fn hero_detail_route_shadowed() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.88, 0.90, 0.92))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+        })
+        .child(View::new().with_style(|s| s.width(10.0).height(100.0)))
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(300.0)
+                        .height(120.0)
+                        .background(Color::srgb(0.97, 0.98, 1.0))
+                        .padding(14.0)
+                        .shadow(28.0, Color::srgba(0.05, 0.08, 0.2, 0.35), [0.0, 14.0])
+                })
+                .child(
+                    View::new()
+                        .text("Detail")
+                        .font_size(24.0)
+                        .text_color(Color::srgb(0.1, 0.12, 0.2)),
+                ),
+        )
+}
+
+/// Golden sequence: an elevated hero's shadow tracks the flying box — one
+/// coherent interpolated shadow (blur 10→28, offset 5→14) under the morph
+/// container, not two cross-fading silhouette shadows, and no
+/// double-darkening at either endpoint (the frozen fragments' own
+/// silhouette shadows are stripped; the container paints elevation once).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shared_element_shadow() {
+    let mut ctx = hero_ctx();
+    let mut tree = ViewTree::new(hero_card_route_shadowed()).expect("Failed to create tree");
+    hero_layout(&mut ctx, &mut tree);
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    tree.begin_shared_transition(HERO_SPRING);
+    tree.set_root(hero_detail_route_shadowed())
+        .expect("set_root failed");
+    hero_layout(&mut ctx, &mut tree);
+    let _ = ctx
+        .render_clipped_view_tree(&tree, HERO_CLEAR)
+        .expect("warm render");
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    compare_hero_frames(&mut ctx, &mut tree, "shared_element_shadow");
+}

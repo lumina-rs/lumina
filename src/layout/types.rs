@@ -184,10 +184,13 @@ impl FadeLayer {
         let mut max_y = f32::NEG_INFINITY;
         let mut z = f32::INFINITY;
         for quad in &quads {
-            min_x = min_x.min(quad.position[0]);
-            min_y = min_y.min(quad.position[1]);
-            max_x = max_x.max(quad.position[0] + quad.size[0]);
-            max_y = max_y.max(quad.position[1] + quad.size[1]);
+            // Outer shadows paint beyond the quad; the layer texture must
+            // contain them or a fading element's shadow is cropped to its box.
+            let reach = outer_shadow_reach(&quad.style);
+            min_x = min_x.min(quad.position[0] - reach);
+            min_y = min_y.min(quad.position[1] - reach);
+            max_x = max_x.max(quad.position[0] + quad.size[0] + reach);
+            max_y = max_y.max(quad.position[1] + quad.size[1] + reach);
             z = z.min(quad.position[2]);
         }
         for text_item in &text {
@@ -209,6 +212,25 @@ impl FadeLayer {
             text,
         })
     }
+}
+
+/// The farthest an outer shadow of this style reaches beyond its quad on any
+/// side: `|offset| + 3σ + spread` with σ = `blur` / 2 — the same expansion
+/// the SDF shader applies to the instance footprint. Checks both shadow
+/// homes (style list and inline material). Inset shadows never leave the box.
+fn outer_shadow_reach(style: &crate::api::Style) -> f32 {
+    fn reach_of(shadows: &[crate::Shadow]) -> f32 {
+        shadows
+            .iter()
+            .filter(|s| !s.inset)
+            .map(|s| s.offset[0].hypot(s.offset[1]) + 1.5 * s.blur + s.spread.max(0.0))
+            .fold(0.0, f32::max)
+    }
+    let mut reach = reach_of(&style.box_shadows);
+    if let Some(material) = &style.inline_material {
+        reach = reach.max(reach_of(material.shadows()));
+    }
+    reach
 }
 
 /// Information about a scroll container detected during scene generation.
@@ -804,6 +826,21 @@ pub enum LayoutError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fade_layer_bounds_include_shadow_reach() {
+        use crate::api::{Color, Quad, Style};
+        // reach = |offset| + 1.5·blur + spread = 4 + 15 + 0 = 19
+        let quad = Quad::new().at(100.0, 100.0).size(50.0, 50.0).with_style(
+            Style::new()
+                .background(Color::linear(1.0, 1.0, 1.0, 1.0))
+                .shadow(10.0, Color::linear(0.0, 0.0, 0.0, 0.5), [0.0, 4.0]),
+        );
+        let layer =
+            FadeLayer::from_content(std::borrow::Cow::Borrowed("k"), 0.5, vec![quad], Vec::new())
+                .expect("non-empty content");
+        assert_eq!(layer.bounds, Rect::new(81.0, 81.0, 88.0, 88.0));
+    }
 
     #[test]
     fn rect_new_and_fields() {
