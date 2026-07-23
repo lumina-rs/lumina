@@ -97,7 +97,7 @@ pub use transition::Transition;
 pub use view::{
     ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
     InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler,
-    View, ViewId,
+    SvgImageSource, View, ViewId,
 };
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 pub use view_transition::ViewTransition;

@@ -363,3 +363,94 @@ fn foreign_texture_compositing() {
         pixels[corner_idx + 2]
     );
 }
+
+/// Repeated SVG resolves at one size share a texture; a new size rasterizes anew.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+#[cfg(feature = "svg")]
+fn svg_cache_shares_textures_by_content_and_size() {
+    use lumina::TextureManager;
+
+    let config = HeadlessConfig::new(64, 64).force_software(true);
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+        <rect width='16' height='16' fill='#ffffff'/></svg>";
+    const HASH: u64 = 42;
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+
+    let first = textures
+        .load_svg_cached(ctx.device(), ctx.queue(), layout, SVG, HASH, 32, 32)
+        .expect("rasterize 32px");
+    let again = textures
+        .load_svg_cached(ctx.device(), ctx.queue(), layout, SVG, HASH, 32, 32)
+        .expect("cache hit");
+    assert_eq!(first, again, "same content+size must reuse the texture");
+
+    let larger = textures
+        .load_svg_cached(ctx.device(), ctx.queue(), layout, SVG, HASH, 64, 64)
+        .expect("rasterize 64px");
+    assert_ne!(
+        first, larger,
+        "a new physical size must rasterize its own texture"
+    );
+}
+
+/// A view's SVG source resolves after layout and renders tinted by its background.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+#[cfg(all(feature = "svg", feature = "text"))]
+fn svg_image_view_resolves_and_renders_tinted() {
+    use lumina::{View, ViewTree};
+
+    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    // White-filled square: the template stencil, tinted red via background.
+    const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+        <rect width='16' height='16' fill='#ffffff'/></svg>";
+
+    let root = View::new()
+        .with_style(|s| s.width(100.0).height(100.0))
+        .child(View::new().svg_image(SVG, true).with_style(|s| {
+            s.width(48.0)
+                .height(48.0)
+                .background(Color::srgb(1.0, 0.0, 0.0))
+        }));
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(100.0, 100.0).expect("layout");
+
+    ctx.resolve_svg_images(&mut tree, 1.0);
+
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .expect("render");
+
+    // Icon occupies (0,0)-(48,48); its center must be the tint color.
+    let idx = (24 * 100 + 24) * 4;
+    assert!(
+        pixels[idx] > 200,
+        "Red channel should be high at icon center, got {}",
+        pixels[idx]
+    );
+    assert!(
+        pixels[idx + 1] < 50 && pixels[idx + 2] < 50,
+        "Green/blue should be low at icon center, got {}/{}",
+        pixels[idx + 1],
+        pixels[idx + 2]
+    );
+
+    // Outside the icon the clear color shows through.
+    let outside = (80 * 100 + 80) * 4;
+    assert!(
+        pixels[outside] < 30,
+        "Outside the icon should be the black clear color, got {}",
+        pixels[outside]
+    );
+}

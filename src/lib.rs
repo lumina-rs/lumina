@@ -189,6 +189,7 @@ pub use api::{
     StrokePattern,
     Style,
     StyleOverride,
+    SvgImageSource,
     TextAlign,
     TextBody,
     TextContent,
@@ -312,7 +313,7 @@ pub use layout::{
     NodeTransform, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
     RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
-    ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
+    ScreenTransitionStyle, Scroller, SvgImageRequest, TextMeasurer, TimerHandle, TransitionState,
     VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
 };
 

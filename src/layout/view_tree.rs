@@ -629,6 +629,14 @@ impl ViewTree {
         &self.root
     }
 
+    /// Mutable access to the root view for post-layout resolve passes that
+    /// write derived data into styles (e.g. resolved SVG textures). Kept
+    /// crate-private: arbitrary mutation would desynchronize views from the
+    /// built layout tree.
+    pub(crate) fn root_mut(&mut self) -> &mut View {
+        &mut self.root
+    }
+
     /// Updates the root view and rebuilds the layout tree.
     ///
     /// Interaction state (hover, focus, pressed, selected, disabled, animations)

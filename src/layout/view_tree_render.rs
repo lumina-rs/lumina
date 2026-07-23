@@ -7,7 +7,9 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
-use crate::api::{ContinuousAnimation, ForeignTextureId, Quad, Style, View};
+use crate::api::{
+    ContinuousAnimation, ForeignTextureId, Quad, Style, SvgImageSource, View, ViewId,
+};
 
 use super::interaction_state::InteractionContext;
 use super::types::{
@@ -272,6 +274,109 @@ fn collect_foreign_viewports_recursive(
             opacity,
             viewports,
         );
+    }
+}
+
+// ==========================================================================
+// SVG Image Resolution
+// ==========================================================================
+
+/// A request to rasterize a view's SVG source at its laid-out physical size.
+///
+/// Produced by [`ViewTree::collect_svg_image_requests`]. The renderer resolve
+/// pass rasterizes each request (or hits its content+size cache) and writes
+/// the textures back via [`ViewTree::apply_svg_textures`].
+#[derive(Debug, Clone)]
+pub struct SvgImageRequest {
+    /// The view carrying the SVG source.
+    pub view_id: ViewId,
+    /// The SVG source to rasterize.
+    pub source: SvgImageSource,
+    /// Target width in physical pixels.
+    pub width: u32,
+    /// Target height in physical pixels.
+    pub height: u32,
+}
+
+impl ViewTree {
+    /// Collects one rasterization request per view that has an SVG source and
+    /// a non-zero laid-out size, from the main tree and every overlay tree.
+    /// Sizes are physical pixels: the laid-out size scaled by ancestor
+    /// `subtree_scale` and the given DPI `scale`.
+    pub fn collect_svg_image_requests(&self, scale: f32) -> Vec<SvgImageRequest> {
+        let mut requests = Vec::new();
+        self.collect_svg_image_requests_into(scale, &mut requests);
+        requests
+    }
+
+    fn collect_svg_image_requests_into(&self, scale: f32, requests: &mut Vec<SvgImageRequest>) {
+        if self.has_root_node() {
+            collect_svg_requests_recursive(self, self.root(), 1.0, scale, requests);
+        }
+        for layer in self.overlays() {
+            layer.tree.collect_svg_image_requests_into(scale, requests);
+        }
+    }
+
+    /// Writes resolved SVG textures into their views' styles (`texture`,
+    /// `texture_mix = 1`, and the source's template flag) so the normal
+    /// image quad path renders them. Walks the main tree and every overlay
+    /// tree, mirroring [`collect_svg_image_requests`](Self::collect_svg_image_requests).
+    pub fn apply_svg_textures(
+        &mut self,
+        resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
+    ) {
+        if resolved.is_empty() {
+            return;
+        }
+        apply_svg_textures_recursive(self.root_mut(), resolved);
+        for layer in self.overlays_mut() {
+            layer.tree.apply_svg_textures(resolved);
+        }
+    }
+}
+
+fn collect_svg_requests_recursive(
+    tree: &ViewTree,
+    view: &View,
+    accumulated_scale: f32,
+    dpi_scale: f32,
+    requests: &mut Vec<SvgImageRequest>,
+) {
+    if let Some(source) = view.svg_image.as_ref()
+        && let Some(node) = tree.get_node_for_view(view.id())
+        && let Ok(layout) = tree.get_layout(node)
+    {
+        let width = (layout.size.width * accumulated_scale * dpi_scale).round() as u32;
+        let height = (layout.size.height * accumulated_scale * dpi_scale).round() as u32;
+        if width > 0 && height > 0 {
+            requests.push(SvgImageRequest {
+                view_id: view.id(),
+                source: source.clone(),
+                width,
+                height,
+            });
+        }
+    }
+    let child_scale = accumulated_scale * view.style.subtree_scale;
+    for child in &view.children {
+        collect_svg_requests_recursive(tree, child, child_scale, dpi_scale, requests);
+    }
+}
+
+fn apply_svg_textures_recursive(
+    view: &mut View,
+    resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
+) {
+    if let Some(source) = view.svg_image.as_ref()
+        && let Some(&texture) = resolved.get(&view.id())
+    {
+        view.style.texture = texture;
+        view.style.texture_mix = 1.0;
+        view.style.texture_is_template = source.template;
+    }
+    for child in &mut view.children {
+        apply_svg_textures_recursive(child, resolved);
     }
 }
 
@@ -2328,5 +2433,125 @@ mod tests {
         let cam = quads[0].camera.expect("scene walk must cascade too");
         assert_eq!(cam.distance, 800.0);
         assert_eq!(cam.vanishing_point, [200.0, 150.0]);
+    }
+}
+
+#[cfg(test)]
+mod svg_image_tests {
+    use super::*;
+    use crate::api::TextureId;
+    use std::collections::HashMap;
+
+    const CIRCLE_SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+          <circle cx='8' cy='8' r='8' fill='#ffffff'/></svg>";
+    const SQUARE_SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+          <rect width='16' height='16' fill='#ffffff'/></svg>";
+
+    fn icon(size: f32) -> View {
+        View::new()
+            .svg_image(CIRCLE_SVG, true)
+            .with_style(|s| s.width(size).height(size))
+    }
+
+    #[test]
+    fn same_content_hashes_equal_different_content_differs() {
+        let a = View::new().svg_image(CIRCLE_SVG, true);
+        let b = View::new().svg_image(CIRCLE_SVG.to_vec(), false);
+        let c = View::new().svg_image(SQUARE_SVG, true);
+        let hash = |v: &View| v.svg_image.as_ref().expect("source set").hash;
+        assert_eq!(hash(&a), hash(&b), "equal bytes must share a cache key");
+        assert_ne!(hash(&a), hash(&c), "different bytes must not collide");
+    }
+
+    #[test]
+    fn collect_scales_layout_size_to_physical_pixels() {
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0))
+            .child(icon(48.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let requests = tree.collect_svg_image_requests(2.0);
+        assert_eq!(requests.len(), 1);
+        assert_eq!((requests[0].width, requests[0].height), (96, 96));
+        assert!(requests[0].source.template);
+    }
+
+    #[test]
+    fn collect_accumulates_ancestor_subtree_scale() {
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0).subtree_scale(2.0))
+            .child(icon(16.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let requests = tree.collect_svg_image_requests(1.0);
+        assert_eq!(requests.len(), 1);
+        assert_eq!((requests[0].width, requests[0].height), (32, 32));
+    }
+
+    #[test]
+    fn collect_skips_zero_sized_views() {
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0))
+            .child(icon(0.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        assert!(tree.collect_svg_image_requests(2.0).is_empty());
+    }
+
+    #[test]
+    fn collect_and_apply_cover_overlay_trees() {
+        use crate::layout::OverlayLayer;
+
+        let root = View::new().with_style(|s| s.width(200.0).height(200.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let overlay_root = View::new()
+            .with_style(|s| s.width(100.0).height(100.0))
+            .child(icon(24.0));
+        let mut overlay_tree = ViewTree::new(overlay_root).expect("overlay tree");
+        overlay_tree.compute_layout(100.0, 100.0).expect("layout");
+        tree.set_overlay(OverlayLayer::new("popup", overlay_tree));
+
+        let requests = tree.collect_svg_image_requests(2.0);
+        assert_eq!(requests.len(), 1, "overlay icons must be collected");
+        assert_eq!((requests[0].width, requests[0].height), (48, 48));
+
+        let mut resolved = HashMap::new();
+        resolved.insert(requests[0].view_id, TextureId(9));
+        tree.apply_svg_textures(&resolved);
+
+        let overlay = tree.overlay("popup").expect("overlay present");
+        let icon_view = &overlay.tree.root().children[0];
+        assert_eq!(icon_view.style.texture, TextureId(9));
+        assert!(icon_view.style.texture_is_template);
+    }
+
+    #[test]
+    fn apply_writes_texture_into_requesting_views_style() {
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0))
+            .child(icon(48.0))
+            .child(View::new().with_style(|s| s.width(48.0).height(48.0)));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let requests = tree.collect_svg_image_requests(1.0);
+        assert_eq!(requests.len(), 1);
+        let mut resolved = HashMap::new();
+        resolved.insert(requests[0].view_id, TextureId(7));
+        tree.apply_svg_textures(&resolved);
+
+        let svg_view = &tree.root().children[0];
+        assert_eq!(svg_view.style.texture, TextureId(7));
+        assert_eq!(svg_view.style.texture_mix, 1.0);
+        assert!(svg_view.style.texture_is_template);
+
+        let plain_view = &tree.root().children[1];
+        assert_eq!(plain_view.style.texture, TextureId(0));
+        assert_eq!(plain_view.style.texture_mix, 0.0);
     }
 }

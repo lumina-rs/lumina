@@ -474,6 +474,10 @@ pub struct View {
     /// view's screen-space rectangle during compositing.
     pub(crate) foreign_texture_id: Option<ForeignTextureId>,
 
+    /// SVG source rasterized at the laid-out size by the post-layout resolve
+    /// pass (None for most views to save memory).
+    pub(crate) svg_image: Option<SvgImageSource>,
+
     /// Internal marker: this view's children form a keyed collection.
     /// When true, the engine applies LIS-based diffing instead of positional matching.
     /// Set by `for_each()` and `for_count()`.
@@ -489,6 +493,25 @@ pub struct View {
 /// Unique identifier for a view in the view graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u64);
+
+/// An SVG source rasterized at the view's laid-out size.
+///
+/// Set by [`View::svg_image`]. After layout, a resolve pass
+/// (`Renderer::resolve_svg_images` / `HeadlessContext::resolve_svg_images`)
+/// rasterizes the SVG at the node's physical pixel size, caches the result by
+/// content and size, and writes the texture into the view's style — so the
+/// image is crisp at any display size and DPI.
+#[derive(Debug, Clone)]
+pub struct SvgImageSource {
+    /// Raw SVG bytes (UTF-8 XML).
+    pub data: std::sync::Arc<[u8]>,
+    /// Hash of `data`, computed once at construction. The rasterization cache
+    /// key, so equal content shares textures regardless of allocation.
+    pub hash: u64,
+    /// Monochrome template: the SVG's alpha acts as a stencil and the tint
+    /// comes from the view's `background` color (pass white-filled bytes).
+    pub template: bool,
+}
 
 impl View {
     /// Creates a new empty view.
@@ -511,6 +534,7 @@ impl View {
             drag: None,
             animation: None,
             foreign_texture_id: None,
+            svg_image: None,
             collection_tag: false,
             presence: None,
             hit_testable: false,
@@ -583,6 +607,7 @@ impl View {
         self.drag = None;
         self.animation = None;
         self.foreign_texture_id = None;
+        self.svg_image = None;
         self.collection_tag = false;
         self.presence = None;
     }
@@ -776,6 +801,41 @@ impl View {
         self.style.texture = texture;
         self.style.texture_mix = 1.0;
         self.style.texture_is_template = true;
+        self
+    }
+
+    /// Displays an SVG rasterized at this view's laid-out size.
+    ///
+    /// Unlike [`image`](Self::image) with a pre-rasterized texture, the SVG
+    /// is rasterized after layout at the node's physical pixel size (laid-out
+    /// size × DPI scale) and cached by content and size — so it is crisp at
+    /// any display size instead of upscaling a fixed bake.
+    ///
+    /// When `template` is true the SVG is treated as a monochrome stencil
+    /// (pass white-filled bytes) tinted by the view's `background` color,
+    /// exactly like [`image_template`](Self::image_template).
+    ///
+    /// Requires a post-layout resolve pass: `Renderer::resolve_svg_images`
+    /// in windowed apps, `HeadlessContext::resolve_svg_images` in headless
+    /// rendering. Without it the view renders no image.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .svg_image(include_bytes!("icon.svg").as_slice(), true)
+    ///     .with_style(|s| s.width(48.0).height(48.0).background(Color::RED))
+    /// ```
+    pub fn svg_image(mut self, data: impl Into<std::sync::Arc<[u8]>>, template: bool) -> Self {
+        use std::hash::{Hash, Hasher};
+        let data: std::sync::Arc<[u8]> = data.into();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut hasher);
+        self.svg_image = Some(SvgImageSource {
+            hash: hasher.finish(),
+            data,
+            template,
+        });
         self
     }
 

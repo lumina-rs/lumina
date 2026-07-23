@@ -161,6 +161,10 @@ pub struct TextureManager {
     sampler: wgpu::Sampler,
     /// Shared sampler with mipmapping enabled
     mipmap_sampler: wgpu::Sampler,
+    /// Rasterized SVGs keyed by (content hash, physical width, physical
+    /// height). Unbounded: real UIs touch a handful of sizes per icon.
+    #[cfg(feature = "svg")]
+    svg_cache: HashMap<(u64, u32, u32), TextureId>,
 }
 
 /// A loaded GPU texture with metadata.
@@ -211,6 +215,8 @@ impl TextureManager {
             next_id: 1, // 0 is reserved for NONE
             sampler,
             mipmap_sampler,
+            #[cfg(feature = "svg")]
+            svg_cache: HashMap::new(),
         }
     }
 
@@ -639,6 +645,51 @@ impl TextureManager {
         ))
     }
 
+    /// Rasterizes an SVG at the given physical pixel size, cached by content
+    /// hash and size.
+    ///
+    /// The first call for a given `(content_hash, width, height)` rasterizes
+    /// and uploads a texture; later calls return the existing [`TextureId`].
+    /// The cache persists for the manager's lifetime, so per-frame resolve
+    /// passes are cheap once an image has been shown at a size.
+    ///
+    /// `content_hash` must be a hash of `svg_data` (see
+    /// [`SvgImageSource`](crate::api::SvgImageSource), which computes it once
+    /// at construction).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the SVG data is invalid.
+    #[cfg(feature = "svg")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_svg_cached(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        svg_data: &[u8],
+        content_hash: u64,
+        physical_width: u32,
+        physical_height: u32,
+    ) -> Result<TextureId, TextureError> {
+        let key = (content_hash, physical_width, physical_height);
+        if let Some(&id) = self.svg_cache.get(&key) {
+            return Ok(id);
+        }
+        let id = self.load_svg(
+            device,
+            queue,
+            bind_group_layout,
+            svg_data,
+            physical_width,
+            physical_height,
+            1.0,
+            Some("SVG image"),
+        )?;
+        self.svg_cache.insert(key, id);
+        Ok(id)
+    }
+
     /// Re-rasterizes an SVG at a new size or scale factor.
     ///
     /// Use this when the DPI changes (e.g., window moved to a different monitor)
@@ -1033,6 +1084,8 @@ impl TextureManager {
             return Err(TextureError::InvalidId(id));
         }
         self.bind_groups.remove(&id.0);
+        #[cfg(feature = "svg")]
+        self.svg_cache.retain(|_, cached| *cached != id);
         Ok(())
     }
 }
