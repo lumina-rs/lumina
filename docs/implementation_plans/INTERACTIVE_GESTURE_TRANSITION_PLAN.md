@@ -62,7 +62,13 @@ Three gaps, each verified against the current code:
    estimates release velocity. (`src/api/drag.rs` is drag-*and-drop* with typed
    payloads and drop targets — a different gesture.) `PointerEvent`
    (`src/api/events.rs:32`) carries no timestamp, so velocity must be estimated
-   where frame time is available: the engine.
+   where frame time is available: the engine. And the recognizer *must* live in
+   engine dispatch, not in the pan view's own handlers: pointer-down routes to
+   exactly one view — the topmost interactive view at the point
+   (`interactive_view_at`, `handle_pointer_event_internal`) — and
+   `EventResult::Propagate` does not re-dispatch to ancestors. A press on a
+   list row at the leading edge would never reach the screen container's
+   handler.
 
 3. **Navigation commits immediately (Model B).** A discrete `pop()` mutates the
    stack, advances `committed_top`, fires `on_disappear`/`on_appear`, and moves
@@ -171,12 +177,19 @@ impl ScreenTransition {
         }
     }
 
-    /// Ends the drag. Picks the spring target by position + fling velocity:
-    /// complete (→1, Completed) past `threshold` or with sufficient forward
-    /// velocity; otherwise cancel (→0, Cancelled). `velocity` is in
-    /// progress-units/sec (drag pixels / slide width / dt).
+    /// Ends the drag. A decisive fling wins in its own direction — forward
+    /// completes (→1, Completed), backward cancels (→0, Cancelled), regardless
+    /// of position; only a slow release falls back to position vs `threshold`.
+    /// (Position-OR-velocity would complete a past-threshold drag flicked hard
+    /// backward — the opposite of what the finger said.) `velocity` is in
+    /// progress-units/sec (drag pixels / slide width / dt); `threshold` is
+    /// defaulted by the `ViewTree` release accessor.
     pub fn release(&mut self, velocity: f32, threshold: f32) {
-        let complete = self.progress >= threshold || velocity > FLING_COMPLETE;
+        let complete = if velocity.abs() > FLING_DECISIVE {
+            velocity > 0.0
+        } else {
+            self.progress >= threshold
+        };
         self.spring.set_velocity(velocity);
         self.spring.set_target(if complete { 1.0 } else { 0.0 });
         self.interactive_held = false;   // tick now runs the spring
@@ -243,10 +256,19 @@ for overlay in &mut self.overlays {
             any_animating = true;                                    // keep frames flowing
         }
         Some(InteractiveDismiss { released: Some(v), .. }) => {
-            let dismiss = overlay.animation_progress < DISMISS_THRESHOLD || v < -FLING_DISMISS;
+            // Same decisive-fling rule as `ScreenTransition::release`, in this
+            // progress sense: v < 0 is toward dismiss. An almost-dismissed
+            // sheet flicked sharply upward springs back open.
+            let dismiss = if v.abs() > FLING_DECISIVE {
+                v < 0.0
+            } else {
+                overlay.animation_progress < DISMISS_THRESHOLD
+            };
             overlay.animation_spring.set_velocity(v);
             overlay.is_closing = dismiss;          // dismiss → spring to 0 → remove; else → 1
             overlay.interactive_dismiss = None;    // spring owns it from here
+            // Target/update resume via the `None` arm next frame — a one-frame
+            // handoff, intentional, not a dropped tick.
         }
         None => { /* existing entry/exit spring path */ }
     }
@@ -296,27 +318,40 @@ pub enum PanPhase {
 
 ```rust
 impl View {
-    /// Recognizes a pan, handling capture and velocity. The handler drives a
-    /// transition/overlay; its `EventResult` is honored (typically Capture on
-    /// Begin, Consume on Update, Release on End/Cancel).
+    /// Recognizes a pan. The recognizer owns arming, capture-stealing, and
+    /// velocity; the handler only drives a transition/overlay. Returning
+    /// `Propagate` from `Begin` declines the gesture (recognizer disarms, the
+    /// child's press continues undisturbed); `Consume` accepts it.
     pub fn on_pan(self, gesture: PanGesture, handler: impl Fn(PanPhase) -> EventResult + 'static) -> Self;
 }
 ```
 
 Engine internals (in the event path, where `web_time::Instant` is already used
-for `pointer_down_time`):
+for `pointer_down_time`). Because pointer-down dispatch targets a single view
+(see gap 2), the recognizer is engine-owned state armed inside
+`handle_pointer_down` — the `drag_interaction` pattern, not handler plumbing:
 
-- **Begin filter.** On `on_pointer_down`, if `edge` is set, require the press
-  within `edge_width` of that edge (using `local_x`/`local_y` + `view_width`/
-  `view_height`; the physical side from `PanEdge` + direction). Arm a *pending*
-  pan; do not fire `Begin` yet.
-- **Threshold + capture.** On `on_pointer_move`, once movement on `axis` exceeds
-  `threshold`, fire `Begin`, then `Update` each move; honor `ConsumeAndCapture`
-  so moves outside the view keep arriving.
+- **Arming (ancestor scan).** In `handle_pointer_down`, before the hit view's
+  handlers run, walk the hit view's **ancestors** for a pan config whose filter
+  matches: if `edge` is set, the press must land within `edge_width` of that
+  edge of the *pan view's* bounds (physical side from `PanEdge` + direction).
+  Arm a *pending* pan on that ancestor; do not fire `Begin`. The child's press
+  proceeds normally — pressed state, ripple, focus all unaffected.
+- **Threshold + steal.** On `on_pointer_move`, once movement on `axis` exceeds
+  `threshold`, fire `Begin` on the pan view. If the handler accepts, the pan
+  **steals the sequence**: set `captured_view` to the pan view and cancel the
+  child's in-flight press — `clear_press_feedback` (already shared by release
+  and cancel) plus clearing `pointer_down_view`, so no click synthesizes on
+  lift. If the handler declines (`Propagate`), disarm and leave the sequence
+  alone. A press that never crosses threshold disarms on lift; the child's
+  tap/click is untouched.
+- **Update.** After the steal, fire `Update` each move; capture keeps moves
+  arriving outside the view.
 - **Velocity.** Sample `(position, Instant::now())` per move into a small ring;
   on `on_pointer_up`, estimate velocity over the last ~50 ms window and fire
   `End`. (The recognizer owns time; handlers stay timeless.)
-- **Cancel.** Capture lost or Escape → `Cancel`.
+- **Cancel.** Capture lost or Escape → `Cancel` (the drag-and-drop state
+  machine's Escape handling is the precedent).
 
 This lives beside the drag-and-drop state machine, reusing capture; it does not
 touch hit-testing.
@@ -341,6 +376,13 @@ For an interactive *pop* (the v1 gesture; push-by-gesture is a non-goal):
 - **Cancel:** spring `→ 0` (`B` back, `A` hidden), `state = Cancelled`. Drop the
   transition. Stack, `committed_top`, lifecycle, focus all untouched. The live
   content was `B` at identity throughout → seamless.
+
+One caveat to state plainly: compositing `A` requires running its build closure
+at gesture *Begin*, before any commit — so `A`'s component body executes even
+for a gesture that rebounds. "Zero lifecycle on cancel" covers
+`on_appear`/focus/announcements, which stay deferred to commit; it does not
+cover build-time side effects, which the framework's build-is-cheap model
+already assumes are safe to run speculatively.
 
 Where the tentative state lives — extend `NavPath`'s pending record into one slot
 that is either discrete or interactive (mutual exclusion is real: you cannot have
@@ -421,9 +463,12 @@ Attach `on_pan` to the screen container; only arm it when `can_pop()`:
     PanGesture { axis: PanAxis::Horizontal, edge: Some(PanEdge::Leading),
                  edge_width: 20.0, threshold: DEFAULT_DRAG_THRESHOLD },
     move |phase| match phase {
+        // Accepting Begin makes the recognizer steal the sequence (capture +
+        // child-press cancel); !can_pop() falls to Propagate = decline, so a
+        // press on an edge-adjacent button stays an ordinary tap.
         PanPhase::Begin { .. } if path.can_pop() => {
             path.begin_interactive_pop(path.top_entry(), path.prev_entry());
-            EventResult::ConsumeAndCapture
+            EventResult::Consume
         }
         PanPhase::Update { translation_x, .. } => {
             ip.progress.set((translation_x / slide_width).clamp(0.0, 1.0));
@@ -466,18 +511,20 @@ alongside `ClickedOutside` / `PressedEscape` / `Programmatic`.
 
 ## Edge cases
 
-- **Threshold + fling.** `release` completes past `threshold` (default `0.5`) *or*
-  with forward velocity over `FLING_COMPLETE` — a fast short flick completes; a
-  slow long drag that passed half completes; a slow short drag rebounds.
-- **Reduced motion.** Recommended: **keep the gesture, make the release instant.**
-  Direct manipulation (the screen tracking the finger 1:1) is not "motion" — it is
-  the user moving it — and disabling a primary back affordance harms usability and
-  accessibility more than the motion it removes; iOS keeps interactive back under
-  Reduce Motion. So under `reduce_motion()`, still drive progress from the drag,
-  but on release `snap_to_target` instead of springing (no rebound easing, no
-  parallax/dim curve — `away_state` already collapses for `Fade`/`None`). *This is
-  the one product decision flagged for sign-off* (alternative: disable the gesture
-  entirely — simpler, but removes an affordance).
+- **Threshold + fling.** A decisive fling (`|velocity| > FLING_DECISIVE`,
+  progress-units/sec — one constant shared by both consumers) wins in its own
+  direction; otherwise position vs `threshold` (default `0.5`) decides. So: a
+  fast short flick completes; a slow long drag past half completes; a slow short
+  drag rebounds; and a past-threshold drag flicked hard *backward* cancels —
+  velocity must be able to override position in both directions.
+- **Reduced motion.** **Decided (2026-07-23): keep the gesture, make the release
+  instant.** Direct manipulation (the screen tracking the finger 1:1) is not
+  "motion" — it is the user moving it — and disabling a primary back affordance
+  harms usability and accessibility more than the motion it removes; iOS keeps
+  interactive back under Reduce Motion. So under `reduce_motion()`, still drive
+  progress from the drag, but on release `snap_to_target` instead of springing
+  (no rebound easing, no parallax/dim curve — `away_state` already collapses for
+  `Fade`/`None`).
 - **RTL.** `PanEdge::Leading` and the slide sign both resolve from the region's
   direction. LTR (`trailing_sign = +1.0`, Leading = left) until the engine exposes
   `resolved_direction()` — one wire-through, identical to the discrete path
@@ -504,8 +551,8 @@ interactive mode (`new_interactive` / `set_progress` / `release` /
 `TransitionState::Cancelled`) and the `ViewTree` drive/release accessors;
 `OverlayLayer::interactive_dismiss` + its `update_overlay_animations` handling;
 the `ScreenTransitionResolution::{Drive, Release}` arms; the **pan-gesture
-recognizer** (`PanGesture` / `PanPhase` / `View::on_pan`, with capture + velocity
-estimation).
+recognizer** (`PanGesture` / `PanPhase` / `View::on_pan`, with ancestor arming,
+capture stealing, child-press cancellation, and velocity estimation).
 
 **lumina-ui owns:** the `NavPath` tentative-commit record (`Pending` enum,
 `InteractivePop`, `begin/commit/cancel_interactive_pop`); the interactive
@@ -521,14 +568,21 @@ observes outcome, exactly as for discrete nav.
 
 - **Engine unit — interactive spring math.** `set_progress` pins `progress` and
   the mirrored spring; `release` past threshold targets `1.0` → `Completed`, below
-  → `Cancelled`; a sub-threshold but fast release completes via velocity; `tick`
-  is inert while `interactive_held`. (No GPU.)
+  → `Cancelled`; a sub-threshold but fast forward release completes via velocity;
+  a **past-threshold but fast backward release cancels** (the decisive-fling
+  regression anchor); `tick` is inert while `interactive_held`. (No GPU.)
 - **Engine unit — overlay interactive dismiss.** Driven `interactive_dismiss`
   pins `animation_progress`; release past threshold sets `is_closing` and removes
-  on settle; below threshold springs back to `1.0`.
+  on settle; below threshold springs back to `1.0`; an almost-dismissed sheet
+  flicked sharply back open springs back to `1.0`.
 - **Engine unit — recognizer.** Edge filter rejects a press outside `edge_width`;
   threshold gates `Begin`; velocity sign matches drag direction; `Cancel` on
   capture loss.
+- **Engine unit — arbitration.** Press an interactive child (button at the
+  leading edge) and swipe past threshold: the pan steals — capture moves to the
+  pan view, the child's pressed state clears, **no click fires on lift**. Tap
+  the same child with sub-threshold movement: click fires normally. `Begin`
+  returning `Propagate` declines: no steal, child press and click undisturbed.
 - **Golden — mid-drag frame.** A back-swipe at `progress ≈ 0.4` composites `B`
   partway off over `A` (headless dump).
 - **lumina-ui unit — tentative commit.** Drag past threshold → exactly one
@@ -568,9 +622,9 @@ observes outcome, exactly as for discrete nav.
    enum on `NavPath` (one slot, one discovery path, real mutual exclusion). The
    interactive variant records `from`/`to` but **never mutates `entries`** until
    completion, so cancel is a no-op rollback and the discrete path is untouched.
-2. **Reduced motion.** Recommended: keep the gesture (direct manipulation),
-   instant release. *Flagged for sign-off* — the alternative is disabling the
-   gesture entirely.
+2. **Reduced motion.** Decided (2026-07-23): keep the gesture (direct
+   manipulation), instant release. Disabling the gesture entirely was
+   considered and rejected — it removes a primary back affordance.
 3. **RTL.** LTR `trailing_sign = +1.0` and `PanEdge::Leading = left` until the
    engine exposes `resolved_direction()`; one wire-through, same as the discrete
    slide.
