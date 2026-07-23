@@ -1911,13 +1911,22 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // length(grad) is the true per-pixel distance step at any orientation.
     let aa_iso = max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5);
 
-    // Local-space span of one device pixel along x and y, captured here in
-    // uniform control flow for the border-coverage supersampling below.
-    // Derivatives are illegal past the interior-elision early return, so they
-    // must be taken now; skewed_pos is the space the SDF is evaluated in, so
+    // Local-space span of one device pixel along x and y, for the border-coverage
+    // supersampling below. skewed_pos is the space the SDF is evaluated in, so
     // offsets built from these axes land at the right sub-pixel positions.
+    //
+    // Writing a derivative in uniform control flow is not enough — it has to be
+    // *consumed* there too. A derivative whose only reader sits past the
+    // interior-elision early return is evaluated by the backend at that reader,
+    // inside a 2x2 quad whose elided lanes have already returned, and reads their
+    // dead registers. Both are folded into `interior_threshold` below, which is
+    // where they are genuinely needed anyway.
     let px_dx = dpdx(skewed_pos);
     let px_dy = dpdy(skewed_pos);
+
+    // Farthest a supersample lands from the fragment centre: the widest offset on
+    // the 1/16 grid is 7/16 along each axis.
+    let sample_reach = 0.4375 * (length(px_dx) + length(px_dy));
 
     // -------------------------------------------------------------------------
     // 2. Base color, texture, and gradient
@@ -1964,10 +1973,15 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     //
     // The threshold accounts for border_width (border extends inward from
     // the edge) and bevel_spread so neither border nor bevel contributions
-    // near their inner edges are incorrectly elided.
+    // near their inner edges are incorrectly elided. The border's coverage
+    // band reaches `2 * aa_iso` past its inner edge and its supersamples read
+    // `sample_reach` further still, so both are named here as well: a fragment
+    // may only be elided when nothing the full path would evaluate can still
+    // see the boundary.
     // =====================================================================
     let bevel_reach = mat.bevel_spread * step(0.001, mat.bevel_intensity);
-    let interior_threshold = -(aa_width * 2.0 + bevel_reach + mat.border_width);
+    let interior_threshold =
+        -(aa_width * 2.0 + aa_iso * 2.0 + sample_reach + bevel_reach + mat.border_width);
 
     if dist < interior_threshold
         && mat.shadow_count == 0u

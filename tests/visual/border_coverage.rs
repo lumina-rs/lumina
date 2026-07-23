@@ -116,6 +116,60 @@ fn thin_border_corner_matches_straight_edge() {
     );
 }
 
+/// A bordered shape whose fill and border share one opaque colour must render as
+/// one solid silhouette — no seam where the annulus meets the fill.
+///
+/// The border coverage supersamples the SDF at offsets built from `dpdx/dpdy` of
+/// the fragment position. Those derivatives are written above the interior-fill
+/// elision but were read only below it, so the backend evaluated them at the
+/// read: inside a 2x2 quad straddling the elision threshold, where the elided
+/// lanes have already returned and their registers are dead. The garbage offsets
+/// dropped the fill's coverage to ~0.74 for one row just inside the stroke — a
+/// faint ring around every thin-bordered element.
+///
+/// It only fires when the threshold `-(aa*2 + aa_iso*2 + reach + border_width)`
+/// falls *inside* a quad rather than between two, so the parity of the shape's
+/// position decides it: at `top = 30` widths 1 and 3 rang and 2 was clean; at
+/// `top = 31` exactly the reverse. Both parities are covered here.
+#[test]
+#[ignore = "requires GPU backend"]
+fn bordered_fill_has_no_interior_seam() {
+    for top in [30.0f32, 31.0] {
+        for bw in [1.0f32, 2.0, 3.0] {
+            let rect = View::new().with_style(move |s| {
+                s.absolute()
+                    .top(top)
+                    .left(30.0)
+                    .width(140.0)
+                    .height(140.0)
+                    .corner_radius(40.0)
+                    .background(Color::WHITE)
+                    .border(bw, Color::WHITE)
+            });
+            let root = View::new()
+                .with_style(|s| s.width(200.0).height(200.0))
+                .child(rect);
+            let px = render_pixels(200, 200, root);
+
+            // Down the middle of the top edge, from the first covered row to well
+            // past the elision threshold. Every row is interior to a white-on-white
+            // shape, so every row must be white.
+            let start = top as u32;
+            let dark = peak_luma(&px, 200, 100, 101, start, start + 10);
+            let min = (start..start + 10)
+                .map(|y| px[((y * 200 + 100) * 4) as usize])
+                .min()
+                .unwrap_or(0);
+            assert_eq!(
+                (dark, min),
+                (255, 255),
+                "white fill under a white {bw}px border at top={top} must be solid; \
+                 darkest row byte {min} (a dead-lane derivative rings it at ~188)"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn border_saturates_and_is_uniform_around_perimeter() {
