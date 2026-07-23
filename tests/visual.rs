@@ -176,3 +176,6 @@ mod grid;
 
 #[path = "visual/border_coverage.rs"]
 mod border_coverage;
+
+#[path = "visual/shape_coverage.rs"]
+mod shape_coverage;
