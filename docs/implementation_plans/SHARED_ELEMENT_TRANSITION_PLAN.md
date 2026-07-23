@@ -1,10 +1,13 @@
 # Shared Element Transition Primitive (Hero Animation)
 
-> **Status:** **IMPLEMENTED (engine)** — Phases 1–3 (interpolator + substrate,
-> slot + rebuild lifecycle, screen-transition composition) shipped in lumina on
-> both render paths. Phase 4 (lumina-ui wiring: `SharedTransition` builder,
-> `transition_group`, demo) and Phase 5 (named refinements) pending. See
-> [Implementation status](#implementation-status) for as-built deltas.
+> **Status:** **IMPLEMENTED (engine + lumina-ui)** — Phases 1–3 (interpolator
+> + substrate, slot + rebuild lifecycle, screen-transition composition)
+> shipped in lumina on both render paths; Phase 4 (lumina-ui wiring:
+> `SharedTransition` builder, `transition_group`, runner handshake, demo,
+> goldens) merged to lumina-ui main. Phase 5 refinements are designed below
+> ([Phase 5 — refinement designs](#phase-5--refinement-designs-not-started))
+> but not started. See [Implementation status](#implementation-status) for
+> as-built deltas.
 >
 > **Problem:** lumina-ui Phase 5.4 (Shared Element Transitions) needs the
 > classic hero animation: a card in a list morphs into the header of a detail
@@ -677,9 +680,224 @@ text in the fixtures (per the render-fixture rule):
 - **Phase 3 — screen-transition composition.** Auto-match in
   `begin_screen_transition`, `MorphDriver::ScreenSync`, dual suppression,
   the riding-a-push golden.
-- **Phase 4 — lumina-ui wiring (in lumina-ui).** `SharedTransition`
-  builder, `transition_group`, `shared_transition_demo.rs` (card expanding
-  into a detail view), MCP-verified.
-- **Phase 5 — refinements (named, not started):** live new-endpoint
-  fragments, per-frame re-layout content morphing, `plus-lighter`
-  fragment blend, retarget-based reversal, geometric shadow lerp.
+- **Phase 4 — lumina-ui wiring (in lumina-ui). SHIPPED.** `SharedTransition`
+  builder (`.duration` → `Transition::response(d/3, damping)`, `.curve`
+  takes `Transition` presets directly), `transition_group(transition, swap)`
+  (the runner owns `set_root`, so the API wraps the state change), app-runner
+  arm/tick/completion handshake (`is_screen_synced` made `pub` so the
+  consumer clears only the slots it owns), `shared_transition_demo.rs`,
+  two goldens + 10 unit tests. Merged to lumina-ui main.
+- **Phase 5 — refinements: designed below, not started.**
+
+---
+
+## Phase 5 — refinement designs (not started)
+
+Five independent refinements, each triggered by a concrete gap the v1 scope
+disclosed. Recommended order — smallest and most user-visible first, the
+one that supersedes another last:
+
+1. [Geometric shadow lerp](#51-geometric-shadow-lerp) (small, additive)
+2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption) (interaction quality; composes with the landed pan-gesture work)
+3. [Live new-endpoint fragments](#53-live-new-endpoint-fragments) (small; unlocks animated heroes)
+4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend) (render-path work; first consumer of the dormant `BlendMode::Additive` lane)
+5. [Per-frame re-layout content morphing](#55-per-frame-re-layout-content-morphing) (largest; supersedes cross-fade — and 5.3 — for opted-in heroes)
+
+None changes the public arming surface: lumina-ui's `SharedTransition` /
+`transition_group` and the slot lifecycle stay as shipped.
+
+### 5.1 Geometric shadow lerp
+
+**Trigger** (open question 7): a shadowed hero's elevation currently lives in
+its fragments, so it cross-fades — two soft shadows at different geometries
+blended, instead of one shadow tracking the flying box. Deferred until a demo
+reads poorly; the design is settled now so the capture format doesn't churn
+twice.
+
+**Design.** `SharedElementSnapshot` gains `box_shadows: Vec<Shadow>`
+(`backend/materials.rs::Shadow`: offset / blur / spread / color / inset),
+captured at both existing capture sites exactly where radii and background
+are read today (rebuild resolve reads the live `View`'s style; screen match
+reads each screen's tree). `sample` lerps the stacks pairwise **within paint
+order, outer paired with outer and inset with inset**; when the lists differ
+in length, the shorter side pads with that position's identity shadow — the
+partner's offset/blur/spread with a zero-alpha color — the CSS
+box-shadow-transition rule, so a shadow appearing on one endpoint fades in
+rather than popping. `MorphFrame` carries the interpolated stack and the
+collectors attach it to the container quad through the same material path
+styled quads use (a per-morph transient material, rebuilt per frame like the
+rest of the morph's data; the fragments' own quads keep their original
+material shadows and cross-fade as today — with the container now carrying
+the interpolated stack, endpoint fragments SHOULD drop their root-quad
+shadow at capture so elevation isn't double-painted: strip `box_shadows`
+from the element's own quad when freezing, keep descendants').
+
+**Tests.** `sample(0)`/`sample(1)` reproduce each endpoint stack exactly
+(the seamlessness invariant extended); length-mismatch padding lerps from
+zero-alpha; inset/outer pairing stable under reordering; a golden of a
+shadowed card→header morph at `t = 0.5` (one coherent shadow under the
+mid-flight box, no double-darkening at the endpoints).
+
+### 5.2 Reversal continuity (retarget on reverse interruption)
+
+**Trigger** (open question 5): tap the header to collapse mid-flight. Today
+`begin_shared_transition` while `Running` snap-commits — correct for
+coalescing unrelated taps, but a reverse navigation visually teleports to
+the settled state and then starts a fresh morph from rest. The box should
+turn around in the air.
+
+**Design.** Keep the interruption order exactly as-is —
+`begin` → `clear` (snap-commit, suppression restored) → arm — because the
+new old-side capture must see a *live* destination (a mid-flight capture
+would otherwise inherit the suppression's opacity-0 through the ghost rule).
+The refinement is one addition: `begin` records a **carry** from the slot it
+just cleared — `(from_key, to_key, progress, velocity)` per morph, plus the
+spring's state — and at resolution, when the fresh morph set
+**reverse-matches** the carry (every new morph's `(from, to)` key pair
+equals a carried morph's `(to, from)`), the new transition's spring is
+seeded at `1 − carried.progress` with velocity `−carried.velocity`
+(`Spring1D::set_position` + `set_velocity`) instead of starting at rest.
+Geometrically the new endpoints are the old pair swapped, so seeding the
+single transition-level spring makes the container's path continuous through
+the turnaround. A partially-matching or unrelated arm drops the carry and
+starts fresh (today's behavior); the carry also drops if no `set_root`
+arrives before the next frame's resolution window closes.
+
+**Gesture-driven standalone morphs** ride the same shape the screen slot
+already shipped: a `MorphDriver::Held` variant mirroring
+`ScreenTransition::new_interactive` / `set_progress` / `release` (same
+`FLING_DECISIVE` thresholds so every gesture in the engine feels identical),
+with `TransitionState::Cancelled` joining the shared slot's vocabulary for a
+released-backward morph (the destination re-suppression on cancel is the
+new bookkeeping: the *origin* must un-hide instead). Screen-synced morphs
+need nothing — `ScreenSync` already mirrors an interactively held or
+cancelled screen transition frame by frame.
+
+**Tests.** Reverse-arm seeds `1 − progress` and negated velocity (unit, on
+the spring state); mixed/unrelated arms start from rest; the
+capture-sees-live-destination invariant regression-pinned (arm mid-flight,
+assert the new `from` snapshot's opacity is the element's real opacity, not
+0); held-driver set/release/cancel lifecycle mirroring the screen-transition
+tests; a golden pair: frame just before and just after a reverse-arm shows
+the container within a few pixels (continuity, not teleport).
+
+### 5.3 Live new-endpoint fragments
+
+**Trigger:** a hero whose destination contains a running animation (spinner,
+progress bar, signal-driven color) currently flies a stale freeze — the
+`to` fragment binds once from the scene cache
+(`update_shared_transition`'s `to_content_bound` one-shot) and never
+refreshes, so the animation stutters for the flight's duration and jumps on
+handoff.
+
+**Design.** Rebinding stays in `update_shared_transition`; the one-shot flag
+becomes a staleness check. `CachedSceneFragment` gains a monotonically
+increasing `generation` stamped when the cache writes the fragment, and the
+morph records the generation it bound; a tick whose cached generation is
+newer re-clones (`FrozenFragment::from_cached`) — static heroes bind exactly
+once and never re-clone, animated heroes track at cache-refresh rate. (The
+per-frame `dirty_keys` set is not the right signal: it is cleared each
+frame and the tick runs before scene generation, so the flag would be
+racing its own frame. The generation comparison is order-independent —
+a fragment regenerated after this frame's tick is picked up next tick,
+one frame late, invisible while the `to` cross-fade alpha is near zero.)
+
+**Scope.** Spring-driven rebuild morphs only. Screen-case morphs keep the
+eager freeze: screen trees render through the uncached path, so a live
+refresh there would mean a full cached scene generation of the incoming
+tree per tick — the exact cost the eager one-generation freeze was chosen
+to avoid.
+
+**Tests.** A destination whose color animates under a signal produces
+different fragment quads across two ticks (rebound); a static destination's
+fragment vec pointer/content is cloned exactly once across the flight
+(generation unchanged ⇒ no re-clone); handoff after an animated flight is
+seamless (settled frame equals live destination — the existing invariant,
+now under animation).
+
+### 5.4 `plus-lighter` fragment blend
+
+**Trigger** (open question 3): cross-fading two src-over layers at
+complementary alphas dims the midpoint — `0.5·c + 0.5·(0.5·c + 0.5·bg)` ≠
+`c` — visible as a pulse when both endpoints carry similar content. The web
+solves this with `mix-blend-mode: plus-lighter` on the two view-transition
+images: weighted *addition*, so identical content sums back to exactly
+itself.
+
+**Design.** `BlendMode::Additive` (`api/style/enums.rs`) already maps to the
+right `wgpu::BlendState` but is dormant — nothing selects it per draw. The
+morph phase is the one place in the engine where a blend switch is
+structurally free on the **clipped path**: `render_clipped_quads` already
+draws each morph's container / `to` / `from` z-thirds as separate ranges of
+the dedicated shared-element phase, so the two fragment ranges bind an
+additive-blend pipeline variant (quad *and* text pipelines — fragments carry
+text) while the container draws src-over as today. The cross-fade weights
+already sum to 1 (`t` and `1 − t` on the two `LayerTransform` alphas), so
+identical content reproduces exactly and differing content gets the web's
+semantics. Addition happens in the render target's blend space — under
+gamma compositing that is gamma-additive, matching the web, which also
+composites `plus-lighter` in the output space. Sums can exceed 1.0 and
+clamp on unorm targets exactly as the web clamps; the HDR-format
+interaction is the tidepool/HDR plan's territory and the pipeline-variant
+plumbing built here is the wiring that plan's `Additive` consumer needs —
+build it once, shared.
+
+**Flat path:** stays src-over, disclosed. The flat path is one z-interleaved
+instanced draw and cannot switch blend state per quad; this joins its
+existing documented divergences (rectangular clip, no partial-fade
+substrate). Apps that need the exact midpoint use the clipped path — the
+default for every lumina-ui runner app.
+
+**Tests.** The dimming probe: a morph between two *identical* trees at
+`t = 0.5` is pixel-equal to the endpoint frame on the clipped path
+(currently provably dimmer); goldens for a mid-flight frame with
+overlapping text re-baselined lighter-only; a clamp test (two white
+fragments don't wrap); flat-path golden unchanged (divergence pinned).
+
+### 5.5 Per-frame re-layout content morphing
+
+**Trigger** (open question 2): cross-fade is honest for images but wrong for
+text-heavy heroes — a paragraph that is three lines in the card and one
+line in the header should *reflow* through the flight, not double-expose.
+This is the Flutter model (re-lay the hero out each frame) grafted onto the
+frozen-fragment substrate, and it is opt-in per hero because its cost is
+real.
+
+**Design sketch** (the decision points are named, not all settled):
+
+- **Opt-in:** `View::transition_content(TransitionContent::Relayout)`
+  (default `CrossFade`), stored beside `transition_id`, recorded on the
+  morph at match time. Both-endpoint opt-in relayouts both directions;
+  mixed opt-in relayouts the opted side and cross-fades the other.
+- **Where:** the per-frame work runs at the layout tail (both
+  `compute_layout*` exits) — *not* in `update_shared_transition` — because
+  reflow needs the text measurer, which the tick does not have. The slot
+  stores, per opted morph, a scratch subtree: the destination `View` cloned
+  at match time (the tree retains views), keyed under dedicated scratch
+  keys (`shared-relayout-<id>`, the `nav-transition-in`/`-out` precedent)
+  so component registries and interaction state never collide with the
+  live tree. Each frame the scratch tree lays out constrained to
+  `frame.rect`'s size with a neutral interaction state (the screen-freeze
+  rule), generates one fragment, and the morph uses it with an *identity*
+  rect-map — content is already at interpolated geometry, so the
+  anisotropic-text approximation disappears for opted heroes.
+- **What does not interpolate:** font size. Reflow keeps each endpoint's
+  own text styles; a title that is 15px in the card and 24px in the header
+  still cross-fades (interpolating font size per frame would thrash the
+  raster glyph atlas — the `.scalable()` lesson — and SDF-only heroes are
+  too narrow a contract). Reflow buys line-breaking and child layout
+  tracking the box, which is where cross-fade actually fails.
+- **Cost containment:** layout + shaping scoped to the hero subtree,
+  per opted morph, per frame, for ≤ ~400ms. Budget-probe it; if a demo
+  hero blows the 4ms frame budget the escape hatch is documented
+  (`CrossFade` default is unchanged), not silently degraded.
+- **Supersedes 5.3 for opted heroes** — a re-laid fragment is regenerated
+  from the live view each frame, so live-endpoint freshness falls out.
+  Cross-fade heroes keep 5.3's generation rebind. Both retained.
+
+**Tests.** Reflow visible in a golden sequence (multi-line → single-line
+paragraph across the flight, line count changing mid-morph); endpoint
+seamlessness holds (`t = 1` re-layout equals the live destination
+pixel-exact); scratch-key isolation (no interaction-state or component
+leakage into the live tree); a frame-time probe on the demo hero; mixed
+opt-in (relayout `to`, frozen `from`) renders both correctly.
