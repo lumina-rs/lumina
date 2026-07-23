@@ -1,10 +1,37 @@
 # Interactive Gesture Transitions (swipe-back + swipe-to-dismiss)
 
-> **Status:** **Proposed** (engine primitive + lumina-ui consumers). This is the
-> larger half of the remaining navigation/presentation runtime work; the smaller,
-> self-contained half is
-> [`OVERLAY_EXIT_ANIMATION_PLAN.md`](../completed/OVERLAY_EXIT_ANIMATION_PLAN.md). Realizes
-> [`SCREEN_TRANSITION_PLAN.md`](SCREEN_TRANSITION_PLAN.md) Phase 4's
+> **Status:** **IMPLEMENTED + DEVICE-VERIFIED** (2026-07-23). All four phases
+> shipped: lumina main `f5c4c16` (spring mode + pan recognizer) with
+> device-session fixes `1242959`/`1250da0`; lumina-ui main `f8b1270`
+> (back-swipe tentative commit + sheet/drawer swipe-dismiss). Verified with
+> real touch on Android Chrome via the `navigation_demo_web` wasm harness.
+>
+> **Implementation notes — where the build deviated from this plan:**
+> - Drag signals carry **pixels**, not progress-units: handlers don't know the
+>   slide width / surface extent; the resolvers own the conversion where the
+>   viewport / layout box is known.
+> - Gesture Begin needs a **reactive bridge** (`NavPath::pending_rev`): the
+>   tentative commit deliberately mutates nothing observable, so without it no
+>   rebuild runs and the registration never reaches the resolver.
+> - Completion returns **`Keep` until the commit's rebuild lands** — an
+>   interactive pop's live tree still shows the origin at settle; clearing
+>   immediately flashes it for a frame (the discrete path commits up front and
+>   never hits this).
+> - The dismiss pan rides a **filling keyed wrapper**, not the app's content
+>   view: the gesture must cover the whole presented box, and the engine
+>   migrates in-flight pans across per-frame `set_overlay` rebuilds by key.
+> - The touch state machine gives an **armed pan first claim** before the
+>   scroll-pipeline offer — a fast swipe's first move jumps past the touch
+>   slop, and a blocking overlay would otherwise swallow it as a "scroll".
+> - `NavigationStack::back_swipe_edge_width` exists because mobile browsers
+>   and OS gesture navigation own the outermost ~20–30 px of the screen.
+>
+> Follow-ups: [`INTERACTIVE_GESTURE_FOLLOWUPS_PLAN.md`](../implementation_plans/INTERACTIVE_GESTURE_FOLLOWUPS_PLAN.md).
+>
+> This was the larger half of the remaining navigation/presentation runtime
+> work; the smaller, self-contained half is
+> [`OVERLAY_EXIT_ANIMATION_PLAN.md`](OVERLAY_EXIT_ANIMATION_PLAN.md). Realizes
+> [`SCREEN_TRANSITION_PLAN.md`](../implementation_plans/SCREEN_TRANSITION_PLAN.md) Phase 4's
 > interactive-swipe bullet and lumina-ui `docs/NAVIGATION_PLAN.md` (→ "Deferred —
 > Interactive swipe-back").
 >
