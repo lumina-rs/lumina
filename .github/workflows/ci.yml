@@ -107,7 +107,9 @@ jobs:
   # wasm implementor could satisfy, and compile-time platform detection that
   # is never macOS in a browser. This job compiles the wasm target for both
   # GPU backends and trunk-builds the browser demo end to end, which runs
-  # wasm-bindgen over the full exported surface.
+  # wasm-bindgen over the full exported surface. It also compiles every WGSL
+  # shader with the browser's own validator, which is the only thing that
+  # enforces uniformity (naga compiles that analysis out — see the test).
   wasm:
     runs-on: ubuntu-latest
     defaults:
@@ -131,6 +133,11 @@ jobs:
             lumina
             lumina/examples/web_demo
       - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
+      # Google Chrome is preinstalled on the ubuntu runner images. The runners
+      # have no GPU, so the test passes --enable-unsafe-swiftshader; SwiftShader
+      # still compiles WGSL through Tint, so validation is unaffected.
+      - name: Validate every WGSL shader in a browser
+        run: cargo test --test wgsl_web_validation -- --ignored
       - name: Install trunk
         run: |
           curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \

@@ -153,6 +153,13 @@ Web is a first-class target. All code must work on `wasm32-unknown-unknown`. Web
 
 #### WGSL Shader Rules
 
+None of these are checked natively — naga compiles its uniformity analysis out
+(`DISABLE_UNIFORMITY_REQ_FOR_FRAGMENT_STAGE`), so a violation ships green
+through every native test and golden, then fails WGSL validation on *every*
+WebGPU browser. `cargo test --test wgsl_web_validation -- --ignored` compiles
+each shader in headless Chrome and is the only gate that catches them; CI runs
+it in the `wasm` job. Run it after touching any `.wgsl`.
+
 1. **`textureSample` must be in uniform control flow.** Cannot appear inside `if`, `switch`, or any branch that depends on per-fragment data. Move samples outside branches and use the result conditionally:
    ```wgsl
    // WRONG: textureSample in non-uniform branch
@@ -325,6 +332,7 @@ cargo test --features testing --lib          # Unit tests
 cargo test --features testing                # Integration tests
 cargo test --features testing -- --ignored   # Golden tests
 UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Update baselines
+cargo test --test wgsl_web_validation -- --ignored           # WGSL, in a browser
 ```
 
 **Golden tests are mandatory for visual features.** A feature without golden tests is incomplete. Visually inspect generated PNGs—don't trust that "it runs."

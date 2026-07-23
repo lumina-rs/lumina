@@ -1,6 +1,6 @@
 # Interactive Gesture Follow-ups
 
-> **Status:** Proposed, not started. Items surfaced by the on-device
+> **Status:** Item 1 done; 2–6 proposed. Items surfaced by the on-device
 > verification of
 > [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](../completed/INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
 > (2026-07-23, Android Chrome via the `navigation_demo_web` wasm harness).
@@ -9,6 +9,8 @@
 ---
 
 ## 1. Tint/WGSL validation in CI (not gesture-specific — highest priority)
+
+**Status: DONE** — `tests/wgsl_web_validation.rs`, run by CI's `wasm` job.
 
 **Problem:** native naga does not run WebGPU's uniformity analysis, so a
 shader that calls `fwidth`/`dpdx`/`dpdy`/`textureSample` in non-uniform
@@ -19,19 +21,39 @@ fast path) made all downstream flow non-uniform, and a later border-coverage
 `fwidth` broke the entire sdf pipeline on web (fixed in `1242959`). The CI
 feature matrix builds wasm but never validates shaders against Tint.
 
-**Direction:** a CI step that validates each composed shader with a
-Tint-equivalent validator. Options, in order of fidelity:
-- `naga` with its uniformity analysis enabled (it has one; check coverage
-  against Tint's — if sufficient, this is a pure-Rust test target:
-  `cargo test shader_uniformity`),
-- Dawn's standalone `tint` CLI in CI (exact-Chrome semantics, but a C++
-  toolchain dependency — weigh against the no-C-deps-in-core rule; CI-only
-  tooling may be acceptable),
-- a headless-Chrome smoke that creates every pipeline (heaviest, also covers
-  device-lost paths).
+**Resolution.** The first option — naga with its uniformity analysis enabled
+— is not available to a library consumer, which the plan's ordering assumed
+it was. naga *has* the analysis and it is correct, but `valid/analyzer.rs`
+opens with `const DISABLE_UNIFORMITY_REQ_FOR_FRAGMENT_STAGE: bool = true`,
+and that constant zeroes the `DERIVATIVE` and `IMPLICIT_LEVEL` bits of
+`UniformityRequirements` themselves. Every requirement set is empty, so the
+enforcement site never fires. It is a private const with no feature flag or
+public switch: `ValidationFlags::all()` accepts every violation, verified
+against seven hand-written cases (derivative and `textureSample`, each inside
+a non-uniform `if`, after a non-uniform early return, after a `discard`,
+after a loop break, and through a helper function) plus the real `1242959`
+regression, which naga also accepted. Only a fork could re-enable it.
 
-Whatever the validator, it must see the **composed** shader text (after the
-prelude system), not the raw files.
+Tint is therefore the only validator, and it is reached most cheaply through
+a browser rather than a C++ toolchain. `tests/wgsl_web_validation.rs` serves
+`src/backend/shaders/*.wgsl` over an ephemeral loopback port (WebGPU needs a
+secure context), runs headless Chrome against a page that calls
+`createShaderModule` + `getCompilationInfo()` per shader — module creation is
+where WGSL validation happens, so no pipeline or bind-group layout has to be
+reconstructed — and POSTs the diagnostics back. std-only, ~1.3 s, no new
+dependency. A second test compiles a deliberately non-uniform shader and
+requires it to be *rejected*, so a browser or harness change cannot make the
+gate pass vacuously.
+
+It found a live one on first run: `sdf_text.wgsl`'s `sample_atlas_safe`
+early-returned before its `textureSample`, and its shadow call site sat
+inside a per-fragment `if`. SDF text (`text-sdf`) was broken on every browser.
+Fixed in the same change; 290 goldens pixel-identical.
+
+The plan also assumed a prelude/composition system that does not exist — each
+`.wgsl` is a complete module included verbatim by exactly one pipeline, so
+validating the files validates what ships. If that changes, the harness has
+to validate the composed text.
 
 ## 2. Sheet/drawer pan vs. inner touch drag-scroll coordination
 

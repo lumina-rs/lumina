@@ -84,12 +84,14 @@ fn median3(r: f32, g: f32, b: f32) -> f32 {
     return max(min(r, g), min(max(r, g), b));
 }
 
-// Sample atlas safely (returns empty/outside value if out of bounds)
+// Zero outside the glyph's slot in the atlas, so neighbouring glyphs never
+// bleed in. Masked rather than branched: an early return would put the sample
+// in non-uniform control flow, which WebGPU rejects.
 fn sample_atlas_safe(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
-    if (uv.x < bounds.x || uv.x > bounds.z || uv.y < bounds.y || uv.y > bounds.w) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-    return textureSample(sdf_atlas, sdf_sampler, uv);
+    let texel = textureSample(sdf_atlas, sdf_sampler, uv);
+    let in_bounds = step(bounds.x, uv.x) * step(uv.x, bounds.z)
+        * step(bounds.y, uv.y) * step(uv.y, bounds.w);
+    return texel * in_bounds;
 }
 
 // Build 2D affine transform matrix: scale -> shear -> rotate
@@ -246,12 +248,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         final_color = glyph_premult / max(final_alpha, 0.001);
     }
 
+    // Shadow offset is in UV units, negative to sample "backwards" to source.
+    // Sampled before the shadow branch: `shadow_color.a` varies per fragment,
+    // so a sample inside the branch would be in non-uniform control flow.
+    let shadow_mtsdf = sample_atlas_safe(in.uv - in.shadow_offset, in.glyph_uv_bounds);
+
     // Apply shadow if alpha > 0
     if in.shadow_color.a > 0.0 {
-        // Sample at offset for shadow
-        // Shadow offset is in UV units, negative to sample "backwards" to source
-        let shadow_uv = in.uv - in.shadow_offset;
-        let shadow_mtsdf = sample_atlas_safe(shadow_uv, in.glyph_uv_bounds);
         let shadow_sd = median3(shadow_mtsdf.r, shadow_mtsdf.g, shadow_mtsdf.b) - 0.5;
         let shadow_alpha = clamp(shadow_sd * px_range + 0.5, 0.0, 1.0) * in.shadow_color.a;
 
