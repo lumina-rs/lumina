@@ -1,11 +1,17 @@
 # Border Gradient Plan
 
-**Status:** COMPLETE — implemented 2026-07-24
+**Status:** COMPLETE — committed to main in `ebd77d0` (2026-07-24); §8 records
+the as-built deviations from this design.
 **Authored:** 2026-07-24
+**Worktree:** none — built directly on `main`.
+**Golden-suite baseline (main @ `ebd77d0`):** 303 visual goldens, 3862 unit
+tests, and `wgsl_web_validation` all pass. One known environmental failure
+under the full `-- --ignored` run: `test_clipboard_text_roundtrip` (macOS
+pasteboard contention under parallel tests — passes in isolation).
 
-Shipped as scoped, with three deviations recorded inline below (§4 dedup
-placement, §5.6 helper shape, §7 example choice). All 8 integration points
-done; nothing deferred.
+Shipped as scoped, with three deviations recorded in §8 (§4 dedup placement,
+§5.6 helper shape, §7 example choice). All 8 integration points done; nothing
+deferred.
 
 Paint the border annulus from a gradient instead of a flat colour, so an
 animated rainbow outline (`border-image: conic-gradient(...)` in CSS terms)
