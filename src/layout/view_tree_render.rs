@@ -300,9 +300,11 @@ pub struct SvgImageRequest {
 
 impl ViewTree {
     /// Collects one rasterization request per view that has an SVG source and
-    /// a non-zero laid-out size, from the main tree and every overlay tree.
-    /// Sizes are physical pixels: the laid-out size scaled by ancestor
-    /// `subtree_scale` and the given DPI `scale`.
+    /// a non-zero laid-out size, from the main tree, every overlay tree, and
+    /// both screens of an in-flight
+    /// [`ScreenTransition`](super::ScreenTransition). Sizes are physical
+    /// pixels: the laid-out size scaled by ancestor `subtree_scale` and the
+    /// given DPI `scale`.
     pub fn collect_svg_image_requests(&self, scale: f32) -> Vec<SvgImageRequest> {
         let mut requests = Vec::new();
         self.collect_svg_image_requests_into(scale, &mut requests);
@@ -316,23 +318,53 @@ impl ViewTree {
         for layer in self.overlays() {
             layer.tree.collect_svg_image_requests_into(scale, requests);
         }
+        // The two screens render from their live styles every frame, so they
+        // need the same per-frame resolve the main tree gets — without it an
+        // SVG icon composites as the bare background rect its texture tints.
+        if let Some(screens) = self.screen_transition.as_deref() {
+            screens
+                .outgoing
+                .collect_svg_image_requests_into(scale, requests);
+            screens
+                .incoming
+                .collect_svg_image_requests_into(scale, requests);
+        }
     }
 
     /// Writes resolved SVG textures into their views' styles (`texture`,
     /// `texture_mix = 1`, and the source's template flag) so the normal
-    /// image quad path renders them. Walks the main tree and every overlay
-    /// tree, mirroring [`collect_svg_image_requests`](Self::collect_svg_image_requests).
+    /// image quad path renders them. Walks the main tree, every overlay tree,
+    /// and both screens of an in-flight transition, mirroring
+    /// [`collect_svg_image_requests`](Self::collect_svg_image_requests).
+    ///
+    /// Returns whether any style actually changed — a steady-state frame
+    /// re-applies the same cached textures and reports `false`.
     pub fn apply_svg_textures(
         &mut self,
         resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
-    ) {
+    ) -> bool {
         if resolved.is_empty() {
-            return;
+            return false;
         }
-        apply_svg_textures_recursive(self.root_mut(), resolved);
+        let mut changed = apply_svg_textures_recursive(self.root_mut(), resolved);
         for layer in self.overlays_mut() {
-            layer.tree.apply_svg_textures(resolved);
+            changed |= layer.tree.apply_svg_textures(resolved);
         }
+        let screens_changed = match self.screen_transition.as_deref_mut() {
+            Some(screens) => {
+                screens.outgoing.apply_svg_textures(resolved)
+                    | screens.incoming.apply_svg_textures(resolved)
+            }
+            None => false,
+        };
+        // Screen-synced morphs froze their endpoints during the layout pass,
+        // before this one could rasterize anything — so the freeze that just
+        // went stale has to be retaken against the resolved styles, in this
+        // same frame, or the heroes fly showing bare template rects.
+        if screens_changed {
+            self.rebind_screen_morph_fragments();
+        }
+        changed | screens_changed
     }
 }
 
@@ -364,20 +396,24 @@ fn collect_svg_requests_recursive(
     }
 }
 
+/// Returns whether any view's style changed.
 fn apply_svg_textures_recursive(
     view: &mut View,
     resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
-) {
+) -> bool {
+    let mut changed = false;
     if let Some(source) = view.svg_image.as_ref()
         && let Some(&texture) = resolved.get(&view.id())
     {
+        changed = view.style.texture != texture || view.style.texture_mix != 1.0;
         view.style.texture = texture;
         view.style.texture_mix = 1.0;
         view.style.texture_is_template = source.template;
     }
     for child in &mut view.children {
-        apply_svg_textures_recursive(child, resolved);
+        changed |= apply_svg_textures_recursive(child, resolved);
     }
+    changed
 }
 
 // ==========================================================================
@@ -2719,6 +2755,51 @@ mod svg_image_tests {
         let icon_view = &overlay.tree.root().children[0];
         assert_eq!(icon_view.style.texture, TextureId(9));
         assert!(icon_view.style.texture_is_template);
+    }
+
+    #[test]
+    fn collect_and_apply_cover_screen_transition_trees() {
+        use crate::api::Transition;
+        use crate::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle};
+
+        let screen = |icon_size: f32| {
+            let root = View::new()
+                .with_style(|s| s.width(200.0).height(200.0))
+                .child(icon(icon_size));
+            let mut tree = ViewTree::new(root).expect("screen tree");
+            tree.compute_layout(200.0, 200.0).expect("layout");
+            tree
+        };
+
+        let mut tree = ViewTree::new(View::new()).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+        tree.begin_screen_transition(ScreenTransition::new(
+            screen(16.0),
+            screen(24.0),
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        ));
+
+        let requests = tree.collect_svg_image_requests(2.0);
+        assert_eq!(requests.len(), 2, "both screens' icons must be collected");
+        let mut sizes: Vec<u32> = requests.iter().map(|r| r.width).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, vec![32, 48]);
+
+        let mut resolved = HashMap::new();
+        for (i, request) in requests.iter().enumerate() {
+            resolved.insert(request.view_id, TextureId(i as u32 + 1));
+        }
+        tree.apply_svg_textures(&resolved);
+
+        let screens = tree.screen_transition().expect("transition installed");
+        for screen in [&screens.outgoing, &screens.incoming] {
+            let icon_view = &screen.root().children[0];
+            assert_ne!(icon_view.style.texture, TextureId(0));
+            assert_eq!(icon_view.style.texture_mix, 1.0);
+            assert!(icon_view.style.texture_is_template);
+        }
     }
 
     #[test]
