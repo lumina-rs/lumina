@@ -47,6 +47,19 @@ enum YieldOutcome {
     Exhausted,
 }
 
+/// Whether a candidate pan filters the same screen edge a declining pan already
+/// certified the press against — in which case the candidate's own strip width
+/// is not re-tested (see [`ViewTree::yield_pan_to_next_ancestor`]).
+///
+/// `None` on either side is never a match: a pan that arms anywhere claims no
+/// side, and neither grants nor inherits an exemption.
+fn same_edge(
+    candidate: Option<crate::api::PanEdge>,
+    declined: Option<crate::api::PanEdge>,
+) -> bool {
+    matches!((candidate, declined), (Some(a), Some(b)) if a == b)
+}
+
 impl ViewTree {
     // ==========================================================================
     // Event Dispatch (Public API)
@@ -1905,6 +1918,7 @@ impl ViewTree {
                     let pan = self.pan_interaction.as_ref()?;
                     let pan_view = pan.pan_view();
                     let (x, y) = pan.start();
+                    let declined_edge = pan.edge();
                     let accepted = !matches!(
                         self.fire_pan_handler(pan_view, PanPhase::Begin { x, y }),
                         None | Some(EventResult::Propagate)
@@ -1922,7 +1936,7 @@ impl ViewTree {
                         }
                         return Some(true);
                     }
-                    match self.yield_pan_to_next_ancestor(pan_view, x, y, event) {
+                    match self.yield_pan_to_next_ancestor(pan_view, declined_edge, x, y, event) {
                         // The re-armed pan's threshold is already met — loop to
                         // offer its `Begin` this same frame.
                         YieldOutcome::Crossed => continue,
@@ -1964,9 +1978,22 @@ impl ViewTree {
     /// slop. Replaces [`pan_interaction`](Self::pan_interaction) with the
     /// re-armed pan, or clears it when no ancestor matches. The outcome tells
     /// the caller whether that pan's threshold is already crossed.
+    ///
+    /// A pan filtering the **same side** as the declining one (`declined_edge`)
+    /// is eligible however narrow its own strip. Strip width answers "is this an
+    /// edge drag?", and arming already answered it — for this side, with the
+    /// widest number in play. Re-asking here with a different recognizer's
+    /// number would re-litigate a settled fact and open a dead band between the
+    /// two: a press inside a screen's wide back-swipe strip but outside a
+    /// drawer's narrow one would arm the back-swipe, be declined, and then reach
+    /// nothing at all. Width is a property of the edge on this platform, not of
+    /// each recognizer on it. A pan on a *different* side still has to pass its
+    /// own filter, and a declining pan that arms anywhere (`None`) certifies no
+    /// side, so everything behind it is filtered normally.
     fn yield_pan_to_next_ancestor(
         &mut self,
         declined: ViewId,
+        declined_edge: Option<crate::api::PanEdge>,
         start_x: f32,
         start_y: f32,
         event: &PointerEvent,
@@ -1980,7 +2007,8 @@ impl ViewTree {
                 .view_at(id)
                 .and_then(|v| v.pan_config())
                 .map(|c| c.gesture)
-                && self.pan_press_within_edge(id, gesture, start_x, start_y)
+                && (same_edge(gesture.edge, declined_edge)
+                    || self.pan_press_within_edge(id, gesture, start_x, start_y))
             {
                 let mut pan = PanInteraction::new(id, gesture, start_x, start_y, Instant::now());
                 if touch {
@@ -5297,6 +5325,113 @@ mod tests {
                     translation_y: 3.0
                 }),
                 "an overlay the gesture itself presented must not swallow the drag driving it"
+            );
+        }
+
+        #[test]
+        fn yield_to_the_same_edge_ignores_a_narrower_ancestor_strip() {
+            let outer_begins = Rc::new(RefCell::new(0));
+            let middle_begins = Rc::new(RefCell::new(0));
+            let outer_phases = Rc::new(RefCell::new(Vec::new()));
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, _clicks) = nested_pan_tree(
+                // The drawer's strip is the platform default …
+                leading_pan().edge_width(20.0),
+                counting_handler(
+                    outer_begins.clone(),
+                    outer_phases.clone(),
+                    EventResult::Consume,
+                ),
+                // … while the screen widened its back-swipe strip, as an app
+                // does where the browser owns the outermost pixels.
+                leading_pan().edge_width(80.0),
+                counting_handler(
+                    middle_begins.clone(),
+                    phases.clone(),
+                    EventResult::Propagate,
+                ),
+            );
+            let mut state = InteractionContext::new();
+            let outer_id = tree.find_view_by_key("outer").unwrap();
+
+            // Press in the band between the two widths: inside the wide strip,
+            // outside the narrow one.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(50.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(80.0, 25.0),
+                PointerEventKind::Move,
+            );
+
+            assert_eq!(
+                *middle_begins.borrow(),
+                1,
+                "the wide strip armed and declined"
+            );
+            assert_eq!(
+                *outer_begins.borrow(),
+                1,
+                "the same edge takes the drag however narrow its own strip — \
+                 re-testing width here would strand the press in a dead band"
+            );
+            assert_eq!(
+                tree.captured_view,
+                Some(outer_id),
+                "the ancestor owns the sequence"
+            );
+        }
+
+        #[test]
+        fn an_edgeless_decline_grants_no_edge_exemption() {
+            let outer_begins = Rc::new(RefCell::new(0));
+            let middle_begins = Rc::new(RefCell::new(0));
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = nested_pan_tree(
+                leading_pan().edge_width(20.0),
+                counting_handler(outer_begins.clone(), phases.clone(), EventResult::Consume),
+                // Arms anywhere, so it certifies no side when it declines.
+                PanGesture::new(PanAxis::Horizontal),
+                counting_handler(
+                    middle_begins.clone(),
+                    phases.clone(),
+                    EventResult::Propagate,
+                ),
+            );
+            let mut state = InteractionContext::new();
+
+            // Mid-screen: nowhere near the outer pan's leading strip.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(200.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(240.0, 25.0),
+                PointerEventKind::Move,
+            );
+
+            assert_eq!(
+                *middle_begins.borrow(),
+                1,
+                "the edgeless pan was offered it"
+            );
+            assert_eq!(
+                *outer_begins.borrow(),
+                0,
+                "an edge pan still filters a drag that started nowhere near its edge"
+            );
+            assert!(tree.pan_interaction.is_none());
+
+            tree.handle_pointer_event(&mut state, pointer_event(240.0, 25.0), PointerEventKind::Up);
+            assert_eq!(
+                clicks.load(Ordering::SeqCst),
+                0,
+                "press began off the button"
             );
         }
 

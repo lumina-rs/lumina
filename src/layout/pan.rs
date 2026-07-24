@@ -151,6 +151,13 @@ impl PanInteraction {
         self.gesture.axis
     }
 
+    /// The edge this pan filters on, or `None` if it arms anywhere in its view.
+    /// Arming certified the press against it, so a pan that declines can pass
+    /// this on as the side the drag belongs to.
+    pub(crate) fn edge(&self) -> Option<crate::api::PanEdge> {
+        self.gesture.edge
+    }
+
     /// Moves the origin to `(x, y)`, discarding accumulated translation and
     /// velocity history.
     ///

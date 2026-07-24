@@ -180,11 +180,32 @@ green under recognizer-level tests. Touch-path only, so no golden; the
 lumina-ui golden suite is broadly stale on main (128/136 failing before and
 after this change, identical sets).
 
-**Known constraint, owned by §5.** The open-pan uses the default 20 px edge
-strip. Where an app widens the back-swipe strip for mobile browsers (the web
-demo uses 80 px), a press between 20 and 80 px matches the back-swipe but not
-the drawer, so the yield finds nothing. Both strips want the platform's real
-gesture-exclusion zone, which is §5's subject — not a second knob here.
+**Mismatched strip widths — fixed at the hand-off, not with a knob.** The
+open-pan uses the default 20 px strip while an app may widen the back-swipe
+strip for mobile browsers (the web demo uses 80 px). A press between the two
+armed the back-swipe, was declined, and then reached nothing: the yield
+re-tested the same press against the narrower number, and the band died.
+
+The fix is that strip width stops being a per-recognizer filter at hand-off. A
+pan filtering the **same side** as the declining one is now eligible however
+narrow its own strip: width answers "is this an edge drag?", arming already
+answered it for this side, and re-asking with a different recognizer's number
+re-litigates a settled fact. A *different* side still passes its own filter, and
+an edgeless decline certifies no side so everything behind it is filtered
+normally. Net effect: the widest strip on a side defines that side's catch zone
+and every recognizer on it participates. No second knob to keep in sync — the
+correct width is a platform fact, not an app preference.
+
+The same asymmetry has a second site: `arm_pan` returns at the first pan config
+it finds whether or not the filter matched, so a *narrow* nearer strip shadows a
+wider ancestor one (the reverse pairing). Left deliberately alone — that early
+return is what lets a sheet's body pan shadow the stack's edge pan — and it is
+unreachable today, since only the ancestor-side width is app-configurable.
+
+**Still owned by §5.** Both strips are local guesses at one platform fact: how
+much of an edge can actually receive presses. The real fix is a single resolved
+edge inset per side, published by the engine from gesture-exclusion rects, after
+which `back_swipe_edge_width` stops being an app-tuned number at all.
 
 ## 4. Rubber-band overdrag
 
