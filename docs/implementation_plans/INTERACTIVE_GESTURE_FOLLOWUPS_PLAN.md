@@ -1,6 +1,6 @@
 # Interactive Gesture Follow-ups
 
-> **Status:** Item 1 done, item 2 engine-side done; 3–6 proposed. Items surfaced by the on-device
+> **Status:** Items 1 and 2 done; 3–6 proposed. Items surfaced by the on-device
 > verification of
 > [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](../completed/INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
 > (2026-07-23, Android Chrome via the `navigation_demo_web` wasm harness).
@@ -63,7 +63,8 @@ inside a sheet can never be touch-drag-scrolled: the sheet drags instead.
 Touch drag-scroll exists (`TouchMode::Scrolling`), so this is a live conflict,
 merely invisible in today's demos (no scrollable sheet content).
 
-**Status: engine done; needs the lumina-ui half to hand off.**
+**Status: DONE** — engine on `lumina` main, widget on `lumina-ui` main
+(`scroll_view` returns `Propagate` at its content edge).
 
 **The conflict was total, not marginal.** The 5 px / 8 px gap is not the
 mechanism — the scroller was never offered the gesture at all. `drive_pan_move`
