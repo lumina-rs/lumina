@@ -22,6 +22,7 @@ fn plain_group(x: f32, y: f32, w: f32, h: f32, color: Color) -> ClippedQuadGroup
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }
 }
@@ -42,6 +43,7 @@ fn stencil_group(bounds: [f32; 4], corner_radii: [f32; 4], quads: Vec<Quad>) -> 
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }
 }

@@ -1040,6 +1040,59 @@ impl BlitPipeline {
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
     ) -> PremultCompositePipeline {
+        // Premultiplied "over": src.rgb + dst.rgb·(1 - src.a). The source is
+        // already premultiplied, so colour is added straight, not re-scaled by
+        // src.a as plain ALPHA_BLENDING would.
+        self.create_premult_variant(
+            device,
+            target_format,
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            "Premultiplied Composite",
+        )
+    }
+
+    /// Creates a premultiplied-source variant that **adds** into its target
+    /// instead of compositing over it — the `plus-lighter` operator.
+    ///
+    /// Both channels take `src + dst`, which for premultiplied sources is
+    /// exactly weighted addition of the colours *and* their coverages. Use it
+    /// to accumulate isolated layers over transparent black
+    /// ([`IsolatedLayer`](crate::layout::IsolatedLayer)): layers whose weights
+    /// sum to `1` then reproduce identical content exactly, where source-over
+    /// would sag toward whatever lay beneath. Adding onto opaque scene content
+    /// instead is the mistake this operator invites — the destination must be
+    /// an isolated accumulation, or the backdrop is counted twice.
+    pub fn create_premult_add_variant(
+        &self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+    ) -> PremultCompositePipeline {
+        self.create_premult_variant(
+            device,
+            target_format,
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+            "Premultiplied Add",
+        )
+    }
+
+    fn create_premult_variant(
+        &self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        blend: wgpu::BlendState,
+        label: &str,
+    ) -> PremultCompositePipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Blit Shader (Premultiplied Composite Variant)"),
             source: wgpu::ShaderSource::Wgsl(
@@ -1052,13 +1105,13 @@ impl BlitPipeline {
         let texture_layout = self.copy_pipeline.get_bind_group_layout(1);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Premultiplied Composite Pipeline Layout"),
+            label: Some(&format!("{label} Pipeline Layout")),
             bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Premultiplied Composite Pipeline"),
+            label: Some(&format!("{label} Pipeline")),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -1071,10 +1124,7 @@ impl BlitPipeline {
                 entry_point: Some("fs_premult_composite"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    // Premultiplied "over": src.rgb + dst.rgb·(1 - src.a). The source
-                    // is already premultiplied, so colour is added straight, not
-                    // re-scaled by src.a as plain ALPHA_BLENDING would.
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1097,7 +1147,7 @@ impl BlitPipeline {
         PremultCompositePipeline {
             pipeline,
             source_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Premultiplied Composite Source Sampler"),
+                label: Some(&format!("{label} Source Sampler")),
                 address_mode_u: wgpu::AddressMode::ClampToEdge,
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
                 mag_filter: wgpu::FilterMode::Linear,

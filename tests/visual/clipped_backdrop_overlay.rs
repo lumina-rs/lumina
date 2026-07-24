@@ -82,6 +82,7 @@ fn clipped_backdrop_overlay_single_panel() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         },
         // Overlay group — glass panel deferred to Phase N
@@ -94,6 +95,7 @@ fn clipped_backdrop_overlay_single_panel() {
             overlay_index: Some(0),
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         },
     ];

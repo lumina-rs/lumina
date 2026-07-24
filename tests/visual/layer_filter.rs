@@ -61,6 +61,7 @@ fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }
 }
@@ -1003,6 +1004,7 @@ fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> Positione
         text_scale: 1.0,
         scroll_container_key: None,
         filter_layer: filter.map(|f| f.identity()),
+        isolated_layer: None,
         view_key: None,
         edit_info: None,
         scalable: false,
@@ -1245,6 +1247,7 @@ fn filter_blur_softens_styled_text() {
         text_scale: 1.0,
         scroll_container_key: None,
         filter_layer: filter.map(|f| f.identity()),
+        isolated_layer: None,
         view_key: None,
         edit_info: None,
         scalable: false,

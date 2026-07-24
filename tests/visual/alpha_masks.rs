@@ -29,6 +29,7 @@ fn masked_group(
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }
 }
@@ -195,6 +196,7 @@ fn golden_alpha_mask_mixed_groups() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         },
         // Masked foreground

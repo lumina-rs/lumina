@@ -997,6 +997,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key,
     });
 }
@@ -1678,6 +1679,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1695,6 +1697,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
         ];
@@ -1720,6 +1723,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1737,6 +1741,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
         ];
@@ -1765,6 +1770,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1782,6 +1788,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
             ClippedQuadGroup {
@@ -1799,6 +1806,7 @@ mod tests {
                 overlay_index: None,
                 screen_layer: None,
                 shared_element: false,
+                isolated_layer: None,
                 scroll_container_key: None,
             },
         ];

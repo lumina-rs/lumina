@@ -1220,6 +1220,20 @@ pub struct CompositorResources {
     /// built at the compositor render format, beside `layer_filter_color`.
     pub layer_filter_shadow: Option<DropShadowPipeline>,
 
+    /// Pool of render-format targets for the isolation arm. An
+    /// [`IsolatedLayer`](crate::layout::IsolatedLayer) sum needs two exact-size
+    /// targets: one scratch the layers flatten into one at a time, and one
+    /// accumulation the weighted results add up in. Sized with `acquire_exact`
+    /// for the same reason the filter pool is — each target *is* a viewport.
+    pub isolation_pool: Option<ViewTreeTargetPool>,
+
+    /// Weighted **addition** of a premultiplied layer into the isolation
+    /// accumulation — `plus-lighter`. The sibling of
+    /// [`layer_filter_composite`](Self::layer_filter_composite), differing only
+    /// in blend state; the sum then composites into the scene through that
+    /// source-over one. Lazily built at the compositor render format.
+    pub isolation_add: Option<PremultCompositePipeline>,
+
     // === High-level text API resources ===
     // These are initialized when CompositorBuilder::with_text() is used.
     // Requires the `text` feature.

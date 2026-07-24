@@ -1124,6 +1124,9 @@ fn generate_clipped_scene_recursive(
             // `hash_traversal_context` already folds `current_filter`, so a replay
             // only happens when the inherited filter still matches.
             filter_layer: effective_filter.map(FilterRegion::identity),
+            // Isolation is applied by the shared-element collectors, which tag
+            // their fragments' glyphs after generation; tree walks never set it.
+            isolated_layer: None,
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
             scalable: tc.scalable,

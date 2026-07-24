@@ -1038,6 +1038,12 @@ pub struct QueuedText {
     /// chain) so it blurs with the layer's quads. Carried over from
     /// [`crate::layout::PositionedText::filter_layer`].
     pub filter_layer: Option<u64>,
+    /// Identity of the [`IsolatedLayer`](crate::layout::IsolatedLayer) this
+    /// text belongs to, if any. When set, the compositor renders this glyph
+    /// into that layer's offscreen target so it flattens with the layer's
+    /// quads and takes the layer's weight in the sum. Carried over from
+    /// [`crate::layout::PositionedText::isolated_layer`].
+    pub isolated_layer: Option<u64>,
     /// The view's own key, if set. Used as the preferred cache key for
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
@@ -2176,6 +2182,7 @@ mod tests {
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2231,6 +2238,7 @@ mod tests {
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2285,6 +2293,7 @@ mod tests {
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2642,6 +2651,7 @@ mod tests {
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
         };

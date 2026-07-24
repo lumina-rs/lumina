@@ -599,6 +599,8 @@ impl Compositor {
                 masked_blit: None,
                 alpha_mask_pool: None,
                 layer_filter_pool: None,
+                isolation_pool: None,
+                isolation_add: None,
                 layer_filter_composite: None,
                 layer_filter_color: None,
                 layer_filter_shadow: None,
@@ -790,6 +792,8 @@ impl Compositor {
                 masked_blit: None,
                 alpha_mask_pool: None,
                 layer_filter_pool: None,
+                isolation_pool: None,
+                isolation_add: None,
                 layer_filter_composite: None,
                 layer_filter_color: None,
                 layer_filter_shadow: None,
@@ -1120,6 +1124,8 @@ impl Compositor {
             masked_blit: None,
             alpha_mask_pool: None,
             layer_filter_pool: None,
+            isolation_pool: None,
+            isolation_add: None,
             layer_filter_composite: None,
             layer_filter_color: None,
             layer_filter_shadow: None,
@@ -1677,6 +1683,8 @@ impl Compositor {
             masked_blit: None,
             alpha_mask_pool: None,
             layer_filter_pool: None,
+            isolation_pool: None,
+            isolation_add: None,
             layer_filter_composite: None,
             layer_filter_color: None,
             layer_filter_shadow: None,
@@ -4270,6 +4278,7 @@ impl Compositor {
             Option<String>,
             Option<crate::layout::FilterRegion>,
             Option<u64>,
+            Option<crate::layout::IsolatedLayer>,
         )> = Vec::with_capacity(groups.len());
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
@@ -4286,7 +4295,10 @@ impl Compositor {
             // in those RTTs too — the shader maps clip_position back to
             // content space via viewport_offset before testing.
             let scale = self.state.scale_factor;
-            let phys_clip = if group.alpha_mask.is_some() || group.filter.is_some() {
+            let phys_clip = if group.alpha_mask.is_some()
+                || group.filter.is_some()
+                || group.isolated_layer.is_some()
+            {
                 [0.0, 0.0, 100_000.0, 100_000.0]
             } else {
                 match group.clip_rect {
@@ -4308,7 +4320,10 @@ impl Compositor {
                 group.shared_element,
                 group.scroll_container_key.as_deref(),
             );
-            let bandable = !cuts.is_empty() && group.filter.is_none() && group.alpha_mask.is_none();
+            let bandable = !cuts.is_empty()
+                && group.filter.is_none()
+                && group.alpha_mask.is_none()
+                && group.isolated_layer.is_none();
             let straddles_cut = bandable
                 && instances.windows(2).any(|w| {
                     super::z_band::band_of(cuts, w[0].position[2])
@@ -4342,6 +4357,7 @@ impl Compositor {
                         group.scroll_container_key.clone(),
                         group.filter.clone(),
                         layer_filter_cache_key(group, scale),
+                        group.isolated_layer.clone(),
                     ));
                 }
             } else {
@@ -4356,6 +4372,7 @@ impl Compositor {
                     group.scroll_container_key.clone(),
                     group.filter.clone(),
                     layer_filter_cache_key(group, scale),
+                    group.isolated_layer.clone(),
                 ));
             }
         }
@@ -4542,7 +4559,7 @@ impl Compositor {
         // text into max_z the same way (`SortedRenderData::from_items`).
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, _, _, instances, _, _, _)| {
+            .flat_map(|(_, _, _, _, _, _, instances, _, _, _, _)| {
                 instances.iter().map(|q| q.position[2])
             })
             .fold(1.0_f32, |acc, z| acc.max(z));
@@ -4581,13 +4598,16 @@ impl Compositor {
             scroll_key,
             filter,
             filter_cache_key,
+            isolated_layer,
         ) in converted_groups
         {
             // Skip truly-empty groups — but a filtered group with no quads of its
             // own is not empty: it may carry text routed into its layer RTT (a
             // standalone blurred label), so it still needs a group range for the
             // filter arm to render and composite.
-            if instances.is_empty() && filter.is_none() {
+            // …and neither is an isolated layer holding only text (a hero
+            // whose flying content is a bare label).
+            if instances.is_empty() && filter.is_none() && isolated_layer.is_none() {
                 continue;
             }
 
@@ -4716,6 +4736,7 @@ impl Compositor {
                 overlay_index,
                 screen_layer,
                 shared_element,
+                isolated_layer,
                 scroll_container_key: scroll_key,
                 z_band,
                 // Filled by the filtered-text phase below (matched to this group
@@ -4726,7 +4747,45 @@ impl Compositor {
                 filter_text_styled: Vec::new(),
                 #[cfg(feature = "text")]
                 filter_text_sdf: Vec::new(),
+                // Filled by the isolated-layer text phase below, matched to
+                // this group by layer identity.
+                #[cfg(feature = "text")]
+                layer_text_plain: Vec::new(),
+                #[cfg(feature = "text")]
+                layer_text_styled: Vec::new(),
+                #[cfg(feature = "text")]
+                layer_text_sdf: Vec::new(),
             });
+        }
+
+        // Every layer of one sum must render in the same band. The bands are
+        // drawn in separate passes over `group_ranges`, and the accumulation
+        // buffer a sum blends into lives inside one such pass — layers split
+        // across bands would each composite alone, silently degrading the sum
+        // back to source-over. Their z values genuinely differ (a morph
+        // stacks `to` beneath `from`), so a text cut between them is possible;
+        // the sum composites atomically anyway, so the whole of it belongs at
+        // its lowest layer's band.
+        {
+            let mut band_of_sum: std::collections::HashMap<u64, u32> =
+                std::collections::HashMap::new();
+            for gr in &group_ranges {
+                if let Some(layer) = gr.isolated_layer.as_ref() {
+                    band_of_sum
+                        .entry(layer.sum)
+                        .and_modify(|b| *b = (*b).min(gr.z_band))
+                        .or_insert(gr.z_band);
+                }
+            }
+            for gr in &mut group_ranges {
+                if let Some(band) = gr
+                    .isolated_layer
+                    .as_ref()
+                    .and_then(|layer| band_of_sum.get(&layer.sum))
+                {
+                    gr.z_band = *band;
+                }
+            }
         }
 
         // Generate edit decoration quads (caret, selection) from queued text.
@@ -5714,6 +5773,17 @@ impl Compositor {
             pool.reset();
         }
 
+        // The same for this frame's isolation targets (each sum's scratch and
+        // accumulation). Not gated on a `needs_` flag: an isolated layer is
+        // discovered inside the draw loop, and a pool that is never returned
+        // fills up over a handful of frames and then starts refusing targets
+        // mid-flight — the morph silently loses a fragment.
+        if let Some(resources) = self.resources.as_mut()
+            && let Some(pool) = resources.isolation_pool.as_mut()
+        {
+            pool.reset();
+        }
+
         // Retire filter-layer cache entries unused for a few frames into the cache's
         // reuse pool (so an animating filter recycles textures rather than churning).
         self.layer_filter_cache.end_frame(self.frame_number, 4);
@@ -5789,6 +5859,21 @@ impl Compositor {
             tracing::debug!(
                 "vibrant text inside a layer filter is not blurred yet (it samples \
                  the live backdrop); rendering it unfiltered"
+            );
+        }
+
+        // Isolated-layer text carves out the same way and for the same reason:
+        // a morph fragment's glyphs must flatten *with* their layer's quads so
+        // the pair's weighted sum sees one finished image per endpoint. Left in
+        // normal flow they would composite source-over above the sum and bring
+        // the cross-fade sag back with them.
+        let (isolated_text, all_text): (Vec<_>, Vec<_>) = all_text
+            .into_iter()
+            .partition(super::clip_planning::is_isolation_carved_text);
+        if all_text.iter().any(|t| t.isolated_layer.is_some()) {
+            tracing::debug!(
+                "vibrant text inside an isolated layer cannot flatten with it (it \
+                 samples the live backdrop); compositing it above the sum"
             );
         }
 
@@ -6138,6 +6223,63 @@ impl Compositor {
                 group_ranges[gi].filter_text_plain = pg;
                 group_ranges[gi].filter_text_styled = sg;
                 group_ranges[gi].filter_text_sdf = sdfg;
+            }
+        }
+
+        // Isolated-layer text: the filtered-text phase's shape, one layer at a
+        // time — accumulate each layer's glyphs in *its* local space so the
+        // isolation arm can draw them into the layer's target between the
+        // quad pass and the weighted add. No cache key to extend: an isolated
+        // layer is rebuilt every frame (its weight moves every frame), so
+        // there is nothing to reuse across frames.
+        {
+            // Keyed order, not hash order: the layers' glyphs land in the shared
+            // atlas in iteration order, so a `HashMap` here makes the atlas
+            // layout — and with it every glyph's texel sampling — vary run to
+            // run. Ids are handed out in paint order, so this is paint order.
+            let mut by_layer: std::collections::BTreeMap<u64, Vec<_>> =
+                std::collections::BTreeMap::new();
+            for t in isolated_text {
+                if let Some(id) = t.isolated_layer {
+                    by_layer.entry(id).or_default().push(t);
+                }
+            }
+            for (id, items) in by_layer {
+                let Some(gi) = group_ranges
+                    .iter()
+                    .position(|gr| gr.isolated_layer.as_ref().map(|l| l.id) == Some(id))
+                else {
+                    continue;
+                };
+                // Only isolated groups reach this arm; a missing layer is a
+                // grouping bug upstream — skip rather than panic.
+                let Some(layer) = group_ranges[gi].isolated_layer.as_ref() else {
+                    continue;
+                };
+                let (origin_x, origin_y) = (layer.bounds[0], layer.bounds[1]);
+                let shifted: Vec<_> = items
+                    .into_iter()
+                    .map(|mut t| {
+                        t.position[0] -= origin_x;
+                        t.position[1] -= origin_y;
+                        // Full-bleed: the layer's rounded clip applies at the
+                        // composite, exactly as its quads' does.
+                        t.clip_bounds = None;
+                        t
+                    })
+                    .collect();
+                let (pg, sg, sdfg, _vg) = accumulate_phase(
+                    &shifted,
+                    &mut self.state,
+                    self.resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?,
+                    queue,
+                    scale,
+                )?;
+                group_ranges[gi].layer_text_plain = pg;
+                group_ranges[gi].layer_text_styled = sg;
+                group_ranges[gi].layer_text_sdf = sdfg;
             }
         }
 
@@ -6702,6 +6844,20 @@ impl Compositor {
             std::collections::HashSet::new();
         let mut gi = 0;
 
+        /// The isolation accumulation currently open: the target its layers add
+        /// into, the scratch they flatten through, and the extent both share.
+        /// At most one is open at a time — a sum's layers are consecutive in
+        /// paint order and land in one band, so nothing interleaves between
+        /// them (see the band-unification pass in `render_clipped_quads`).
+        struct OpenSum {
+            sum: u64,
+            accumulation: usize,
+            scratch: usize,
+            width: u32,
+            height: u32,
+        }
+        let mut open_sum: Option<OpenSum> = None;
+
         while gi < group_ranges.len() {
             let gr = &group_ranges[gi];
 
@@ -6710,7 +6866,352 @@ impl Compositor {
                 continue;
             }
 
-            if let Some(filter_region) = gr.filter.clone() {
+            if let Some(layer) = gr.isolated_layer.clone() {
+                // --- Isolated layer: group → own target, flattened → weighted sum ---
+                //
+                // Layers sharing a `sum` add together over transparent black and
+                // the last one composites the total into the scene source-over
+                // through the rounded clip. Isolation is what makes the addition
+                // right: the scene beneath never enters the sum, so it is never
+                // counted twice, and two weights adding to 1 reproduce identical
+                // content exactly. Flattening per layer is the other half — the
+                // weight scales each finished image, so content within one layer
+                // never blends with itself.
+                //
+                // A sum with a single visible layer skips the accumulation
+                // entirely and composites its scratch at the layer's weight:
+                // the same arithmetic, one target and one pass cheaper. That is
+                // the common case at both ends of a morph's flight.
+
+                // Two exact-size targets per concurrent sum (scratch +
+                // accumulation), for the ten concurrent morphs the
+                // shared-element band allows, plus slack.
+                const POOL_CAPACITY: usize = 24;
+
+                let device = self
+                    .state
+                    .stored_device
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let queue = self
+                    .state
+                    .stored_queue
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                // Layer extent in physical px. The origin keeps its fractional
+                // part: the quad pass shifts by it through `viewport_offset`
+                // and the text was pre-shifted by the logical original, so
+                // rounding here would slide the glyphs off the quads.
+                let [bx, by, bw, bh] = layer.bounds;
+                let origin_x = bx * scale;
+                let origin_y = by * scale;
+                let layer_w = ((bw * scale).ceil() as u32).max(1);
+                let layer_h = ((bh * scale).ceil() as u32).max(1);
+
+                let format = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources.sdf_pipeline.surface_format()
+                };
+                {
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    if resources.isolation_pool.is_none() {
+                        resources.isolation_pool = Some(
+                            crate::compositor::resources::ViewTreeTargetPool::with_capacity(
+                                format,
+                                POOL_CAPACITY,
+                            ),
+                        );
+                    }
+                    if resources.isolation_add.is_none() {
+                        resources.isolation_add = Some(
+                            resources
+                                .blit_pipeline
+                                .create_premult_add_variant(&device, format),
+                        );
+                    }
+                    if resources.layer_filter_composite.is_none() {
+                        resources.layer_filter_composite = Some(
+                            resources
+                                .blit_pipeline
+                                .create_premult_composite_variant(&device, format),
+                        );
+                    }
+                }
+
+                // A sum's layers share an extent; reuse the open scratch rather
+                // than holding a second identical target for the frame.
+                let reuse = open_sum
+                    .as_ref()
+                    .filter(|s| s.sum == layer.sum && s.width == layer_w && s.height == layer_h)
+                    .map(|s| s.scratch);
+                let scratch_idx = match reuse {
+                    Some(idx) => Some(idx),
+                    None => {
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources
+                            .isolation_pool
+                            .as_mut()
+                            .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h))
+                    }
+                };
+                let Some(scratch_idx) = scratch_idx else {
+                    tracing::warn!(
+                        sum = layer.sum,
+                        "isolation pool exhausted; skipping a morph fragment"
+                    );
+                    gi += 1;
+                    continue;
+                };
+                let scratch_view = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed("isolation pool not available".into())
+                    })?;
+                    pool.get(scratch_idx).view.clone()
+                };
+
+                // Flatten this layer: quads source-over into a cleared target,
+                // then its glyphs over them. The clear runs even with no quads —
+                // a text-only layer must not inherit the previous one's pixels.
+                let mut layer_uniforms =
+                    SdfFrameUniforms::without_cursor([layer_w as f32, layer_h as f32], time)
+                        .with_blend_space(self.blend_space())
+                        .with_debug_mode(self.state.debug_mode)
+                        .with_scale(self.state.scale_factor);
+                layer_uniforms.viewport_offset = [origin_x, origin_y];
+                let layer_uniforms_offset = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources
+                        .sdf_pipeline
+                        .write_frame_uniforms(&queue, &layer_uniforms)
+                };
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mut layer_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Isolated Layer Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &scratch_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    layer_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    layer_pass.set_bind_group(
+                        2,
+                        resources.sdf_pipeline.frame_uniforms_bind_group(),
+                        &[layer_uniforms_offset],
+                    );
+                    layer_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    layer_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                    if gr.content_count() > 0 {
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut layer_pass,
+                            &self.state.scaled_quad_buffer,
+                            gr.content_start(),
+                            gr.content_count(),
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                    }
+                }
+
+                #[cfg(feature = "text")]
+                if !gr.layer_text_plain.is_empty()
+                    || !gr.layer_text_styled.is_empty()
+                    || !gr.layer_text_sdf.is_empty()
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    render_text_ranges_to_rtt(
+                        resources,
+                        &device,
+                        &queue,
+                        encoder,
+                        &scratch_view,
+                        &gr.layer_text_plain,
+                        &gr.layer_text_styled,
+                        &gr.layer_text_sdf,
+                        self.state.text_buffer_capacity,
+                        layer_w,
+                        layer_h,
+                    )?;
+                }
+
+                // Where the flattened layer goes: straight to the scene when it
+                // is the whole sum, otherwise added into the accumulation.
+                let alone = layer.last && open_sum.is_none();
+                if !alone {
+                    let opening = open_sum.is_none();
+                    if opening {
+                        let accumulation = {
+                            let resources = self
+                                .resources
+                                .as_mut()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            resources
+                                .isolation_pool
+                                .as_mut()
+                                .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h))
+                        };
+                        let Some(accumulation) = accumulation else {
+                            tracing::warn!(
+                                sum = layer.sum,
+                                "isolation pool exhausted; skipping a morph fragment"
+                            );
+                            gi += 1;
+                            continue;
+                        };
+                        open_sum = Some(OpenSum {
+                            sum: layer.sum,
+                            accumulation,
+                            scratch: scratch_idx,
+                            width: layer_w,
+                            height: layer_h,
+                        });
+                    }
+                    let Some(state) = open_sum.as_ref() else {
+                        gi += 1;
+                        continue;
+                    };
+                    let (accumulation_view, resources) = {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed("isolation pool not available".into())
+                        })?;
+                        (pool.get(state.accumulation).view.clone(), resources)
+                    };
+                    let add = resources.isolation_add.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed("isolation add not initialized".into())
+                    })?;
+                    add.encode(
+                        encoder,
+                        &device,
+                        &crate::backend::pipelines::PremultCompositeParams {
+                            source: &scratch_view,
+                            target: &accumulation_view,
+                            source_rect: [0.0, 0.0, 1.0, 1.0],
+                            dest_rect: [0.0, 0.0, state.width as f32, state.height as f32],
+                            viewport_size: [state.width as f32, state.height as f32],
+                            opacity: layer.weight,
+                            clip_rect: [0.0; 4],
+                            clip_corner_radii: [0.0; 4],
+                            scissor_rect: None,
+                            // Adding onto a cleared target yields the scaled
+                            // source exactly, so the first layer opens the sum
+                            // and every later one accumulates onto it.
+                            clear: opening,
+                        },
+                    );
+                }
+
+                if layer.last {
+                    let (source_view, opacity) = match open_sum.take() {
+                        Some(state) => {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
+                                CompositorError::RenderFailed("isolation pool not available".into())
+                            })?;
+                            (pool.get(state.accumulation).view.clone(), 1.0)
+                        }
+                        None => (scratch_view.clone(), layer.weight),
+                    };
+
+                    // Isolation first, clip second — the same order the filter
+                    // arm composites in. Rounded corners ride the SDF mask;
+                    // a square layer clips by scissor alone.
+                    let rounded = layer.corner_radii.iter().any(|&r| r > 0.0);
+                    let clip_rect = if rounded {
+                        [bx * scale, by * scale, bw * scale, bh * scale]
+                    } else {
+                        [0.0; 4]
+                    };
+                    let clip_corner_radii = if rounded {
+                        layer.corner_radii.map(|r| r * scale)
+                    } else {
+                        [0.0; 4]
+                    };
+                    let sx = origin_x.max(0.0);
+                    let sy = origin_y.max(0.0);
+                    let sw = (((bx + bw) * scale).min(width as f32) - sx).max(0.0);
+                    let sh = (((by + bh) * scale).min(height as f32) - sy).max(0.0);
+                    if sw >= 1.0 && sh >= 1.0 {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let composite =
+                            resources.layer_filter_composite.as_ref().ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "layer filter composite not initialized".into(),
+                                )
+                            })?;
+                        let first_draw = !surface_cleared;
+                        surface_cleared = true;
+                        composite.encode(
+                            encoder,
+                            &device,
+                            &crate::backend::pipelines::PremultCompositeParams {
+                                source: &source_view,
+                                target,
+                                source_rect: [0.0, 0.0, 1.0, 1.0],
+                                dest_rect: [origin_x, origin_y, layer_w as f32, layer_h as f32],
+                                viewport_size: [width as f32, height as f32],
+                                opacity,
+                                clip_rect,
+                                clip_corner_radii,
+                                scissor_rect: Some([
+                                    sx as u32,
+                                    sy as u32,
+                                    sw.ceil() as u32,
+                                    sh.ceil() as u32,
+                                ]),
+                                clear: first_draw,
+                            },
+                        );
+                    }
+                }
+
+                gi += 1;
+            } else if let Some(filter_region) = gr.filter.clone() {
                 // --- Layer-filter group: subtree → RTT → filter chain → composite ---
                 //
                 // A filtered element isolates its subtree into one offscreen layer,
@@ -8149,14 +8650,19 @@ impl Compositor {
                 // --- Non-stencil group: batch consecutive non-stencil groups into one pass ---
                 let run_start = gi;
                 gi += 1;
-                // Advance past groups until we hit a stencil/alpha-mask/backdrop/filter group
+                // Advance past groups until we hit a group that owns its own
+                // arm: stencil, alpha-mask, backdrop, filter, or isolation.
+                // Batching one of those in would draw it straight into the
+                // scene, silently discarding the very thing that makes it
+                // special — for an isolated layer, its weight and its sum.
                 while gi < group_ranges.len() {
                     let next = &group_ranges[gi];
                     if filter(next)
                         && (next.has_stencil
                             || next.has_alpha_mask
                             || next.has_backdrop()
-                            || next.filter.is_some())
+                            || next.filter.is_some()
+                            || next.isolated_layer.is_some())
                     {
                         break;
                     }
@@ -8822,6 +9328,7 @@ impl Compositor {
                 overflow: item.overflow,
                 scroll_container_key: item.scroll_container_key,
                 filter_layer: item.filter_layer,
+                isolated_layer: item.isolated_layer,
                 view_key: item.view_key,
                 edit_info: item.edit_info,
             });
@@ -9564,6 +10071,7 @@ impl Compositor {
                         overlay_index,
                         screen_layer: None,
                         shared_element: false,
+                        isolated_layer: None,
                         scroll_container_key: None,
                     });
                     #[cfg(feature = "text")]
@@ -9771,6 +10279,7 @@ impl Compositor {
                     // routing is not handled on this render-transform path (as
                     // with `scroll_container_key` above).
                     filter_layer: None,
+                    isolated_layer: None,
                     view_key: None,
                     edit_info: None,
                 }

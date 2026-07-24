@@ -39,6 +39,7 @@ fn label(text: &str, scroll_key: Option<String>, scalable: bool) -> PositionedTe
         text_scale: 1.0,
         scroll_container_key: scroll_key,
         filter_layer: None,
+        isolated_layer: None,
         view_key: None,
         edit_info: None,
         scalable,
