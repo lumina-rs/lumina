@@ -50,7 +50,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::Shadow;
-use crate::api::{Color, Quad, Transition, View};
+use crate::api::{Color, Quad, Transition, TransitionContent, View};
 use crate::math::Spring1D;
 
 use super::layer_transform::LayerTransform;
@@ -211,9 +211,37 @@ impl FrozenFragment {
             .iter()
             .map(|t| {
                 let mut t = t.clone();
-                t.scroll_container_key = None;
-                t.view_key = None;
-                t.edit_info = None;
+                strip_fragment_text_keys(&mut t);
+                t
+            })
+            .collect();
+        Self { quads, text }
+    }
+
+    /// Freezes a relaid scratch tree's fresh scene (the [`Relayout`](crate::api::TransitionContent::Relayout)
+    /// path), in the scratch tree's own layout space: the hero root sits at the
+    /// origin, so `bounds` is `(0, 0, rect.w, rect.h)`. Flattens the scene's
+    /// quad groups into a flat quad list (the morph re-clips and z-bands),
+    /// strips the silhouette shadow (the container paints the interpolated
+    /// stack), and detaches the scratch tree's cache keys so nothing correlates
+    /// with the live tree. Nested compositing groups inside the hero (a fade or
+    /// filter layer) flatten to their quads — the same v1 limitation
+    /// [`from_cached`](Self::from_cached) has.
+    pub(super) fn from_scene(scene: super::types::SceneOutput, bounds: Rect) -> Self {
+        let mut quads = Vec::new();
+        for group in scene.quad_groups {
+            for mut quad in group.quads {
+                if spans_bounds(&quad, bounds) {
+                    strip_shadows(&mut quad);
+                }
+                quads.push(quad);
+            }
+        }
+        let text = scene
+            .text
+            .into_iter()
+            .map(|mut t| {
+                strip_fragment_text_keys(&mut t);
                 t
             })
             .collect();
@@ -221,15 +249,40 @@ impl FrozenFragment {
     }
 }
 
+/// Detaches a frozen text run from the live tree's hit-test, scroll, and
+/// compositing-layer caches: a flying fragment must never collide with the
+/// live destination there, and its layer tags (which reference a tree the
+/// morph does not composite through) are re-derived by the collector.
+fn strip_fragment_text_keys(t: &mut PositionedText) {
+    t.scroll_container_key = None;
+    t.view_key = None;
+    t.edit_info = None;
+    t.filter_layer = None;
+    t.isolated_layer = None;
+}
+
 /// Whether a frozen quad occupies the element's own laid-out box (within
 /// float-accumulation noise) — the silhouette whose elevation the morph
 /// container takes over.
 fn spans_fragment_bounds(quad: &Quad, fragment: &CachedSceneFragment) -> bool {
+    spans_bounds(
+        quad,
+        Rect::new(
+            fragment.position.0,
+            fragment.position.1,
+            fragment.size.0,
+            fragment.size.1,
+        ),
+    )
+}
+
+/// Whether a frozen quad spans the given box (within float-accumulation noise).
+fn spans_bounds(quad: &Quad, bounds: Rect) -> bool {
     const EPS: f32 = 0.1;
-    (quad.position[0] - fragment.position.0).abs() < EPS
-        && (quad.position[1] - fragment.position.1).abs() < EPS
-        && (quad.size[0] - fragment.size.0).abs() < EPS
-        && (quad.size[1] - fragment.size.1).abs() < EPS
+    (quad.position[0] - bounds.x).abs() < EPS
+        && (quad.position[1] - bounds.y).abs() < EPS
+        && (quad.size[0] - bounds.width).abs() < EPS
+        && (quad.size[1] - bounds.height).abs() < EPS
 }
 
 /// Removes a quad's box shadows from both places they can live: the style
@@ -261,6 +314,16 @@ pub struct SharedElementMorph {
     pub from: SharedElementSnapshot,
     /// The new endpoint (resolved after layout / from the incoming screen).
     pub to: SharedElementSnapshot,
+    /// How the origin endpoint's content morphs. [`Relayout`](TransitionContent::Relayout)
+    /// only when the origin view opted in *and* its scratch subtree built —
+    /// the flag and the presence of a `from` scratch tree in
+    /// [`SharedElementTransition::relayout`](SharedElementTransition::relayout)
+    /// agree by construction, so [`sample`](Self::sample) can trust it to pick
+    /// the unit-scale rect-map.
+    pub(super) from_content: TransitionContent,
+    /// How the destination endpoint's content morphs (see
+    /// [`from_content`](Self::from_content)).
+    pub(super) to_content: TransitionContent,
     /// Whether the new endpoint's content has been bound (from the scene
     /// cache, or seeded by a reversal carry). `to.fragment` may legitimately
     /// stay empty for a content-less destination; this flag distinguishes
@@ -296,6 +359,16 @@ impl SharedElementMorph {
     /// frame).
     pub fn to_content_bound(&self) -> bool {
         self.to_content_bound
+    }
+
+    /// How the origin endpoint's content morphs (cross-fade vs relayout).
+    pub fn from_content(&self) -> TransitionContent {
+        self.from_content
+    }
+
+    /// How the destination endpoint's content morphs (cross-fade vs relayout).
+    pub fn to_content(&self) -> TransitionContent {
+        self.to_content
     }
 }
 
@@ -420,8 +493,31 @@ impl SharedElementMorph {
             border: self.from.border.lerp(&self.to.border, t),
             box_shadows: lerp_shadow_stacks(&self.from.box_shadows, &self.to.box_shadows, t),
             opacity: lerp(self.from.opacity, self.to.opacity, t),
-            from_xform: rect_map(self.from.bounds, rect, (1.0 - t) * self.from.opacity),
-            to_xform: rect_map(self.to.bounds, rect, t * self.to.opacity),
+            from_xform: rect_map(
+                self.content_src(self.from_content, self.from.bounds, rect),
+                rect,
+                (1.0 - t) * self.from.opacity,
+            ),
+            to_xform: rect_map(
+                self.content_src(self.to_content, self.to.bounds, rect),
+                rect,
+                t * self.to.opacity,
+            ),
+        }
+    }
+
+    /// The rect-map source for one endpoint's content.
+    ///
+    /// A cross-fade fragment is frozen at its own laid-out `bounds` and mapped
+    /// anisotropically onto the interpolated box. A relaid fragment is
+    /// regenerated each frame at the interpolated box, occupying `(0, 0, w, h)`
+    /// in its scratch tree's space — so its source is that origin box, which
+    /// makes the rect-map unit-scale (a pure translation onto `rect`) and the
+    /// anisotropic-stretch approximation disappears.
+    fn content_src(&self, content: TransitionContent, bounds: Rect, rect: Rect) -> Rect {
+        match content {
+            TransitionContent::CrossFade => bounds,
+            TransitionContent::Relayout => Rect::new(0.0, 0.0, rect.width, rect.height),
         }
     }
 }
@@ -510,6 +606,40 @@ fn rects_close(a: Rect, b: Rect) -> bool {
         && (a.height - b.height).abs() < EPS
 }
 
+/// The relayout scratch subtrees for one morph, one per opted endpoint.
+///
+/// Each is a standalone [`ViewTree`](super::view_tree::ViewTree) rooted at a
+/// structural clone of that endpoint's hero subtree (see
+/// [`View::clone_structural`](crate::View)). Its own layout, text-measurement,
+/// and scene caches are the isolation boundary — it shares nothing with the
+/// live tree, so a reflow can never leak interaction state or component
+/// registrations back. `None` on an endpoint that cross-fades. Held in
+/// [`SharedElementTransition::relayout`](SharedElementTransition::relayout),
+/// index-aligned with the morphs.
+pub(super) struct MorphScratch {
+    /// The origin endpoint's scratch tree, when its content relays out.
+    pub(super) from: Option<Box<super::view_tree::ViewTree>>,
+    /// The destination endpoint's scratch tree, when its content relays out.
+    pub(super) to: Option<Box<super::view_tree::ViewTree>>,
+}
+
+impl MorphScratch {
+    /// Whether either endpoint relays out.
+    pub(super) fn is_active(&self) -> bool {
+        self.from.is_some() || self.to.is_some()
+    }
+}
+
+impl std::fmt::Debug for MorphScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // ViewTree is not Debug; report only which endpoints relayout.
+        f.debug_struct("MorphScratch")
+            .field("from", &self.from.is_some())
+            .field("to", &self.to.is_some())
+            .finish()
+    }
+}
+
 /// A transient set of shared-element morphs driven by one progress.
 ///
 /// Lives in a single optional slot on [`ViewTree`](super::ViewTree), beside
@@ -530,6 +660,11 @@ pub struct SharedElementTransition {
     /// Empty for screen-synced morphs (the suppressed screen trees die with
     /// the screen transition).
     pub(super) suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)>,
+    /// Per-morph relayout scratch subtrees, index-aligned with
+    /// [`morphs`](Self::morphs). An entry is inert (`None`/`None`) unless that
+    /// morph has a [`Relayout`](TransitionContent::Relayout) endpoint. Empty
+    /// when no morph opts in — the common case pays nothing.
+    pub(super) relayout: Vec<MorphScratch>,
     /// Seconds of flight accumulated from tick `dt`s — the animation clock
     /// for the screen-synced endpoint refresh. The eager match-time freeze
     /// runs at a fresh neutral context (time `0`), so a clock that starts at
@@ -561,6 +696,7 @@ impl SharedElementTransition {
                 TransitionState::Running
             },
             suppressed: Vec::new(),
+            relayout: Vec::new(),
             flight_time: 0.0,
         }
     }
@@ -583,6 +719,7 @@ impl SharedElementTransition {
             progress: 0.0,
             state: TransitionState::Running,
             suppressed: Vec::new(),
+            relayout: Vec::new(),
             flight_time: 0.0,
         }
     }
@@ -600,6 +737,7 @@ impl SharedElementTransition {
                 TransitionState::Running
             },
             suppressed: Vec::new(),
+            relayout: Vec::new(),
             flight_time: 0.0,
         }
     }
@@ -613,6 +751,7 @@ impl SharedElementTransition {
             progress: 1.0,
             state: TransitionState::Completed,
             suppressed: Vec::new(),
+            relayout: Vec::new(),
             flight_time: 0.0,
         }
     }
@@ -880,6 +1019,37 @@ pub(super) struct SharedArm {
     pub(super) interactive: bool,
 }
 
+/// One captured old endpoint, held until the next layout resolves its new
+/// counterpart.
+pub(super) struct PendingOld {
+    /// The shared-element transition id both endpoints carry.
+    pub(super) id: Cow<'static, str>,
+    /// The old view's stable key.
+    pub(super) key: Cow<'static, str>,
+    /// The frozen old-side snapshot.
+    pub(super) snapshot: SharedElementSnapshot,
+    /// How the origin content morphs, off the old view.
+    pub(super) content: TransitionContent,
+    /// A structural clone of the old hero subtree, captured while the old tree
+    /// still exists — the origin relayout scratch tree's root. `Some` only
+    /// when [`content`](Self::content) is
+    /// [`Relayout`](TransitionContent::Relayout).
+    pub(super) clone: Option<View>,
+}
+
+impl std::fmt::Debug for PendingOld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // View is not Debug; report the clone's presence, not its contents.
+        f.debug_struct("PendingOld")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .field("snapshot", &self.snapshot)
+            .field("content", &self.content)
+            .field("clone", &self.clone.is_some())
+            .finish()
+    }
+}
+
 /// Old-side snapshots captured during an armed `set_root`, held on the tree
 /// until the next layout resolves their new endpoints.
 #[derive(Debug)]
@@ -889,8 +1059,37 @@ pub(super) struct PendingSharedCapture {
     /// Spring state from a snap-committed predecessor, applied at resolution
     /// when the fresh morph set reverses it.
     pub(super) carry: Option<SharedReversalCarry>,
-    /// `(transition_id, old key, old snapshot)` in old-tree document order.
-    pub(super) old: Vec<(Cow<'static, str>, Cow<'static, str>, SharedElementSnapshot)>,
+    /// Captured old endpoints, in old-tree document order.
+    pub(super) old: Vec<PendingOld>,
+}
+
+/// Builds a relayout scratch tree from a structural hero clone, or `None` when
+/// there is no clone or its initial layout fails. A build failure downgrades
+/// the endpoint to cross-fade — the caller pairs this with [`content_for`] so
+/// the flag and the tree never disagree.
+fn build_scratch(clone: Option<View>) -> Option<Box<super::view_tree::ViewTree>> {
+    let clone = clone?;
+    match super::view_tree::ViewTree::new(clone) {
+        Ok(tree) => Some(Box::new(tree)),
+        Err(e) => {
+            tracing::debug!(
+                "shared element: relayout scratch tree failed to build ({e:?}); \
+                 endpoint falls back to cross-fade"
+            );
+            None
+        }
+    }
+}
+
+/// Resolves an endpoint's effective content mode: [`Relayout`](TransitionContent::Relayout)
+/// only when it was requested *and* its scratch tree built, else
+/// [`CrossFade`](TransitionContent::CrossFade). This is the one place the
+/// flag-tree invariant is established.
+fn content_for(requested: TransitionContent, scratch_built: bool) -> TransitionContent {
+    match (requested, scratch_built) {
+        (TransitionContent::Relayout, true) => TransitionContent::Relayout,
+        _ => TransitionContent::CrossFade,
+    }
 }
 
 /// The opacity-0 [`NodeTransform`] that hides a live copy while its morph
@@ -949,20 +1148,27 @@ pub(super) fn refresh_screen_morph_fragments(
     let mut neutral = super::InteractionContext::new();
     neutral.set_time(transition.flight_time);
     for morph in &mut transition.morphs {
-        refresh_screen_endpoint(
-            &mut screens.outgoing,
-            &morph.from_key,
-            &neutral,
-            &mut morph.from,
-            &mut morph.from_bound_generation,
-        );
-        refresh_screen_endpoint(
-            &mut screens.incoming,
-            &morph.to_key,
-            &neutral,
-            &mut morph.to,
-            &mut morph.to_bound_generation,
-        );
+        // A relaid endpoint owns its fragment through the per-frame reflow at
+        // the layout tail (screen trees have a text measurer there); its
+        // screen-cache re-clone is skipped so the reflow is not clobbered.
+        if morph.from_content != TransitionContent::Relayout {
+            refresh_screen_endpoint(
+                &mut screens.outgoing,
+                &morph.from_key,
+                &neutral,
+                &mut morph.from,
+                &mut morph.from_bound_generation,
+            );
+        }
+        if morph.to_content != TransitionContent::Relayout {
+            refresh_screen_endpoint(
+                &mut screens.incoming,
+                &morph.to_key,
+                &neutral,
+                &mut morph.to,
+                &mut morph.to_bound_generation,
+            );
+        }
     }
 }
 
@@ -1041,7 +1247,17 @@ impl super::view_tree::ViewTree {
                 .map(|(_, nt)| nt.opacity)
                 .unwrap_or(1.0);
             let snapshot = SharedElementSnapshot::capture(view, node_opacity, bounds, frozen);
-            old.push((id, key, snapshot));
+            let content = view.get_transition_content();
+            // The origin subtree is cloned now, while the old tree still
+            // exists — resolution runs against the new tree, where it is gone.
+            let clone = (content == TransitionContent::Relayout).then(|| view.clone_structural());
+            old.push(PendingOld {
+                id,
+                key,
+                snapshot,
+                content,
+                clone,
+            });
         }
         self.shared_pending = Some(PendingSharedCapture { arm, carry, old });
     }
@@ -1070,13 +1286,21 @@ impl super::view_tree::ViewTree {
             new_ids.iter().map(|(id, key)| (id.as_ref(), key)).collect();
 
         let mut morphs = Vec::new();
+        let mut scratch = Vec::new();
         let mut suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)> = Vec::new();
         // The bind gate: the cache's write counter at resolution. Everything
         // stamped at or before it — notably the *old* route's fragment under
         // a colliding installed-id key — predates this rebuild and must
         // never bind as destination content.
         let min_generation = self.scene_cache_generation();
-        for (id, from_key, from) in pending.old {
+        for old in pending.old {
+            let PendingOld {
+                id,
+                key: from_key,
+                snapshot: from,
+                content: from_content,
+                clone: from_clone,
+            } = old;
             let Some(&key) = new_map.get(id.as_ref()) else {
                 continue; // exit-only: presence owns it
             };
@@ -1090,8 +1314,21 @@ impl super::view_tree::ViewTree {
             let Some(view) = find_view_by_key_in(&self.root, &key) else {
                 continue;
             };
+            let to_requested = view.get_transition_content();
+            let to_clone =
+                (to_requested == TransitionContent::Relayout).then(|| view.clone_structural());
             let prior = self.node_transforms.get(&view_id).copied();
             let node_opacity = prior.map(|nt| nt.opacity).unwrap_or(1.0);
+
+            // A relayout endpoint's flag and its scratch tree agree by
+            // construction: if the scratch tree fails to build, the endpoint
+            // falls back to cross-fade rather than claiming a unit-scale
+            // rect-map with no fragment to place.
+            let from_scratch = build_scratch(from_clone);
+            let to_scratch = build_scratch(to_clone);
+            let from_content = content_for(from_content, from_scratch.is_some());
+            let to_content = content_for(to_requested, to_scratch.is_some());
+
             morphs.push(SharedElementMorph {
                 id,
                 from_key,
@@ -1103,10 +1340,16 @@ impl super::view_tree::ViewTree {
                     bounds,
                     FrozenFragment::default(),
                 ),
+                from_content,
+                to_content,
                 to_content_bound: false,
                 to_min_generation: min_generation,
                 to_bound_generation: None,
                 from_bound_generation: None,
+            });
+            scratch.push(MorphScratch {
+                from: from_scratch,
+                to: to_scratch,
             });
             suppressed.push((key, prior));
         }
@@ -1119,6 +1362,9 @@ impl super::view_tree::ViewTree {
         } else {
             SharedElementTransition::with_spring(morphs, pending.arm.transition)
         };
+        if scratch.iter().any(MorphScratch::is_active) {
+            transition.relayout = scratch;
+        }
         // A held morph ignores the carry: the finger owns progress from the
         // first frame, so there is no spring state to continue.
         if !pending.arm.interactive
@@ -1180,6 +1426,7 @@ impl super::view_tree::ViewTree {
         );
 
         let mut morphs = Vec::new();
+        let mut scratch = Vec::new();
         for (id, out_key, in_key) in pairs {
             let Some((from, from_generation)) = snapshot_from_tree(&transition.outgoing, &out_key)
             else {
@@ -1189,16 +1436,32 @@ impl super::view_tree::ViewTree {
             else {
                 continue;
             };
+            let from_scratch = build_scratch(clone_hero(&transition.outgoing, &out_key));
+            let to_scratch = build_scratch(clone_hero(&transition.incoming, &in_key));
+            let from_content = content_for(
+                content_of(&transition.outgoing, &out_key),
+                from_scratch.is_some(),
+            );
+            let to_content = content_for(
+                content_of(&transition.incoming, &in_key),
+                to_scratch.is_some(),
+            );
             morphs.push(SharedElementMorph {
                 id,
                 from_key: out_key.clone(),
                 to_key: in_key.clone(),
                 from,
                 to,
+                from_content,
+                to_content,
                 to_content_bound: true,
                 to_min_generation: 0,
                 to_bound_generation: Some(to_generation),
                 from_bound_generation: Some(from_generation),
+            });
+            scratch.push(MorphScratch {
+                from: from_scratch,
+                to: to_scratch,
             });
             transition
                 .outgoing
@@ -1208,11 +1471,30 @@ impl super::view_tree::ViewTree {
                 .set_node_transform_by_key(&in_key, suppression_transform());
         }
         if !morphs.is_empty() {
-            self.shared_element_transition =
-                Some(Box::new(SharedElementTransition::screen_synced(morphs)));
+            let mut shared = SharedElementTransition::screen_synced(morphs);
+            if scratch.iter().any(MorphScratch::is_active) {
+                shared.relayout = scratch;
+            }
+            self.shared_element_transition = Some(Box::new(shared));
         }
         transition
     }
+}
+
+/// Reads an endpoint's requested content mode off a live tree, or
+/// [`CrossFade`](TransitionContent::CrossFade) if the keyed view is gone.
+fn content_of(tree: &super::view_tree::ViewTree, key: &str) -> TransitionContent {
+    find_view_by_key_in(tree.root(), key)
+        .map(View::get_transition_content)
+        .unwrap_or(TransitionContent::CrossFade)
+}
+
+/// Structurally clones an endpoint's hero subtree off a live tree when it opts
+/// into relayout — the scratch tree's root. `None` for a cross-fade endpoint or
+/// a missing key.
+fn clone_hero(tree: &super::view_tree::ViewTree, key: &str) -> Option<View> {
+    let view = find_view_by_key_in(tree.root(), key)?;
+    (view.get_transition_content() == TransitionContent::Relayout).then(|| view.clone_structural())
 }
 
 // =============================================================================
@@ -1541,6 +1823,8 @@ mod tests {
             to_key: Cow::Borrowed("hero"),
             from: snapshot(Rect::new(24.0, 180.0, 320.0, 96.0), [12.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 800.0, 320.0), [0.0; 4], BLUE, 1.0),
+            from_content: TransitionContent::CrossFade,
+            to_content: TransitionContent::CrossFade,
             to_content_bound: true,
             to_min_generation: 0,
             to_bound_generation: None,
@@ -1638,6 +1922,8 @@ mod tests {
             to_key: Cow::Borrowed("x"),
             from: snapshot(Rect::new(0.0, 0.0, 100.0, 100.0), [50.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 100.0, 4.0), [50.0; 4], RED, 1.0),
+            from_content: TransitionContent::CrossFade,
+            to_content: TransitionContent::CrossFade,
             to_content_bound: true,
             to_min_generation: 0,
             to_bound_generation: None,
@@ -3058,5 +3344,236 @@ mod tests {
         let m = &tree.shared_transition().expect("running").morphs[0];
         assert_eq!(m.from_bound_generation, from_gen, "and re-clones nothing");
         assert_eq!(m.to_bound_generation, to_gen);
+    }
+
+    // ---- relayout content morphing (§5.5) -----------------------------------
+
+    /// A char-grid text measurer: every glyph is a fixed cell and a run wraps
+    /// at `max_width`, so a paragraph's line count is a pure function of the
+    /// box width. This makes the reflow that [`TransitionContent::Relayout`]
+    /// buys — line count tracking the interpolated box — a deterministic,
+    /// measurer-free layout assertion, no GPU text shaping required.
+    struct GridMeasurer;
+    const CELL: f32 = 10.0;
+    impl crate::layout::TextMeasurer for GridMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            _font_size: f32,
+            line_height: f32,
+            max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            let chars = text.chars().count().max(1) as f32;
+            let full = chars * CELL;
+            match max_width {
+                Some(mw) if mw > 0.0 => {
+                    let per_line = (mw / CELL).floor().max(1.0);
+                    let lines = (chars / per_line).ceil().max(1.0);
+                    (full.min(mw), lines * line_height)
+                }
+                _ => (full, line_height),
+            }
+        }
+    }
+
+    const PARA: &str = "the quick brown fox jumps over the lazy dog again";
+    const LINE_H: f32 = 16.0;
+
+    /// A hero of the given width carrying one wrapping paragraph, opted into
+    /// `content`. Narrow → many lines; wide → one line.
+    fn para_route(hero_width: f32, content: TransitionContent) -> View {
+        View::new()
+            .style(Style::new().width(600.0).height(600.0).column())
+            .child(
+                View::new()
+                    .transition_id("hero")
+                    .transition_content(content)
+                    .style(Style::new().width(hero_width).column())
+                    .child(
+                        View::new()
+                            .text(PARA)
+                            .font_size(12.0)
+                            .line_height(LINE_H)
+                            .text_wrap(None),
+                    ),
+            )
+    }
+
+    /// Lays a paragraph tree out with the grid measurer and warms its cache.
+    fn warm_text(tree: &mut super::super::view_tree::ViewTree) {
+        tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("layout");
+        let state = InteractionContext::new();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    }
+
+    /// The laid-out line count of the paragraph inside a fragment: its text run
+    /// height over the line height. `0` if the run is absent.
+    fn fragment_lines(fragment: &FrozenFragment) -> u32 {
+        fragment
+            .text
+            .iter()
+            .find(|t| t.text == PARA)
+            .map(|t| (t.height / LINE_H).round() as u32)
+            .unwrap_or(0)
+    }
+
+    /// Drives a narrow→wide paragraph morph to `progress` and returns the
+    /// destination fragment's laid-out line count. Both endpoints opt into the
+    /// given `content`.
+    fn morph_lines_at(content: TransitionContent, progress: f32) -> u32 {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(para_route(80.0, content)).expect("tree");
+        warm_text(&mut tree);
+        tree.begin_shared_transition_interactive(Transition::SNAPPY);
+        tree.set_root(para_route(560.0, content)).expect("rebuild");
+        tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("layout");
+        // Bind the cross-fade destination fragment from the warm cache (the
+        // Relayout path ignores this and owns its fragment through reflow).
+        let state = InteractionContext::new();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        tree.update_shared_transition(1.0 / 120.0);
+        tree.set_shared_transition_progress(progress);
+        tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("reflow layout");
+        fragment_lines(
+            &tree.shared_transition().expect("running").morphs[0]
+                .to
+                .fragment,
+        )
+    }
+
+    #[test]
+    fn relayout_destination_reflows_line_count_across_the_flight() {
+        // The destination paragraph is one line at its own wide box and many
+        // lines at the narrow origin box. Under Relayout the destination
+        // fragment is re-laid-out at the interpolated box every frame, so its
+        // line count falls monotonically as the box widens — the reflow.
+        let start = morph_lines_at(TransitionContent::Relayout, 0.0);
+        let mid = morph_lines_at(TransitionContent::Relayout, 0.5);
+        let end = morph_lines_at(TransitionContent::Relayout, 1.0);
+
+        assert!(
+            start > mid && mid > end,
+            "relaid line count must fall through the flight: {start} → {mid} → {end}"
+        );
+        assert!(
+            start >= 4,
+            "narrow origin box should wrap to several lines, got {start}"
+        );
+        assert_eq!(end, 1, "wide destination box should be a single line");
+    }
+
+    #[test]
+    fn crossfade_destination_does_not_reflow() {
+        // The control: identical content, but cross-faded. The destination
+        // fragment is frozen once at its own single-line layout and only
+        // rect-mapped — its stored line count never changes with progress, so
+        // a card whose paragraph is three lines double-exposes against the
+        // header's one line instead of reflowing between them.
+        let start = morph_lines_at(TransitionContent::CrossFade, 0.0);
+        let mid = morph_lines_at(TransitionContent::CrossFade, 0.5);
+        let end = morph_lines_at(TransitionContent::CrossFade, 1.0);
+        assert_eq!(
+            (start, mid, end),
+            (1, 1, 1),
+            "a frozen destination fragment stays at its own layout at every progress"
+        );
+    }
+
+    #[test]
+    fn relayout_endpoint_reproduces_the_live_destination() {
+        // Seamlessness: at progress 1 the relaid destination fragment equals
+        // the destination laid out standalone — the hand-off is invisible.
+        let end_lines = morph_lines_at(TransitionContent::Relayout, 1.0);
+        let mut live =
+            super::super::view_tree::ViewTree::new(para_route(560.0, TransitionContent::CrossFade))
+                .expect("live");
+        live.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("layout");
+        let state = InteractionContext::new();
+        let scene = live.generate_clipped_scene_uncached(&state, 1.0);
+        let live_lines = scene
+            .text
+            .iter()
+            .find(|t| t.text == PARA)
+            .map(|t| (t.height / LINE_H).round() as u32)
+            .expect("live paragraph");
+        assert_eq!(
+            end_lines, live_lines,
+            "t=1 relaid fragment must match the live destination's line count"
+        );
+    }
+
+    #[test]
+    fn relayout_scratch_tree_does_not_leak_into_the_live_tree() {
+        // Isolation: reflowing the scratch subtree must not touch the live
+        // tree's scene cache generation for the hero — the scratch tree is a
+        // separate ViewTree, so a reflow writes only to its own caches.
+        let mut tree =
+            super::super::view_tree::ViewTree::new(para_route(80.0, TransitionContent::Relayout))
+                .expect("tree");
+        warm_text(&mut tree);
+        tree.begin_shared_transition_interactive(Transition::SNAPPY);
+        tree.set_root(para_route(560.0, TransitionContent::Relayout))
+            .expect("rebuild");
+        tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("layout");
+        let before = tree.scene_cache_generation();
+        for p in [0.25, 0.5, 0.75] {
+            tree.set_shared_transition_progress(p);
+            tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+                .expect("reflow");
+        }
+        assert_eq!(
+            tree.scene_cache_generation(),
+            before,
+            "reflow must not write to the live tree's scene cache"
+        );
+    }
+
+    #[test]
+    fn mixed_opt_in_relays_the_destination_and_freezes_the_origin() {
+        // `to` opts into relayout, `from` cross-fades: one relaid layer plus
+        // one frozen layer in the sum. The destination reflows; the origin's
+        // stored fragment keeps its own captured line count.
+        let mut tree =
+            super::super::view_tree::ViewTree::new(para_route(80.0, TransitionContent::CrossFade))
+                .expect("tree");
+        warm_text(&mut tree);
+        tree.begin_shared_transition_interactive(Transition::SNAPPY);
+        // Destination opts in; origin does not (the from-route above is
+        // cross-fade).
+        tree.set_root(para_route(560.0, TransitionContent::Relayout))
+            .expect("rebuild");
+        tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("layout");
+
+        tree.set_shared_transition_progress(0.5);
+        tree.compute_layout_with_text(600.0, 600.0, &mut GridMeasurer)
+            .expect("reflow");
+        let m = &tree.shared_transition().expect("running").morphs[0];
+        assert_eq!(
+            m.from_content,
+            TransitionContent::CrossFade,
+            "origin cross-fades"
+        );
+        assert_eq!(
+            m.to_content,
+            TransitionContent::Relayout,
+            "destination relays out"
+        );
+        // The origin froze at its narrow-box layout (several lines); the
+        // destination reflowed to the mid box (fewer lines than the origin,
+        // more than its own wide single line).
+        let from_lines = fragment_lines(&m.from.fragment);
+        let to_lines = fragment_lines(&m.to.fragment);
+        assert!(
+            from_lines > to_lines && to_lines >= 1,
+            "origin frozen at {from_lines} lines, destination reflowed to {to_lines}"
+        );
     }
 }

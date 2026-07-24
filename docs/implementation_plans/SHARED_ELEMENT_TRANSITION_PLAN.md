@@ -7,9 +7,10 @@
 > goldens) merged to lumina-ui main. Phase 5 refinements are designed below
 > ([Phase 5 — refinement designs](#phase-5--refinement-designs)); 5.1
 > (shadow lerp), 5.2 (reversal continuity + held driver), 5.3 (live
-> endpoint fragments), and 5.4 (`plus-lighter` fragment blend, built as an
+> endpoint fragments), 5.4 (`plus-lighter` fragment blend, built as an
 > isolated-layer primitive after the prescribed in-place design was
-> falsified by measurement) are shipped; 5.5 is not started. See
+> falsified by measurement), and 5.5 (per-frame relayout content morphing)
+> are shipped. **Phase 5 is complete; the primitive is done.** See
 > [Implementation status](#implementation-status) for as-built deltas.
 >
 > **Problem:** lumina-ui Phase 5.4 (Shared Element Transitions) needs the
@@ -690,7 +691,9 @@ text in the fixtures (per the render-fixture rule):
   arm/tick/completion handshake (`is_screen_synced` made `pub` so the
   consumer clears only the slots it owns), `shared_transition_demo.rs`,
   two goldens + 10 unit tests. Merged to lumina-ui main.
-- **Phase 5 — refinements: designed below, not started.**
+- **Phase 5 — refinements: SHIPPED (5.1–5.5).** All five refinements landed
+  in lumina; see [Phase 5 — refinement designs](#phase-5--refinement-designs).
+  The primitive is complete.
 
 ---
 
@@ -704,6 +707,7 @@ one that supersedes another last:
 2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption--shipped) (interaction quality; composes with the landed pan-gesture work) — SHIPPED
 3. [Live endpoint fragments](#53-live-endpoint-fragments-generation-stamped-freshness--shipped) (generation-stamped freshness; closes the stale-freeze bug at every corner with a live source — scope expanded 2026-07-24 from the original to-side-only slice) — SHIPPED
 4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend--shipped) (render-path work; built the compositor's isolated-layer primitive — `BlendMode::Additive` turned out to be the wrong operator and stays dormant) — SHIPPED
+5. [Per-frame relayout content morphing](#55-per-frame-re-layout-content-morphing--shipped) (opt-in text reflow through the flight; a scratch `ViewTree` per opted endpoint, composited through the isolated-layer sum with a unit-scale rect-map) — SHIPPED
 5. [Per-frame re-layout content morphing](#55-per-frame-re-layout-content-morphing) (largest; supersedes cross-fade — and 5.3 — for opted-in heroes)
 
 None changes the public arming surface: lumina-ui's `SharedTransition` /
@@ -1164,7 +1168,7 @@ opaque). Closing it means stripping the silhouette's background at capture
 the way its shadow already is, and is not in this change.
 
 
-### 5.5 Per-frame re-layout content morphing
+### 5.5 Per-frame re-layout content morphing — SHIPPED
 
 **Trigger** (open question 2): cross-fade is honest for images but wrong for
 text-heavy heroes — a paragraph that is three lines in the card and one
@@ -1173,41 +1177,129 @@ This is the Flutter model (re-lay the hero out each frame) grafted onto the
 frozen-fragment substrate, and it is opt-in per hero because its cost is
 real.
 
-**Design sketch** (the decision points are named, not all settled):
+**Opt-in.** `View::transition_content(TransitionContent::Relayout)` (default
+`CrossFade`), stored beside `transition_id`, read at match time. Per
+endpoint: the origin view's flag is read at capture (`capture_shared_elements`
+/ the outgoing screen tree), the destination's at resolution (`resolve_shared_pending`
+/ the incoming screen tree). Both matching sites (rebuild + screen) record
+`from_content` / `to_content` on the `SharedElementMorph`.
 
-- **Opt-in:** `View::transition_content(TransitionContent::Relayout)`
-  (default `CrossFade`), stored beside `transition_id`, recorded on the
-  morph at match time. Both-endpoint opt-in relayouts both directions;
-  mixed opt-in relayouts the opted side and cross-fades the other.
-- **Where:** the per-frame work runs at the layout tail (both
-  `compute_layout*` exits) — *not* in `update_shared_transition` — because
-  reflow needs the text measurer, which the tick does not have. The slot
-  stores, per opted morph, a scratch subtree: the destination `View` cloned
-  at match time (the tree retains views), keyed under dedicated scratch
-  keys (`shared-relayout-<id>`, the `nav-transition-in`/`-out` precedent)
-  so component registries and interaction state never collide with the
-  live tree. Each frame the scratch tree lays out constrained to
-  `frame.rect`'s size with a neutral interaction state (the screen-freeze
-  rule), generates one fragment, and the morph uses it with an *identity*
-  rect-map — content is already at interpolated geometry, so the
-  anisotropic-text approximation disappears for opted heroes.
-- **What does not interpolate:** font size. Reflow keeps each endpoint's
-  own text styles; a title that is 15px in the card and 24px in the header
-  still cross-fades (interpolating font size per frame would thrash the
-  raster glyph atlas — the `.scalable()` lesson — and SDF-only heroes are
-  too narrow a contract). Reflow buys line-breaking and child layout
-  tracking the box, which is where cross-fade actually fails.
-- **Cost containment:** layout + shaping scoped to the hero subtree,
-  per opted morph, per frame, for ≤ ~400ms. Budget-probe it; if a demo
-  hero blows the 4ms frame budget the escape hatch is documented
-  (`CrossFade` default is unchanged), not silently degraded.
-- **Supersedes 5.3 for opted heroes** — a re-laid fragment is regenerated
-  from the live view each frame, so live-endpoint freshness falls out.
-  Cross-fade heroes keep 5.3's generation rebind. Both retained.
+**As built — the composition (the settled decision).** Relayout does **not**
+remove the cross-fade; it changes only how one endpoint's *fragment is
+produced*. A cross-fade endpoint freezes its content and rect-maps it
+anisotropically onto the interpolated box (5.1–5.4, unchanged). A relaid
+endpoint regenerates its fragment by laying its subtree out at the
+interpolated box every frame, and the morph places that fragment with a
+**unit-scale** rect-map (`content_src` returns `(0,0,w,h)` for a relaid
+endpoint, so `rect_map` yields scale `[1,1]` + a translation onto `rect` —
+no anisotropic stretch). Everything downstream is unchanged: a relaid
+fragment flows through the **exact** isolated-layer sum a frozen one does
+(`collect_shared_element_clipped` did not change at all), so:
 
-**Tests.** Reflow visible in a golden sequence (multi-line → single-line
-paragraph across the flight, line count changing mid-morph); endpoint
-seamlessness holds (`t = 1` re-layout equals the live destination
-pixel-exact); scratch-key isolation (no interaction-state or component
-leakage into the live tree); a frame-time probe on the demo hero; mixed
-opt-in (relayout `to`, frozen `from`) renders both correctly.
+- **both-endpoint opt-in** → two relaid layers, summed and cross-faded;
+- **mixed opt-in** → one relaid layer + one frozen layer in the sum;
+- **neither** → today's two-frozen-layer cross-fade.
+
+The cross-fade is retained in every case because it is what guarantees the
+first invariant (endpoint seamlessness) for the *different-content* heroes
+this feature targets — the plan's own note that "a 15px card title and a
+24px header title still cross-fade" is load-bearing. The alternative
+considered — a single relaid destination fragment with *no* cross-fade
+(pure Flutter) — was rejected: it is only seamless when the two endpoints
+are the same content, and would pop at `t=0` for the card→header case the
+plan is built around. What relayout buys at the endpoints is that the
+visible relaid fragment is laid out at the exact endpoint box, so it is
+*more* seamless than the stretched frozen one, not less.
+
+**As built — the scratch tree is the isolation boundary.** Each opted
+endpoint owns a standalone scratch `ViewTree` (`MorphScratch { from, to }`,
+`Vec` index-aligned with the morphs on the transition), rooted at a
+`View::clone_structural()` of the hero subtree. This is the precedent
+`ScreenTransition` already sets — it owns two `ViewTree`s. `clone_structural`
+is a new render-and-layout-faithful deep copy that **drops** handlers,
+`user_data` (component registrations), interactive style overrides,
+drag/pan configs, and the hit-test opt-in (`View` is not `Clone` — closures
+and `dyn Any` — so this is a purpose-built copy, not a derive). Because the
+scratch tree carries none of that and lays out under a neutral interaction
+state (the screen-freeze rule), it *cannot* leak interaction state or
+component registrations into the live tree — **the scratch-key namespacing
+the design sketch proposed (`shared-relayout-<id>`, the `nav-transition-*`
+precedent) is unnecessary and was not built**; the precedent did not exist
+on main anyway (a grep found nothing), and rekeying the subtree would have
+broken the t=1 seamlessness the same keys give it. The scratch tree keeps
+the hero's own keys and is isolated by being a *separate tree*, not by
+renaming.
+
+**As built — where reflow runs and what the no-text tail does.** The reflow
+pass (`reflow_shared_morphs`) runs at the **text-layout tail only**
+(`compute_layout_with_text_internal`, right after `resolve_shared_pending`),
+because reflow *is* text shaping and needs the measurer. Each frame it
+samples every opted morph at the current progress, forces its scratch root's
+width/height to `frame.rect`, lays it out (`compute_layout_with_text_internal`
+on the scratch tree) and regenerates its scene **uncached**
+(`generate_clipped_scene_uncached` — the scratch tree's layout positions
+change every frame, so a fragment-cache replay would bake stale positions),
+then freezes it via `FrozenFragment::from_scene` (flatten quad groups, strip
+the silhouette shadow at `(0,0,w,h)`, detach cache keys). The text-free
+`compute_layout` tail has no measurer and no text to reflow, so it runs *no*
+reflow — an opted hero degrades to cross-fade there (documented on
+`TransitionContent::Relayout`). This is not a real degradation: the whole
+value of relayout is text reflow, which the text-free path has none of.
+
+  A consequence worth stating: **a relayout hero requires the app to run
+  layout every frame during the flight.** The app runner already does
+  (`is_animating` → `compute_layout_with_text` → render); the cross-fade
+  golden harness, which only ticked + rendered, needed a
+  `compare_hero_frames_relayout` variant that re-lays-out each frame for the
+  reflow to advance.
+
+**As built — the cross-fade rebinds are guarded.** A relaid endpoint owns
+its fragment through the reflow, so the two paths that rebind a frozen
+fragment from a scene cache — `update_shared_transition`'s main-tree rebind
+and `refresh_screen_morph_fragments`' per-screen re-clone — skip endpoints
+whose content is `Relayout`, or they would clobber the reflow with the
+frozen destination. (The reflow also runs *after* the tick within a frame,
+so the guard is belt-and-suspenders, but it is the correct invariant.)
+
+**Supersedes 5.3 for opted heroes** — a relaid fragment is regenerated from
+the (cloned) live view each frame, so live-endpoint freshness falls out for
+free; cross-fade heroes keep 5.3's generation rebind. Both retained.
+
+**What does not interpolate:** font size (unchanged from the sketch). Reflow
+keeps each endpoint's own text styles and buys line-breaking + child layout
+tracking the box; a font-size delta between endpoints still cross-fades.
+
+**Cost.** Measured on the demo hero: **0.076 ms/frame** for the reflow
+(layout + uncached scene generation of one hero subtree, debug build) —
+comfortably inside the 4ms design budget. The `CrossFade` default is
+unchanged and pays nothing; the escape hatch for a hero that blows the
+budget is that default, documented on the API.
+
+**Verification.**
+
+- Falsifiable pipeline probe (lib, mock grid measurer, no GPU):
+  `relayout_destination_reflows_line_count_across_the_flight` asserts the
+  relaid destination fragment's laid-out line count falls monotonically
+  through the flight; `crossfade_destination_does_not_reflow` is the control
+  (a frozen fragment's line count is constant — the double-exposure the
+  reflow removes). The probe was run against a build with the reflow call
+  removed and failed there (line count stuck), per the "probe the mechanism,
+  not the symptom" rule.
+- `relayout_endpoint_reproduces_the_live_destination` (lib): the `t=1` relaid
+  fragment matches the standalone destination's line count.
+- `relayout_scratch_tree_does_not_leak_into_the_live_tree` (lib): the live
+  tree's scene-cache generation is unchanged across a reflowing flight
+  (isolation, asserted on state not pixels).
+- `mixed_opt_in_relays_the_destination_and_freezes_the_origin` (lib) +
+  `mixed_opt_in_renders_relaid_destination_over_frozen_origin` (GPU): one
+  relaid layer + one frozen layer render together.
+- `relayout_settled_morph_matches_plain_destination` (GPU): `t=1`
+  pixel-seamlessness against the plain destination tree.
+- `relayout_frame_time_stays_within_budget` (GPU): the budget probe above.
+- `golden_shared_element_relayout` (10-frame golden sequence): the paragraph
+  reflows multi-line → single-line as the box widens; verified numerically
+  (text span 72px → 33px across the frames), not eyeballed.
+
+Full suite green: 3884 lib, 305 goldens, 98 GPU feature tests; clippy clean;
+no-text builds + passes; wasm32 checks. No `.wgsl` changed (layout/scene
+work, not shader work).

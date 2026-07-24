@@ -14,7 +14,8 @@
 //! ```
 
 use lumina::api::{
-    ChildAnimation, Color, ContinuousAnimation, Edge, Quad, Style, StyleOverride, Transition, View,
+    ChildAnimation, Color, ContinuousAnimation, Edge, Quad, Style, StyleOverride, Transition,
+    TransitionContent, View,
 };
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{InteractionContext, ViewTree};
@@ -944,6 +945,132 @@ fn golden_shared_element_morph() {
     );
 
     compare_hero_frames(&mut ctx, &mut tree, "shared_element_morph");
+}
+
+/// The paragraph both relayout endpoints carry — long enough to wrap to
+/// several lines in the narrow card and lay out on one line in the wide header.
+const HERO_PARA: &str = "A shared element morph that reflows its paragraph line by line";
+
+/// Relayout old route: a narrow card whose paragraph wraps to several lines.
+fn hero_relayout_card_route() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.16, 0.13, 0.19))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(16.0)
+        })
+        .child(
+            View::new()
+                .transition_id("hero")
+                .transition_content(TransitionContent::Relayout)
+                .with_style(|s| {
+                    s.width(120.0)
+                        .background(Color::srgb(0.85, 0.25, 0.25))
+                        .corner_radius(14.0)
+                        .padding(12.0)
+                        .column()
+                })
+                .child(
+                    View::new()
+                        .text(HERO_PARA)
+                        .text_wrap(None)
+                        .font_size(15.0)
+                        .line_height(20.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// Relayout new route: a wide header whose same paragraph is a single line.
+fn hero_relayout_detail_route() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.10, 0.16, 0.15))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+        })
+        .child(View::new().with_style(|s| s.width(10.0).height(90.0)))
+        .child(
+            View::new()
+                .transition_id("hero")
+                .transition_content(TransitionContent::Relayout)
+                .with_style(|s| {
+                    s.width(300.0)
+                        .background(Color::srgb(0.20, 0.35, 0.85))
+                        .padding(14.0)
+                        .column()
+                })
+                .child(
+                    View::new()
+                        .text(HERO_PARA)
+                        .text_wrap(None)
+                        .font_size(15.0)
+                        .line_height(20.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// Like [`compare_hero_frames`] but re-runs layout each frame after ticking —
+/// the state a real app runner is in while animating (tick → layout → render).
+/// Relayout heroes reflow at the layout tail, so the sequence is meaningless
+/// without the per-frame layout the cross-fade goldens can skip.
+fn compare_hero_frames_relayout(ctx: &mut HeadlessContext, tree: &mut ViewTree, name: &str) {
+    let dt = 1.0 / FPS;
+    for frame in 0..FRAME_COUNT {
+        tree.update_shared_transition(dt);
+        hero_layout(ctx, tree);
+        let pixels = ctx
+            .render_clipped_view_tree(tree, HERO_CLEAR)
+            .expect("Render failed");
+        let result = GoldenTest::new("tests/golden/animations")
+            .with_tolerance(2)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .compare(&format!("{name}_{frame:02}"), &pixels, HERO_W, HERO_H)
+            .expect("Golden comparison failed");
+        assert!(
+            result.matches,
+            "{name} frame {frame}: {} differing pixels ({:.2}%)",
+            result.differing_pixels,
+            result.diff_percentage()
+        );
+    }
+}
+
+/// Golden sequence: a text-heavy hero opted into per-frame relayout (§5.5).
+/// The paragraph starts wrapped to several lines in the narrow card and
+/// reflows — line by line, tracking the widening box — to a single line in the
+/// wide header, instead of double-exposing two frozen copies. The container
+/// still morphs geometrically (red rounded → blue square).
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shared_element_relayout() {
+    let mut ctx = hero_ctx();
+    let mut tree = ViewTree::new(hero_relayout_card_route()).expect("Failed to create tree");
+    hero_layout(&mut ctx, &mut tree);
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    tree.begin_shared_transition(HERO_SPRING);
+    tree.set_root(hero_relayout_detail_route())
+        .expect("set_root failed");
+    hero_layout(&mut ctx, &mut tree);
+    let _ = ctx
+        .render_clipped_view_tree(&tree, HERO_CLEAR)
+        .expect("warm render");
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    compare_hero_frames_relayout(&mut ctx, &mut tree, "shared_element_relayout");
 }
 
 /// Golden sequence: the hero riding a screen push. Both screens slide on the

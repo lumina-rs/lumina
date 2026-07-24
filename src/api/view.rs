@@ -19,6 +19,44 @@ use crate::api::{
     ViewPresence, ViewTransition,
 };
 
+/// How a shared element's subtree content behaves during a hero morph.
+///
+/// The element's *own quad* (background, corner radii, border, shadow) always
+/// morphs geometrically. This chooses what happens to what is *inside* it —
+/// text and children — as the box travels between its two laid-out geometries.
+///
+/// Declared per endpoint with [`View::transition_content`]; the two endpoints
+/// of one morph may differ (see the variants). Default: [`CrossFade`](Self::CrossFade).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransitionContent {
+    /// Freeze the endpoint's content and rect-map it onto the interpolated box
+    /// (anisotropic scale), cross-fading against the other endpoint. Honest
+    /// for images and any content whose in-between has no layout meaning; the
+    /// cross-fade masks the stretch because a fragment is only strongly
+    /// visible near its own endpoint. This is the default and the cheapest
+    /// path — no per-frame layout.
+    #[default]
+    CrossFade,
+    /// Re-lay the endpoint's subtree out at the interpolated box every frame,
+    /// so text reflows and children track the box (the Flutter hero model).
+    /// The reflowed fragment is placed at unit scale — no anisotropic
+    /// stretch — and still cross-fades against the other endpoint, so a
+    /// residual font-size or colour delta between the two endpoints resolves
+    /// smoothly. Opt in only where cross-fade visibly fails: a paragraph that
+    /// is three lines in the card and one in the header should reflow, not
+    /// double-expose two frozen copies.
+    ///
+    /// Cost is real — layout plus text shaping for the hero subtree, per opted
+    /// endpoint, per frame — so it is never the default. Font size does not
+    /// interpolate (that would thrash the raster glyph atlas); reflow buys
+    /// line-breaking and child layout tracking the box.
+    ///
+    /// Reflow runs at the text-layout tail. On the text-free layout path there
+    /// is no measurer and no text to reflow, so an opted endpoint degrades to
+    /// [`CrossFade`](Self::CrossFade) for that layout.
+    Relayout,
+}
+
 /// A continuous animation evaluated each frame during quad generation.
 ///
 /// Unlike spring-based [`Transition`]s that animate between discrete interaction
@@ -410,6 +448,11 @@ pub struct View {
     /// the old and new tree of an armed rebuild (or across a screen
     /// transition) morph from one to the other.
     pub(crate) transition_id: Option<Cow<'static, str>>,
+    /// How this endpoint's subtree content behaves during a hero morph
+    /// (cross-fade vs per-frame relayout). Only consulted on a view that also
+    /// carries a [`transition_id`](Self::transition_id). Default:
+    /// [`CrossFade`](TransitionContent::CrossFade).
+    pub(crate) transition_content: TransitionContent,
     /// Style properties
     pub(crate) style: Style,
     /// Child views
@@ -530,6 +573,7 @@ impl View {
             id: ViewId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
             key: None,
             transition_id: None,
+            transition_content: TransitionContent::default(),
             style: Style::new(),
             children: Vec::new(),
             text_content: None,
@@ -1124,6 +1168,64 @@ impl View {
     #[inline]
     pub fn get_transition_id(&self) -> Option<&str> {
         self.transition_id.as_deref()
+    }
+
+    /// Chooses how this endpoint's content behaves during a hero morph
+    /// ([`TransitionContent`]). Only meaningful on a view that also carries a
+    /// [`transition_id`](Self::transition_id). Defaults to
+    /// [`CrossFade`](TransitionContent::CrossFade); pass
+    /// [`Relayout`](TransitionContent::Relayout) to reflow the subtree at the
+    /// interpolated box each frame (text-heavy heroes whose line count changes
+    /// between endpoints). The two endpoints of one morph may differ — a
+    /// relaid destination cross-fades against a frozen source.
+    #[inline]
+    pub fn transition_content(mut self, content: TransitionContent) -> Self {
+        self.transition_content = content;
+        self
+    }
+
+    /// Returns how this view's content morphs (defaults to
+    /// [`CrossFade`](TransitionContent::CrossFade)).
+    #[inline]
+    pub fn get_transition_content(&self) -> TransitionContent {
+        self.transition_content
+    }
+
+    /// A render- and layout-faithful deep copy that drops everything
+    /// interactive.
+    ///
+    /// [`View`] is not [`Clone`] — its event handlers are boxed closures and
+    /// its `user_data` is `Box<dyn Any>`, neither cloneable. This copies the
+    /// fields that determine *layout and appearance* (style, text, children,
+    /// animation, images, a11y, focus/keying) and drops the fields that carry
+    /// *behaviour and identity into a live tree* (handlers, interactive style
+    /// overrides, drag/pan configs, user-data registrations, the explicit
+    /// hit-test opt-in). Each copied node gets a fresh [`id`](Self::id).
+    ///
+    /// This is exactly the shape a shared-element relayout scratch subtree
+    /// needs: a standalone tree that lays out and renders identically to the
+    /// destination hero but cannot leak interaction state or component
+    /// registrations back into the live tree, because it carries none. The
+    /// scratch tree is the isolation boundary — nothing to namespace away.
+    pub(crate) fn clone_structural(&self) -> View {
+        let mut view = View::new();
+        view.key = self.key.clone();
+        view.transition_id = self.transition_id.clone();
+        view.transition_content = self.transition_content;
+        view.style = self.style.clone();
+        view.text_content = self.text_content.clone();
+        view.a11y = self.a11y.clone();
+        view.tab_index = self.tab_index;
+        view.focus_group = self.focus_group.clone();
+        view.focusable = self.focusable;
+        view.ime_content = self.ime_content;
+        view.animation = self.animation.clone();
+        view.foreign_texture_id = self.foreign_texture_id;
+        view.svg_image = self.svg_image.clone();
+        view.collection_tag = self.collection_tag;
+        view.presence = self.presence.clone();
+        view.children = self.children.iter().map(View::clone_structural).collect();
+        view
     }
 
     /// Returns true if this view should be tracked for interactive states.

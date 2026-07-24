@@ -12,7 +12,7 @@
 //! interpolates between.
 
 use lumina::Transition;
-use lumina::api::{Color, View};
+use lumina::api::{Color, TransitionContent, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{
     NavDirection, ScreenTransition, ScreenTransitionStyle, TransitionState, ViewTree,
@@ -558,5 +558,177 @@ fn flat_path_crossfade_still_sags_at_the_midpoint() {
         g < rg && b < rb,
         "flat-path midpoint should still sag toward the red container, \
          got ({r},{g},{b}) against ({rr},{rg},{rb})"
+    );
+}
+
+// =============================================================================
+// Relayout content morphing (§5.5)
+// =============================================================================
+
+const PARAGRAPH: &str =
+    "A hero paragraph that wraps to several lines in the card and one in the header";
+
+/// A hero of the given width carrying one wrapping paragraph, opted into
+/// `content`. Narrow → many lines; wide → few.
+fn para_route(hero_width: f32, content: TransitionContent) -> View {
+    View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(20.0)
+        })
+        .child(
+            View::new()
+                .transition_id("hero")
+                .transition_content(content)
+                .with_style(|s| {
+                    s.width(hero_width)
+                        .background(blue())
+                        .corner_radius(10.0)
+                        .padding(12.0)
+                        .column()
+                })
+                .child(
+                    View::new()
+                        .text(PARAGRAPH)
+                        .text_wrap(None)
+                        .font_size(15.0)
+                        .line_height(20.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// Settles a transition to completion, re-laying the tree out each frame — the
+/// state a real app runner is in while animating, and the only way a relayout
+/// hero's per-frame reflow (which runs at the layout tail) advances.
+fn settle_with_layout(ctx: &mut HeadlessContext, tree: &mut ViewTree) {
+    let mut frames = 0;
+    loop {
+        let animating = tree.update_shared_transition(1.0 / 120.0);
+        layout(ctx, tree);
+        frames += 1;
+        if !animating || frames >= 1000 {
+            break;
+        }
+    }
+    assert_eq!(
+        tree.shared_transition().expect("still installed").state,
+        TransitionState::Completed
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn relayout_settled_morph_matches_plain_destination() {
+    // Seamlessness (§5.5): a relaid hero at progress 1 must be pixel-identical
+    // to the live destination — the reflowed fragment lays out at the exact
+    // destination box under a neutral state, so dropping the morph is invisible.
+    let mut ctx = ctx();
+    let mut tree = ViewTree::new(para_route(120.0, TransitionContent::Relayout)).expect("tree");
+    warm(&mut ctx, &mut tree);
+    tree.begin_shared_transition(Transition::SNAPPY);
+    tree.set_root(para_route(340.0, TransitionContent::Relayout))
+        .expect("rebuild");
+    layout(&mut ctx, &mut tree);
+    let _ = ctx
+        .render_clipped_view_tree(&tree, BG)
+        .expect("warm render");
+    settle_with_layout(&mut ctx, &mut tree);
+
+    // The destination, plain — no transition. Cross-fade content mode: the
+    // plain tree has no morph, so the mode is irrelevant to its rendering.
+    let mut plain = ViewTree::new(para_route(340.0, TransitionContent::CrossFade)).expect("plain");
+    layout(&mut ctx, &mut plain);
+
+    let morphed = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let reference = ctx.render_clipped_view_tree(&plain, BG).expect("render");
+
+    // Whole-frame: only sub-pixel AA edge differences are tolerable, as with
+    // the cross-fade seamlessness test.
+    let diffs = diff_count(&morphed, &reference, 8);
+    let total = (W * H) as usize;
+    assert!(
+        diffs * 100 < total,
+        "settled relayout morph differs from plain tree on {diffs}/{total} px"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn mixed_opt_in_renders_relaid_destination_over_frozen_origin() {
+    // Mixed opt-in (§5.5): the destination relays out, the origin cross-fades —
+    // one relaid layer plus one frozen layer in the isolated-layer sum. Both
+    // must render: at mid-flight the container blends and the hero text is
+    // present (not blanked by a broken layer composition).
+    let mut ctx = ctx();
+    let mut tree = ViewTree::new(para_route(120.0, TransitionContent::CrossFade)).expect("tree");
+    warm(&mut ctx, &mut tree);
+    tree.begin_shared_transition_interactive(Transition::SNAPPY);
+    tree.set_root(para_route(340.0, TransitionContent::Relayout))
+        .expect("rebuild");
+    layout(&mut ctx, &mut tree);
+    let _ = ctx
+        .render_clipped_view_tree(&tree, BG)
+        .expect("warm render");
+    // Bind the frozen origin/destination content, then drive to mid-flight and
+    // reflow.
+    let state = lumina::layout::InteractionContext::new();
+    let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
+    tree.update_shared_transition(1.0 / 120.0);
+    tree.set_shared_transition_progress(0.5);
+    layout(&mut ctx, &mut tree);
+
+    let m = &tree.shared_transition().expect("running").morphs[0];
+    assert_eq!(m.from_content(), TransitionContent::CrossFade);
+    assert_eq!(m.to_content(), TransitionContent::Relayout);
+    assert!(
+        !m.to.fragment.text.is_empty(),
+        "the relaid destination fragment carries reflowed text"
+    );
+
+    let frame = m.sample(0.5);
+    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    // Container center blends toward blue and wins over the background.
+    let cx = (frame.rect.x + frame.rect.width / 2.0) as u32;
+    let cy = (frame.rect.y + frame.rect.height / 2.0) as u32;
+    let (r, g, b) = px(&pixels, cx, cy);
+    assert!(
+        b > r && b > 60,
+        "mixed-opt morph center should show the blue hero, got ({r},{g},{b})"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn relayout_frame_time_stays_within_budget() {
+    // A budget probe on the demo hero: one reflow is a layout + scene
+    // generation of a single hero subtree. The ceiling is generous (it must
+    // survive CI hardware and a debug build); it only trips on a catastrophic
+    // regression — an accidental whole-tree relayout, or reflow running every
+    // frame for a cross-fade hero.
+    let mut ctx = ctx();
+    let mut tree = ViewTree::new(para_route(120.0, TransitionContent::Relayout)).expect("tree");
+    warm(&mut ctx, &mut tree);
+    tree.begin_shared_transition_interactive(Transition::SNAPPY);
+    tree.set_root(para_route(340.0, TransitionContent::Relayout))
+        .expect("rebuild");
+    layout(&mut ctx, &mut tree);
+
+    let mut total = std::time::Duration::ZERO;
+    let samples = 30;
+    for i in 0..samples {
+        let progress = i as f32 / samples as f32;
+        tree.set_shared_transition_progress(progress);
+        let start = std::time::Instant::now();
+        layout(&mut ctx, &mut tree); // includes the reflow at the layout tail
+        total += start.elapsed();
+    }
+    let per_frame_ms = total.as_secs_f64() * 1000.0 / samples as f64;
+    println!("relayout reflow: {per_frame_ms:.3} ms/frame (layout tail, one hero)");
+    assert!(
+        per_frame_ms < 16.0,
+        "reflow layout budget blown: {per_frame_ms:.3} ms/frame"
     );
 }
