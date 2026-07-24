@@ -1,6 +1,6 @@
 # Interactive Gesture Follow-ups
 
-> **Status:** Items 1 and 2 done; 3–7 proposed. Items surfaced by the on-device
+> **Status:** Items 1–3 done; 4–7 proposed. Items surfaced by the on-device
 > verification of
 > [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](../completed/INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
 > (2026-07-23, Android Chrome via the `navigation_demo_web` wasm harness).
@@ -126,48 +126,65 @@ today's "can never scroll".
 pattern opens from an edge swipe; users reach for it (device session:
 "from the library page I'm supposed to swipe in from the left edge?").
 
-**Direction:** an edge pan whose completion **presents** rather than pops:
-`PresentExt`-level registration of an edge-open gesture that drives the
-overlay's entry `animation_progress` interactively (the engine's
-`interactive_dismiss` already runs both directions; the missing piece is a
-pan armed while the overlay is *closed*, i.e. on the main tree, plus a
-resolver mapping into an entering layer). Collides with the NavigationStack
-back-swipe on the same edge — the drawer should win where registered
-(nearest-pan-config-wins already gives an in-sheet pan priority; here both
-live on main-tree ancestors, so precedence needs a rule).
+**Status: DONE** — engine on `lumina` main (`9a64fb7`, `9c8a3fd`), widget on
+`lumina-ui` main (`dbad774`).
 
-**Design-first — decide before coding.** Trace the flow, then put the open
-questions to the project lead (`AskUserQuestion`) rather than picking:
-1. *API shape.* Is the edge-open gesture implicit in `.drawer(edge, &visible,
-   content)`, or opt-in (a builder flag / separate modifier)? Auto matches the
-   Android expectation but sharpens the collision in (3).
-2. *Where the open-pan lives.* The dismiss pan (`attach_dismiss_pan`,
-   lumina-ui `overlay/resolver.rs`) is on the drawer's *own* surface, which
-   exists only while presented. Opening needs a pan on the *host* view's edge,
-   armed while closed, that flips `visible` and drives entry progress 0→1.
-   `InteractiveDismiss { progress, released }` (lumina `layout/overlay.rs`)
-   already means `1.0` = open, so entry is the same field from the other end —
-   but the resolver's `pending_swipe_decisions`/`finalize_swipe_dismiss` path
-   only finalizes *dismiss* today; decide whether presenting-side needs its own
-   finalize, or the spring settling to open suffices.
-3. *Precedence.* `NavigationStack` attaches a `Leading`-edge back-swipe to every
-   screen (`nav/stack.rs`), the same edge a leading drawer opens from, and
-   `arm_pan` (lumina `layout/view_tree_events.rs`) takes the nearest ancestor —
-   tree-position-dependent, so it needs an explicit rule.
+**Design, as built** (the three open questions went to the lead; all three
+answers below are theirs).
 
-**Watch for a missing primitive.** The whole dismiss architecture assumes the
-pan lives on a surface that *exists*. "A pan armed while the overlay is closed"
-may not be a wiring job — it may be an engine primitive we don't have (an edge
-pan on the main tree that instantiates a layer on threshold). If it is, **name
-it and bring the direction back to the lead** rather than working a surface into
-existence just to hang a pan on it. Leading with the real primitive over an
-approximation is the standing rule here.
+- *API shape: automatic, gated on the existing flag.* `.drawer()` arms an
+  edge-open pan whenever `dismiss_on_swipe` is on — one flag for both
+  directions, so a drawer you can swipe shut you can swipe open, and
+  `.dismiss_on_swipe(false)` opts out of both. No new API surface.
+- *Plumbing: the dismiss path, reused whole.* `InteractiveDismiss` already
+  means `1.0` = open, so entry is that field from the other end. The open pan
+  writes the *same* `drag`/`drag_release` signals, and the resolver maps
+  translation against a **base progress** captured once per drag
+  (`swipe_base`): `0` opening from closed (no prior overlay), `~1` dismissing
+  from open, or a mid-animation grab's actual position — so one mapping,
+  `base + (-sign · t)/extent`, serves both directions and the surface never
+  jumps. No present-side finalize was needed: a release that falls short *is*
+  a dismiss, and `finalize_swipe_dismiss` already flips `visible` and reports
+  `Swiped`. The drawer therefore never rests half-open.
+- *Precedence: the engine yields, nobody configures.* A declined `Begin` no
+  longer ends the sequence — it re-arms the next edge-matching ancestor with
+  the original press origin and replays the move against it, until one accepts
+  or the chain runs out (`yield_pan_to_next_ancestor`). This is the pan mirror
+  of §7's scroll chaining. With the drawer wrapping the stack
+  (`nav.build().drawer(…)`), the nearer back-swipe is offered the drag first
+  and its existing "no pop to make" decline hands it out to the drawer: **back
+  where a pop exists, drawer at the navigation root**, with no per-app rule.
 
-**Test at runtime shape.** Drive real `handle_touch` against a real tree — every
-gesture bug so far lived in the gap between recognizer state and the input path
-(see the postmortem behind items 1–2). The nav-back-swipe collision must be
-tested with both a `NavigationStack` and a drawer on the leading edge, not the
-recognizer in isolation. Touch-path only, so no golden.
+**No missing primitive after all — but two real engine gaps, both found by the
+runtime-shape tests, not by reading.**
+
+1. *The open-pan wraps the host; it may not ride it.* A view carries one pan
+   config, and `NavigationStack::build()` returns the screen *with* its
+   back-swipe attached, so `host.on_pan(…)` silently **replaced** back-swiping
+   with drawer-opening. The wrapper is not packaging — its position as an
+   ancestor is what encodes the precedence above.
+2. *Capture had to outrank overlay routing* (`9c8a3fd`). An overlay tree
+   holding capture already skipped hit-testing; the main tree holding it did
+   not. So the drawer, presented at `Begin`, intercepted the very moves
+   driving it from the next event on — the surface froze under the finger at
+   progress 0. Fixed as the general invariant (capture owns the sequence until
+   lift, whatever was since laid on top), which any main-tree gesture that
+   presents an overlay mid-drag needed.
+
+**Tested at runtime shape**, per the items 1–2 postmortem: real `handle_touch`
+against a real `NavigationStack` + `.drawer()` tree — open-at-root,
+pop-on-deep-screen, and released-short-dismisses (`resolver.rs`, mod
+`drawer_edge_open`), plus engine-level yield tests (`view_tree_events.rs`, mod
+`pan_gesture`). Both gaps above were caught by these and would have shipped
+green under recognizer-level tests. Touch-path only, so no golden; the
+lumina-ui golden suite is broadly stale on main (128/136 failing before and
+after this change, identical sets).
+
+**Known constraint, owned by §5.** The open-pan uses the default 20 px edge
+strip. Where an app widens the back-swipe strip for mobile browsers (the web
+demo uses 80 px), a press between 20 and 80 px matches the back-swipe but not
+the drawer, so the yield finds nothing. Both strips want the platform's real
+gesture-exclusion zone, which is §5's subject — not a second knob here.
 
 ## 4. Rubber-band overdrag
 
