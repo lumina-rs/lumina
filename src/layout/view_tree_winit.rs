@@ -45,7 +45,20 @@ const IME_SURROUNDING_RADIUS: usize = 512;
 /// stops being a tap and the drag arbitration in
 /// [`ViewTree::handle_touch`] runs. Matches Android's `ViewConfiguration`
 /// touch slop (8dp); iOS uses a similar ~10pt allowance.
-const TOUCH_SLOP: f32 = 8.0;
+pub(super) const TOUCH_SLOP: f32 = 8.0;
+
+/// Which axis a drag from the touch-down point is travelling along, used to
+/// tell a pan recognizer and a scroller apart when both want the sequence.
+/// Ties go to the cross axis of nothing in particular — a perfectly diagonal
+/// drag reports [`PanAxis::Vertical`], matching the recognizer's own race,
+/// which requires the tracked axis to be the strictly larger one.
+fn drag_axis(dx: f32, dy: f32) -> crate::api::PanAxis {
+    if dx.abs() > dy.abs() {
+        crate::api::PanAxis::Horizontal
+    } else {
+        crate::api::PanAxis::Vertical
+    }
+}
 
 /// The in-flight touch sequence for the single-pointer touch model.
 ///
@@ -707,20 +720,23 @@ impl ViewTree {
 
                 let past_slop = {
                     let (sx, sy) = (x - start.0, y - start.1);
-                    sx * sx + sy * sy > TOUCH_SLOP * TOUCH_SLOP
+                    // Inclusive: a pan armed on this sequence may not cross
+                    // below the slop either, so a drift of exactly the slop
+                    // has to reach the arbitration rather than fall through to
+                    // a pointer move the recognizer would claim.
+                    sx * sx + sy * sy >= TOUCH_SLOP * TOUCH_SLOP
                 };
 
                 let mode = match mode {
-                    TouchMode::Tap if past_slop => self.resolve_touch_drag(state, x, y, dx, dy),
+                    TouchMode::Tap if past_slop => {
+                        self.resolve_touch_drag(state, start, x, y, dx, dy)
+                    }
                     TouchMode::Tap | TouchMode::Owned => {
                         let event = self.touch_pointer_event(x, y);
                         self.handle_pointer_event(state, event, PointerEventKind::Move);
                         mode
                     }
-                    TouchMode::Scrolling => {
-                        self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Moved);
-                        TouchMode::Scrolling
-                    }
+                    TouchMode::Scrolling => self.drive_touch_scroll(state, last, x, y, dx, dy),
                 };
 
                 if let Some(seq) = &mut self.active_touch {
@@ -741,6 +757,10 @@ impl ViewTree {
                         // Finger lifted: a zero-delta Ended arms the scroll
                         // physics' momentum from its velocity estimate.
                         self.dispatch_touch_scroll(state, x, y, 0.0, 0.0, ScrollPhase::Ended);
+                        // A pan that waited out the scroll never fired a
+                        // callback; it must not survive into the next sequence,
+                        // where `arm_pan` would see it and refuse to re-arm.
+                        self.disarm_pending_pan();
                     }
                     TouchMode::Tap | TouchMode::Owned => {
                         let event = self.touch_pointer_event(x, y);
@@ -758,6 +778,7 @@ impl ViewTree {
                 match mode {
                     TouchMode::Scrolling => {
                         self.dispatch_touch_scroll(state, x, y, 0.0, 0.0, ScrollPhase::Cancelled);
+                        self.disarm_pending_pan();
                     }
                     TouchMode::Tap | TouchMode::Owned => {
                         let event = self.touch_pointer_event(x, y);
@@ -781,6 +802,7 @@ impl ViewTree {
     fn resolve_touch_drag(
         &mut self,
         state: &mut super::InteractionContext,
+        start: (f32, f32),
         x: f32,
         y: f32,
         dx: f32,
@@ -798,15 +820,23 @@ impl ViewTree {
             return TouchMode::Owned;
         }
 
-        // An armed pan recognizer is mid-arbitration and gets first claim:
-        // deliver the movement as a pointer move — the recognizer steals at
-        // its threshold (capture ⇒ the sequence is owned), rejects on a
-        // cross-axis win (fall through to the scroll offer), or stays pending
-        // (keep waiting). Offering the movement to the scroll pipeline first
-        // would let a blocking overlay swallow it and cancel the very gesture
-        // the recognizer was about to claim — a sheet's own swipe-to-dismiss
-        // would lose every fast drag.
+        // An armed pan recognizer is mid-arbitration. It gets first claim
+        // *unless* a scroller under the finger wants the same axis: a sheet's
+        // dismiss pan covers its whole surface, so claiming here would mean a
+        // list inside the sheet could never be drag-scrolled. Offer that case
+        // to the scroll pipeline first and let the pan wait for the list's
+        // edge; every other case keeps the pan's priority, because offering
+        // first would let a blocking overlay swallow the movement and cancel
+        // the very gesture the recognizer was about to claim — a sheet's own
+        // swipe-to-dismiss would lose every fast drag.
         if self.any_armed_pan() {
+            if self.armed_pan_axis() == Some(drag_axis(x - start.0, y - start.1))
+                && self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started)
+            {
+                let cancel = self.touch_pointer_event(x, y);
+                self.cancel_press_everywhere(state, &cancel);
+                return TouchMode::Scrolling;
+            }
             let event = self.touch_pointer_event(x, y);
             self.handle_pointer_event(state, event, PointerEventKind::Move);
             if self.captured_view.is_some()
@@ -823,12 +853,55 @@ impl ViewTree {
         // must not jump); the scroll starts from this event's movement.
         if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started) {
             let cancel = self.touch_pointer_event(x, y);
-            self.handle_pointer_event(state, cancel, PointerEventKind::Cancel);
+            self.cancel_press_everywhere(state, &cancel);
             TouchMode::Scrolling
         } else {
             let event = self.touch_pointer_event(x, y);
             self.handle_pointer_event(state, event, PointerEventKind::Move);
             TouchMode::Owned
+        }
+    }
+
+    /// Advances a drag-scrolling touch, handing the sequence to a waiting pan
+    /// recognizer when the scroller runs out of room.
+    ///
+    /// While the scroller consumes, the pan's origin tracks the finger, so the
+    /// scrolled distance never counts toward its threshold. The move the
+    /// scroller declines is the first the pan measures: an iOS-style sheet
+    /// picks up the drag exactly where the list stopped, in one continuous
+    /// gesture, and starts moving only once the finger travels the pan's
+    /// threshold *past* that point. Reversing back into content the scroller
+    /// can still show rebases the pan again, so there is no dead zone — the
+    /// pan claims only by crossing its threshold at an edge.
+    fn drive_touch_scroll(
+        &mut self,
+        state: &mut super::InteractionContext,
+        last: (f32, f32),
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> TouchMode {
+        if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Moved) {
+            self.rebase_armed_pan(x, y);
+            return TouchMode::Scrolling;
+        }
+        if !self.any_armed_pan() {
+            return TouchMode::Scrolling;
+        }
+
+        // The scroller is pinned at the edge this drag pushes toward. Measure
+        // from where it stopped following, not from this event's position, or
+        // the movement that revealed the edge would be lost.
+        self.rebase_armed_pan(last.0, last.1);
+        let event = self.touch_pointer_event(x, y);
+        if self.drive_armed_pan(state, &event) {
+            // The pan took over; the scroll gesture must not be left mid-drag
+            // or its physics would fling on the finger's eventual lift.
+            self.dispatch_touch_scroll(state, x, y, 0.0, 0.0, ScrollPhase::Ended);
+            TouchMode::Owned
+        } else {
+            TouchMode::Scrolling
         }
     }
 
@@ -1550,5 +1623,287 @@ mod touch_tests {
             scroller.velocity()
         );
         assert!(scroller.offset() > 0.0, "the drag itself scrolled");
+    }
+}
+
+/// A scrollable list inside a sheet whose whole surface is a dismiss pan.
+///
+/// Both want vertical drags. These drive the real [`ViewTree::handle_touch`]
+/// entry point against a real [`Scroller`] rather than poking the recognizer,
+/// because every part of this that has gone wrong before lived in the gap
+/// between the two: the pan crossing its 5 px threshold before the 8 px touch
+/// slop, and an overlay reporting "I was hit" as "a scroller consumed it".
+#[cfg(test)]
+mod sheet_scroll_coordination_tests {
+    use super::super::InteractionContext;
+    use super::*;
+    use crate::api::{EventResult, PanAxis, PanGesture, PanPhase, Style, View};
+    use crate::layout::{OverlayLayer, Scroller};
+    use std::sync::{Arc, Mutex};
+    use winit::event::TouchPhase;
+
+    /// Every pan phase the sheet's handler saw.
+    type PanLog = Arc<Mutex<Vec<PanPhase>>>;
+
+    /// The list's scroll state, shared with its `on_scroll` handler.
+    type SharedScroller = Arc<Mutex<Scroller>>;
+
+    /// A 400×600 page under a 400×400 sheet overlay.
+    ///
+    /// An overlay tree lays out from its own origin, so the sheet spans
+    /// `y ∈ [0, 400)`: a grabber across `[0, 100)` with nothing scrollable
+    /// under it, and below it a 1000 px list in a 300 px viewport — 700 px of
+    /// room. The sheet root carries a vertical dismiss pan covering both.
+    ///
+    /// `scrollable` is false for a sheet whose content cannot scroll at all —
+    /// the case that must keep the pre-existing "armed pan claims first"
+    /// behaviour.
+    fn sheet_over_list(scrollable: bool) -> (ViewTree, PanLog, SharedScroller) {
+        let pan_log: PanLog = Arc::new(Mutex::new(Vec::new()));
+        let pan_in = pan_log.clone();
+
+        let scroller = Arc::new(Mutex::new(Scroller::new()));
+        {
+            let mut s = scroller.lock().unwrap();
+            s.set_vertical_bounds(if scrollable { 1000.0 } else { 100.0 }, 300.0);
+        }
+        let scroller_in = scroller.clone();
+
+        let list = View::new()
+            .key("list")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(move |event| {
+                let mut s = scroller_in.lock().unwrap();
+                // The contract this whole feature rests on: a scroller pinned
+                // at the edge the drag pushes toward does not claim the
+                // gesture.
+                if !s.can_consume_vertical(event) {
+                    return EventResult::Propagate;
+                }
+                s.apply_event_vertical(event);
+                EventResult::Consume
+            });
+
+        let grabber = View::new()
+            .key("grabber")
+            .style(Style::new().width(400.0).height(100.0));
+
+        let sheet = View::new()
+            .key("sheet")
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(400.0)
+                    .flex_direction(crate::api::FlexDirection::Column),
+            )
+            .on_pan(PanGesture::new(PanAxis::Vertical), move |phase| {
+                pan_in.lock().unwrap().push(phase);
+                EventResult::Consume
+            })
+            .child(grabber)
+            .child(list);
+
+        let mut sheet_tree = ViewTree::new(sheet).expect("sheet tree");
+        sheet_tree
+            .compute_layout(400.0, 400.0)
+            .expect("sheet layout");
+
+        let page = View::new().style(Style::new().width(400.0).height(600.0));
+        let mut tree = ViewTree::new(page).expect("page tree");
+        tree.compute_layout(400.0, 600.0).expect("page layout");
+        tree.set_overlay(
+            OverlayLayer::new("sheet", sheet_tree)
+                .blocks_pointer(true)
+                .hit_test_content(false),
+        );
+        (tree, pan_log, scroller)
+    }
+
+    fn began(log: &PanLog) -> bool {
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|p| matches!(p, PanPhase::Begin { .. }))
+    }
+
+    fn last_translation_y(log: &PanLog) -> Option<f32> {
+        log.lock().unwrap().iter().rev().find_map(|p| match p {
+            PanPhase::Update { translation_y, .. } => Some(*translation_y),
+            _ => None,
+        })
+    }
+
+    /// Drags the finger from `from_y` to `to_y` in `steps`, all inside the
+    /// list. Emits the touch-down but not the lift.
+    fn drag_over_list(tree: &mut ViewTree, ctx: &mut InteractionContext, path: &[f32]) {
+        let (&first, rest) = path.split_first().expect("a path needs a start");
+        tree.handle_touch(ctx, 1, TouchPhase::Started, 200.0, first);
+        for &y in rest {
+            tree.handle_touch(ctx, 1, TouchPhase::Moved, 200.0, y);
+        }
+    }
+
+    /// The bug this item exists for: the list must be drag-scrollable at all.
+    #[test]
+    fn a_list_inside_a_sheet_drag_scrolls() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        // Start mid-list so there is room in both directions, and drag up.
+        scroller.lock().unwrap().set_offset(200.0);
+        drag_over_list(&mut tree, &mut ctx, &[300.0, 290.0, 270.0, 240.0]);
+
+        assert!(
+            scroller.lock().unwrap().offset() > 200.0,
+            "the list must scroll, not the sheet"
+        );
+        assert!(!began(&pan), "the sheet must not steal a scrollable drag");
+    }
+
+    /// The other half: at the list's top edge the sheet picks the drag up.
+    #[test]
+    fn the_sheet_takes_over_at_the_list_edge() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        // Already at the top; dragging down asks for content that isn't there.
+        drag_over_list(&mut tree, &mut ctx, &[150.0, 160.0, 180.0, 210.0]);
+
+        assert_eq!(
+            scroller.lock().unwrap().offset(),
+            0.0,
+            "nothing above the top to scroll to"
+        );
+        assert!(began(&pan), "the sheet must pick up the drag at the edge");
+    }
+
+    /// Hand-off measures from where the list stopped, not from touch-down:
+    /// otherwise the sheet jumps by however far the list scrolled first.
+    #[test]
+    fn hand_off_starts_from_the_edge_not_the_touch_down() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        // 40 px of real scrolling to consume, then 40 px more past the edge.
+        scroller.lock().unwrap().set_offset(40.0);
+        drag_over_list(
+            &mut tree,
+            &mut ctx,
+            &[
+                150.0, 160.0, 170.0, 180.0, 190.0, 200.0, 210.0, 220.0, 230.0,
+            ],
+        );
+
+        assert!(began(&pan), "precondition: the sheet took over");
+        let translation = last_translation_y(&pan).expect("an accepted pan reports updates");
+        assert!(
+            translation < 60.0,
+            "translation must be measured from the list's edge, not the \
+             touch-down 80 px back — got {translation}"
+        );
+        assert!(
+            translation > 0.0,
+            "the sheet must follow the finger downward, got {translation}"
+        );
+    }
+
+    /// Reversing back into content the list can still show keeps scrolling.
+    /// A hand-off that latched would leave a dead zone here: the finger moves
+    /// and nothing at all happens.
+    #[test]
+    fn reversing_back_into_content_scrolls_again() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        // Down to the top edge (list runs out), then back up into content.
+        scroller.lock().unwrap().set_offset(20.0);
+        drag_over_list(
+            &mut tree,
+            &mut ctx,
+            &[150.0, 160.0, 175.0, 180.0, 170.0, 150.0, 130.0],
+        );
+
+        assert!(
+            !began(&pan),
+            "movement small enough to stay under the pan threshold at the \
+             edge must not hand the sequence over"
+        );
+        assert!(
+            scroller.lock().unwrap().offset() > 20.0,
+            "reversing into available content must scroll the list again"
+        );
+    }
+
+    /// The grabber has no scroller under it, so the sheet claims immediately.
+    #[test]
+    fn the_grabber_always_drags_the_sheet() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 200.0, 40.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 52.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 70.0);
+
+        assert!(began(&pan), "the grabber must drag the sheet");
+        assert_eq!(
+            scroller.lock().unwrap().offset(),
+            0.0,
+            "the grabber is not over the list"
+        );
+    }
+
+    /// Regression guard for the fix that gave an armed pan first claim: a
+    /// sheet with nothing scrollable must still win every drag, including the
+    /// fast ones that cross slop in a single event.
+    #[test]
+    fn a_sheet_without_scrollable_content_still_claims_fast_drags() {
+        let (mut tree, pan, _) = sheet_over_list(false);
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 200.0, 200.0);
+        // One event, well past slop — a flick.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 260.0);
+
+        assert!(began(&pan), "a blocking overlay must not swallow the drag");
+    }
+
+    /// A horizontal drag is not the vertical pan's business, so the list's
+    /// scroll offer is not consulted and the recognizer rejects on its own
+    /// cross-axis rule.
+    #[test]
+    fn a_cross_axis_drag_reaches_neither() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 200.0, 200.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 220.0, 201.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 260.0, 202.0);
+
+        assert!(!began(&pan), "a horizontal drag is not a vertical dismiss");
+        assert_eq!(
+            scroller.lock().unwrap().offset(),
+            0.0,
+            "and it is not a vertical scroll either"
+        );
+    }
+
+    /// A pan that waited out a scroll-owned sequence must not survive it —
+    /// `arm_pan` refuses to re-arm while one is held, so the next gesture
+    /// would find the sheet unresponsive.
+    #[test]
+    fn a_deferred_pan_does_not_leak_into_the_next_gesture() {
+        let (mut tree, pan, scroller) = sheet_over_list(true);
+        let mut ctx = InteractionContext::new();
+
+        scroller.lock().unwrap().set_offset(200.0);
+        drag_over_list(&mut tree, &mut ctx, &[300.0, 290.0, 270.0]);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 200.0, 270.0);
+        assert!(!began(&pan), "precondition: the list owned that gesture");
+
+        // Second gesture, this time on the grabber.
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Started, 200.0, 40.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Moved, 200.0, 52.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Moved, 200.0, 70.0);
+        assert!(began(&pan), "the sheet must still respond afterwards");
     }
 }

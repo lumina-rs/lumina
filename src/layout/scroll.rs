@@ -249,6 +249,25 @@ impl AxisState {
         }
     }
 
+    /// Whether `delta` (in offset units, already sign-converted from the
+    /// event) has anywhere to go on this axis.
+    ///
+    /// A zero delta has room by definition — the phases that carry no
+    /// movement (gesture start, lift) are part of a gesture this axis is
+    /// handling, not evidence that it ran out.
+    fn has_room(&self, delta: f32, max_scroll: f32) -> bool {
+        // Against the clamped position, so an in-progress rubber-band bounce
+        // is not mistaken for scrollable content.
+        let position = self.raw_offset.clamp(0.0, max_scroll);
+        if delta < 0.0 {
+            position > 0.0
+        } else if delta > 0.0 {
+            position < max_scroll
+        } else {
+            true
+        }
+    }
+
     /// Updates the display offset from raw_offset.
     fn sync_display_offset(&mut self, max_scroll: f32, viewport_size: f32) {
         self.offset = self.display_offset(max_scroll, viewport_size);
@@ -900,6 +919,46 @@ impl Scroller {
             self.viewport_width,
             self.overscroll_mode,
         );
+    }
+
+    /// Whether a vertical `event` can still move this scroller, i.e. it is not
+    /// already pinned at the bound the event pushes toward.
+    ///
+    /// This is the honest answer for an `on_scroll` handler's [`EventResult`]:
+    /// a scroller that cannot move should return
+    /// [`Propagate`](EventResult::Propagate) rather than claim the gesture, so
+    /// an outer recognizer — a sheet's dismiss pan, an ancestor scroller — can
+    /// take the drag over at the content edge the way iOS and Android do. The
+    /// engine's touch layer arbitrates on exactly that signal.
+    ///
+    /// Judged on the clamped offset, so an overscroll bounce does not read as
+    /// room: rubber-banding an inner list is not a reason to hold a gesture
+    /// the surface behind it should be receiving.
+    pub fn can_consume_vertical(&self, event: &ScrollEvent) -> bool {
+        let max_scroll = (self.content_height - self.viewport_height).max(0.0);
+        self.vertical
+            .has_room(-event.scroll_up_amount(), max_scroll)
+    }
+
+    /// Whether a horizontal `event` can still move this scroller. Mirrors
+    /// [`can_consume_vertical`](Self::can_consume_vertical), including the
+    /// mouse-wheel `delta_y` fold that
+    /// [`apply_event_horizontal`](Self::apply_event_horizontal) applies.
+    pub fn can_consume_horizontal(&self, event: &ScrollEvent) -> bool {
+        let delta = if event.delta_x.abs() > event.delta_y.abs() {
+            event.delta_x
+        } else {
+            event.delta_y
+        };
+        let max_scroll = (self.content_width - self.viewport_width).max(0.0);
+        self.horizontal.has_room(-delta, max_scroll)
+    }
+
+    /// Whether `event` can move this scroller on **either** axis — the
+    /// two-axis counterpart of [`can_consume_vertical`](Self::can_consume_vertical),
+    /// matching [`apply_event`](Self::apply_event).
+    pub fn can_consume(&self, event: &ScrollEvent) -> bool {
+        self.can_consume_vertical(event) || self.can_consume_horizontal(event)
     }
 
     /// Applies a raw vertical scroll delta (programmatic / non-event callers).
@@ -1951,6 +2010,101 @@ mod tests {
         scroll.scroll_to(100.0, false);
         assert!(scroll.velocity().abs() < 0.1);
         assert!((scroll.offset() - 100.0).abs() < 0.1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Edge reporting — what an `on_scroll` handler answers with
+    // -------------------------------------------------------------------------
+
+    /// A 1000 px list in a 200 px viewport: 800 px of vertical room.
+    fn list() -> Scroller {
+        let mut scroll = Scroller::new();
+        scroll.set_bounds(200.0, 200.0, 1000.0, 200.0);
+        scroll
+    }
+
+    #[test]
+    fn mid_content_has_room_in_both_directions() {
+        let mut scroll = list();
+        scroll.set_offset(400.0);
+        assert!(scroll.can_consume_vertical(&drag(50.0, ScrollPhase::Moved)));
+        assert!(scroll.can_consume_vertical(&drag(-50.0, ScrollPhase::Moved)));
+    }
+
+    #[test]
+    fn at_top_only_downward_content_remains() {
+        let scroll = list();
+        // Finger pulling down (positive scroll-up) asks for content above the
+        // top — there is none.
+        assert!(!scroll.can_consume_vertical(&drag(50.0, ScrollPhase::Moved)));
+        assert!(scroll.can_consume_vertical(&drag(-50.0, ScrollPhase::Moved)));
+    }
+
+    #[test]
+    fn at_bottom_only_upward_content_remains() {
+        let mut scroll = list();
+        scroll.set_offset(800.0);
+        assert!(!scroll.can_consume_vertical(&drag(-50.0, ScrollPhase::Moved)));
+        assert!(scroll.can_consume_vertical(&drag(50.0, ScrollPhase::Moved)));
+    }
+
+    #[test]
+    fn content_shorter_than_viewport_never_has_room() {
+        let mut scroll = Scroller::new();
+        scroll.set_bounds(200.0, 200.0, 100.0, 200.0);
+        assert!(!scroll.can_consume_vertical(&drag(50.0, ScrollPhase::Moved)));
+        assert!(!scroll.can_consume_vertical(&drag(-50.0, ScrollPhase::Moved)));
+    }
+
+    #[test]
+    fn a_rubber_band_bounce_is_not_room() {
+        let mut scroll = list().with_overscroll(OverscrollMode::Bounce);
+        // Drag past the top so the axis is overscrolled and visibly moving.
+        for _ in 0..5 {
+            scroll.apply_event_vertical(&drag(40.0, ScrollPhase::Moved));
+        }
+        assert!(
+            scroll.offset() < 0.0,
+            "precondition: the bounce should have carried the display offset past the top"
+        );
+        assert!(
+            !scroll.can_consume_vertical(&drag(40.0, ScrollPhase::Moved)),
+            "stretching past the top is not content to scroll — the surface \
+             behind should be getting this drag"
+        );
+    }
+
+    #[test]
+    fn zero_delta_phases_stay_with_the_scroller() {
+        let scroll = list();
+        // Pinned at the top, but a gesture start or lift carries no movement
+        // and must not read as running out of room.
+        assert!(scroll.can_consume_vertical(&drag(0.0, ScrollPhase::Started)));
+        assert!(scroll.can_consume_vertical(&drag(0.0, ScrollPhase::Ended)));
+    }
+
+    #[test]
+    fn horizontal_room_folds_the_wheel_axis_like_apply_does() {
+        let mut scroll = Scroller::new();
+        scroll.set_bounds(1000.0, 200.0, 200.0, 200.0);
+        scroll.set_offset_x(800.0);
+        // A plain wheel reports only delta_y; the horizontal arm scrolls from
+        // it, so its room question must read the same axis.
+        let wheel_toward_end = ScrollEvent::new(0.0, 0.0, 0.0, -50.0);
+        let wheel_toward_start = ScrollEvent::new(0.0, 0.0, 0.0, 50.0);
+        assert!(!scroll.can_consume_horizontal(&wheel_toward_end));
+        assert!(scroll.can_consume_horizontal(&wheel_toward_start));
+    }
+
+    #[test]
+    fn both_axes_report_room_when_either_axis_has_it() {
+        let mut scroll = Scroller::new();
+        scroll.set_bounds(1000.0, 200.0, 100.0, 200.0);
+        // Vertical content fits, horizontal does not.
+        let event = ScrollEvent::new(0.0, 0.0, -50.0, -50.0);
+        assert!(!scroll.can_consume_vertical(&event));
+        assert!(scroll.can_consume_horizontal(&event));
+        assert!(scroll.can_consume(&event));
     }
 
     // -------------------------------------------------------------------------

@@ -720,6 +720,21 @@ impl ViewTree {
             return self.handle_drag_escape(state);
         }
 
+        self.cancel_press(state, event)
+    }
+
+    /// Cancels the in-flight press without ending gesture arbitration.
+    ///
+    /// A scroll container stealing a touch sequence means the pressed child's
+    /// press was a misread of a drag — no click may fire — but it does not
+    /// mean the sequence is over. A pan recognizer deferring to that scroller
+    /// is still waiting for its content edge, and the full cancel path above
+    /// would disarm it.
+    pub(super) fn cancel_press(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) -> bool {
         let target = self.captured_view.or(self.pointer_down_view);
         self.clear_press_feedback(state);
 
@@ -740,6 +755,24 @@ impl ViewTree {
             Some(result) => !matches!(result, EventResult::Propagate),
             None => had_gesture,
         }
+    }
+
+    /// Cancels the in-flight press in every tree, main and overlay.
+    ///
+    /// Mirrors the cancel routing in
+    /// [`handle_pointer_event`](Self::handle_pointer_event): the press may
+    /// belong to any tree and the finger is not necessarily over it any more,
+    /// so position-based routing would misdeliver.
+    pub(super) fn cancel_press_everywhere(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) -> bool {
+        let mut handled = false;
+        for i in (0..self.overlays.len()).rev() {
+            handled |= self.overlays[i].tree.cancel_press(state, event);
+        }
+        handled | self.cancel_press(state, event)
     }
 
     fn handle_pointer_move(
@@ -874,12 +907,16 @@ impl ViewTree {
             if hit {
                 // Pass screen coordinates directly — the overlay tree's
                 // internal hit testing already applies inverse_transform.
-                self.overlays[i].tree.handle_scroll_event(state, event);
-                return true;
+                return self.overlays[i].tree.handle_scroll_event(state, event);
             }
 
+            // Blocked, but nothing scrolled. Both facts are true and callers
+            // need them apart: routing stops here either way, while the return
+            // value means "a scroll container consumed this" and drives the
+            // touch layer's choice between drag-scrolling and handing the
+            // sequence to a pan recognizer.
             if blocks_pointer {
-                return true;
+                return false;
             }
         }
 
@@ -1717,13 +1754,20 @@ impl ViewTree {
                 .map(|c| c.gesture);
             if let Some(gesture) = gesture {
                 if self.pan_press_within_edge(id, gesture, event.x, event.y) {
-                    self.pan_interaction = Some(super::pan::PanInteraction::new(
+                    let mut pan = super::pan::PanInteraction::new(
                         id,
                         gesture,
                         event.x,
                         event.y,
                         Instant::now(),
-                    ));
+                    );
+                    // A touch drag is arbitrated at the slop, between this pan
+                    // and any scroller under the finger. Claiming before that
+                    // runs would settle the contest by having a lower number.
+                    if event.pointer_type == crate::api::events::PointerType::Touch {
+                        pan = pan.with_threshold_floor(super::view_tree_winit::TOUCH_SLOP);
+                    }
+                    self.pan_interaction = Some(pan);
                 }
                 return;
             }
@@ -1880,6 +1924,72 @@ impl ViewTree {
     /// active pan consumed the abort — `Cancel` fires so the handler can
     /// spring back, and the steal's capture releases. A pending pan is
     /// dropped quietly and the caller's own cleanup proceeds.
+    /// The axis of the armed pan, in this tree or any overlay. `None` when no
+    /// pan is armed.
+    pub(super) fn armed_pan_axis(&self) -> Option<crate::api::PanAxis> {
+        self.pan_interaction
+            .as_ref()
+            .or_else(|| {
+                self.overlays
+                    .iter()
+                    .find_map(|o| o.tree.pan_interaction.as_ref())
+            })
+            .map(|pan| pan.axis())
+    }
+
+    /// Moves the armed pan's origin to `(x, y)` while something else owns the
+    /// drag, so the distance that other thing consumed never counts toward the
+    /// pan's threshold.
+    pub(super) fn rebase_armed_pan(&mut self, x: f32, y: f32) {
+        let now = Instant::now();
+        if let Some(pan) = self.pan_interaction.as_mut() {
+            pan.rebase(x, y, now);
+        }
+        for overlay in &mut self.overlays {
+            if let Some(pan) = overlay.tree.pan_interaction.as_mut() {
+                pan.rebase(x, y, now);
+            }
+        }
+    }
+
+    /// Feeds a pointer position to whichever tree holds the armed pan.
+    ///
+    /// Deliberately not a pointer dispatch: the pan already won arbitration
+    /// against everything under the finger, so hit testing, hover, and press
+    /// feedback have nothing to add — and running them mid-drag-scroll would
+    /// light up whatever the finger happens to be over. Returns whether the
+    /// pan stole the sequence.
+    pub(super) fn drive_armed_pan(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) -> bool {
+        if self.pan_interaction.is_some() {
+            return self.drive_pan_move(state, event) == Some(true);
+        }
+        for i in 0..self.overlays.len() {
+            if self.overlays[i].tree.pan_interaction.is_some() {
+                return self.overlays[i].tree.drive_pan_move(state, event) == Some(true);
+            }
+        }
+        false
+    }
+
+    /// Drops a pan that never crossed its threshold, in this tree or any
+    /// overlay. An active pan is left alone — it owns the sequence and ends
+    /// through the normal lift path.
+    pub(super) fn disarm_pending_pan(&mut self) {
+        let drop_pending = |slot: &mut Option<super::pan::PanInteraction>| {
+            if slot.as_ref().is_some_and(|pan| !pan.is_active()) {
+                *slot = None;
+            }
+        };
+        drop_pending(&mut self.pan_interaction);
+        for overlay in &mut self.overlays {
+            drop_pending(&mut overlay.tree.pan_interaction);
+        }
+    }
+
     fn cancel_pan(&mut self, state: &mut super::InteractionContext) -> bool {
         let Some(pan) = self.pan_interaction.take() else {
             return false;

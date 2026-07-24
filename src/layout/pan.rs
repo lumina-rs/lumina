@@ -44,6 +44,10 @@ pub(crate) struct PanInteraction {
     start_x: f32,
     start_y: f32,
     phase: Phase,
+    /// Movement the dispatch layer has reserved for arbitration between
+    /// recognizers; the pan cannot cross below it however small its own
+    /// threshold is. See [`PanInteraction::with_threshold_floor`].
+    threshold_floor: f32,
     /// Recent `(x, y, t)` samples for release-velocity estimation.
     samples: VecDeque<(f32, f32, Instant)>,
 }
@@ -99,8 +103,28 @@ impl PanInteraction {
             start_x: x,
             start_y: y,
             phase: Phase::Pending,
+            threshold_floor: 0.0,
             samples,
         }
+    }
+
+    /// Reserves the first `floor` pixels of movement for the dispatch layer's
+    /// own arbitration, raising the effective threshold to at least it.
+    ///
+    /// A touch sequence sets this to the touch slop. Below the slop a touch is
+    /// still a tap and the touch layer has not yet decided who owns the drag;
+    /// a pan whose threshold is under the slop — the default 5 px is — would
+    /// otherwise claim the sequence before that decision ever runs, which is
+    /// exactly how a sheet's dismiss pan came to swallow every drag over a
+    /// scrollable list inside it.
+    pub(crate) fn with_threshold_floor(mut self, floor: f32) -> Self {
+        self.threshold_floor = floor;
+        self
+    }
+
+    /// Movement on the tracked axis that begins the gesture.
+    fn effective_threshold(&self) -> f32 {
+        self.gesture.threshold.max(self.threshold_floor)
     }
 
     pub(crate) fn pan_view(&self) -> ViewId {
@@ -120,6 +144,29 @@ impl PanInteraction {
     /// Marks the pan active after the handler accepted `Begin`.
     pub(crate) fn activate(&mut self) {
         self.phase = Phase::Active;
+    }
+
+    /// The axis this pan tracks, for arbitration against a same-axis scroller.
+    pub(crate) fn axis(&self) -> PanAxis {
+        self.gesture.axis
+    }
+
+    /// Moves the origin to `(x, y)`, discarding accumulated translation and
+    /// velocity history.
+    ///
+    /// Used while an inner scroller owns the drag: the pan waits at the
+    /// finger, so the distance the content scrolled never counts toward its
+    /// threshold and the surface starts from where the scroller ran out of
+    /// room rather than jumping. A no-op once active — an accepted pan's
+    /// translation is its whole contract with the handler.
+    pub(crate) fn rebase(&mut self, x: f32, y: f32, now: Instant) {
+        if self.phase == Phase::Active {
+            return;
+        }
+        self.start_x = x;
+        self.start_y = y;
+        self.samples.clear();
+        self.samples.push_back((x, y, now));
     }
 
     /// Remaps the pan view after a tree rebuild. Returns `false` when the view
@@ -148,11 +195,10 @@ impl PanInteraction {
                     PanAxis::Horizontal => (translation_x, translation_y),
                     PanAxis::Vertical => (translation_y, translation_x),
                 };
-                if axis_delta.abs() >= self.gesture.threshold
-                    && axis_delta.abs() >= cross_delta.abs()
-                {
+                let threshold = self.effective_threshold();
+                if axis_delta.abs() >= threshold && axis_delta.abs() >= cross_delta.abs() {
                     PanAction::ThresholdCrossed
-                } else if cross_delta.abs() >= self.gesture.threshold {
+                } else if cross_delta.abs() >= threshold {
                     PanAction::Rejected
                 } else {
                     PanAction::None
@@ -385,6 +431,74 @@ mod tests {
             pan.handle_move(106.0 + i as f32, 100.0, t(base, i));
         }
         assert!(pan.samples.len() <= MAX_SAMPLES);
+    }
+
+    #[test]
+    fn rebase_restarts_the_threshold_race_from_the_new_origin() {
+        let mut pan = horizontal();
+        let base = Instant::now();
+        // 40 px of movement that belonged to a scroller, not to us.
+        assert_eq!(pan.handle_move(104.0, 100.0, base), PanAction::None);
+        pan.rebase(140.0, 100.0, t(base, 20));
+        // 4 px past the new origin is still below threshold, even though the
+        // finger is 40 px from where it first touched down.
+        assert_eq!(pan.handle_move(144.0, 100.0, t(base, 30)), PanAction::None);
+        assert_eq!(
+            pan.handle_move(146.0, 100.0, t(base, 40)),
+            PanAction::ThresholdCrossed
+        );
+    }
+
+    #[test]
+    fn rebase_reports_translation_from_the_new_origin() {
+        let mut pan = horizontal();
+        let base = Instant::now();
+        pan.rebase(200.0, 150.0, base);
+        pan.handle_move(206.0, 150.0, t(base, 10));
+        pan.activate();
+        assert_eq!(
+            pan.handle_move(230.0, 150.0, t(base, 20)),
+            PanAction::Update {
+                translation_x: 30.0,
+                translation_y: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn rebase_is_a_no_op_once_active() {
+        let mut pan = horizontal();
+        let base = Instant::now();
+        pan.handle_move(106.0, 100.0, base);
+        pan.activate();
+        pan.rebase(500.0, 500.0, t(base, 10));
+        assert_eq!(
+            pan.handle_move(150.0, 100.0, t(base, 20)),
+            PanAction::Update {
+                translation_x: 50.0,
+                translation_y: 0.0
+            },
+            "an accepted pan's translation must stay measured from its Begin"
+        );
+    }
+
+    #[test]
+    fn rebase_discards_stale_velocity_samples() {
+        let mut pan = horizontal();
+        let base = Instant::now();
+        // A fast scroll-owned drag that must not read as a fling.
+        pan.handle_move(300.0, 100.0, t(base, 10));
+        pan.rebase(300.0, 100.0, t(base, 10));
+        pan.handle_move(306.0, 100.0, t(base, 20));
+        pan.activate();
+        let action = pan.handle_up(310.0, 100.0, t(base, 30));
+        let PanAction::End { velocity_x, .. } = action else {
+            panic!("expected End, got {action:?}");
+        };
+        assert!(
+            velocity_x < 1000.0,
+            "velocity must come from post-rebase movement, got {velocity_x}"
+        );
     }
 
     #[test]
