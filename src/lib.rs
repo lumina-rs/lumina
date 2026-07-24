@@ -40,7 +40,6 @@ pub mod engine;
 pub mod layout;
 pub mod math;
 pub mod memory;
-pub mod probe;
 pub mod ripple;
 
 // Accessibility: declarative types (Role, attrs) are always available so
