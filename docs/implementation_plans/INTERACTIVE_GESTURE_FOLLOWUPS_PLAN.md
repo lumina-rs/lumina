@@ -1,6 +1,6 @@
 # Interactive Gesture Follow-ups
 
-> **Status:** Items 1 and 2 done; 3–6 proposed. Items surfaced by the on-device
+> **Status:** Items 1 and 2 done; 3–7 proposed. Items surfaced by the on-device
 > verification of
 > [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](../completed/INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
 > (2026-07-23, Android Chrome via the `navigation_demo_web` wasm harness).
@@ -118,10 +118,7 @@ today's "can never scroll".
   finger at all — goes to the pressed view. This is what makes it safe for
   `scroll_view` to `Propagate` at an edge with no pan above it.
 
-**Open:** `deliver_scroll_internal` still stops at the *first* scrollable
-ancestor — a declined scroll does not yet bubble to the *next* one, so nested
-scroller chaining remains unbuilt. The `ScrollDelivery` signal is exactly what
-it would walk on; the arbitration and the widget contract are already in place.
+**Open:** nested scroll chaining — promoted to its own item (§7).
 
 ## 3. Edge-swipe-to-open (drawer)
 
@@ -169,3 +166,31 @@ Already tracked: `PanEdge::Leading` resolves LTR until the engine exposes
 `resolved_direction()` — [`RTL_SUPPORT.md`](RTL_SUPPORT.md) Layer 4 covers
 the wire-through, and the gesture plan's design anticipates it (one mapping
 flip beside `trailing_sign`).
+
+## 7. Nested scroll chaining (continuation of §2)
+
+**Problem:** `deliver_scroll_internal` stops at the *first* scrollable
+ancestor. When that scroller declines — pinned at the edge the drag pushes
+toward — the event goes nowhere, so an inner list at its top cannot scroll
+the page behind it. The web platform does this by default
+(`overscroll-behavior: auto`); its absence reads as a scroll that inexplicably
+sticks. Invisible today only because no shipped demo nests two scrollers on
+the same axis.
+
+**Direction:** on `ScrollDelivery::Declined`, resume the ancestor walk from
+the declining container rather than returning — offer the event to the next
+scrollable ancestor, and so on, until one consumes or the walk runs out
+(`NoTarget`). The tri-state signal §2 introduced is exactly what the loop
+branches on; the widget contract (`Propagate` at the edge) is already in
+place, so this is engine-only. Watch: the walk is over *scrollable ancestors*
+(`find_scrollable_ancestor` already climbs from the hit node), and a chained
+event must carry the same phase/precise/momentum so the outer scroller's
+physics see a coherent gesture, not a lone `Moved`. `overscroll-behavior:
+contain` (a scroller that refuses to chain — modal bodies, map widgets) is
+the natural knob once the walk exists; a per-container `Style` flag, defaulting
+to chaining.
+
+**Not to be confused with §2's hand-off.** §2 hands a *touch* drag from a
+scroller to a *pan recognizer* (sheet dismiss). This chains a *scroll* from
+one scroller to another, on every input source including the mouse wheel.
+Different targets, same `Declined` signal.
