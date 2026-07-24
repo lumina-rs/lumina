@@ -158,7 +158,12 @@ impl BackdropRegion {
 
     /// Sets polygon data for polygon SDF masking, returning self for chaining.
     ///
-    /// Only meaningful when shape_type == 2 (Polygon).
+    /// This carries the data only — it does **not** select the shape, so it has
+    /// to be paired with `with_shape_type(2)` (the internal callers pass the
+    /// shape to [`new_rounded_shape`](Self::new_rounded_shape) and then attach
+    /// the data here). A region left at its default rounded-rect shape with
+    /// zero radii masks nothing: it takes the "no rounded corners, the scissor
+    /// rect handles it" path and the effect fills its whole bounding box.
     #[must_use]
     pub fn with_polygon(mut self, polygon_id: u32, vertex_count: u8) -> Self {
         self.polygon_id = polygon_id;

@@ -174,9 +174,10 @@ pub struct AdaptiveVibrancyConfig {
     /// Sharpness of the glass panel boundary.
     ///
     /// - `0.0` = soft feathered edge (default, 2px feather)
-    /// - `1.0` = hard cutoff edge (0.5px feather)
+    /// - `1.0` = hard edge (one pixel — the panel's true area coverage)
     ///
-    /// Controls the smoothstep width at the panel boundary using SDF.
+    /// Sets the width the boundary's coverage is measured over. One pixel is
+    /// the floor: a narrower ramp is not a sharper edge, only an aliased one.
     pub border_blend: f32,
 
     // === Temporal ===
