@@ -1205,37 +1205,53 @@ fn sdf_gradient_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, 
     return vec2<f32>(gx, gy);
 }
 
-// Coverage of the clip shape at this fragment.
+// Coverage of the clip shape at this fragment, filtered over `width` pixels.
 //
 // `p` is in device pixels (already counter-rotated into the shape's local
 // space), so one pixel is one unit of distance: the prelude's cell offsets apply
 // directly and no derivatives are involved, unlike the shape-space path in
 // sdf.wgsl. Same estimator either way, so a rounded clip lands on the same edge
 // as a border drawn around it.
+//
+// `width` is the footprint the coverage is measured over. At one pixel that is
+// the true area the shape covers — the crispest correct edge. Wider is a
+// deliberate feather: the same measurement over a bigger box, so a softened
+// edge still follows the shape's curvature instead of ramping on the raw
+// distance.
 fn clip_coverage(
     p: vec2<f32>,
     half_size: vec2<f32>,
     radii: vec4<f32>,
     smoothing: f32,
     shape_type: u32,
+    width: f32,
 ) -> f32 {
     let dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
-    if !coverage_needs_grid(dist, 1.0) {
-        return coverage_single(dist, 1.0);
+    if !coverage_needs_grid(dist, width) {
+        return coverage_single(dist, width);
     }
 
     var covered = 0.0;
     for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
         let d = sdf_for_shape(
-            p + coverage_cell_offset(i), half_size, radii, smoothing, shape_type
+            p + coverage_cell_offset(i) * width, half_size, radii, smoothing, shape_type
         );
-        covered = covered + coverage_cell_area(d, 1.0);
+        covered = covered + coverage_cell_area(d, width);
     }
     return covered / f32(COVERAGE_CELL_COUNT);
 }
 
-// Calculate alpha for SDF-based masking with anti-aliasing
-fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
+// Alpha of the clip mask at this fragment, over a `width`-pixel footprint.
+//
+// Every masked path in this shader comes through here. It used to exist twice —
+// `sdf_mask_alpha` and a copy inside `apply_border_blend` that differed only in
+// its final edge expression — and the copies had drifted: the feathered one
+// tested `shape_type != 1u` where the other tests `!= 1u && != 2u`, so a polygon
+// clip fell through to the corner-radius check and returned 1.0. Polygons keep
+// their vertices in the polygon buffer and leave `corner_radii` zero, so the
+// adaptive-vibrancy path masked nothing at all and the material filled its whole
+// AABB.
+fn clip_mask_alpha(frag_pos: vec2<f32>, width: f32) -> f32 {
     // Check if masking is enabled (clip_rect has non-zero size)
     let clip_size = uniforms.clip_rect.zw;
     if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
@@ -1279,7 +1295,13 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
         uniforms.corner_radii,
         uniforms.corner_smoothing.x,
         shape_type,
+        width,
     );
+}
+
+// The crisp clip mask: coverage over exactly one pixel.
+fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
+    return clip_mask_alpha(frag_pos, 1.0);
 }
 
 // ============================================================================
@@ -1453,52 +1475,17 @@ fn apply_blend_mode(
     }
 }
 
-// Apply border blend with adjustable feather width.
-// border_blend: 0.0 = soft (2.0px feather), 1.0 = hard (0.5px feather)
+// The clip mask with an adjustable edge softness.
+// border_blend: 0.0 = soft (2.0px feather), 1.0 = hard (one pixel).
+//
+// The requested feather is floored at one pixel because that is already the
+// hardest honest edge: below it the ramp is narrower than the sampling grid, so
+// asking for 0.5px bought aliasing rather than sharpness. Nothing ships below
+// the floor today — the presets run 1.05px to 2.0px — so this only bounds what
+// the knob can be pushed to.
 fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
-    // Check if masking is enabled
-    let clip_size = uniforms.clip_rect.zw;
-    if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
-        return 1.0;
-    }
-
-    let shape_type = u32(uniforms.shape_type);
-    let has_rotation = abs(uniforms.rotation) > 0.001;
-
-    // For non-ellipse shapes, check for corner radii (skip if rotated — SDF masking required)
-    if shape_type != 1u && !has_rotation {
-        let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
-                             max(uniforms.corner_radii.z, uniforms.corner_radii.w));
-        if max_radius <= 0.0 {
-            return 1.0;
-        }
-    }
-
-    // Calculate position relative to clip rect center
-    let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
-    var p = frag_pos - clip_center;
-
-    // Counter-rotate into the quad's local space
-    if has_rotation {
-        let cos_r = cos(uniforms.rotation);
-        let sin_r = sin(uniforms.rotation);
-        p = vec2<f32>(
-            p.x * cos_r + p.y * sin_r,
-           -p.x * sin_r + p.y * cos_r,
-        );
-    }
-
-    // Calculate SDF based on shape type (in un-rotated local space)
-    let half_size = clip_size * 0.5;
-    let corner_smoothing = uniforms.corner_smoothing.x;
-    let dist = sdf_for_shape(p, half_size, uniforms.corner_radii, corner_smoothing, shape_type);
-
-    // Interpolate feather width: 2.0px at border_blend=0, 0.5px at border_blend=1
     let feather = mix(2.0, 0.5, border_blend);
-    let half_feather = feather * 0.5;
-
-    // Anti-aliased edge with variable feather
-    return 1.0 - smoothstep(-half_feather, half_feather, dist);
+    return clip_mask_alpha(frag_pos, max(feather, 1.0));
 }
 
 // Main material composite fragment shader

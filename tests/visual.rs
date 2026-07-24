@@ -179,3 +179,6 @@ mod border_coverage;
 
 #[path = "visual/shape_coverage.rs"]
 mod shape_coverage;
+
+#[path = "visual/adaptive_clip_mask.rs"]
+mod adaptive_clip_mask;
