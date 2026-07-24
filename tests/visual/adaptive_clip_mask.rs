@@ -14,7 +14,7 @@
 
 use lumina::api::{Color, Shape, TriangleDirection};
 use lumina::backend::buffers::QuadInstance;
-use lumina::compositor::{AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion};
+use lumina::compositor::{AdaptiveVibrancyConfig, BackdropConfig, BackdropRegion, ClipShape};
 use lumina::testing::CompositorTestHarness;
 
 const W: u32 = 240;
@@ -50,9 +50,12 @@ fn render_triangle_region(border_blend: f32) -> Vec<u8> {
             border_blend,
             ..AdaptiveVibrancyConfig::default()
         });
-    let regions = [BackdropRegion::new(40.0, 40.0, 160.0, 120.0, config)
-        .with_shape_type(2)
-        .with_polygon(polygon_id, 3)];
+    let regions = [
+        BackdropRegion::new(40.0, 40.0, 160.0, 120.0, config).with_shape(ClipShape::Polygon {
+            id: polygon_id,
+            vertices: 3,
+        }),
+    ];
 
     harness
         .render_with_backdrop(&background, &regions, &[], wgpu::Color::BLACK)

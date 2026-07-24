@@ -3,6 +3,73 @@
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::compositor::config::BackdropConfig;
 
+/// Reference-level identity of the shape a backdrop region clips to.
+///
+/// This names *which* SDF the material composite shader evaluates as the
+/// region's mask; the actual geometry (polygon vertices, line endpoints)
+/// already lives in the GPU polygon storage buffer keyed by `id`. Making the
+/// identity one value — rather than a `shape_type` / `polygon_id` /
+/// `vertex_count` trio set by independent builders — means it cannot be set
+/// halfway: a polygon can never carry an id while the discriminant still reads
+/// rounded-rect, which silently masked nothing and filled the whole bounding
+/// box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClipShape {
+    /// Rounded rectangle (the default). Corner radii live on the region.
+    #[default]
+    RoundedRect,
+    /// Ellipse inscribed in the region's rect.
+    Ellipse,
+    /// Polygon whose vertices are stored in the GPU polygon buffer at `id`.
+    Polygon {
+        /// Index into the polygon storage buffer.
+        id: u32,
+        /// Number of vertices, used by the polygon SDF.
+        vertices: u8,
+    },
+    /// Line/capsule whose endpoints are stored in the GPU polygon buffer at `id`.
+    Line {
+        /// Index into the polygon storage buffer.
+        id: u32,
+    },
+}
+
+impl ClipShape {
+    /// Recovers the reference-level shape identity from a quad.
+    ///
+    /// The quad's `shape_type` discriminant (see [`QuadInstance::shape_type`])
+    /// selects the variant; polygon and line variants copy the quad's
+    /// `polygon_id` (and vertex count) so the region masks to the same geometry
+    /// the SDF quad draws. Arc (and any unknown discriminant) has no backdrop
+    /// mask and falls back to [`ClipShape::RoundedRect`].
+    pub(crate) fn from_quad(quad: &QuadInstance) -> Self {
+        match quad.shape_type() {
+            1 => Self::Ellipse,
+            2 => Self::Polygon {
+                id: quad.polygon_id,
+                vertices: quad.vertex_count(),
+            },
+            3 => Self::Line {
+                id: quad.polygon_id,
+            },
+            _ => Self::RoundedRect,
+        }
+    }
+
+    /// Lowers to the GPU triple `(shape_type, polygon_id, vertex_count)` the
+    /// material composite uniform expects. Discriminants match
+    /// [`Shape::shape_type_id`](crate::api::shape::Shape::shape_type_id):
+    /// 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line.
+    pub(in crate::compositor) fn lower(&self) -> (u8, u32, u8) {
+        match *self {
+            Self::RoundedRect => (0, 0, 0),
+            Self::Ellipse => (1, 0, 0),
+            Self::Polygon { id, vertices } => (2, id, vertices),
+            Self::Line { id } => (3, id, 0),
+        }
+    }
+}
+
 /// A region with backdrop blur effect applied.
 ///
 /// Use this to apply backdrop blur to specific UI elements rather than
@@ -34,15 +101,12 @@ pub struct BackdropRegion {
     ///    so the distortion follows the rotated quad. Refraction offsets are
     ///    then rotated back to screen space before being applied.
     pub rotation: f32,
-    /// Shape type for SDF masking (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line).
-    /// Used by the material composite shader to select the correct SDF mask.
-    pub shape_type: u8,
-    /// Polygon ID for polygon SDF masking (index into polygon storage buffer).
-    /// Only used when shape_type == 2 (Polygon).
-    pub polygon_id: u32,
-    /// Vertex count for polygon shapes.
-    /// Only used when shape_type == 2 (Polygon).
-    pub vertex_count: u8,
+    /// The shape this region's backdrop is clipped to.
+    ///
+    /// One value carries the mask identity, which the material composite shader
+    /// lowers to select the correct SDF. Defaults to
+    /// [`ClipShape::RoundedRect`], which pairs with `corner_radii` above.
+    pub shape: ClipShape,
 }
 
 impl BackdropRegion {
@@ -53,9 +117,7 @@ impl BackdropRegion {
             corner_radii: [0.0; 4],
             config,
             rotation: 0.0,
-            shape_type: 0,
-            polygon_id: 0,
-            vertex_count: 0,
+            shape: ClipShape::RoundedRect,
         }
     }
 
@@ -79,37 +141,7 @@ impl BackdropRegion {
             corner_radii,
             config,
             rotation: 0.0,
-            shape_type: 0,
-            polygon_id: 0,
-            vertex_count: 0,
-        }
-    }
-
-    /// Creates a new backdrop region with rounded corners and a specific shape type.
-    ///
-    /// # Arguments
-    /// * `x`, `y` - Position in logical pixels
-    /// * `width`, `height` - Size in logical pixels
-    /// * `corner_radii` - Corner radii [top-left, top-right, bottom-right, bottom-left]
-    /// * `config` - Backdrop configuration
-    /// * `shape_type` - Shape type (0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line)
-    pub fn new_rounded_shape(
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        corner_radii: [f32; 4],
-        config: BackdropConfig,
-        shape_type: u8,
-    ) -> Self {
-        Self {
-            rect: [x, y, width, height],
-            corner_radii,
-            config,
-            rotation: 0.0,
-            shape_type,
-            polygon_id: 0,
-            vertex_count: 0,
+            shape: ClipShape::RoundedRect,
         }
     }
 
@@ -149,25 +181,15 @@ impl BackdropRegion {
         self
     }
 
-    /// Sets the shape type, returning self for chaining.
-    #[must_use]
-    pub fn with_shape_type(mut self, shape_type: u8) -> Self {
-        self.shape_type = shape_type;
-        self
-    }
-
-    /// Sets polygon data for polygon SDF masking, returning self for chaining.
+    /// Sets the clip shape, returning self for chaining.
     ///
-    /// This carries the data only — it does **not** select the shape, so it has
-    /// to be paired with `with_shape_type(2)` (the internal callers pass the
-    /// shape to [`new_rounded_shape`](Self::new_rounded_shape) and then attach
-    /// the data here). A region left at its default rounded-rect shape with
-    /// zero radii masks nothing: it takes the "no rounded corners, the scissor
-    /// rect handles it" path and the effect fills its whole bounding box.
+    /// The shape and its geometry travel together in one [`ClipShape`] value,
+    /// so a polygon region can never be left with its id set but its
+    /// discriminant still reading rounded-rect — the failure mode that made a
+    /// masked region silently fill its whole bounding box.
     #[must_use]
-    pub fn with_polygon(mut self, polygon_id: u32, vertex_count: u8) -> Self {
-        self.polygon_id = polygon_id;
-        self.vertex_count = vertex_count;
+    pub fn with_shape(mut self, shape: ClipShape) -> Self {
+        self.shape = shape;
         self
     }
 
@@ -248,9 +270,7 @@ impl BackdropRegion {
             corner_radii: quad.radii,
             config,
             rotation,
-            shape_type: quad.shape_type(),
-            polygon_id: quad.polygon_id,
-            vertex_count: quad.vertex_count(),
+            shape: ClipShape::from_quad(quad),
         }
     }
 

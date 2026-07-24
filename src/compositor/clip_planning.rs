@@ -236,16 +236,15 @@ pub(super) fn build_backdrop_region(
     // The instance quaternion is a z-axis rotation (0, 0, sin θ/2, cos θ/2);
     // recover θ from its z/w components.
     let rotation = 2.0 * q.rotation[2].atan2(q.rotation[3]);
-    crate::compositor::backdrop::BackdropRegion::new_rounded_shape(
+    crate::compositor::backdrop::BackdropRegion::new_rounded(
         q.position[0],
         q.position[1],
         q.size[0],
         q.size[1],
         q.radii,
         config,
-        q.shape_type(),
     )
-    .with_polygon(q.polygon_id, q.vertex_count())
+    .with_shape(crate::compositor::backdrop::ClipShape::from_quad(q))
     .with_rotation(rotation)
 }
 

@@ -182,9 +182,10 @@ pub(crate) fn build_material_uniforms(
         composite_uv[2],
         composite_uv[3],
     ];
-    uniform.shape_type = region.shape_type as f32;
-    uniform.polygon_id = region.polygon_id as f32;
-    uniform.vertex_count = region.vertex_count as f32;
+    let (st, pid, vc) = region.shape.lower();
+    uniform.shape_type = st as f32;
+    uniform.polygon_id = pid as f32;
+    uniform.vertex_count = vc as f32;
     uniform.rotation = region.rotation;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.glass_tint_color = config.glass_tint_color.into();
