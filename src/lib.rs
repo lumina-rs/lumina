@@ -285,9 +285,10 @@ pub use web::{
 pub use compositor::DebugOverlayMode;
 pub use compositor::{
     AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
-    BlurAlgorithm, CapturePhase, Compositor, CompositorBuilder, CompositorError, FeedbackConfig,
-    FrameCapture, FrameCaptureCallback, FrameCaptureTracker, OverlayCompositor, OverlayConfig,
-    QuadUploadSummary, RenderRequest, RenderStats, TextUploadSummary, VibrancyBlendMode, WarpMode,
+    BlurAlgorithm, CapturePhase, ClipShape, Compositor, CompositorBuilder, CompositorError,
+    FeedbackConfig, FrameCapture, FrameCaptureCallback, FrameCaptureTracker, OverlayCompositor,
+    OverlayConfig, QuadUploadSummary, RenderRequest, RenderStats, TextUploadSummary,
+    VibrancyBlendMode, WarpMode,
 };
 pub use compositor::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,

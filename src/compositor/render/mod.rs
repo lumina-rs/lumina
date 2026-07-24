@@ -645,16 +645,15 @@ impl Compositor {
                 };
                 // Extract Z rotation from quaternion [x, y, z, w]
                 let rotation = 2.0 * quad.rotation[2].atan2(quad.rotation[3]);
-                let region = BackdropRegion::new_rounded_shape(
+                let region = BackdropRegion::new_rounded(
                     quad.position[0],
                     quad.position[1],
                     quad.size[0],
                     quad.size[1],
                     quad.radii,
                     config,
-                    quad.shape_type(),
                 )
-                .with_polygon(quad.polygon_id, quad.vertex_count())
+                .with_shape(crate::compositor::backdrop::ClipShape::from_quad(quad))
                 .with_rotation(rotation);
                 backdrop_regions.push(region);
                 foreground_quads.push(quad.layer(RenderLayer::Foreground));
@@ -2107,10 +2106,11 @@ impl Compositor {
                             composite_uv[2],
                             composite_uv[3],
                         ];
-                        uniform.shape_type = region.shape_type as f32;
-                        uniform.polygon_id = region.polygon_id as f32;
+                        let (st, pid, vc) = region.shape.lower();
+                        uniform.shape_type = st as f32;
+                        uniform.polygon_id = pid as f32;
                         uniform.rotation = region.rotation;
-                        uniform.vertex_count = region.vertex_count as f32;
+                        uniform.vertex_count = vc as f32;
                         uniform.glass_fill_color = config.glass_fill_color.into();
                         uniform.glass_tint_color = config.glass_tint_color.into();
                         uniform

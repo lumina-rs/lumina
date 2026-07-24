@@ -67,7 +67,9 @@ pub(crate) mod texture_batching;
 mod z_band;
 
 // Re-export all public types
-pub use backdrop::{BackdropRegion, PartitionedQuads, partition_quads, regions_from_quads};
+pub use backdrop::{
+    BackdropRegion, ClipShape, PartitionedQuads, partition_quads, regions_from_quads,
+};
 pub use builder::CompositorBuilder;
 pub use compositor::{Compositor, RenderStats};
 pub use config::{

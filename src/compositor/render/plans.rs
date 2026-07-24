@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn test_plan_backdrop_structure() {
-        use crate::compositor::backdrop::BackdropRegion;
+        use crate::compositor::backdrop::{BackdropRegion, ClipShape};
         use crate::compositor::config::BackdropConfig;
 
         let compositor = Compositor::create_empty(800, 600, 1.0);
@@ -522,9 +522,7 @@ mod tests {
             corner_radii: [10.0, 10.0, 10.0, 10.0],
             config: BackdropConfig::default(),
             rotation: 0.0,
-            shape_type: 0,
-            polygon_id: 0,
-            vertex_count: 0,
+            shape: ClipShape::RoundedRect,
         }];
 
         let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
@@ -582,7 +580,7 @@ mod tests {
 
     #[test]
     fn test_plan_backdrop_multiple_regions() {
-        use crate::compositor::backdrop::BackdropRegion;
+        use crate::compositor::backdrop::{BackdropRegion, ClipShape};
         use crate::compositor::config::BackdropConfig;
 
         let compositor = Compositor::create_empty(800, 600, 1.0);
@@ -595,18 +593,14 @@ mod tests {
                 corner_radii: [10.0, 10.0, 10.0, 10.0],
                 config: BackdropConfig::default(),
                 rotation: 0.0,
-                shape_type: 0,
-                polygon_id: 0,
-                vertex_count: 0,
+                shape: ClipShape::RoundedRect,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
                 corner_radii: [5.0, 5.0, 5.0, 5.0],
                 config: BackdropConfig::default(),
                 rotation: 0.0,
-                shape_type: 0,
-                polygon_id: 0,
-                vertex_count: 0,
+                shape: ClipShape::RoundedRect,
             },
         ];
 
