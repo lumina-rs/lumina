@@ -35,6 +35,7 @@ use crate::api::Quad;
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::backend::pipelines::SdfFrameUniforms;
 use crate::compositor::Compositor;
+use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
@@ -1676,23 +1677,25 @@ impl Compositor {
         let logical_width = width as f32 / scale;
         let logical_height = height as f32 / scale;
 
-        // Validate capacity
-        {
+        // Fit the region list to what this frame can blur. Regions past the
+        // budget keep their quads — shape, border, surface lighting — and lose
+        // only the blur behind them, so an over-budget scene degrades instead of
+        // producing no frame at all.
+        let region_capacity = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            let pool = resources
+            resources
                 .region_blur_pool
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            if !pool.has_capacity_for(backdrop.regions.len()) {
-                return Err(CompositorError::TooManyBackdropRegions {
-                    requested: backdrop.regions.len(),
-                    capacity: pool.capacity(),
-                });
-            }
-        }
+            resources.backdrop_region_capacity()
+        };
+        let budget = self
+            .state
+            .budget_backdrop_regions(backdrop.regions.len(), region_capacity);
+        let mut regions: &[BackdropRegion] = &backdrop.regions[..budget];
 
         // =========================================================================
         // UNIFIED EXECUTOR-BASED BACKDROP RENDERING
@@ -1972,8 +1975,7 @@ impl Compositor {
         // =========================================================================
         // Prepare material uniforms for all regions (must complete before execution)
         // =========================================================================
-        let expanded_rects: Vec<_> = backdrop
-            .regions
+        let expanded_rects: Vec<_> = regions
             .iter()
             .map(|region| {
                 // Use the AABB of the rotated rect so the blit covers the full rotated shape
@@ -1989,11 +1991,10 @@ impl Compositor {
 
         // Calculate position-dependent data for each region.
         // These are used both for uniforms AND for the ExecutionContext (to handle cached plans).
-        let mut composite_physical_rects: Vec<[u32; 4]> =
-            Vec::with_capacity(backdrop.regions.len());
-        let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(backdrop.regions.len());
-        let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
-        let mut composite_corner_radii: Vec<[f32; 4]> = Vec::with_capacity(backdrop.regions.len());
+        let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
+        let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
+        let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(regions.len());
+        let mut composite_corner_radii: Vec<[f32; 4]> = Vec::with_capacity(regions.len());
 
         {
             let resources = self
@@ -2003,8 +2004,7 @@ impl Compositor {
             if let Some(ref material_pipeline) = resources.material_pipeline {
                 use crate::backend::pipelines::MaterialUniforms;
 
-                let uniforms: Vec<_> = backdrop
-                    .regions
+                let uniforms: Vec<_> = regions
                     .iter()
                     .enumerate()
                     .map(|(i, region)| {
@@ -2117,16 +2117,23 @@ impl Compositor {
                     })
                     .collect();
 
-                // Store the validated region indices for use by the executor
+                // Store the validated region indices for use by the executor.
+                // The budget above already fit `uniforms` to the pipeline's
+                // slots, so this cannot exceed capacity; a residual error drops
+                // every region rather than the whole frame.
                 match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
                     Ok(indices) => {
                         self.state.region_indices = indices;
                     }
                     Err(e) => {
-                        return Err(CompositorError::TooManyBackdropRegions {
-                            requested: e.requested,
-                            capacity: e.capacity,
-                        });
+                        tracing::warn!(
+                            requested = e.requested,
+                            capacity = e.capacity,
+                            "Backdrop region uniforms exceeded pipeline capacity after budgeting — \
+                             rendering this frame without backdrop blur"
+                        );
+                        self.state.region_indices.clear();
+                        regions = &[];
                     }
                 }
             }
@@ -2141,8 +2148,7 @@ impl Compositor {
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
             cached.clone()
         } else {
-            let new_plan =
-                self.plan_backdrop(request.clear_color, &render_data, backdrop.regions, time);
+            let new_plan = self.plan_backdrop(request.clear_color, &render_data, regions, time);
             self.state
                 .cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
             new_plan

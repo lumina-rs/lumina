@@ -246,11 +246,14 @@ impl CompositorBuilder {
     /// Increase this for applications with many simultaneous glass panels
     /// (e.g., material galleries, complex dashboards with multiple blur regions).
     ///
+    /// Frames that ask for more regions than this do not fail — the regions past
+    /// the budget render without their blur, keeping their quad's own shape and
+    /// border (see [`Compositor::set_max_backdrop_regions`]).
+    ///
     /// # Limits
     ///
-    /// - Minimum: 1
-    /// - Maximum: 16 (practical limit for typical UI layouts)
-    /// - Default: 8 (matches Apple's typical maximum)
+    /// Clamped to `1..=`[`MAX_REGIONS_LIMIT`](crate::compositor::MAX_REGIONS_LIMIT) (16).
+    /// Default: 8 (matches Apple's typical maximum).
     ///
     /// # Memory Usage
     ///
@@ -268,7 +271,7 @@ impl CompositorBuilder {
     /// ```
     #[must_use]
     pub fn max_backdrop_regions(mut self, max_regions: usize) -> Self {
-        self.max_backdrop_regions = Some(max_regions.max(1));
+        self.max_backdrop_regions = Some(crate::compositor::clamp_max_regions(max_regions));
         self
     }
 
@@ -570,9 +573,12 @@ mod tests {
     }
 
     #[test]
-    fn builder_max_backdrop_regions_large_value() {
+    fn builder_max_backdrop_regions_clamped_max() {
         let builder = CompositorBuilder::new().max_backdrop_regions(100);
-        assert_eq!(builder.max_backdrop_regions, Some(100)); // No artificial max
+        assert_eq!(
+            builder.max_backdrop_regions,
+            Some(crate::compositor::MAX_REGIONS_LIMIT)
+        );
     }
 
     #[test]

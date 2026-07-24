@@ -1466,6 +1466,12 @@ pub struct CompositorState {
     /// This stores the configured value so lazy init uses the right capacity.
     pub max_backdrop_regions: usize,
 
+    /// The last over-budget `(requested, capacity)` pair reported by
+    /// [`budget_backdrop_regions`](Self::budget_backdrop_regions), so a scene
+    /// that stays over budget warns once instead of once per frame. `None` once
+    /// the scene fits again, which re-arms the warning.
+    backdrop_budget_warned: Option<(usize, usize)>,
+
     /// Global min z-index for consistent normalization between quads and text.
     /// Set before rendering interleaved quads/text, read by text rendering functions.
     #[cfg_attr(not(feature = "text"), allow(dead_code))]
@@ -1611,6 +1617,7 @@ impl CompositorState {
             #[cfg(feature = "text")]
             prev_text_buffer_lens: (0, 0, 0),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
+            backdrop_budget_warned: None,
             current_min_z: None,
             current_max_z: None,
             feedback_config: None,
@@ -1664,7 +1671,39 @@ impl CompositorState {
 
     /// Sets the maximum number of backdrop regions for lazy pool initialization.
     pub fn set_max_backdrop_regions(&mut self, max_regions: usize) {
-        self.max_backdrop_regions = max_regions;
+        self.max_backdrop_regions = crate::compositor::clamp_max_regions(max_regions);
+    }
+
+    /// Returns how many of `requested` backdrop regions this frame may blur.
+    ///
+    /// A frame that asks for more regions than the blur pool can hold is not an
+    /// error: the regions past the cut skip their composite and keep only their
+    /// own quad. Shape, corner radii, border, and surface lighting still paint —
+    /// what those panels lose is the frosting, so they read as clear glass over
+    /// sharp content. A frame missing some blur beats no frame at all.
+    ///
+    /// Warns once per distinct over-budget `(requested, capacity)` pair rather
+    /// than once per frame; a scene that comes back under budget re-arms it.
+    pub fn budget_backdrop_regions(&mut self, requested: usize, capacity: usize) -> usize {
+        if requested <= capacity {
+            self.backdrop_budget_warned = None;
+            return requested;
+        }
+
+        if self.backdrop_budget_warned != Some((requested, capacity)) {
+            self.backdrop_budget_warned = Some((requested, capacity));
+            tracing::warn!(
+                requested,
+                capacity,
+                unblurred = requested - capacity,
+                "Backdrop regions exceed blur capacity — rendering the excess without blur. \
+                 Raise it with CompositorBuilder::max_backdrop_regions() (max {}), \
+                 RendererConfig::with_max_backdrop_regions(), or Compositor::set_max_backdrop_regions()",
+                crate::compositor::MAX_REGIONS_LIMIT,
+            );
+        }
+
+        capacity
     }
 
     /// Invalidates the cached render plan, forcing a rebuild on next render.
@@ -2079,6 +2118,64 @@ mod tests {
         let mut state = CompositorState::new(800, 600, 1.0);
         state.set_max_backdrop_regions(16);
         assert_eq!(state.max_backdrop_regions, 16);
+    }
+
+    #[test]
+    fn state_set_max_backdrop_regions_clamps_to_supported_range() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+
+        state.set_max_backdrop_regions(0);
+        assert_eq!(state.max_backdrop_regions, 1);
+
+        state.set_max_backdrop_regions(100);
+        assert_eq!(
+            state.max_backdrop_regions,
+            crate::compositor::MAX_REGIONS_LIMIT
+        );
+    }
+
+    #[test]
+    fn budget_backdrop_regions_passes_through_when_within_capacity() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        assert_eq!(state.budget_backdrop_regions(0, 8), 0);
+        assert_eq!(state.budget_backdrop_regions(3, 8), 3);
+        assert_eq!(state.budget_backdrop_regions(8, 8), 8);
+    }
+
+    #[test]
+    fn budget_backdrop_regions_clamps_over_budget_scene() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        // Nine glass cards against the default eight-region budget: the ninth
+        // renders without blur rather than costing the frame.
+        assert_eq!(state.budget_backdrop_regions(9, 8), 8);
+    }
+
+    #[test]
+    fn budget_backdrop_regions_clamps_to_zero_without_backdrop_resources() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+        assert_eq!(state.budget_backdrop_regions(4, 0), 0);
+    }
+
+    #[test]
+    fn budget_backdrop_regions_warns_once_per_distinct_overflow() {
+        let mut state = CompositorState::new(800, 600, 1.0);
+
+        // A steady over-budget scene arms the warning once and stays armed
+        // across repeat frames.
+        state.budget_backdrop_regions(9, 8);
+        assert_eq!(state.backdrop_budget_warned, Some((9, 8)));
+        state.budget_backdrop_regions(9, 8);
+        assert_eq!(state.backdrop_budget_warned, Some((9, 8)));
+
+        // A different overflow is news again.
+        state.budget_backdrop_regions(12, 8);
+        assert_eq!(state.backdrop_budget_warned, Some((12, 8)));
+
+        // Coming back under budget re-arms it, so a later overflow warns again.
+        state.budget_backdrop_regions(2, 8);
+        assert_eq!(state.backdrop_budget_warned, None);
+        state.budget_backdrop_regions(12, 8);
+        assert_eq!(state.backdrop_budget_warned, Some((12, 8)));
     }
 
     #[test]

@@ -1981,30 +1981,43 @@ impl Compositor {
 
     /// Sets the maximum number of simultaneous backdrop regions.
     ///
-    /// Call this before rendering with backdrop effects to pre-allocate
-    /// the per-region blur texture pool. If not called, the pool is lazily
-    /// initialized with `DEFAULT_MAX_REGIONS` (8) capacity.
+    /// Raises (or lowers) the whole capacity chain in one call: the configured
+    /// value used for lazy initialization, the per-region blur texture pool, and
+    /// the material pipeline's region uniform buffer. All three must agree —
+    /// a pool larger than the uniform buffer would blur regions the composite
+    /// pass has no slot to draw.
+    ///
+    /// Frames that ask for more regions than this render the excess without
+    /// blur rather than failing; see
+    /// [`CompositorState::budget_backdrop_regions`](crate::compositor::CompositorState::budget_backdrop_regions).
+    ///
+    /// Call this between frames — it invalidates every [`RegionIndex`] and
+    /// cached blur result held from the current one.
     ///
     /// # Arguments
     /// * `device` - The WGPU device
-    /// * `max_regions` - Maximum number of simultaneous regions (1-16)
+    /// * `max_regions` - Maximum number of simultaneous regions, clamped to
+    ///   `1..=`[`MAX_REGIONS_LIMIT`](crate::compositor::MAX_REGIONS_LIMIT)
     ///
     /// # Errors
     ///
     /// Returns [`CompositorError::NotInitialized`] if the compositor hasn't
     /// been initialized.
+    ///
+    /// [`RegionIndex`]: crate::backend::pipelines::RegionIndex
     pub fn set_max_backdrop_regions(
         &mut self,
         device: &wgpu::Device,
         max_regions: usize,
     ) -> Result<(), CompositorError> {
-        let resources = self
-            .resources
-            .as_mut()
-            .ok_or(CompositorError::NotInitialized)?;
+        let max_regions = crate::compositor::clamp_max_regions(max_regions);
         let format = self
             .state
             .surface_format
+            .ok_or(CompositorError::NotInitialized)?;
+        let resources = self
+            .resources
+            .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
         let (blur_w, blur_h) = resources.render_targets.blur_size();
 
@@ -2015,17 +2028,27 @@ impl Compositor {
             blur_h,
             format,
         ));
+
+        if let Some(ref mut material_pipeline) = resources.material_pipeline {
+            material_pipeline.set_max_regions(device, max_regions);
+        }
+
+        self.state.set_max_backdrop_regions(max_regions);
         // Pool recreated — cached blur results are invalid
         self.state.blur_cache.clear();
         Ok(())
     }
 
-    /// Returns the maximum number of backdrop regions, or None if not initialized.
+    /// Returns the number of backdrop regions this compositor can blur in one
+    /// frame, or `None` if it has no backdrop machinery yet (uninitialized, or
+    /// built without the material pipeline).
+    ///
+    /// Regions past this count still render — they just skip the blur. See
+    /// [`set_max_backdrop_regions`](Self::set_max_backdrop_regions).
     pub fn max_backdrop_regions(&self) -> Option<usize> {
-        self.resources
-            .as_ref()
-            .and_then(|r| r.region_blur_pool.as_ref())
-            .map(|p| p.capacity())
+        let resources = self.resources.as_ref()?;
+        resources.region_blur_pool.as_ref()?;
+        Some(resources.backdrop_region_capacity())
     }
 
     // ========================================================================
@@ -4972,11 +4995,34 @@ impl Compositor {
         // deferred). Calling it more than once per frame would invalidate earlier
         // sub-passes' indices.
         // Count total backdrop regions before borrowing resources.
-        let total_backdrop_regions: usize = group_ranges
+        let requested_backdrop_regions: usize = group_ranges
             .iter()
             .flat_map(|gr| gr.strata.iter())
             .map(|s| s.backdrop_regions.len())
             .sum();
+
+        // Trim the region list down to what this frame can blur. Dropping the
+        // tail — rather than failing the frame — leaves those quads untouched:
+        // `compute_stratum_boundaries` renders a backdrop quad's own SDF in the
+        // stratum *after* its composite, so a dropped region keeps its shape,
+        // border, and surface lighting and loses only the blur. The strata are
+        // in document order, so the trim falls on the topmost regions.
+        let region_capacity = self
+            .resources
+            .as_ref()
+            .map_or(0, |r| r.backdrop_region_capacity());
+        let total_backdrop_regions = self
+            .state
+            .budget_backdrop_regions(requested_backdrop_regions, region_capacity);
+
+        if total_backdrop_regions < requested_backdrop_regions {
+            let mut remaining = total_backdrop_regions;
+            for stratum in group_ranges.iter_mut().flat_map(|gr| gr.strata.iter_mut()) {
+                let keep = stratum.backdrop_regions.len().min(remaining);
+                stratum.backdrop_regions.truncate(keep);
+                remaining -= keep;
+            }
+        }
 
         {
             let resources = self
@@ -5028,25 +5074,38 @@ impl Compositor {
                         })
                         .collect();
 
-                match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
-                    Ok(indices) => {
-                        // Distribute indices back to strata in the same order.
-                        let mut idx_iter = indices.into_iter();
-                        for gr in &mut group_ranges {
-                            for stratum in &mut gr.strata {
-                                let n = stratum.backdrop_regions.len();
-                                stratum.region_indices = idx_iter.by_ref().take(n).collect();
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        return Err(CompositorError::TooManyBackdropRegions {
-                            requested: e.requested,
-                            capacity: e.capacity,
-                        });
-                    }
+                // The trim above already fit `uniforms` to the pipeline's slots,
+                // so this cannot exceed capacity; a residual error still yields
+                // an unblurred frame rather than an aborted one.
+                let indices = material_pipeline
+                    .prepare_region_uniforms(queue, &uniforms)
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            requested = e.requested,
+                            capacity = e.capacity,
+                            "Backdrop region uniforms exceeded pipeline capacity after budgeting — \
+                             rendering this frame without backdrop blur"
+                        );
+                        Vec::new()
+                    });
+
+                // Distribute indices back to strata in the same order.
+                let mut idx_iter = indices.into_iter();
+                for stratum in group_ranges.iter_mut().flat_map(|gr| gr.strata.iter_mut()) {
+                    let n = stratum.backdrop_regions.len();
+                    stratum.region_indices = idx_iter.by_ref().take(n).collect();
                 }
             }
+        }
+
+        // A region with no prepared uniform slot has no composite to run — the
+        // budget trimmed it, or this compositor has no material pipeline at all.
+        // Drop those regions so the backdrop sub-pass never sees a regions /
+        // indices length mismatch (which it reports as a failed frame).
+        for stratum in group_ranges.iter_mut().flat_map(|gr| gr.strata.iter_mut()) {
+            stratum
+                .backdrop_regions
+                .truncate(stratum.region_indices.len());
         }
 
         // Create render pass with optional clear. Clear values are

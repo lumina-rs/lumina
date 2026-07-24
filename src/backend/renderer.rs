@@ -260,6 +260,13 @@ pub struct RendererConfig {
     pub glyph_atlas_max_size: Option<u32>,
     /// Maximum SDF atlas size for auto-growth. Default: 4096.
     pub sdf_atlas_max_size: Option<u32>,
+    /// Backdrop blur regions the compositor can render per frame. Default: 8.
+    ///
+    /// Every glass panel, frosted sidebar, or vibrancy surface visible at once
+    /// costs one region. Raise this for UIs that show many simultaneously —
+    /// a card grid where each card blurs its backdrop, for instance. Regions
+    /// past the budget still render, they just lose their blur.
+    pub max_backdrop_regions: Option<usize>,
     /// The color space alpha blending and compositing run in.
     /// Default: [`BlendSpace`](crate::backend::BlendSpace)`::Linear`
     /// (physically correct light mixing).
@@ -290,6 +297,16 @@ impl RendererConfig {
     #[must_use]
     pub fn with_glyph_atlas_size(mut self, size: u32) -> Self {
         self.glyph_atlas_size = Some(size);
+        self
+    }
+
+    /// Sets how many backdrop blur regions can render per frame.
+    ///
+    /// Clamped to `1..=`[`MAX_REGIONS_LIMIT`](crate::compositor::MAX_REGIONS_LIMIT) (16).
+    /// See [`RendererConfig::max_backdrop_regions`].
+    #[must_use]
+    pub fn with_max_backdrop_regions(mut self, max_regions: usize) -> Self {
+        self.max_backdrop_regions = Some(crate::compositor::clamp_max_regions(max_regions));
         self
     }
 
@@ -737,6 +754,9 @@ impl<'window> Renderer<'window> {
         }
         if let Some(max_size) = config.sdf_atlas_max_size {
             builder = builder.sdf_atlas_max_size(max_size);
+        }
+        if let Some(max_regions) = config.max_backdrop_regions {
+            builder = builder.max_backdrop_regions(max_regions);
         }
 
         // When HDR is enabled, the compositor uses Rgba16Float for all internal

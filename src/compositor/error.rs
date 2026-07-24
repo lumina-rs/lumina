@@ -68,20 +68,6 @@ pub enum CompositorError {
     #[error("Vibrant text pipeline not initialized - use CompositorBuilder::with_text() to enable")]
     VibrantTextPipelineNotInitialized,
 
-    /// Too many backdrop regions requested.
-    ///
-    /// Call [`Compositor::set_max_backdrop_regions`] to increase capacity,
-    /// or reduce the number of regions in your render call.
-    #[error(
-        "Too many backdrop regions: requested {requested}, capacity {capacity}. Call set_max_backdrop_regions() to increase capacity"
-    )]
-    TooManyBackdropRegions {
-        /// Number of regions requested
-        requested: usize,
-        /// Current pool capacity
-        capacity: usize,
-    },
-
     /// Pipeline compilation failed.
     ///
     /// This usually indicates a GPU driver issue. Try updating your graphics drivers.

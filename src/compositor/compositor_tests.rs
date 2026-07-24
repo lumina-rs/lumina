@@ -287,6 +287,38 @@ fn compositor_max_backdrop_regions_none_when_uninitialized() {
     assert!(compositor.max_backdrop_regions().is_none());
 }
 
+/// The reported capacity is the smaller of the blur pool's realized capacity
+/// and the material pipeline's uniform slots. The pool buckets its texture
+/// array to 4/8/16, so those two disagree for any request between buckets —
+/// admitting regions on the pool's word alone would hand the composite pass
+/// more regions than it has uniform slots for.
+#[test]
+#[ignore = "requires GPU backend"]
+fn compositor_region_capacity_is_the_lesser_of_pool_and_pipeline() {
+    use crate::testing::CompositorTestHarness;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("create harness");
+    let device = harness.device().clone();
+
+    // 12 buckets the pool up to 16 while the pipeline gets exactly 12.
+    harness
+        .compositor_mut()
+        .set_max_backdrop_regions(&device, 12)
+        .expect("raise the budget");
+
+    let resources = harness
+        .compositor()
+        .resources
+        .as_ref()
+        .expect("initialized");
+    assert!(
+        resources.region_blur_pool.as_ref().unwrap().capacity() >= 12,
+        "pool should hold at least the requested capacity"
+    );
+    assert_eq!(harness.compositor().max_backdrop_regions(), Some(12));
+}
+
 #[test]
 fn compositor_text_pipeline_none_when_uninitialized() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
