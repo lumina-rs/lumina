@@ -1076,3 +1076,76 @@ fn golden_shared_element_shadow() {
 
     compare_hero_frames(&mut ctx, &mut tree, "shared_element_shadow");
 }
+
+/// Golden sequence: reversal continuity. Frames 00 and 01 straddle a reverse
+/// arm mid-flight — the container box must be at the same place in both
+/// (within the one spring step the arm consumed), with both contents still
+/// present at their mid-fade alphas, not teleported to rest for a fresh
+/// flight. Frames 02+ show the box flying *back* toward the card. Frame 01
+/// renders immediately after the rebuild, before any scene regeneration, so
+/// it also proves the carried to-content: an unbound fragment would leave a
+/// visible hole at mid-alpha.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shared_element_reversal() {
+    let mut ctx = hero_ctx();
+    let mut tree = ViewTree::new(hero_card_route()).expect("Failed to create tree");
+    hero_layout(&mut ctx, &mut tree);
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    tree.begin_shared_transition(HERO_SPRING);
+    tree.set_root(hero_detail_route()).expect("set_root failed");
+    hero_layout(&mut ctx, &mut tree);
+    let _ = ctx
+        .render_clipped_view_tree(&tree, HERO_CLEAR)
+        .expect("warm render");
+    let _ = tree.generate_clipped_scene_with_cache(
+        ctx.interaction_state(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+
+    let dt = 1.0 / FPS;
+    let compare = |ctx: &mut HeadlessContext, tree: &ViewTree, frame: usize| {
+        let pixels = ctx
+            .render_clipped_view_tree(tree, HERO_CLEAR)
+            .expect("Render failed");
+        let result = GoldenTest::new("tests/golden/animations")
+            .with_tolerance(2)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .compare(
+                &format!("shared_element_reversal_{frame:02}"),
+                &pixels,
+                HERO_W,
+                HERO_H,
+            )
+            .expect("Golden comparison failed");
+        assert!(
+            result.matches,
+            "shared_element_reversal frame {frame}: {} differing pixels ({:.2}%)",
+            result.differing_pixels,
+            result.diff_percentage()
+        );
+    };
+
+    // Fly partway toward the detail header…
+    for _ in 0..3 {
+        tree.update_shared_transition(dt);
+    }
+    compare(&mut ctx, &tree, 0);
+
+    // …then navigate back mid-flight.
+    tree.begin_shared_transition(HERO_SPRING);
+    tree.set_root(hero_card_route()).expect("reverse set_root");
+    hero_layout(&mut ctx, &mut tree);
+    compare(&mut ctx, &tree, 1);
+
+    for frame in 2..6 {
+        tree.update_shared_transition(dt);
+        compare(&mut ctx, &tree, frame);
+    }
+}

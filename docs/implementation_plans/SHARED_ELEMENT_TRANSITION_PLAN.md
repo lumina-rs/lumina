@@ -5,9 +5,10 @@
 > shipped in lumina on both render paths; Phase 4 (lumina-ui wiring:
 > `SharedTransition` builder, `transition_group`, runner handshake, demo,
 > goldens) merged to lumina-ui main. Phase 5 refinements are designed below
-> ([Phase 5 — refinement designs](#phase-5--refinement-designs-not-started))
-> but not started. See [Implementation status](#implementation-status) for
-> as-built deltas.
+> ([Phase 5 — refinement designs](#phase-5--refinement-designs)); 5.1
+> (shadow lerp) and 5.2 (reversal continuity + held driver) are shipped,
+> 5.3–5.5 are not started. See [Implementation status](#implementation-status)
+> for as-built deltas.
 >
 > **Problem:** lumina-ui Phase 5.4 (Shared Element Transitions) needs the
 > classic hero animation: a card in a list morphs into the header of a detail
@@ -691,14 +692,14 @@ text in the fixtures (per the render-fixture rule):
 
 ---
 
-## Phase 5 — refinement designs (not started)
+## Phase 5 — refinement designs
 
 Five independent refinements, each triggered by a concrete gap the v1 scope
 disclosed. Recommended order — smallest and most user-visible first, the
 one that supersedes another last:
 
-1. [Geometric shadow lerp](#51-geometric-shadow-lerp) (small, additive)
-2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption) (interaction quality; composes with the landed pan-gesture work)
+1. [Geometric shadow lerp](#51-geometric-shadow-lerp--shipped) (small, additive) — SHIPPED
+2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption--shipped) (interaction quality; composes with the landed pan-gesture work) — SHIPPED
 3. [Live new-endpoint fragments](#53-live-new-endpoint-fragments) (small; unlocks animated heroes)
 4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend) (render-path work; first consumer of the dormant `BlendMode::Additive` lane)
 5. [Per-frame re-layout content morphing](#55-per-frame-re-layout-content-morphing) (largest; supersedes cross-fade — and 5.3 — for opted-in heroes)
@@ -756,7 +757,7 @@ zero-alpha; inset/outer pairing stable under reordering; a golden of a
 shadowed card→header morph at `t = 0.5` (one coherent shadow under the
 mid-flight box, no double-darkening at the endpoints).
 
-### 5.2 Reversal continuity (retarget on reverse interruption)
+### 5.2 Reversal continuity (retarget on reverse interruption) — SHIPPED
 
 **Trigger** (open question 5): tap the header to collapse mid-flight. Today
 `begin_shared_transition` while `Running` snap-commits — correct for
@@ -786,18 +787,72 @@ already shipped: a `MorphDriver::Held` variant mirroring
 `ScreenTransition::new_interactive` / `set_progress` / `release` (same
 `FLING_DECISIVE` thresholds so every gesture in the engine feels identical),
 with `TransitionState::Cancelled` joining the shared slot's vocabulary for a
-released-backward morph (the destination re-suppression on cancel is the
-new bookkeeping: the *origin* must un-hide instead). Screen-synced morphs
-need nothing — `ScreenSync` already mirrors an interactively held or
-cancelled screen transition frame by frame.
+released-backward morph. Screen-synced morphs need nothing — `ScreenSync`
+already mirrors an interactively held or cancelled screen transition frame
+by frame.
 
-**Tests.** Reverse-arm seeds `1 − progress` and negated velocity (unit, on
-the spring state); mixed/unrelated arms start from rest; the
-capture-sees-live-destination invariant regression-pinned (arm mid-flight,
-assert the new `from` snapshot's opacity is the element's real opacity, not
-0); held-driver set/release/cancel lifecycle mirroring the screen-transition
-tests; a golden pair: frame just before and just after a reverse-arm shows
-the container within a few pixels (continuity, not teleport).
+**As-built notes:**
+
+- **Reverse-matching needs geometry, not just keys.** `transition_id`
+  installs itself as the view key when none is set, so a morph's two keys
+  are usually *identical* — key pairs alone would classify **any** same-id
+  navigation as a reversal and seed its spring mid-flight between the wrong
+  endpoints. The carry therefore records each morph's endpoint bounds, and
+  a reverse match additionally requires the new endpoints to reproduce the
+  carried geometry (±0.5 px). A viewport resize between navigations fails
+  the match and starts fresh — continuity is best-effort, correctness isn't.
+- **The carry transports the interrupted from-fragment.** A from-rest
+  morph's destination content binds lazily one frame late, hidden behind a
+  near-zero cross-fade alpha. A seeded reversal starts at *mid* alpha, where
+  an unbound — or stale-cached, under the colliding installed-id key —
+  fragment would visibly pop. The interrupted flight's `from` fragment *is*
+  the reversal's `to` fragment (same element, same geometry — the reverse
+  match just verified it), so `seed_reversed` installs it and marks the
+  content bound. The reversal golden's first post-arm frame renders before
+  any scene regeneration to pin exactly this.
+- **The sketched cancel bookkeeping was a design contradiction, resolved as
+  a consumer contract.** "The origin must un-hide on cancel" is incoherent
+  for rebuild morphs: the origin element lives only in the old tree, which
+  `set_root` already dropped — there is nothing in the live tree to un-hide.
+  (The screen slot, which owns both whole trees, is the primitive for fully
+  engine-cancellable route gestures; standalone Held is for apps that manage
+  the route state themselves.) `Cancelled` therefore obliges the consumer to
+  navigate back — re-arm and `set_root` the origin route — rather than clear
+  in place, mirroring the screen slot's "must NOT commit" contract. The
+  carry makes that navigate-back seamless: a cancelled flight rests at `0`,
+  so the reverse arm seeds at `1` and commits pixel-exactly on its first
+  tick, no second flight. Documented on
+  `ViewTree::release_shared_transition`.
+- **Held mirrors the screen slot's shape, with one divergence.** No
+  instant-complete case even when nothing matches (an interactive
+  transition resolves only through `release`, so the cancel decision always
+  arrives) — but under reduced motion the interactive arm degrades to the
+  shared slot's uniform instant swap (no snapshots, no suppression) rather
+  than the screen slot's caller-passes-`INSTANT` rule; apps offering a
+  drag-preview gesture should gate it on the motion preference.
+- **Observation feeding §5.4:** at the straddle the container *geometry* is
+  continuous but its perceived fill shifts slightly even at the mirrored
+  progress, because the cross-fade draws `from` content above `to` content
+  and that order swaps with the endpoints — src-over is order-dependent.
+  `plus-lighter` is commutative and would make the straddle exactly
+  color-continuous; one more reason for §5.4.
+- **lumina-ui needs nothing for the carry** (the interruption upgrade is
+  transparent to `transition_group`). The Held driver wants a lumina-ui
+  gesture hookup eventually — it composes with the interactive-gesture
+  vocabulary (`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`), e.g. a
+  drag-to-expand card driving `set_shared_transition_progress`.
+
+**Verification.** Unit: reverse-arm seeds `1 − progress` with negated
+velocity and a continuous sampled container rect; unrelated / partially
+reversing / re-armed-before-`set_root` arms start from rest; the
+capture-sees-live-destination invariant (mid-flight re-arm captures opacity
+`1`, not the suppression's `0`); held lifecycle — pinned at `0`, inert
+ticks, drag, clamp, release-forward completes, release-backward cancels,
+decisive fling beats position, release is terminal; cancelled-then-reverse
+commits instantly; interactive arm under reduced motion swaps instantly.
+Golden `shared_element_reversal_00..05`: frames 00/01 straddle the reverse
+arm (container box continuous, both contents present at mid-alpha), 02–05
+fly back to the card.
 
 ### 5.3 Live new-endpoint fragments
 
