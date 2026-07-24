@@ -110,12 +110,17 @@ today's "can never scroll".
   very pan that was deliberately waiting.
 - The grabber needs no special case: nothing scrollable sits under it, so the
   scroll offer declines and the pan claims immediately.
+- A *declined* scroll is not a *missing* one: the touch layer distinguishes
+  `ScrollDelivery::{NoTarget, Declined, Consumed}`. A standalone list pinned at
+  its edge keeps the sequence (the finger can reverse) instead of falling to a
+  dead `Owned` pointer drag; only `NoTarget` — no scroll container under the
+  finger at all — goes to the pressed view. This is what makes it safe for
+  `scroll_view` to `Propagate` at an edge with no pan above it.
 
-**Open:** the lumina-ui `scroll_view` change (`Propagate` at the edge) — until
-it lands, the list scrolls but the sheet does not take over at the edge. And
-`handle_scroll_event_internal` still does not bubble a declined scroll to the
-*next* scrollable ancestor, so nested scroller chaining remains unbuilt; the
-same `EventResult` signal is what it would need.
+**Open:** `deliver_scroll_internal` still stops at the *first* scrollable
+ancestor — a declined scroll does not yet bubble to the *next* one, so nested
+scroller chaining remains unbuilt. The `ScrollDelivery` signal is exactly what
+it would walk on; the arbitration and the widget contract are already in place.
 
 ## 3. Edge-swipe-to-open (drawer)
 

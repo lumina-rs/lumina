@@ -16,6 +16,25 @@ use crate::api::{View, ViewId};
 use super::types::{FocusDirection, Rect};
 use super::view_tree::ViewTree;
 
+/// What became of a scroll event, for callers that need the two ways of not
+/// consuming kept apart.
+///
+/// The touch layer arbitrates on the difference. A scroll container pinned at
+/// the edge a drag pushes toward declines it, but the sequence is still a
+/// scroll — the finger can come back — so it keeps drag-scrolling; only a drag
+/// with no scroll container under it at all belongs to pointer dispatch. The
+/// public `handle_scroll_event` collapses both to "not consumed".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScrollDelivery {
+    /// No scroll container under the point.
+    NoTarget,
+    /// A scroll container saw it and declined — it has no room in this
+    /// direction.
+    Declined,
+    /// A scroll container consumed it.
+    Consumed,
+}
+
 impl ViewTree {
     // ==========================================================================
     // Event Dispatch (Public API)
@@ -105,18 +124,16 @@ impl ViewTree {
     /// Uses `scrollable_view_at` to bubble scroll events up to the nearest
     /// ancestor with a scroll handler. This allows scrolling over child
     /// elements (like list items) to scroll the parent container.
-    pub(super) fn handle_scroll_event_internal(&mut self, event: ScrollEvent) -> bool {
+    pub(super) fn deliver_scroll_internal(&mut self, event: ScrollEvent) -> ScrollDelivery {
         let Some(view_id) = self.scrollable_view_at(event.x, event.y) else {
-            return false;
+            return ScrollDelivery::NoTarget;
         };
 
-        if let Some(result) = self.call_scroll_handler(view_id, &event) {
-            return matches!(
-                result,
-                EventResult::Consume | EventResult::ConsumeAndCapture
-            );
+        match self.call_scroll_handler(view_id, &event) {
+            Some(EventResult::Consume | EventResult::ConsumeAndCapture) => ScrollDelivery::Consumed,
+            Some(_) => ScrollDelivery::Declined,
+            None => ScrollDelivery::NoTarget,
         }
-        false
     }
 
     /// Internal magnify event handling for the main tree.
@@ -873,12 +890,22 @@ impl ViewTree {
     /// This is the external-state variant of [`handle_scroll_event`](Self::handle_scroll_event).
     /// Scroll events update scroll offsets (structural) rather than interaction state,
     /// so the state parameter is unused but kept for API consistency.
-    #[allow(clippy::only_used_in_recursion)]
     pub fn handle_scroll_event(
         &mut self,
         state: &mut super::InteractionContext,
         event: ScrollEvent,
     ) -> bool {
+        self.deliver_scroll(state, event) == ScrollDelivery::Consumed
+    }
+
+    /// [`handle_scroll_event`](Self::handle_scroll_event) with the two ways of
+    /// not consuming kept apart. See [`ScrollDelivery`].
+    #[allow(clippy::only_used_in_recursion)]
+    pub(super) fn deliver_scroll(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: ScrollEvent,
+    ) -> ScrollDelivery {
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
             let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
@@ -907,21 +934,20 @@ impl ViewTree {
             if hit {
                 // Pass screen coordinates directly — the overlay tree's
                 // internal hit testing already applies inverse_transform.
-                return self.overlays[i].tree.handle_scroll_event(state, event);
+                return self.overlays[i].tree.deliver_scroll(state, event);
             }
 
-            // Blocked, but nothing scrolled. Both facts are true and callers
-            // need them apart: routing stops here either way, while the return
-            // value means "a scroll container consumed this" and drives the
-            // touch layer's choice between drag-scrolling and handing the
-            // sequence to a pan recognizer.
+            // Blocked, but there is nothing here to scroll. Routing stops
+            // either way; reporting it as consumed is what let a bare modal
+            // swallow every touch drag over it, including the ones a pan
+            // recognizer was waiting to claim.
             if blocks_pointer {
-                return false;
+                return ScrollDelivery::NoTarget;
             }
         }
 
         // Route to main tree
-        self.handle_scroll_event_internal(event)
+        self.deliver_scroll_internal(event)
     }
 
     /// Handle a magnify (pinch-to-zoom) event using external interaction state.

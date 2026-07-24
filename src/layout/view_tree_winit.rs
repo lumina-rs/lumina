@@ -13,6 +13,7 @@ use crate::api::events::{
 use crate::api::shortcuts::Key;
 
 use super::view_tree::ViewTree;
+use super::view_tree_events::ScrollDelivery;
 
 /// Max gap between a finger-lift `Ended` and the momentum-begin `Started` for the
 /// latter to be classified as OS momentum rather than a fresh touch.
@@ -830,8 +831,10 @@ impl ViewTree {
         // the very gesture the recognizer was about to claim — a sheet's own
         // swipe-to-dismiss would lose every fast drag.
         if self.any_armed_pan() {
-            if self.armed_pan_axis() == Some(drag_axis(x - start.0, y - start.1))
+            let contested = self.armed_pan_axis() == Some(drag_axis(x - start.0, y - start.1));
+            if contested
                 && self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started)
+                    == ScrollDelivery::Consumed
             {
                 let cancel = self.touch_pointer_event(x, y);
                 self.cancel_press_everywhere(state, &cancel);
@@ -851,14 +854,23 @@ impl ViewTree {
 
         // The slop distance itself is consumed by the arbitration (content
         // must not jump); the scroll starts from this event's movement.
-        if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started) {
-            let cancel = self.touch_pointer_event(x, y);
-            self.cancel_press_everywhere(state, &cancel);
-            TouchMode::Scrolling
-        } else {
-            let event = self.touch_pointer_event(x, y);
-            self.handle_pointer_event(state, event, PointerEventKind::Move);
-            TouchMode::Owned
+        //
+        // A scroller that declines still keeps the sequence: it is pinned in
+        // *this* direction, not finished, and the finger can come back — while
+        // a gesture handed to pointer dispatch never returns. Only a drag with
+        // no scroll container under it at all belongs to the pressed view,
+        // matching mouse press-drag semantics.
+        match self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started) {
+            ScrollDelivery::Consumed | ScrollDelivery::Declined => {
+                let cancel = self.touch_pointer_event(x, y);
+                self.cancel_press_everywhere(state, &cancel);
+                TouchMode::Scrolling
+            }
+            ScrollDelivery::NoTarget => {
+                let event = self.touch_pointer_event(x, y);
+                self.handle_pointer_event(state, event, PointerEventKind::Move);
+                TouchMode::Owned
+            }
         }
     }
 
@@ -882,7 +894,9 @@ impl ViewTree {
         dx: f32,
         dy: f32,
     ) -> TouchMode {
-        if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Moved) {
+        if self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Moved)
+            == ScrollDelivery::Consumed
+        {
             self.rebase_armed_pan(x, y);
             return TouchMode::Scrolling;
         }
@@ -916,7 +930,7 @@ impl ViewTree {
     }
 
     /// Dispatches finger movement as a precise scroll event with gesture
-    /// phases. Returns whether a scroll container consumed it.
+    /// phases, reporting what became of it.
     ///
     /// The delta convention follows
     /// [`scroll_up_amount`](crate::api::events::ScrollEvent::scroll_up_amount):
@@ -930,7 +944,7 @@ impl ViewTree {
         dx: f32,
         dy: f32,
         phase: ScrollPhase,
-    ) -> bool {
+    ) -> ScrollDelivery {
         let event = ScrollEvent {
             x,
             y,
@@ -941,7 +955,7 @@ impl ViewTree {
             momentum: false,
             modifiers: self.modifiers,
         };
-        self.handle_scroll_event(state, event)
+        self.deliver_scroll(state, event)
     }
 
     /// Builds a [`PointerEvent`] for the active touch at `(x, y)`. Local
@@ -1741,6 +1755,101 @@ mod sheet_scroll_coordination_tests {
         for &y in rest {
             tree.handle_touch(ctx, 1, TouchPhase::Moved, 200.0, y);
         }
+    }
+
+    /// A scroller with no pan above it must keep the sequence even at an
+    /// edge. Declining means "I am pinned in *this* direction", not "I am
+    /// done": the finger can always come back, and a gesture handed to
+    /// pointer dispatch never returns.
+    #[test]
+    fn a_standalone_list_at_its_edge_still_scrolls_when_the_drag_reverses() {
+        let scroller = Arc::new(Mutex::new(Scroller::new()));
+        scroller.lock().unwrap().set_vertical_bounds(1000.0, 300.0);
+        let scroller_in = scroller.clone();
+
+        let list = View::new()
+            .key("list")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(move |event| {
+                let mut s = scroller_in.lock().unwrap();
+                if !s.can_consume_vertical(event) {
+                    return EventResult::Propagate;
+                }
+                s.apply_event_vertical(event);
+                EventResult::Consume
+            });
+        let mut tree = ViewTree::new(
+            View::new()
+                .style(Style::new().width(400.0).height(300.0))
+                .child(list),
+        )
+        .expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        // At the top already: the first past-slop move pushes past the edge.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 200.0, 100.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 120.0);
+        assert_eq!(
+            scroller.lock().unwrap().offset(),
+            0.0,
+            "precondition: nothing above the top to scroll to"
+        );
+
+        // Reversing asks for content that does exist.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 90.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 50.0);
+        assert!(
+            scroller.lock().unwrap().offset() > 0.0,
+            "the list must still own the gesture and scroll when the finger \
+             comes back"
+        );
+    }
+
+    /// A drag that starts already pinned still becomes a scroll, not an
+    /// `Owned` pointer drag: a declined scroll keeps the sequence. The tell is
+    /// the phase stream — a scroll ends with `Ended`/`Cancelled`, an owned
+    /// pointer drag never sends a scroll phase at all.
+    #[test]
+    fn a_decline_at_the_start_still_becomes_a_scroll() {
+        let phases: Arc<Mutex<Vec<ScrollPhase>>> = Arc::new(Mutex::new(Vec::new()));
+        let phases_in = phases.clone();
+        let scroller = Arc::new(Mutex::new(Scroller::new()));
+        scroller.lock().unwrap().set_vertical_bounds(1000.0, 300.0);
+        let scroller_in = scroller.clone();
+
+        let list = View::new()
+            .key("list")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(move |event| {
+                phases_in.lock().unwrap().push(event.phase);
+                let mut s = scroller_in.lock().unwrap();
+                if !s.can_consume_vertical(event) {
+                    return EventResult::Propagate;
+                }
+                s.apply_event_vertical(event);
+                EventResult::Consume
+            });
+        let mut tree = ViewTree::new(
+            View::new()
+                .style(Style::new().width(400.0).height(300.0))
+                .child(list),
+        )
+        .expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        // Pinned at the top; drag down asks for content that isn't there.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 200.0, 100.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 120.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 200.0, 120.0);
+
+        assert_eq!(
+            phases.lock().unwrap().last(),
+            Some(&ScrollPhase::Ended),
+            "the sequence must run as a scroll and end cleanly, not fall to \
+             a dead pointer drag"
+        );
     }
 
     /// The bug this item exists for: the list must be drag-scrollable at all.
