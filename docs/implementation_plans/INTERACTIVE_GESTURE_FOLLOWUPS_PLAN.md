@@ -118,6 +118,31 @@ today's "can never scroll".
   finger at all — goes to the pressed view. This is what makes it safe for
   `scroll_view` to `Propagate` at an edge with no pan above it.
 
+**Regression this caused, found on-device 2026-07-24 and fixed (`13e1ece`).**
+"Offer the scroll pipeline first when the drag shares the pan's axis" was
+applied to *every* armed pan, and that killed **all edge swipes on touch** —
+the navigation back-swipe included — while a desktop mouse kept working,
+because only touch reaches this arbitration.
+
+The rule's reasoning holds only for a pan that *blankets* a scrollable area: a
+sheet's body pan covers its own list, position cannot tell the two gestures
+apart, so the scroller goes first and the pan waits for the list's edge. An
+edge-filtered pan is the opposite — it already disambiguated by where the press
+landed, inside a strip the user had to aim for, so a scroller underneath has no
+claim on the drag. `armed_pan_is_edge_filtered()` now exempts it and the
+sheet-body rule is otherwise untouched (all eleven of its tests still pass).
+
+What made it total rather than marginal: the app runner wraps every root in a
+scroll viewport that consumes whenever content outgrows the window. On a
+phone-shaped page that is always, so the wrapper ate every edge swipe in the
+app. Nothing caught it because no fixture had that wrapper in it — the same
+fixture-gap the postmortem behind items 1–2 is about, and the third instance of
+it in this feature. `lumina-ui` now has one (`edge_swipe_survives_the_app_scroll_wrapper`).
+
+**Adjacent, not fixed:** that wrapper consumes horizontal scroll events although
+it only ever applies them vertically, so it would still swallow a horizontal
+wheel/trackpad scroll. Its own bug, unrelated to the pan priority above.
+
 **Open:** nested scroll chaining — promoted to its own item (§7).
 
 ## 3. Edge-swipe-to-open (drawer)
@@ -170,6 +195,13 @@ runtime-shape tests, not by reading.**
    progress 0. Fixed as the general invariant (capture owns the sequence until
    lift, whatever was since laid on top), which any main-tree gesture that
    presents an overlay mid-drag needed.
+
+**Device-verified 2026-07-24** (Android Chrome via the wasm harness): edge-open
+and back-swipe both confirmed working. Getting there needed one unrelated fix —
+§2's scroll-first rule was swallowing every edge swipe on touch, see its entry —
+found by temporarily instrumenting the engine's input path and rendering the log
+on screen, since a phone has no reachable console. One round trip; the probe was
+removed afterwards (`da4edbe`, reverted in `69ba738`).
 
 **Tested at runtime shape**, per the items 1–2 postmortem: real `handle_touch`
 against a real `NavigationStack` + `.drawer()` tree — open-at-root,
