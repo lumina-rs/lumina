@@ -139,9 +139,21 @@ app. Nothing caught it because no fixture had that wrapper in it — the same
 fixture-gap the postmortem behind items 1–2 is about, and the third instance of
 it in this feature. `lumina-ui` now has one (`edge_swipe_survives_the_app_scroll_wrapper`).
 
-**Adjacent, not fixed:** that wrapper consumes horizontal scroll events although
-it only ever applies them vertically, so it would still swallow a horizontal
-wheel/trackpad scroll. Its own bug, unrelated to the pan priority above.
+**Adjacent, fixed** (`lumina-ui` `8ca12e1`): that wrapper consumed horizontal
+scroll events although it only ever applied them vertically. A horizontal
+wheel/trackpad scroll vanished, and on touch that `Consume` became
+`ScrollDelivery::Consumed`, turning a contested *non-edge* horizontal pan (a
+carousel body, a swipeable card — not covered by `13e1ece`'s edge exemption)
+into `TouchMode::Scrolling` and starving it. The wrapper now claims only a
+vertically-dominant event with room left to travel (`can_consume_vertical` on
+the clamped offset); a horizontal-dominant event or one pinned at the vertical
+bound propagates. That edge propagation is the same `Declined` contract §7 will
+chain on, and the removed `content <= viewport` guard folds into
+`can_consume_vertical`. Tested at runtime shape in `app.rs`'s `root_fill_tests`
+(real `handle_scroll_event` for the axis/edge cases; a real `handle_touch` drag
+proving a non-edge horizontal pan under the real wrapper claims the drag). Still
+touch-path, so no on-device pass yet — the navigation demo has no horizontal
+scroller to exercise it.
 
 **Open:** nested scroll chaining — promoted to its own item (§7).
 
