@@ -629,6 +629,49 @@ mod tests {
         assert!((data.verts_01[1] - 0.0).abs() < 0.001);
     }
 
+    /// The `polygon_id` lowering in `Quad::to_instance` calls
+    /// `from_shape_with_stroke(...).map(...).unwrap_or(0)`, but only for shapes
+    /// where `needs_polygon_buffer()` is true. That `unwrap_or(0)` is safe only
+    /// while `from_shape()` returns `Some` for exactly those variants — otherwise
+    /// a shape that claims to need the buffer but lowers to `None` renders as
+    /// polygon slot 0 (the first registered polygon) instead of failing. The two
+    /// live in separate `match`es in separate files; this pins their agreement so
+    /// a new `Shape` variant that reports one but not the other trips here rather
+    /// than the shipping fallback.
+    #[test]
+    fn needs_polygon_buffer_agrees_with_from_shape() {
+        // The exhaustive match forces this list to grow with any new variant:
+        // adding one makes the match non-exhaustive and fails the build here.
+        fn assert_covered(shape: &Shape) {
+            match shape {
+                Shape::RoundedRect
+                | Shape::Ellipse
+                | Shape::Line { .. }
+                | Shape::Polygon { .. }
+                | Shape::Arc { .. } => {}
+            }
+        }
+
+        let samples = [
+            Shape::RoundedRect,
+            Shape::Ellipse,
+            Shape::line((0.0, 0.0), (1.0, 1.0), CapStyle::Round),
+            Shape::triangle(TriangleDirection::Up),
+            Shape::arc(0.0, 1.0, 0.5, 1.0),
+        ];
+
+        for shape in &samples {
+            assert_covered(shape);
+            assert_eq!(
+                shape.needs_polygon_buffer(),
+                PolygonData::from_shape(shape).is_some(),
+                "needs_polygon_buffer() disagrees with from_shape() for {shape:?} — \
+                 the unwrap_or(0) fallback in Quad::to_instance would silently mask \
+                 this shape to polygon slot 0"
+            );
+        }
+    }
+
     #[test]
     fn test_from_shape_with_stroke() {
         let shape = Shape::line_horizontal();

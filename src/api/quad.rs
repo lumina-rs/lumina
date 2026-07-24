@@ -680,6 +680,10 @@ impl Quad {
         let polygon_id = if self.style.shape.needs_polygon_buffer() {
             if let Some(polygons) = compositor.polygons_mut() {
                 use crate::backend::polygon_buffer::PolygonData;
+                // unwrap_or(0) is unreachable: needs_polygon_buffer() and
+                // from_shape()-is-Some cover the same variants (pinned by
+                // needs_polygon_buffer_agrees_with_from_shape). Were that to
+                // drift, a polygon shape would silently mask to slot 0.
                 PolygonData::from_shape_with_stroke(&self.style.shape, &self.style.stroke_pattern)
                     .map(|data| polygons.add(data))
                     .unwrap_or(0)
