@@ -1625,7 +1625,88 @@ impl ViewTree {
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist.
         self.resolve_shared_pending();
+        // Opted heroes reflow their scratch subtrees at this frame's
+        // interpolated box, now that a text measurer is in hand (the text-free
+        // `compute_layout` tail cannot, and leaves them on the cross-fade
+        // substrate).
+        self.reflow_shared_morphs(text_measurer);
         Ok(())
+    }
+
+    /// Re-lays every [`Relayout`](crate::api::TransitionContent::Relayout)
+    /// endpoint of the in-flight shared-element transition out at this frame's
+    /// interpolated box, regenerating its frozen fragment so text reflows and
+    /// children track the box.
+    ///
+    /// Runs only where a text measurer exists — the text-layout tail — because
+    /// reflow *is* text shaping. Each opted endpoint owns a standalone scratch
+    /// [`ViewTree`](Self) (see
+    /// [`MorphScratch`](super::shared_element::MorphScratch)); this drives it
+    /// through one layout + scene generation at neutral interaction state (the
+    /// screen-freeze rule) and installs the result as the endpoint's fragment.
+    /// The morph then composites it with an identity-scale rect-map (no
+    /// anisotropic stretch), cross-fading against the other endpoint exactly as
+    /// a frozen fragment would.
+    fn reflow_shared_morphs<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
+        let Some(transition) = self.shared_element_transition.as_deref_mut() else {
+            return;
+        };
+        if transition.relayout.is_empty() {
+            return;
+        }
+        let progress = transition.progress;
+        let neutral = super::InteractionContext::new();
+        for (morph, scratch) in transition
+            .morphs
+            .iter_mut()
+            .zip(transition.relayout.iter_mut())
+        {
+            if !scratch.is_active() {
+                continue;
+            }
+            let rect = morph.sample(progress).rect;
+            if let Some(tree) = scratch.to.as_deref_mut()
+                && let Some(fragment) = tree.reflow_endpoint_fragment(rect, &neutral, text_measurer)
+            {
+                morph.to.fragment = fragment;
+                morph.to_content_bound = true;
+            }
+            if let Some(tree) = scratch.from.as_deref_mut()
+                && let Some(fragment) = tree.reflow_endpoint_fragment(rect, &neutral, text_measurer)
+            {
+                morph.from.fragment = fragment;
+            }
+        }
+    }
+
+    /// Lays this (scratch) tree's hero root out at `rect`'s size and freezes
+    /// its scene into a [`FrozenFragment`](super::shared_element::FrozenFragment).
+    ///
+    /// The hero's own declared width/height are overridden to the interpolated
+    /// box so its *children* reflow within it; the tree lays out at the origin,
+    /// so the fragment is in `(0, 0, w, h)` space and the morph places it with a
+    /// unit-scale rect-map. Returns `None` if layout fails (the endpoint keeps
+    /// its previous fragment for the frame).
+    fn reflow_endpoint_fragment<M: TextMeasurer>(
+        &mut self,
+        rect: Rect,
+        state: &super::InteractionContext,
+        text_measurer: &mut M,
+    ) -> Option<super::shared_element::FrozenFragment> {
+        let w = rect.width.max(0.0);
+        let h = rect.height.max(0.0);
+        self.root.style.width = crate::api::Dimension::Px(w);
+        self.root.style.height = crate::api::Dimension::Px(h);
+        self.compute_layout_with_text_internal(w, h, text_measurer)
+            .ok()?;
+        // Uncached: the scratch tree's layout positions change every frame as
+        // the box interpolates, so a fragment-cache replay would bake stale
+        // positions. The subtree is one hero — regenerating it whole is cheap.
+        let scene = self.generate_clipped_scene_uncached(state, 1.0);
+        Some(super::shared_element::FrozenFragment::from_scene(
+            scene,
+            Rect::new(0.0, 0.0, w, h),
+        ))
     }
 
     /// Re-measures wrapping text at its final laid-out content width.
@@ -3964,6 +4045,12 @@ impl ViewTree {
         // comparable across trees, so the main cache must not touch them.
         if !transition.is_screen_synced() {
             for morph in &mut transition.morphs {
+                // A relaid destination owns its fragment through the per-frame
+                // reflow at the layout tail; the cross-fade rebind must not
+                // overwrite it with the frozen destination.
+                if morph.to_content == crate::api::TransitionContent::Relayout {
+                    continue;
+                }
                 if let Some(fragment) = self.scene_cache.get(&morph.to_key)
                     && fragment.generation > morph.to_min_generation
                     && morph

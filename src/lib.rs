@@ -210,6 +210,7 @@ pub use api::{
     TextureId,
     TrackBound,
     Transition,
+    TransitionContent,
     TriangleDirection,
     View,
     ViewId,
