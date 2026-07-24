@@ -1382,6 +1382,16 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub text_buffer_needs_growth: bool,
 
+    /// The largest instance count any lane asked for while overflowing, so the
+    /// next frame can size the buffers for what the scene actually needs.
+    ///
+    /// A scene can overshoot the capacity by more than a factor of two — a
+    /// screen transition renders both screens on top of the live tree, roughly
+    /// tripling the glyph count in one frame — and doubling alone would take
+    /// several frames to catch up, dropping text on every one of them.
+    #[cfg(feature = "text")]
+    pub text_buffer_growth_target: usize,
+
     /// GPU instance buffer capacity for solid regions (accessibility fallback)
     pub solid_region_capacity: usize,
 
@@ -1589,6 +1599,8 @@ impl CompositorState {
             max_text_buffer_capacity: DEFAULT_MAX_TEXT_BUFFER_CAPACITY,
             #[cfg(feature = "text")]
             text_buffer_needs_growth: false,
+            #[cfg(feature = "text")]
+            text_buffer_growth_target: 0,
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
@@ -1640,7 +1652,9 @@ impl CompositorState {
     /// Clamps `needed` instances to `text_buffer_capacity`, flagging growth if overflow.
     ///
     /// Returns the clamped count. If `needed > text_buffer_capacity`, sets
-    /// `text_buffer_needs_growth` so the next frame will allocate larger buffers.
+    /// `text_buffer_needs_growth` and raises
+    /// [`text_buffer_growth_target`](Self::text_buffer_growth_target) so the next
+    /// frame allocates buffers that fit this scene in one step.
     /// This mirrors [`GlyphAtlas::insert`] setting `needs_growth` on allocation failure.
     #[cfg(feature = "text")]
     pub fn clamp_text_instances(&mut self, needed: usize, label: &str) -> usize {
@@ -1648,6 +1662,7 @@ impl CompositorState {
         if needed > cap {
             if cap < self.max_text_buffer_capacity {
                 self.text_buffer_needs_growth = true;
+                self.text_buffer_growth_target = self.text_buffer_growth_target.max(needed);
                 tracing::debug!(
                     needed,
                     capacity = cap,
@@ -2800,6 +2815,18 @@ mod tests {
         let count = state.clamp_text_instances(2000, "test");
         assert_eq!(count, 1024);
         assert!(state.text_buffer_needs_growth);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn clamp_text_instances_records_the_largest_overflow_as_the_growth_target() {
+        let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
+        state.clamp_text_instances(2318, "plain");
+        state.clamp_text_instances(1500, "styled");
+        assert_eq!(
+            state.text_buffer_growth_target, 2318,
+            "one frame's growth must cover its hungriest lane, not its last"
+        );
     }
 
     #[cfg(feature = "text")]
