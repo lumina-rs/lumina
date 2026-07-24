@@ -508,6 +508,9 @@ fn generate_quads_recursive(
         || style.material_id > 0
         || style.inline_material.is_some()
         || style.gradient_enabled
+        // A gradient border leaves the edge colours transparent, so
+        // `has_visible_border` cannot see it.
+        || style.border_gradient.is_some()
     {
         let mut quad_style = style.clone();
         // Resolve deferred shape now that layout dimensions are known
@@ -516,6 +519,7 @@ fn generate_quads_recursive(
         quad_style.background.a *= opacity_mult;
         apply_opacity_to_borders(&mut quad_style, opacity_mult);
         apply_opacity_to_shadows(&mut quad_style, opacity_mult);
+        apply_opacity_to_gradients(&mut quad_style, opacity_mult);
         // Scale corner radii by combined scale (render transform + subtree scale)
         for radius in &mut quad_style.corner_radii {
             *radius *= combined_scale;
@@ -790,6 +794,7 @@ fn generate_animated_quads_recursive(
     effective_style.background.a *= opacity_mult;
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
     apply_opacity_to_shadows(&mut effective_style, opacity_mult);
+    apply_opacity_to_gradients(&mut effective_style, opacity_mult);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }
@@ -821,6 +826,7 @@ fn generate_animated_quads_recursive(
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
         || effective_style.gradient_enabled
+        || effective_style.border_gradient.is_some()
         || has_interaction_effects
     {
         // Generate per-edge border quads before consuming effective_style
@@ -1086,6 +1092,39 @@ pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
     .flatten()
     {
         c.a *= opacity_mult;
+    }
+}
+
+/// Applies an opacity multiplier to every gradient a style paints with — the
+/// simple 2-colour fill, an inline multi-stop fill, and the border gradient.
+///
+/// Without this a faded view keeps its gradients at full strength while its
+/// background, borders and shadows dim, so a gradient-filled or
+/// gradient-bordered view stays visible through an exit animation. Group fades
+/// that route through a `FadeLayer` composite the whole subtree and never
+/// reach here.
+pub(super) fn apply_opacity_to_gradients(style: &mut Style, opacity_mult: f32) {
+    if opacity_mult >= 1.0 {
+        return;
+    }
+    if style.gradient_enabled {
+        style.gradient_start.a *= opacity_mult;
+        style.gradient_end.a *= opacity_mult;
+    }
+    for gradient in [
+        style.inline_gradient.as_deref_mut(),
+        style.border_gradient.as_deref_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let stop_count = (gradient.config[3] as usize).min(gradient.stop_colors.len());
+        for stop in &mut gradient.stop_colors[..stop_count] {
+            // Stops are premultiplied, so colour scales with alpha.
+            for channel in stop.iter_mut() {
+                *channel *= opacity_mult;
+            }
+        }
     }
 }
 
@@ -1882,6 +1921,105 @@ mod tests {
     fn apply_opacity_to_borders_no_borders_no_crash() {
         let mut style = Style::new();
         apply_opacity_to_borders(&mut style, 0.5); // Should not panic
+    }
+
+    // ======================================================================
+    // apply_opacity_to_gradients
+    // ======================================================================
+
+    /// A fading view dimmed its background, borders and shadows but left every
+    /// gradient at full strength, so a gradient-filled or gradient-bordered
+    /// view stayed fully visible through a per-quad fade.
+    #[test]
+    fn apply_opacity_to_gradients_scales_every_gradient() {
+        use crate::backend::gradients::Gradient;
+
+        let opaque = |c: Color| c.with_alpha(1.0);
+        let mut style = Style::new()
+            .gradient(opaque(Color::RED), opaque(Color::BLUE))
+            .inline_gradient(
+                Gradient::linear(0.0)
+                    .stop(opaque(Color::RED), 0.0)
+                    .stop(opaque(Color::BLUE), 1.0)
+                    .build(),
+            )
+            .border_gradient(
+                2.0,
+                Gradient::conic()
+                    .stop(opaque(Color::GREEN), 0.0)
+                    .stop(opaque(Color::RED), 1.0)
+                    .build(),
+            );
+
+        apply_opacity_to_gradients(&mut style, 0.5);
+
+        assert!((style.gradient_start.a - 0.5).abs() < 0.01);
+        assert!((style.gradient_end.a - 0.5).abs() < 0.01);
+        for gradient in [
+            style.inline_gradient.as_deref().unwrap(),
+            style.border_gradient.as_deref().unwrap(),
+        ] {
+            let count = gradient.config[3] as usize;
+            for stop in &gradient.stop_colors[..count] {
+                assert!(
+                    (stop[3] - 0.5).abs() < 0.01,
+                    "stop alpha should halve, got {}",
+                    stop[3]
+                );
+            }
+        }
+    }
+
+    /// Stops are premultiplied, so scaling alpha without scaling colour would
+    /// leave the stop brighter than its own alpha allows — an over-bright
+    /// fringe as the view fades.
+    #[test]
+    fn apply_opacity_to_gradients_keeps_stops_premultiplied() {
+        use crate::backend::gradients::Gradient;
+
+        let mut style = Style::new().border_gradient(
+            2.0,
+            Gradient::linear(0.0)
+                .stop(Color::WHITE.with_alpha(1.0), 0.0)
+                .stop(Color::WHITE.with_alpha(1.0), 1.0)
+                .build(),
+        );
+
+        apply_opacity_to_gradients(&mut style, 0.25);
+
+        let gradient = style.border_gradient.as_deref().unwrap();
+        let count = gradient.config[3] as usize;
+        for stop in &gradient.stop_colors[..count] {
+            for channel in &stop[..3] {
+                assert!(
+                    (channel - stop[3]).abs() < 0.01,
+                    "premultiplied white must keep rgb == a, got {stop:?}"
+                );
+            }
+        }
+    }
+
+    /// The full-opacity case must be a no-op, not a rounding pass.
+    #[test]
+    fn apply_opacity_to_gradients_is_identity_at_full_opacity() {
+        use crate::backend::gradients::Gradient;
+
+        let build = || {
+            Style::new().border_gradient(
+                2.0,
+                Gradient::conic()
+                    .stop(Color::RED.with_alpha(1.0), 0.0)
+                    .stop(Color::BLUE.with_alpha(0.5), 1.0)
+                    .build(),
+            )
+        };
+        let mut style = build();
+        apply_opacity_to_gradients(&mut style, 1.0);
+
+        assert_eq!(
+            format!("{:?}", style.border_gradient),
+            format!("{:?}", build().border_gradient)
+        );
     }
 
     // ======================================================================

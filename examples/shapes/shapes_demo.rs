@@ -11,6 +11,7 @@
 //! - **Polylines**: Multi-segment connectors, flowchart paths
 //! - **Arcs**: Progress rings, pie slices, gauges, spinners
 //! - **High-vertex polygons**: 24-gons, 12-pointed stars, dodecagons (requires 24-vertex limit)
+//! - **Gradient borders**: the stroke annulus painted from a conic or linear gradient
 //!
 //! All shapes support the same effects as rectangles: shadows, borders, rotation, skew.
 //!
@@ -20,8 +21,9 @@
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
+use lumina::backend::gradients::GradientDefinition;
 use lumina::{
-    CalloutConfig, Edge, JoinStyle, Quad, Shape, StrokePattern, Style, TriangleDirection,
+    CalloutConfig, Edge, Gradient, JoinStyle, Quad, Shape, StrokePattern, Style, TriangleDirection,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -46,6 +48,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     let row_5_y = 545.0;
     let row_6_y = 670.0;
     let row_7_y = 800.0;
+    let row_8_y = 920.0;
 
     // =========================================================================
     // Row 1: Basic shapes - RoundedRect, Ellipse, Triangle, Hexagon, Star
@@ -573,7 +576,84 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         ),
     );
 
+    // =========================================================================
+    // Row 8: Gradient borders — the annulus painted from a gradient rather
+    // than a flat colour. A conic sweep clipped to the ring reads as a rainbow
+    // running around the outline; advancing its start angle spins it.
+    // =========================================================================
+
+    let spin = time * 60.0;
+
+    quads.push(
+        Quad::new().at(50.0, row_8_y).size(120.0, 90.0).with_style(
+            Style::new()
+                .corner_radius(16.0)
+                .background(Color::srgba(0.08, 0.08, 0.12, 1.0))
+                .border_gradient(3.0, spectrum_conic(spin)),
+        ),
+    );
+
+    quads.push(
+        Quad::new().at(200.0, row_8_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::hexagon())
+                .border_gradient(4.0, spectrum_conic(-spin)),
+        ),
+    );
+
+    quads.push(
+        Quad::new().at(320.0, row_8_y).size(90.0, 90.0).with_style(
+            Style::new()
+                .shape(Shape::Ellipse)
+                .background(Color::srgba(0.08, 0.08, 0.12, 1.0))
+                .border_gradient(6.0, spectrum_conic(spin * 0.5)),
+        ),
+    );
+
+    // A linear gradient border runs across the box rather than around it, and
+    // a translucent one tints the colour underneath instead of replacing it.
+    quads.push(
+        Quad::new().at(450.0, row_8_y).size(120.0, 90.0).with_style(
+            Style::new().corner_radius(12.0).border_gradient(
+                4.0,
+                Gradient::linear(45.0)
+                    .stop(Color::srgba(1.0, 0.35, 0.0, 1.0), 0.0)
+                    .stop(Color::srgba(0.0, 0.5, 1.0, 1.0), 1.0)
+                    .build(),
+            ),
+        ),
+    );
+
+    quads.push(
+        Quad::new().at(600.0, row_8_y).size(120.0, 90.0).with_style(
+            Style::new()
+                .corner_radius(12.0)
+                .border_gradient(
+                    5.0,
+                    Gradient::linear(0.0)
+                        .stop(Color::WHITE.with_alpha(0.0), 0.0)
+                        .stop(Color::WHITE.with_alpha(0.9), 1.0)
+                        .build(),
+                )
+                .border(5.0, Color::srgba(0.8, 0.1, 0.3, 1.0)),
+        ),
+    );
+
     quads
+}
+
+/// A closed hue sweep starting at `start_degrees`, for a seamless rainbow ring.
+fn spectrum_conic(start_degrees: f32) -> GradientDefinition {
+    Gradient::conic()
+        .start_angle(start_degrees)
+        .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 0.0)
+        .stop(Color::srgba(1.0, 1.0, 0.0, 1.0), 0.166)
+        .stop(Color::srgba(0.0, 1.0, 0.0, 1.0), 0.333)
+        .stop(Color::srgba(0.0, 1.0, 1.0, 1.0), 0.5)
+        .stop(Color::srgba(0.0, 0.0, 1.0, 1.0), 0.666)
+        .stop(Color::srgba(1.0, 0.0, 1.0, 1.0), 0.833)
+        .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 1.0)
+        .build()
 }
 
 #[derive(Default)]
@@ -595,6 +675,7 @@ impl App for ShapesApp {
         println!("Row 5: Polylines (step, zigzag, L-shape, U-shape, S-curve)");
         println!("Row 6: Arcs (progress ring, spinner, pie chart, donut, gauge, semicircle)");
         println!("Row 7: High-vertex polygons (24-gon, dodecagon, 12-pointed stars, 18-gon)");
+        println!("Row 8: Gradient borders (spinning conic rainbows, linear, tinted solid)");
         Ok(())
     }
 
@@ -635,7 +716,7 @@ impl App for ShapesApp {
 fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Shape Primitives")
-        .size(800, 1040)
+        .size(800, 1060)
         .run(ShapesApp::default())
         .expect("event loop failed");
 }

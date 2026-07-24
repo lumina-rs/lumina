@@ -756,6 +756,12 @@ pub enum GradientError {
 /// ```
 pub struct GradientBuffer {
     gradients: Vec<GradientDefinition>,
+    /// Content hash → id, so re-adding an identical definition returns the
+    /// existing entry. Styles are rebuilt every frame and hand their gradient
+    /// to [`add`](GradientBuffer::add) each time; without interning, a single
+    /// animated gradient quad would append a new 256-byte entry per frame and
+    /// churn its material id (which embeds the gradient id) along with it.
+    lookup: std::collections::HashMap<u64, u32>,
     gpu_buffer: wgpu::Buffer,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
@@ -808,6 +814,7 @@ impl GradientBuffer {
 
         Ok(Self {
             gradients: vec![GradientDefinition::DEFAULT], // Index 0 = empty
+            lookup: std::collections::HashMap::new(),
             gpu_buffer,
             bind_group_layout,
             bind_group,
@@ -820,9 +827,17 @@ impl GradientBuffer {
     ///
     /// ID 0 is reserved for "no gradient" (uses simple 2-color gradient in material).
     /// The returned ID can be used with `Material::advanced_gradient(id)`.
+    ///
+    /// Identical definitions are interned: adding the same gradient twice
+    /// returns the same ID and stores one entry.
     pub fn add(&mut self, gradient: GradientDefinition) -> u32 {
+        let hash = hash_gradient(&gradient);
+        if let Some(&id) = self.lookup.get(&hash) {
+            return id;
+        }
         let id = self.gradients.len() as u32;
         self.gradients.push(gradient);
+        self.lookup.insert(hash, id);
         self.dirty = true;
         id
     }
@@ -898,6 +913,7 @@ impl GradientBuffer {
     /// Clears all gradients except the default empty one at index 0.
     pub fn clear(&mut self) {
         self.gradients.truncate(1);
+        self.lookup.clear();
         self.dirty = true;
     }
 
@@ -923,6 +939,16 @@ impl GradientBuffer {
     }
 }
 
+/// Hashes a gradient's raw bytes for interning. `GradientDefinition` is `Pod`,
+/// so byte equality is definition equality — two gradients that hash alike
+/// render alike.
+fn hash_gradient(gradient: &GradientDefinition) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytemuck::bytes_of(gradient).hash(&mut hasher);
+    hasher.finish()
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -935,6 +961,34 @@ mod tests {
     const RED: Color = Color::linear_rgb(1.0, 0.0, 0.0);
     const GREEN: Color = Color::linear_rgb(0.0, 1.0, 0.0);
     const BLUE: Color = Color::linear_rgb(0.0, 0.0, 1.0);
+
+    /// Interning keys on the definition's bytes, so equal gradients must hash
+    /// equal (or the buffer grows without bound) and differing ones must not
+    /// (or two gradients would share one entry and render as each other).
+    #[test]
+    fn hash_gradient_distinguishes_definitions() {
+        let a = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
+        let same = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
+        assert_eq!(hash_gradient(&a), hash_gradient(&same));
+
+        let angle = Gradient::linear(90.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .build();
+        assert_ne!(hash_gradient(&a), hash_gradient(&angle));
+
+        let color = Gradient::linear(0.0)
+            .stop(RED, 0.0)
+            .stop(GREEN, 1.0)
+            .build();
+        assert_ne!(hash_gradient(&a), hash_gradient(&color));
+
+        let position = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 0.5).build();
+        assert_ne!(hash_gradient(&a), hash_gradient(&position));
+
+        let conic = Gradient::conic().stop(RED, 0.0).stop(BLUE, 1.0).build();
+        assert_ne!(hash_gradient(&a), hash_gradient(&conic));
+    }
 
     #[test]
     fn test_gradient_definition_size() {

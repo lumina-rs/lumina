@@ -25,7 +25,8 @@ struct VertexInput {
 struct QuadMaterial {
     // Border (zero width = disabled)
     border_width: f32,
-    _pad0a: f32, _pad0b: f32, _pad0c: f32,
+    border_gradient_id: u32,  // 0 = flat border_color, >0 = index into `gradients`
+    _pad0b: f32, _pad0c: f32,
     border_color: vec4<f32>,
 
     // Shadows (zero count = disabled): [shadow_offset, shadow_offset+count)
@@ -2199,8 +2200,20 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // Within the annulus the border paints over the fill rather than replacing
     // it: a background extends under the border box (CSS background-clip).
     // -------------------------------------------------------------------------
+    //
+    // A border gradient spans the border box in local space and is clipped to
+    // the annulus by that same coverage (CSS border-image), compositing over
+    // border_color exactly as the fill gradient composites over the background.
     let border_alpha = shape_alpha - fill_cov;
-    let stroked = blend_over(fill_color, mat.border_color);
+    var border_paint = mat.border_color;
+    if mat.border_gradient_id > 0u {
+        let border_grad = gradients[mat.border_gradient_id];
+        border_paint = blend_over(
+            border_paint,
+            gradient_evaluate(border_grad, in.local_pos, in.size)
+        );
+    }
+    let stroked = blend_over(fill_color, border_paint);
     let covered = vec4<f32>(stroked.rgb * stroked.a, stroked.a) * border_alpha
         + vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a) * fill_cov;
     // Back to the non-premultiplied form the rest of the pipeline blends in.

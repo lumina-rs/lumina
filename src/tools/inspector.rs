@@ -149,6 +149,9 @@ pub struct InspectorData {
     // === Borders ===
     /// Per-edge border `[top, right, bottom, left]` as `(width, Color)`
     pub borders: [Option<(f32, Color)>; 4],
+    /// Whether the border annulus is painted from a gradient. The edge colours
+    /// are transparent in that case, so `borders` alone reads as invisible.
+    pub border_gradient: bool,
 
     // === Shadow ===
     /// Shadow softness (if non-zero)
@@ -357,6 +360,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         grid_column: style.grid_column,
         grid_row: style.grid_row,
         borders,
+        border_gradient: style.border_gradient.is_some(),
         shadow_softness,
         shadow_color,
         shadow_offset,
@@ -394,6 +398,7 @@ struct InspectorDataStyle {
     grid_column: GridPlacement,
     grid_row: GridPlacement,
     borders: [Option<(f32, Color)>; 4],
+    border_gradient: bool,
     shadow_softness: Option<f32>,
     shadow_color: Option<Color>,
     shadow_offset: Option<[f32; 2]>,
@@ -714,6 +719,7 @@ impl Inspector {
             grid_column: sd.grid_column,
             grid_row: sd.grid_row,
             borders: sd.borders,
+            border_gradient: sd.border_gradient,
             shadow_softness: sd.shadow_softness,
             shadow_color: sd.shadow_color,
             shadow_offset: sd.shadow_offset,

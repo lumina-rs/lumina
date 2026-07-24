@@ -514,3 +514,63 @@ fn svg_cache_evicts_stale_lru_within_budget() {
     assert!(textures.dimensions(resmall).is_some());
     assert!(textures.dimensions(relarge).is_some());
 }
+
+/// Styles are rebuilt every frame and hand their gradient to the buffer each
+/// time. Without interning, one animated gradient quad appended a fresh
+/// 256-byte definition per frame, and because the new id lands in the
+/// material's content hash the material cache grew in lockstep — unbounded
+/// growth for a static scene, plus a capacity-doubling realloc that
+/// invalidates the materials/gradients bind group each time it trips.
+#[test]
+#[ignore = "requires GPU backend"]
+fn repeated_gradient_conversion_interns_instead_of_growing() {
+    use lumina::api::{Quad, Style};
+    use lumina::backend::gradients::Gradient;
+    use lumina::testing::CompositorTestHarness;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("create harness");
+
+    let fill = Gradient::linear(0.0)
+        .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
+        .stop(Color::srgb(0.0, 0.0, 1.0), 1.0)
+        .build();
+    let border = Gradient::conic()
+        .stop(Color::srgb(0.0, 1.0, 0.0), 0.0)
+        .stop(Color::srgb(1.0, 0.0, 1.0), 1.0)
+        .build();
+
+    let mut counts = Vec::new();
+    for _ in 0..8 {
+        let quad = Quad::new().at(10.0, 10.0).size(100.0, 100.0).with_style(
+            Style::new()
+                .inline_gradient(fill)
+                .border_gradient(3.0, border),
+        );
+        let _ = quad.to_instance(harness.compositor_mut());
+        let gradients = harness
+            .compositor_mut()
+            .gradients_mut()
+            .map(|g| g.len())
+            .unwrap_or(0);
+        let materials = harness
+            .compositor_mut()
+            .materials_mut()
+            .map(|m| m.len())
+            .unwrap_or(0);
+        counts.push((gradients, materials));
+    }
+
+    let first = counts[0];
+    assert_eq!(
+        first,
+        (3, 2),
+        "one fill gradient + one border gradient beside the reserved slot 0, \
+         and one material beside the default"
+    );
+    assert!(
+        counts.iter().all(|&c| c == first),
+        "re-converting an unchanged style must reuse both gradient entries and \
+         its material; got {counts:?}"
+    );
+}

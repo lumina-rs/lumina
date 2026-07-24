@@ -231,8 +231,17 @@ pub struct QuadMaterial {
     // only has 4-byte alignment in Rust, causing size mismatches.
     /// Border thickness in pixels. 0 = no border.
     pub border_width: f32,
+    /// Gradient painted into the border annulus, as an index into
+    /// [`GradientBuffer`](crate::GradientBuffer). 0 = flat `border_color` only.
+    ///
+    /// The gradient spans the border box in the shape's local space and is
+    /// clipped to the annulus (CSS `border-image` semantics), compositing
+    /// *over* `border_color` just as the fill gradient composites over the
+    /// background — an opaque gradient replaces the colour, a translucent one
+    /// tints it.
+    pub border_gradient_id: u32,
     /// Padding for GPU alignment (vec4 to match WGSL).
-    pub _pad0: [f32; 3],
+    pub _pad0: [f32; 2],
     /// Border color [r, g, b, a].
     pub border_color: [f32; 4],
 
@@ -692,7 +701,8 @@ impl QuadMaterial {
     /// `material_id = 0` use this, meaning no material effects are applied.
     pub const DEFAULT: Self = Self {
         border_width: 0.0,
-        _pad0: [0.0; 3],
+        border_gradient_id: 0,
+        _pad0: [0.0; 2],
         border_color: [0.0, 0.0, 0.0, 0.0],
         shadow_offset: 0,
         shadow_count: 0,
@@ -808,6 +818,7 @@ impl QuadMaterial {
 
         // Hash all effect-relevant fields (skip padding)
         self.border_width.to_bits().hash(&mut hasher);
+        self.border_gradient_id.hash(&mut hasher);
         for c in &self.border_color {
             c.to_bits().hash(&mut hasher);
         }
@@ -984,6 +995,18 @@ impl Material {
     pub fn border(mut self, width: f32, color: Color) -> Self {
         self.inner.border_width = width;
         self.inner.border_color = color.into();
+        self
+    }
+
+    /// Paints the border annulus from a [`GradientBuffer`](crate::GradientBuffer)
+    /// entry instead of a flat colour.
+    ///
+    /// The gradient composites over the border colour, so pair it with a
+    /// transparent [`border`](Self::border) for a pure gradient border or with
+    /// a solid one to tint. Requires a non-zero border width — the annulus is
+    /// what the gradient is clipped to.
+    pub fn border_gradient(mut self, gradient_id: u32) -> Self {
+        self.inner.border_gradient_id = gradient_id;
         self
     }
 
@@ -2693,9 +2716,10 @@ mod tests {
     fn test_quad_material_field_offsets() {
         use std::mem::offset_of;
 
-        // Row 0: border_width + _pad0 (16 bytes)
+        // Row 0: border_width + border_gradient_id + _pad0 (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, border_width), 0);
-        assert_eq!(offset_of!(QuadMaterial, _pad0), 4);
+        assert_eq!(offset_of!(QuadMaterial, border_gradient_id), 4);
+        assert_eq!(offset_of!(QuadMaterial, _pad0), 8);
 
         // Row 1: border_color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, border_color), 16);

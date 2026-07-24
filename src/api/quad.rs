@@ -487,6 +487,7 @@ impl Quad {
             || self.style.distortion != 0.0
             || self.style.gradient_enabled
             || self.style.inline_gradient.is_some()
+            || self.style.border_gradient.is_some()
             || (self.style.texture_mix > 0.0 && self.style.texture.0 > 0)
             || self.style.backdrop
     }
@@ -633,6 +634,16 @@ impl Quad {
             0
         };
 
+        // The border annulus carries its own gradient, registered independently
+        // of the fill's so a view can have both.
+        let resolved_border_gradient_id = match self.style.border_gradient {
+            Some(ref gradient_def) => compositor
+                .gradients_mut()
+                .map(|g| g.add(**gradient_def))
+                .unwrap_or(0),
+            None => 0,
+        };
+
         // Determine material_id: priority order:
         // 1. inline_material (auto-registered from Style)
         // 2. material_id (pre-registered by user)
@@ -643,6 +654,9 @@ impl Quad {
             let mut built = mat.clone();
             if resolved_gradient_id > 0 {
                 built = built.advanced_gradient(resolved_gradient_id);
+            }
+            if resolved_border_gradient_id > 0 {
+                built = built.border_gradient(resolved_border_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
                 cache.get_or_insert(built)
@@ -657,6 +671,9 @@ impl Quad {
             let mut mat = self.to_material();
             if resolved_gradient_id > 0 {
                 mat = mat.advanced_gradient(resolved_gradient_id);
+            }
+            if resolved_border_gradient_id > 0 {
+                mat = mat.border_gradient(resolved_border_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
                 cache.get_or_insert(mat)

@@ -195,6 +195,18 @@ pub struct Style {
     pub border_bottom: Option<(f32, Color)>,
     /// Per-edge border: left edge `(width, color)`.
     pub border_left: Option<(f32, Color)>,
+    /// Gradient painted into the border annulus (CSS `border-image`).
+    ///
+    /// Spans the border box in the shape's local space and is clipped to the
+    /// border band, compositing over the border colour — an opaque gradient
+    /// replaces it, a translucent one tints it. Registered with the
+    /// `GradientBuffer` at quad conversion, like
+    /// [`inline_gradient`](Self::inline_gradient).
+    ///
+    /// Requires a uniform border: with mismatched per-edge widths the border
+    /// is drawn as four flat rectangles and there is no annulus to clip to,
+    /// so the gradient is ignored.
+    pub border_gradient: Option<Box<crate::backend::gradients::GradientDefinition>>,
     /// CSS `box-shadow` list: stacked outer and inset shadows, in paint order.
     /// Empty = no shadow.
     pub box_shadows: Vec<Shadow>,
@@ -589,6 +601,7 @@ impl Style {
             border_right: None,
             border_bottom: None,
             border_left: None,
+            border_gradient: None,
             box_shadows: Vec::new(),
             filter: FilterChain::empty(),
             opacity: 1.0,
@@ -1392,6 +1405,41 @@ impl Style {
         self.border_right = edge;
         self.border_bottom = edge;
         self.border_left = edge;
+        self
+    }
+
+    /// Sets a uniform border painted from a gradient (CSS `border-image`).
+    ///
+    /// The gradient spans the border box and is clipped to the border band. A
+    /// conic gradient therefore sweeps around the outline, which is the usual
+    /// intent for a rainbow or animated border:
+    ///
+    /// ```
+    /// use lumina::api::{Color, Style};
+    /// use lumina::Gradient;
+    ///
+    /// Style::new()
+    ///     .corner_radius(16.0)
+    ///     .border_gradient(3.0, Gradient::conic()
+    ///         .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
+    ///         .stop(Color::srgb(0.0, 1.0, 0.0), 0.33)
+    ///         .stop(Color::srgb(0.0, 0.0, 1.0), 0.66)
+    ///         .stop(Color::srgb(1.0, 0.0, 0.0), 1.0)
+    ///         .build());
+    /// ```
+    ///
+    /// The border colour is left transparent so the gradient shows on its own.
+    /// To tint a solid border with a translucent gradient, call
+    /// [`border`](Self::border) afterwards — the gradient composites over
+    /// whatever colour the edges carry.
+    #[inline]
+    pub fn border_gradient(
+        mut self,
+        width: f32,
+        gradient: crate::backend::gradients::GradientDefinition,
+    ) -> Self {
+        self = self.border(width, Color::TRANSPARENT);
+        self.border_gradient = Some(Box::new(gradient));
         self
     }
 
@@ -2650,18 +2698,10 @@ impl Style {
                     adjust_brightness(&mut result.gradient_end, adj);
                 }
                 if let Some(gradient) = result.inline_gradient.as_mut() {
-                    let stop_count = (gradient.config[3] as usize).min(gradient.stop_colors.len());
-                    for stop in &mut gradient.stop_colors[..stop_count] {
-                        // Stops are premultiplied: white is (a, a, a, a).
-                        let a = stop[3];
-                        for channel in &mut stop[..3] {
-                            if adj > 0.0 {
-                                *channel = lerp_f32(*channel, a, adj);
-                            } else {
-                                *channel = lerp_f32(*channel, 0.0, -adj);
-                            }
-                        }
-                    }
+                    adjust_gradient_brightness(gradient, adj);
+                }
+                if let Some(gradient) = result.border_gradient.as_mut() {
+                    adjust_gradient_brightness(gradient, adj);
                 }
             }
         }
@@ -2901,6 +2941,10 @@ impl Style {
         if let Some(ref grad) = self.inline_gradient {
             format!("{grad:?}").hash(&mut hasher);
         }
+        self.border_gradient.is_some().hash(&mut hasher);
+        if let Some(ref grad) = self.border_gradient {
+            format!("{grad:?}").hash(&mut hasher);
+        }
 
         // Texture
         self.texture.0.hash(&mut hasher);
@@ -3067,6 +3111,23 @@ fn adjust_brightness(color: &mut Color, adj: f32) {
     color.r = lerp_f32(color.r, target, amount);
     color.g = lerp_f32(color.g, target, amount);
     color.b = lerp_f32(color.b, target, amount);
+}
+
+/// Brightness-adjusts a gradient's live stops toward white (`adj > 0`) or
+/// black (`adj < 0`), the multi-stop counterpart of [`adjust_brightness`].
+fn adjust_gradient_brightness(
+    gradient: &mut crate::backend::gradients::GradientDefinition,
+    adj: f32,
+) {
+    let stop_count = (gradient.config[3] as usize).min(gradient.stop_colors.len());
+    for stop in &mut gradient.stop_colors[..stop_count] {
+        // Stops are premultiplied: white is (a, a, a, a).
+        let a = stop[3];
+        let target = if adj > 0.0 { a } else { 0.0 };
+        for channel in &mut stop[..3] {
+            *channel = lerp_f32(*channel, target, adj.abs());
+        }
+    }
 }
 
 fn hash_shadow(s: &Shadow, hasher: &mut impl std::hash::Hasher) {
