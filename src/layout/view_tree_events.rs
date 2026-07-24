@@ -391,6 +391,17 @@ impl ViewTree {
             }
         }
 
+        // The main tree holding capture owns the sequence for exactly the same
+        // reason, so it skips overlay routing too. Otherwise an overlay that
+        // appears *during* the gesture swallows the very moves driving it — a
+        // drawer being dragged open by a main-tree edge pan presents at Begin,
+        // and from the next move on its own layer would intercept the drag
+        // (by bounds, or by blocking) and the surface would freeze under the
+        // finger. Capture outranks whatever has since been laid on top.
+        if self.captured_view.is_some() {
+            return self.handle_pointer_event_internal(state, event, kind);
+        }
+
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
             let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
@@ -5007,6 +5018,7 @@ mod tests {
 
     mod pan_gesture {
         use super::*;
+        use crate::OverlayLayer;
         use crate::api::{PanAxis, PanEdge, PanGesture, PanPhase};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -5239,6 +5251,53 @@ mod tests {
 
             tree.handle_pointer_event(&mut state, pointer_event(40.0, 25.0), PointerEventKind::Up);
             assert_eq!(clicks.load(Ordering::SeqCst), 1, "the click survives");
+        }
+
+        #[test]
+        fn capture_outranks_an_overlay_that_appears_mid_gesture() {
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, _clicks) = edge_pan_tree(recording_handler(phases.clone()));
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(30.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert!(
+                matches!(phases.borrow().first(), Some(PanPhase::Begin { .. })),
+                "the pan owns the sequence"
+            );
+
+            // The gesture presented an overlay — a drawer being dragged open —
+            // which now covers the finger and blocks the pointer. The frame
+            // loop's resolve produces exactly this between two moves.
+            let overlay_tree = {
+                let root = View::new().style(Style::new().width(280.0).height(300.0));
+                let mut t = super::super::ViewTree::new(root).expect("overlay tree");
+                t.compute_layout(280.0, 300.0).unwrap();
+                t
+            };
+            tree.set_overlay(OverlayLayer::new("drawer", overlay_tree).blocks_pointer(true));
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(60.0, 28.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(
+                phases.borrow().last(),
+                Some(&PanPhase::Update {
+                    translation_x: 50.0,
+                    translation_y: 3.0
+                }),
+                "an overlay the gesture itself presented must not swallow the drag driving it"
+            );
         }
 
         #[test]
