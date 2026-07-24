@@ -447,6 +447,7 @@ fn glass_parity_auto_vs_clipped() {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }];
     queue_parity_text(harness.compositor_mut());

@@ -3257,6 +3257,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                         overlay_index: Some(i),
                         screen_layer: None,
                         shared_element: false,
+                        isolated_layer: None,
                         scroll_container_key: None,
                     });
                 }

@@ -6,8 +6,10 @@
 > `SharedTransition` builder, `transition_group`, runner handshake, demo,
 > goldens) merged to lumina-ui main. Phase 5 refinements are designed below
 > ([Phase 5 — refinement designs](#phase-5--refinement-designs)); 5.1
-> (shadow lerp), 5.2 (reversal continuity + held driver), and 5.3 (live
-> endpoint fragments) are shipped, 5.4–5.5 are not started. See
+> (shadow lerp), 5.2 (reversal continuity + held driver), 5.3 (live
+> endpoint fragments), and 5.4 (`plus-lighter` fragment blend, built as an
+> isolated-layer primitive after the prescribed in-place design was
+> falsified by measurement) are shipped; 5.5 is not started. See
 > [Implementation status](#implementation-status) for as-built deltas.
 >
 > **Problem:** lumina-ui Phase 5.4 (Shared Element Transitions) needs the
@@ -701,7 +703,7 @@ one that supersedes another last:
 1. [Geometric shadow lerp](#51-geometric-shadow-lerp--shipped) (small, additive) — SHIPPED
 2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption--shipped) (interaction quality; composes with the landed pan-gesture work) — SHIPPED
 3. [Live endpoint fragments](#53-live-endpoint-fragments-generation-stamped-freshness--shipped) (generation-stamped freshness; closes the stale-freeze bug at every corner with a live source — scope expanded 2026-07-24 from the original to-side-only slice) — SHIPPED
-4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend) (render-path work; first consumer of the dormant `BlendMode::Additive` lane)
+4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend--shipped) (render-path work; built the compositor's isolated-layer primitive — `BlendMode::Additive` turned out to be the wrong operator and stays dormant) — SHIPPED
 5. [Per-frame re-layout content morphing](#55-per-frame-re-layout-content-morphing) (largest; supersedes cross-fade — and 5.3 — for opted-in heroes)
 
 None changes the public arming surface: lumina-ui's `SharedTransition` /
@@ -835,7 +837,9 @@ by frame.
   progress, because the cross-fade draws `from` content above `to` content
   and that order swaps with the endpoints — src-over is order-dependent.
   `plus-lighter` is commutative and would make the straddle exactly
-  color-continuous; one more reason for §5.4.
+  color-continuous; one more reason for §5.4. **Closed by §5.4**: measured
+  across the reverse arm, the straddle's mean |Δ| over the container fell
+  from 37.85 levels (99.5% of pixels past golden tolerance) to 0.98 (0.1%).
 - **lumina-ui needs nothing for the carry** (the interruption upgrade is
   transparent to `transition_group`). The Held driver wants a lumina-ui
   gesture hookup eventually — it composes with the interactive-gesture
@@ -1001,44 +1005,164 @@ heroes leave both screen caches' write counters untouched. Golden
 advance through the slide and keep turning after the geometry settles —
 frames that frozen endpoints rendered pairwise identical.
 
-### 5.4 `plus-lighter` fragment blend
+### 5.4 `plus-lighter` fragment blend — SHIPPED
 
 **Trigger** (open question 3): cross-fading two src-over layers at
 complementary alphas dims the midpoint — `0.5·c + 0.5·(0.5·c + 0.5·bg)` ≠
-`c` — visible as a pulse when both endpoints carry similar content. The web
-solves this with `mix-blend-mode: plus-lighter` on the two view-transition
-images: weighted *addition*, so identical content sums back to exactly
-itself.
+`c` — visible as a pulse when both endpoints carry similar content; and
+(open question 5's closing observation) src-over is order-dependent, so a
+reversal's straddle shifts hue as the endpoints swap. The web solves both
+with `mix-blend-mode: plus-lighter` on the two view-transition images.
 
-**Design.** `BlendMode::Additive` (`api/style/enums.rs`) already maps to the
-right `wgpu::BlendState` but is dormant — nothing selects it per draw. The
-morph phase is the one place in the engine where a blend switch is
-structurally free on the **clipped path**: `render_clipped_quads` already
-draws each morph's container / `to` / `from` z-thirds as separate ranges of
-the dedicated shared-element phase, so the two fragment ranges bind an
-additive-blend pipeline variant (quad *and* text pipelines — fragments carry
-text) while the container draws src-over as today. The cross-fade weights
-already sum to 1 (`t` and `1 − t` on the two `LayerTransform` alphas), so
-identical content reproduces exactly and differing content gets the web's
-semantics. Addition happens in the render target's blend space — under
-gamma compositing that is gamma-additive, matching the web, which also
-composites `plus-lighter` in the output space. Sums can exceed 1.0 and
-clamp on unorm targets exactly as the web clamps; the HDR-format
-interaction is the tidepool/HDR plan's territory and the pipeline-variant
-plumbing built here is the wiring that plan's `Additive` consumer needs —
-build it once, shared.
+**The design of record was falsified before it was built.** The plan
+prescribed binding an additive pipeline variant to the two fragment z-thirds
+while the container kept drawing src-over. Measured, that breaks the
+primitive's first invariant. `FrozenFragment::from_cached` deliberately keeps
+the hero's own silhouette quad — it strips only *that* quad's shadows
+(`spans_fragment_bounds` → `strip_shadows`) — so the container's fill and the
+fragment's own background are coincident and both opaque. Under src-over the
+duplication is a no-op; under addition it doubles. Wired up naively, the card
+fill at **progress 0** read `(255,55,55)` against a true `(229,38,38)` —
+blown out and clamped, with 32% of the frame wrong.
 
-**Flat path:** stays src-over, disclosed. The flat path is one z-interleaved
-instanced draw and cannot switch blend state per quad; this joins its
-existing documented divergences (rectangular clip, no partial-fade
-substrate). Apps that need the exact midpoint use the clipped path — the
-default for every lumina-ui runner app.
+`plus-lighter` is correct on the web only because `::view-transition-group`
+paints nothing and `::view-transition-image-pair` carries
+`isolation: isolate`. **The isolation is not incidental to the operator; it
+is what makes it correct.** Adding into a scene that already contains the
+backdrop counts the backdrop twice.
 
-**Tests.** The dimming probe: a morph between two *identical* trees at
-`t = 0.5` is pixel-equal to the endpoint frame on the clipped path
-(currently provably dimmer); goldens for a mid-flight frame with
-overlapping text re-baselined lighter-only; a clamp test (two white
-fragments don't wrap); flat-path golden unchanged (divergence pinned).
+**Design as built — the isolated layer.** A new compositor primitive,
+[`IsolatedLayer`](../../src/layout/types.rs) on `ClippedQuadGroup`: a group
+whose primitives render into their own offscreen target, *flattened*, and
+whose finished image is then scaled by a `weight` and **added** into a shared
+accumulation identified by `sum`. The sum's last layer composites the total
+into the scene source-over through the layer's rounded clip. Per morph the
+collector now emits three groups — the container, then one isolated layer per
+visible endpoint fragment — where it used to emit one.
+
+```
+layer  = t·premul(to) + (1−t)·premul(from)   [added, over transparent black]
+alpha  = t·a_to + (1−t)·a_from
+scene  = layer OVER container OVER screen    [source-over, rounded clip]
+
+identical content, any t:  layer = a·c, alpha = a
+                        →  a·c + (1−a)·container  ==  the endpoint. exact.
+```
+
+Both halves are load-bearing. Isolation keeps the scene out of the sum, so
+nothing beneath is double-counted. Flattening applies the weight to each
+endpoint's *finished* image rather than to its individual primitives, so
+content inside one fragment never blends against itself — the fragments
+therefore emit at full opacity and the cross-fade weight rides the layer.
+(This also moves an endpoint's own `opacity` onto its flattened image, which
+is the CSS group-opacity semantic and strictly more correct than the
+per-primitive fold it replaces.)
+
+**As-built notes:**
+
+- **The container left the clip, and that fixed an invisible §5.1.** The
+  fragments' clip now travels with their layers and applies at the composite,
+  so the container group carries no clip at all — it *is* the rounded box the
+  SDF shader draws. It previously shared a group whose `clip_rect` and
+  rounded `clip_shapes` were sized to the container box exactly, which cut
+  **the container's own box-shadow away**: a golden scan across the box edge
+  went `(248,250,254)` → `(224,229,235)` in a single pixel, no falloff. 5.1's
+  shadow lerp has been shipping invisible on the clipped path — the default
+  path for every lumina-ui runner app — and renders for the first time here.
+  This is why `shared_element_shadow_*` re-baselines 98% *darker*.
+- **Only one new pipeline variant, and no additive quad or text pipelines.**
+  Because each layer flattens source-over internally, addition happens
+  exactly once per layer, at the blit — so the whole change needs
+  `BlitPipeline::create_premult_add_variant` (premultiplied `src + dst`) and
+  nothing else. Note this is *not* `BlendMode::Additive`, which is
+  `{SrcAlpha, One}` — right for a straight-alpha shader output, wrong for a
+  premultiplied layer. `BlendMode::Additive` stays dormant; the tidepool/HDR
+  plan should inherit the `create_premult_*_variant` split (a shared private
+  builder taking a `BlendState`) rather than the enum.
+- **A sum with one visible layer skips the accumulation** and composites its
+  scratch at the layer's weight — identical arithmetic, one target and one
+  pass cheaper, and it is the common case at both ends of a flight. Peak cost
+  is two exact-size targets per concurrent sum (scratch + accumulation), the
+  scratch reused across a sum's layers.
+- **Layers of one sum must share a z-band.** Bands render in separate passes
+  over the group ranges and the accumulation lives inside one such pass, so a
+  split pair would each composite alone — silently degrading back to
+  source-over. Their z values genuinely differ (`to` stacks beneath `from`),
+  so a text cut between them is possible; a unification pass assigns every
+  layer of a sum its lowest layer's band.
+- **Three ways a group can be swallowed, all found by test, not by reading.**
+  The isolation arm is bypassed unless the group also (a) breaks the
+  non-stencil batching run, (b) is excluded from band-splitting, and (c) takes
+  the no-op per-instance clip sentinel. Missing (a) alone made every probe
+  *pass for the wrong reason* — fragments drew at full opacity straight into
+  the scene, which for identical endpoints happens to reproduce the endpoint
+  exactly. A test that passes is not evidence the code under it ran.
+- **The isolation pool needs a per-frame reset**, like the filter pool's. It
+  is not gated on a `needs_` flag: isolated layers are discovered inside the
+  draw loop, and an unreturned pool fills over a handful of frames and then
+  refuses targets mid-flight, dropping a fragment silently.
+- **Hash order in the text carve was a real nondeterminism.** Routing each
+  layer's glyphs through a `HashMap` made atlas insertion order vary per
+  process, and with it every glyph's texel sampling: the push goldens flaked
+  13–34 px on frame 0, passing maybe two runs in three. Keyed `BTreeMap`
+  order — which is paint order, since ids are handed out in paint order —
+  makes it deterministic. The filtered-text carve above it has the same shape
+  and the same latent exposure with two text-carrying filtered subtrees in one
+  frame; left alone here so filter goldens do not move in this change.
+- **Vibrant text is excluded from the carve**, on the filter arm's precedent:
+  it samples the live backdrop, which does not exist inside an isolated layer.
+  A flying hero's vibrant glyphs stay in normal flow and composite above the
+  finished sum — cross-fading source-over, outside the sum. Documented, v1.
+
+**Flat path:** stays src-over, disclosed, and now pinned by
+`flat_path_crossfade_still_sags_at_the_midpoint`. It is one z-interleaved
+instanced draw with no offscreen isolation; this joins its existing
+divergences (rectangular clip, no partial-fade substrate). Every lumina-ui
+runner app renders on the clipped path.
+
+**Verification.** Four GPU tests, each falsifiable — all four were run
+against a deliberately broken build (forcing per-layer source-over) and all
+four failed there:
+
+| Test | Before | After |
+|---|---|---|
+| Identical trees at `t=0.5`, white block on red | `(246,208,208)` vs a true `(255,255,255)` | pixel-equal |
+| Same endpoints morphed each way at `t=0.5` | `(202,46,127)` vs `(127,59,202)` — a full hue swap | equal within 1 level |
+| Two opaque white endpoints, five progresses | — | exactly white, no overshoot |
+| Flat path at `t=0.5` | sags | sags (pinned) |
+
+Plus three structural unit tests (container unclipped and fragments isolated;
+fragments flatten at full opacity; a single visible endpoint is its own last
+layer).
+
+**The straddle is now colour-continuous** — the §5.2 observation, closed and
+measured. Across the reverse arm (`shared_element_reversal` frames 00→01),
+over the container's ~21,400 px: mean |Δ| **37.85 levels with 99.5% of pixels
+beyond golden tolerance, before**; **0.98 levels with 0.1% beyond, after**.
+The centre pixel goes from `(158,78,168) → (120,84,194)` to
+`(145,80,179) → (146,80,179)`.
+
+**Goldens: the shifts are not lighter-only**, and the expectation that they
+would be was itself downstream of the falsified design. Under isolation the
+change is a *weight correction*, not an addition: the incoming endpoint now
+arrives at its true weight `t` instead of the under-weighted `t²`-ish share
+source-over gave it, so pixels move toward the incoming content in whichever
+direction that content lies. Re-baselined, counting only pixels past golden
+tolerance: `morph` / `push` / `live_push` ≈ 18% of pixels, mean |Δ| ≈ 11,
+split 44% lighter / 56% darker; `reversal` 20.7%, 58% lighter; `shadow`
+14.8%, **98% darker** — the newly-visible container shadow, above. All
+changes lie inside the flying container's bounding box, which tracks the
+morph frame by frame. Full suite green: 3878 lib, 304 goldens (stable over
+three consecutive runs), 95 GPU feature tests; clippy clean; no-text 3353;
+wasm32 builds. No `.wgsl` changed.
+
+**Residual, disclosed:** a *translucent* hero is still double-painted — the
+container and the fragment silhouette both paint the element's own fill, so
+two 50% reds compose to 75%. This predates 5.4 and is unchanged by it
+(isolation makes the duplication harmless only where the silhouette is
+opaque). Closing it means stripping the silhouette's background at capture
+the way its shadow already is, and is not in this change.
+
 
 ### 5.5 Per-frame re-layout content morphing
 

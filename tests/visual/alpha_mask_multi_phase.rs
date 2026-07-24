@@ -73,6 +73,7 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         },
         // Overlay (phase 1): small alpha-mask group with a blue fill in a
@@ -93,6 +94,7 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
             overlay_index: Some(0),
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         },
     ];

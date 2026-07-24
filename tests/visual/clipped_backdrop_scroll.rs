@@ -83,6 +83,7 @@ fn clipped_backdrop_scroll_single_panel() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         },
         // Scroll container group — glass panel with backdrop blur
@@ -95,6 +96,7 @@ fn clipped_backdrop_scroll_single_panel() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: Some(scroll_key.clone()),
         },
     ];
@@ -210,6 +212,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
         text_scale: 1.0,
         scroll_container_key: Some(scroll_key),
         filter_layer: None,
+        isolated_layer: None,
         view_key: None,
         edit_info: None,
         scalable: false,

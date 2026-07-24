@@ -6,6 +6,10 @@
 //! destination tree (the seamless hand-off invariant), reduced motion swaps
 //! instantly, and a morph riding a screen push flies above both screens.
 //! Fixtures carry text so the text lanes are exercised, not just quads.
+//!
+//! The cross-fade midpoint tests pin the blend arithmetic: a morph between
+//! two *identical* trees must render every progress exactly like the tree it
+//! interpolates between.
 
 use lumina::Transition;
 use lumina::api::{Color, View};
@@ -333,4 +337,226 @@ fn hero_rides_above_both_screens_of_a_push() {
             "[{path}] morph center should blend red/blue above the screens, got ({r},{g},{b})"
         );
     }
+}
+
+// =============================================================================
+// Cross-fade midpoint: identical endpoints must reproduce themselves
+// =============================================================================
+
+/// A route whose hero carries content contrasting with its own fill. The
+/// cross-fade's midpoint error is invisible wherever content and container
+/// agree in colour (any blend of a colour with itself is itself), so the
+/// probe needs a white block and white text on the red card.
+fn probe_route() -> View {
+    probe_route_in(red())
+}
+
+/// `probe_route` with the hero's fill chosen by the caller, for the tests that
+/// need two endpoints whose *content* differs.
+fn probe_route_in(fill: Color) -> View {
+    View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(40.0)
+        })
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(240.0)
+                        .height(160.0)
+                        .background(fill)
+                        .corner_radius(16.0)
+                        .column()
+                        .padding(20.0)
+                })
+                .child(
+                    View::new()
+                        .with_style(|s| s.width(120.0).height(60.0).background(Color::WHITE)),
+                )
+                .child(
+                    View::new()
+                        .text("Hero")
+                        .font_size(20.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// Morphs `probe_route` onto itself under direct progress control, with both
+/// endpoint fragments bound. Every progress value samples the same geometry,
+/// the same container fill, and the same content: the frame is a pure
+/// cross-fade of one picture with itself, so it must equal that picture.
+fn identical_morph(ctx: &mut HeadlessContext) -> ViewTree {
+    held_morph(ctx, red(), red())
+}
+
+/// A held morph between two `probe_route`s of the given fills, with both
+/// endpoint fragments bound so the blend is measurable at any progress.
+fn held_morph(ctx: &mut HeadlessContext, from: Color, to: Color) -> ViewTree {
+    let mut tree = ViewTree::new(probe_route_in(from)).expect("tree");
+    warm(ctx, &mut tree);
+    tree.begin_shared_transition_interactive(Transition::SNAPPY);
+    tree.set_root(probe_route_in(to)).expect("rebuild");
+    layout(ctx, &mut tree);
+    let _ = ctx
+        .render_clipped_view_tree(&tree, BG)
+        .expect("warm render");
+    let state = lumina::layout::InteractionContext::new();
+    let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
+    tree.update_shared_transition(1.0 / 120.0);
+    assert!(
+        tree.shared_transition().expect("running").morphs[0].to_content_bound(),
+        "both endpoints must carry content before the blend can be measured"
+    );
+    tree
+}
+
+/// The white block's centre and a pixel of plain card fill: the first is
+/// where a src-over cross-fade sags toward the container, the second is a
+/// control that stays correct under any blend.
+const PROBE_SAMPLES: [(u32, u32); 3] = [(120, 90), (200, 170), (60, 190)];
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn crossfade_midpoint_reproduces_identical_endpoints() {
+    let mut ctx = ctx();
+    let mut tree = identical_morph(&mut ctx);
+
+    let mut plain = ViewTree::new(probe_route()).expect("plain tree");
+    layout(&mut ctx, &mut plain);
+    let reference = ctx.render_clipped_view_tree(&plain, BG).expect("render");
+
+    tree.set_shared_transition_progress(0.0);
+    let endpoint = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    for (x, y) in PROBE_SAMPLES {
+        assert_eq!(
+            px(&endpoint, x, y),
+            px(&reference, x, y),
+            "control: progress 0 must already be the plain tree at ({x},{y})"
+        );
+    }
+
+    tree.set_shared_transition_progress(0.5);
+    let mid = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    for (x, y) in PROBE_SAMPLES {
+        assert_eq!(
+            px(&mid, x, y),
+            px(&reference, x, y),
+            "cross-fading a picture with itself must reproduce it at ({x},{y})"
+        );
+    }
+
+    let diffs = diff_count(&mid, &reference, 8);
+    let total = (W * H) as usize;
+    assert!(
+        diffs * 100 < total,
+        "midpoint differs from the plain tree on {diffs}/{total} px"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn crossfade_midpoint_is_the_same_frame_in_either_direction() {
+    let mut ctx = ctx();
+
+    // The same two endpoints, morphed each way, sampled at the mirrored
+    // progress: the container's lerped geometry and fill are symmetric, so a
+    // commutative blend of the two contents must produce one identical frame.
+    // Source-over is *not* commutative — it draws the outgoing endpoint over
+    // the incoming one, and swapping the endpoints swaps that order — which is
+    // exactly the hue shift a reversal shows as it straddles the turnaround.
+    let mut forward = held_morph(&mut ctx, red(), blue());
+    forward.set_shared_transition_progress(0.5);
+    let forward_px = ctx.render_clipped_view_tree(&forward, BG).expect("render");
+
+    let mut backward = held_morph(&mut ctx, blue(), red());
+    backward.set_shared_transition_progress(0.5);
+    let backward_px = ctx.render_clipped_view_tree(&backward, BG).expect("render");
+
+    // One quantisation level of slack, and only that: the sum accumulates in
+    // the render format, so the first layer's contribution is rounded to that
+    // format's precision before the second is added — and the two directions
+    // add the same pair in the opposite order. Addition itself is exact; the
+    // rounding between the two adds is not. Any larger gap is order
+    // *dependence*, which is the bug this pins.
+    for (x, y) in PROBE_SAMPLES {
+        let (fr, fg, fb) = px(&forward_px, x, y);
+        let (br, bg, bb) = px(&backward_px, x, y);
+        assert!(
+            fr.abs_diff(br) <= 1 && fg.abs_diff(bg) <= 1 && fb.abs_diff(bb) <= 1,
+            "the straddle must be colour-continuous at ({x},{y}): \
+             ({fr},{fg},{fb}) vs ({br},{bg},{bb})"
+        );
+    }
+    assert_eq!(
+        diff_count(&forward_px, &backward_px, 1),
+        0,
+        "a commutative blend has no preferred direction"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn summing_two_opaque_white_endpoints_does_not_overshoot() {
+    let mut ctx = ctx();
+    let white = Color::WHITE;
+    let mut tree = held_morph(&mut ctx, white, white);
+
+    // Two fully-lit endpoints are where an unweighted addition shows itself:
+    // white + white overshoots, and on a unorm target it clamps flat (or, in a
+    // float intermediate, blows past 1 and clamps later). Weights that sum to
+    // 1 keep the total at exactly white for the whole flight, so the hero
+    // neither blooms in the middle nor wraps.
+    for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        tree.set_shared_transition_progress(progress);
+        let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+        for (x, y) in PROBE_SAMPLES {
+            assert_eq!(
+                px(&pixels, x, y),
+                (255, 255, 255),
+                "white-on-white at progress {progress} must stay white at ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn flat_path_crossfade_still_sags_at_the_midpoint() {
+    let mut ctx = ctx();
+    let mut tree = identical_morph(&mut ctx);
+
+    let mut plain = ViewTree::new(probe_route()).expect("plain tree");
+    layout(&mut ctx, &mut plain);
+    let reference = ctx
+        .render_view_tree_with_screen_transition(&plain, BG)
+        .expect("render");
+
+    tree.set_shared_transition_progress(0.5);
+    let mid = ctx
+        .render_view_tree_with_screen_transition(&tree, BG)
+        .expect("render");
+
+    // A documented divergence, pinned so it cannot drift silently: the flat
+    // path is one z-interleaved instanced draw with no offscreen isolation, so
+    // its cross-fade stays source-over and its midpoint still sags toward the
+    // container. Every lumina-ui runner app renders on the clipped path, which
+    // is exact. If the flat path ever gains isolation, this test fails —
+    // update it and the divergence list together.
+    let (wx, wy) = PROBE_SAMPLES[0];
+    let (r, g, b) = px(&mid, wx, wy);
+    let (rr, rg, rb) = px(&reference, wx, wy);
+    assert_eq!(
+        (rr, rg, rb),
+        (255, 255, 255),
+        "the fixture's probe point is opaque white in the plain tree"
+    );
+    assert!(
+        g < rg && b < rb,
+        "flat-path midpoint should still sag toward the red container, \
+         got ({r},{g},{b}) against ({rr},{rg},{rb})"
+    );
 }

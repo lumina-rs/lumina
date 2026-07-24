@@ -300,6 +300,7 @@ mod tests {
             text_scale: 1.0,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
             scalable: false,

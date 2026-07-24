@@ -301,10 +301,59 @@ pub struct ClippedQuadGroup {
     /// hero occludes both screens' content (text included) and stays beneath
     /// any overlay opened mid-morph.
     pub shared_element: bool,
+    /// Isolation: render this group's primitives into their own offscreen
+    /// layer, flattened, and add the result into a shared sum before it
+    /// composites into the scene. See [`IsolatedLayer`].
+    pub isolated_layer: Option<IsolatedLayer>,
     /// Key of the scroll container this group belongs to, if any.
     /// When set, the compositor can route this group through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
     pub scroll_container_key: Option<String>,
+}
+
+/// A group that renders into its own offscreen layer, flattened, before
+/// joining the scene — the compositor's isolation primitive.
+///
+/// Groups sharing a [`sum`](Self::sum) blend by **weighted addition**: each
+/// one renders source-over into its own layer, that layer is scaled by
+/// [`weight`](Self::weight) and added into a shared accumulation buffer, and
+/// the group's last layer composites the accumulated sum into the scene
+/// source-over through the rounded [`clip_rect`](Self::clip_rect).
+///
+/// This is the web's `mix-blend-mode: plus-lighter` inside an
+/// `isolation: isolate` group, and the isolation is what makes the addition
+/// correct: two layers whose weights sum to `1` reproduce identical content
+/// *exactly*, and nothing beneath the group is double-counted, because the
+/// sum accumulates over transparent black rather than over the scene.
+/// Flattening per layer is equally load-bearing — the weight applies to each
+/// layer's finished image, not to its individual primitives, so content
+/// inside one layer never blends with itself.
+///
+/// Its consumer is the shared-element morph phase, where the two endpoint
+/// fragments of a cross-fade are one sum and the interpolated container
+/// paints beneath them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IsolatedLayer {
+    /// Identity of the accumulation this layer adds into. Layers sharing it
+    /// are summed; the compositor keeps one accumulation buffer open at a
+    /// time, so a sum's layers must be consecutive in paint order.
+    pub sum: u64,
+    /// Routing identity for this layer's own text, mirroring
+    /// [`FilterRegion::identity`]'s role: glyphs tagged with it render into
+    /// this layer's offscreen target instead of the normal text phases.
+    pub id: u64,
+    /// The layer's extent in logical pixels `[x, y, width, height]` — what
+    /// the offscreen target covers, and where the sum composites to.
+    pub bounds: [f32; 4],
+    /// Corner radii of the rounded clip applied when the sum composites into
+    /// the scene. Content is *not* clipped inside the layer: isolation first,
+    /// clip second, exactly as the filter arm composites.
+    pub corner_radii: [f32; 4],
+    /// Scalar weight on this layer's flattened image.
+    pub weight: f32,
+    /// True on the last layer of its [`sum`](Self::sum): after adding this
+    /// one, composite the accumulation into the scene and release it.
+    pub last: bool,
 }
 
 /// A rectangle defined by position and size.
@@ -727,6 +776,14 @@ pub struct PositionedText {
     /// instead of drawing it unfiltered on top. The handle mirrors
     /// [`scroll_container_key`](Self::scroll_container_key)'s RTT-routing role.
     pub filter_layer: Option<u64>,
+    /// Identity of the [`IsolatedLayer`] this text belongs to, if any
+    /// ([`IsolatedLayer::id`]). Set on a shared-element morph fragment's
+    /// glyphs: the compositor renders them into that layer's offscreen target
+    /// (in layer-local coords) so they flatten *with* the layer's quads and
+    /// take the layer's weight in the sum, instead of drawing source-over on
+    /// top of the composited result. The sibling of
+    /// [`filter_layer`](Self::filter_layer).
+    pub isolated_layer: Option<u64>,
     /// The view's own key, if set. Used as the cache key for text hit-testing
     /// so widgets can look up click-to-position results by their view key.
     pub view_key: Option<String>,
@@ -1197,6 +1254,7 @@ mod tests {
             text_scale: 1.0,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
             scalable: false,

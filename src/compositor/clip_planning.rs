@@ -59,6 +59,14 @@ pub(super) struct ClippedGroupRange {
     /// Shared-element morph group, for the dedicated shared-element phase
     /// between the screen-transition phases and the overlays.
     pub(super) shared_element: bool,
+    /// Isolation for this group (see [`crate::layout::IsolatedLayer`]): its
+    /// quads and text render into an offscreen layer, flattened, and the
+    /// layer is *added* into a shared sum at [`weight`] before the sum
+    /// composites into the scene through the rounded clip. Like a filtered
+    /// group, an isolated one composites atomically and is never band-split.
+    ///
+    /// [`weight`]: crate::layout::IsolatedLayer::weight
+    pub(super) isolated_layer: Option<crate::layout::IsolatedLayer>,
     /// Key of the scroll container this group belongs to, for RTT routing.
     pub(super) scroll_container_key: Option<String>,
     /// The group's z-band within the main phase (see [`super::z_band`]): the
@@ -86,6 +94,19 @@ pub(super) struct ClippedGroupRange {
     /// Always empty without the `text-sdf` feature.
     #[cfg(feature = "text")]
     pub(super) filter_text_sdf: ClipGroups,
+    /// An isolated layer's text, in the same shape and layer-local space as
+    /// [`filter_text_plain`](Self::filter_text_plain) — the glyphs the
+    /// isolation arm draws into the layer's target after its quads, so they
+    /// flatten with it and take the layer's weight in the sum. Empty for
+    /// every group without an [`isolated_layer`](Self::isolated_layer).
+    #[cfg(feature = "text")]
+    pub(super) layer_text_plain: ClipGroups,
+    /// Styled (shadow/outline) counterpart to [`layer_text_plain`](Self::layer_text_plain).
+    #[cfg(feature = "text")]
+    pub(super) layer_text_styled: ClipGroups,
+    /// SDF (scalable) counterpart to [`layer_text_plain`](Self::layer_text_plain).
+    #[cfg(feature = "text")]
+    pub(super) layer_text_sdf: ClipGroups,
 }
 
 /// One stratum within a `ClippedGroupRange`. See `ClippedGroupRange::strata`
@@ -312,6 +333,19 @@ pub(super) fn is_filter_carved_text(t: &crate::compositor::state::QueuedText) ->
     t.filter_layer.is_some() && t.vibrant.is_none()
 }
 
+/// True when a queued text item is carved out of the normal text phases and
+/// drawn into its [`IsolatedLayer`](crate::layout::IsolatedLayer)'s target
+/// instead, so it flattens with that layer's quads before the sum.
+///
+/// Vibrant text is excluded on the same grounds as the filter carve: it
+/// samples the live backdrop, which does not exist inside an isolated layer.
+/// A flying hero's vibrant glyphs therefore stay in normal flow and composite
+/// over the finished morph — they cross-fade source-over, outside the sum.
+#[cfg(feature = "text")]
+pub(super) fn is_isolation_carved_text(t: &crate::compositor::state::QueuedText) -> bool {
+    t.isolated_layer.is_some() && t.vibrant.is_none()
+}
+
 /// True when `z` falls inside the live screen-transition band (any layer).
 /// Always false when no transition is running.
 #[cfg(feature = "text")]
@@ -347,6 +381,7 @@ pub(super) fn is_main_phase_text(
     has_shared_phase: bool,
 ) -> bool {
     !is_filter_carved_text(t)
+        && !is_isolation_carved_text(t)
         && t.scroll_container_key.is_none()
         && t.z_index < OVERLAY_Z_OFFSET
         && !in_screen_transition_band(t.z_index, num_screen_layers)
@@ -487,7 +522,7 @@ pub(super) fn compute_phase_cuts(
     ) -> impl Iterator<Item = f32> + 'a {
         queued_text
             .iter()
-            .filter(move |t| !is_filter_carved_text(t) && pred(t))
+            .filter(move |t| !is_filter_carved_text(t) && !is_isolation_carved_text(t) && pred(t))
             .map(|t| t.z_index)
     }
 

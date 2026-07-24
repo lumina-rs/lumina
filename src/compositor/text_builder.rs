@@ -603,6 +603,7 @@ impl<'c> TextBuilder<'c> {
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
         });

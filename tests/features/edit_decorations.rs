@@ -54,6 +54,7 @@ fn make_text(text: &str, edit_info: Option<TextEditInfo>) -> PositionedText {
         text_scale: 1.0,
         scroll_container_key: None,
         filter_layer: None,
+        isolated_layer: None,
         view_key: None,
         edit_info,
         scalable: false,
@@ -315,6 +316,7 @@ fn caret_renders_in_clipped_path() {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }];
 
@@ -354,6 +356,7 @@ fn selection_renders_in_clipped_path() {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }];
 

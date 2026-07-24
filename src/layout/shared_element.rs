@@ -56,7 +56,7 @@ use crate::math::Spring1D;
 use super::layer_transform::LayerTransform;
 use super::scene_cache::{CachedRawQuad, CachedSceneFragment};
 use super::screen_transition::{FLING_DECISIVE, TransitionState};
-use super::types::{ClipRegion, ClippedQuadGroup, NodeTransform, PositionedText, Rect};
+use super::types::{ClippedQuadGroup, IsolatedLayer, NodeTransform, PositionedText, Rect};
 
 /// Z-depth base of the shared-element band.
 ///
@@ -1362,17 +1362,37 @@ pub fn collect_shared_element_render_data(
     (quads, text)
 }
 
+/// Hands out the next [`IsolatedLayer`] identity for this frame's morphs.
+///
+/// Sums and layers share one counter: the two fields are matched separately
+/// (a group's `sum` against other groups', a layer's `id` against its text),
+/// and one counter makes every identity in the frame distinct regardless of
+/// which field reads it — the invariant a second producer of isolated layers
+/// would otherwise have to negotiate.
+fn next_layer_id(counter: &mut u64) -> u64 {
+    let id = *counter;
+    *counter += 1;
+    id
+}
+
 /// Collects the composited render data for every morph as clipped quad
-/// groups, one group per morph, each clipped to its interpolated rounded rect
-/// and tagged [`shared_element`](super::types::ClippedQuadGroup::shared_element)
-/// so the compositor renders the shared-element phase between the
+/// groups, all tagged
+/// [`shared_element`](super::types::ClippedQuadGroup::shared_element) so the
+/// compositor renders them in the shared-element phase between the
 /// screen-transition phases and the overlays. Both the renderer and the
 /// headless mirror call this, keeping the clipped paths in lockstep.
+///
+/// Each morph emits its interpolated container as one unclipped group, then
+/// one [`IsolatedLayer`] group per visible endpoint fragment. The layers sum
+/// at the cross-fade weights and composite over the container through the
+/// container's rounded clip — see [`IsolatedLayer`] for why the isolation and
+/// the flattening are both load-bearing.
 pub fn collect_shared_element_clipped(
     transition: &SharedElementTransition,
 ) -> (Vec<ClippedQuadGroup>, Vec<PositionedText>) {
     let mut groups = Vec::new();
     let mut text = Vec::new();
+    let mut layer_ids = 0u64;
 
     for (index, morph) in transition.morphs.iter().enumerate() {
         let frame = morph.sample(transition.progress);
@@ -1390,48 +1410,88 @@ pub fn collect_shared_element_clipped(
             frame.rect.height,
         ];
 
-        let mut morph_quads = vec![container_quad(&frame, base)];
-        let third = MORPH_SPAN / 3.0;
-        emit_fragment(
-            &morph.to.fragment,
-            &frame.to_xform,
-            base + third,
-            base + 2.0 * third - MORPH_Z_EPSILON,
-            clip,
-            &mut morph_quads,
-            &mut text,
-        );
-        emit_fragment(
-            &morph.from.fragment,
-            &frame.from_xform,
-            base + 2.0 * third,
-            base + MORPH_SPAN - MORPH_Z_EPSILON,
-            clip,
-            &mut morph_quads,
-            &mut text,
-        );
-
-        let rounded = frame.corner_radii.iter().any(|&r| r > 0.0);
+        // The container needs no clip: it *is* the interpolated rounded box,
+        // drawn by the SDF shader, and its lerped shadow stack falls outside
+        // that box — a clip sized to the box would cut the elevation away.
+        // The fragments' clip travels with their isolated layers instead.
         groups.push(ClippedQuadGroup {
-            clip_rect: Some(clip),
-            clip_shapes: if rounded {
-                vec![ClipRegion {
-                    shape: crate::api::Shape::RoundedRect,
+            quads: vec![container_quad(&frame, base)],
+            shared_element: true,
+            ..Default::default()
+        });
+
+        // Each endpoint fragment flattens in its own isolated layer, and the
+        // two layers *sum* at their cross-fade weights (`plus-lighter`)
+        // before compositing over the container. Weights that add to 1 then
+        // reproduce identical content exactly, at any progress — a source-over
+        // cross-fade instead sags toward whatever lies beneath.
+        //
+        // The weight rides the layer, not the primitives: it applies to each
+        // endpoint's *finished* image, so content inside one fragment never
+        // blends with itself. That is why the fragments emit at full opacity.
+        let third = MORPH_SPAN / 3.0;
+        let parts = [
+            (
+                &morph.to,
+                &frame.to_xform,
+                base + third,
+                base + 2.0 * third - MORPH_Z_EPSILON,
+            ),
+            (
+                &morph.from,
+                &frame.from_xform,
+                base + 2.0 * third,
+                base + MORPH_SPAN - MORPH_Z_EPSILON,
+            ),
+        ];
+
+        let sum = next_layer_id(&mut layer_ids);
+        let mut layers: Vec<(Vec<Quad>, u64, f32)> = Vec::new();
+        for (endpoint, xform, sub_base, sub_ceiling) in parts {
+            if xform.opacity < 0.001 {
+                continue;
+            }
+            let id = next_layer_id(&mut layer_ids);
+            let mut quads = Vec::new();
+            let text_start = text.len();
+            let flattened = LayerTransform {
+                opacity: 1.0,
+                ..*xform
+            };
+            emit_fragment(
+                &endpoint.fragment,
+                &flattened,
+                sub_base,
+                sub_ceiling,
+                clip,
+                &mut quads,
+                &mut text,
+            );
+            if quads.is_empty() && text.len() == text_start {
+                continue;
+            }
+            for t in &mut text[text_start..] {
+                t.isolated_layer = Some(id);
+            }
+            layers.push((quads, id, xform.opacity));
+        }
+
+        let last_layer = layers.len().saturating_sub(1);
+        for (i, (quads, id, weight)) in layers.into_iter().enumerate() {
+            groups.push(ClippedQuadGroup {
+                quads,
+                shared_element: true,
+                isolated_layer: Some(IsolatedLayer {
+                    sum,
+                    id,
                     bounds: clip,
                     corner_radii: frame.corner_radii,
-                    depth: 1,
-                }]
-            } else {
-                Vec::new()
-            },
-            alpha_mask: None,
-            filter: None,
-            quads: morph_quads,
-            overlay_index: None,
-            screen_layer: None,
-            shared_element: true,
-            scroll_container_key: None,
-        });
+                    weight,
+                    last: i == last_layer,
+                }),
+                ..Default::default()
+            });
+        }
     }
 
     (groups, text)
@@ -1440,7 +1500,7 @@ pub fn collect_shared_element_clipped(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{MotionPreference, Shape, Style};
+    use crate::api::{MotionPreference, Style};
     use crate::layout::InteractionContext;
     use std::collections::HashSet;
 
@@ -2333,23 +2393,117 @@ mod tests {
         assert!((container.style.background.b - 0.5).abs() < 1e-6);
     }
 
+    /// A morph whose endpoints carry one content quad each, so both isolated
+    /// layers have something to flatten.
+    fn card_morph_with_content() -> SharedElementMorph {
+        fn content(rect: Rect, color: Color) -> FrozenFragment {
+            FrozenFragment {
+                quads: vec![
+                    Quad::new()
+                        .at(rect.x, rect.y)
+                        .size(rect.width, rect.height)
+                        .with_style(crate::api::Style::new().background(color)),
+                ],
+                text: Vec::new(),
+            }
+        }
+        let mut m = card_morph();
+        m.from.fragment = content(Rect::new(24.0, 180.0, 320.0, 96.0), RED);
+        m.to.fragment = content(Rect::new(0.0, 0.0, 800.0, 320.0), BLUE);
+        m
+    }
+
     #[test]
-    fn clipped_groups_are_tagged_and_rounded_clipped() {
-        let mut transition =
-            SharedElementTransition::with_spring(vec![card_morph()], Transition::SNAPPY);
+    fn clipped_container_is_unclipped_and_fragments_are_isolated_layers() {
+        let mut transition = SharedElementTransition::with_spring(
+            vec![card_morph_with_content()],
+            Transition::SNAPPY,
+        );
         transition.progress = 0.25;
         let (groups, _) = collect_shared_element_clipped(&transition);
-        assert_eq!(groups.len(), 1);
-        let g = &groups[0];
-        assert!(g.shared_element);
         let f = transition.morphs[0].sample(0.25);
-        assert_eq!(
-            g.clip_rect,
-            Some([f.rect.x, f.rect.y, f.rect.width, f.rect.height])
+
+        assert_eq!(groups.len(), 3, "container + one layer per endpoint");
+        assert!(groups.iter().all(|g| g.shared_element));
+
+        // The container carries the rounded box itself and must stay
+        // unclipped — a clip sized to that box would cut its shadow off.
+        let container = &groups[0];
+        assert!(container.isolated_layer.is_none());
+        assert_eq!(container.clip_rect, None);
+        assert!(container.clip_shapes.is_empty());
+        assert_eq!(container.quads.len(), 1);
+
+        let layers: Vec<_> = groups[1..]
+            .iter()
+            .map(|g| g.isolated_layer.clone().expect("fragment is a layer"))
+            .collect();
+        assert_eq!(layers[0].sum, layers[1].sum, "the pair sums together");
+        assert_ne!(layers[0].id, layers[1].id, "each layer routes its own text");
+        assert_ne!(layers[0].id, layers[0].sum, "one id space, no collisions");
+        assert_eq!(layers[1].id, layers[1].id);
+        assert!(!layers[0].last);
+        assert!(layers[1].last, "the sum composites after its last layer");
+
+        for layer in &layers {
+            assert_eq!(
+                layer.bounds,
+                [f.rect.x, f.rect.y, f.rect.width, f.rect.height]
+            );
+            assert_eq!(layer.corner_radii, f.corner_radii);
+        }
+
+        // `to` renders beneath `from`, so it is the first layer; the weights
+        // are the cross-fade's and must add to exactly 1 for identical
+        // content to reproduce itself.
+        assert!((layers[0].weight - f.to_xform.opacity).abs() < 1e-6);
+        assert!((layers[1].weight - f.from_xform.opacity).abs() < 1e-6);
+        assert!((layers[0].weight + layers[1].weight - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fragments_flatten_at_full_opacity_so_the_weight_applies_once() {
+        let mut transition = SharedElementTransition::with_spring(
+            vec![card_morph_with_content()],
+            Transition::SNAPPY,
         );
-        assert_eq!(g.clip_shapes.len(), 1, "mid-flight radii need a shape clip");
-        assert_eq!(g.clip_shapes[0].shape, Shape::RoundedRect);
-        assert_eq!(g.clip_shapes[0].corner_radii, f.corner_radii);
+        transition.progress = 0.5;
+        let (groups, _) = collect_shared_element_clipped(&transition);
+
+        // The cross-fade weight lives on the layer. Folding it into the
+        // primitives too would dim each fragment twice — and, worse, blend a
+        // fragment's own content against itself before the sum ever sees it.
+        for group in &groups[1..] {
+            for quad in &group.quads {
+                assert!(
+                    (quad.style.background.a - 1.0).abs() < 1e-6,
+                    "fragment primitives carry no weight, got {}",
+                    quad.style.background.a
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_visible_endpoint_is_its_own_last_layer() {
+        let mut transition = SharedElementTransition::with_spring(
+            vec![card_morph_with_content()],
+            Transition::SNAPPY,
+        );
+        transition.progress = 0.0;
+        let (groups, _) = collect_shared_element_clipped(&transition);
+
+        // At rest the incoming endpoint is fully transparent and emits
+        // nothing, so the outgoing one alone closes the sum — the compositor
+        // reads `last` to know when to composite, and a sum that never closes
+        // would drop the morph.
+        assert_eq!(groups.len(), 2);
+        let layer = groups[1]
+            .isolated_layer
+            .clone()
+            .expect("the visible endpoint is a layer");
+        assert!(layer.last);
+        assert!((layer.weight - 1.0).abs() < 1e-6);
     }
 
     // ---- screen-transition composition --------------------------------------

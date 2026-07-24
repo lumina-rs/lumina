@@ -434,6 +434,7 @@ mod tests {
             text_scale: 1.0,
             scroll_container_key: None,
             filter_layer: None,
+            isolated_layer: None,
             view_key: None,
             edit_info: None,
             scalable: false,
@@ -478,6 +479,7 @@ mod tests {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         };
         t.apply_clip(&mut group);

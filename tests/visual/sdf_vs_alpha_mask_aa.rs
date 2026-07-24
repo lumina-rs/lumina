@@ -34,6 +34,7 @@ fn direct_sdf_group() -> ClippedQuadGroup {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }
 }
@@ -62,6 +63,7 @@ fn alpha_mask_group() -> ClippedQuadGroup {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     }
 }
@@ -160,6 +162,7 @@ fn corner_radius_matches_between_paths() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         };
         let sdf = harness.render_clipped_groups(&[sdf_group], bg).unwrap();
@@ -183,6 +186,7 @@ fn corner_radius_matches_between_paths() {
             overlay_index: None,
             screen_layer: None,
             shared_element: false,
+            isolated_layer: None,
             scroll_container_key: None,
         };
         let mask = harness.render_clipped_groups(&[mask_group], bg).unwrap();
@@ -304,6 +308,7 @@ fn corner_pixels_match_between_paths() {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     };
     let bg = wgpu::Color {
@@ -337,6 +342,7 @@ fn corner_pixels_match_between_paths() {
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
+        isolated_layer: None,
         scroll_container_key: None,
     };
 
