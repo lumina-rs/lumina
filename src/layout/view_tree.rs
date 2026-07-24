@@ -4096,6 +4096,25 @@ impl ViewTree {
         animating
     }
 
+    /// Re-freezes screen-synced morph endpoints from the live screen trees,
+    /// regenerating their fragments first.
+    ///
+    /// Called by [`apply_svg_textures`](Self::apply_svg_textures) when the
+    /// resolve pass wrote a texture into a screen tree: those trees are frozen
+    /// into morph endpoints during the layout pass, one step before anything
+    /// could be rasterized. A no-op without a screen-synced morph in flight.
+    pub(super) fn rebind_screen_morph_fragments(&mut self) {
+        let Some(mut transition) = self.shared_element_transition.take() else {
+            return;
+        };
+        if transition.is_screen_synced()
+            && let Some(screens) = self.screen_transition.as_deref_mut()
+        {
+            super::shared_element::rebind_screen_morph_fragments(&mut transition, screens);
+        }
+        self.shared_element_transition = Some(transition);
+    }
+
     /// Drives a gesture-held shared-element transition's progress directly
     /// from a drag, clamped to `[0, 1]`. A no-op when there is no transition
     /// or it is not held — the mirror of

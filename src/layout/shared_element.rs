@@ -1145,6 +1145,35 @@ pub(super) fn refresh_screen_morph_fragments(
     transition: &mut SharedElementTransition,
     screens: &mut super::screen_transition::ScreenTransition,
 ) {
+    walk_screen_morph_endpoints(transition, screens, false);
+}
+
+/// Re-freezes every screen-morph endpoint against its screen tree as it stands
+/// now, animated or not.
+///
+/// The match-time freeze runs inside the layout pass, where GPU-side work is
+/// out of reach — so an endpoint whose subtree carries an
+/// [`svg_image`](crate::View::svg_image) froze before the resolve pass could
+/// rasterize it, and holds template rects with no texture. Retaking the freeze
+/// after that pass is the only way the hero flies with its icons; the resolve
+/// calls this exactly when it wrote a texture a screen tree didn't already
+/// have, so a steady-state frame still pays nothing.
+pub(super) fn rebind_screen_morph_fragments(
+    transition: &mut SharedElementTransition,
+    screens: &mut super::screen_transition::ScreenTransition,
+) {
+    walk_screen_morph_endpoints(transition, screens, true);
+}
+
+/// Both refresh entry points: `forced` regenerates every endpoint's fragment
+/// rather than only the animated ones. The re-clone stays generation-gated
+/// either way — a regeneration stamps a newer generation, so a forced pass
+/// re-clones what it just regenerated and nothing else.
+fn walk_screen_morph_endpoints(
+    transition: &mut SharedElementTransition,
+    screens: &mut super::screen_transition::ScreenTransition,
+    forced: bool,
+) {
     let mut neutral = super::InteractionContext::new();
     neutral.set_time(transition.flight_time);
     for morph in &mut transition.morphs {
@@ -1158,6 +1187,7 @@ pub(super) fn refresh_screen_morph_fragments(
                 &neutral,
                 &mut morph.from,
                 &mut morph.from_bound_generation,
+                forced,
             );
         }
         if morph.to_content != TransitionContent::Relayout {
@@ -1167,21 +1197,23 @@ pub(super) fn refresh_screen_morph_fragments(
                 &neutral,
                 &mut morph.to,
                 &mut morph.to_bound_generation,
+                forced,
             );
         }
     }
 }
 
-/// One endpoint of [`refresh_screen_morph_fragments`]: a scoped regeneration
-/// if (and only if) the hero animates, then a generation-gated re-clone.
+/// One endpoint of [`walk_screen_morph_endpoints`]: a scoped regeneration if
+/// the hero animates (or the walk is forced), then a generation-gated re-clone.
 fn refresh_screen_endpoint(
     tree: &mut super::view_tree::ViewTree,
     key: &str,
     neutral: &super::InteractionContext,
     snapshot: &mut SharedElementSnapshot,
     bound_generation: &mut Option<u64>,
+    forced: bool,
 ) {
-    if tree.key_has_animated_content(key) {
+    if forced || tree.key_has_animated_content(key) {
         tree.generate_scoped_fragment(key, neutral, 1.0);
     }
     if let Some(fragment) = tree.scene_cache_fragment(key)
