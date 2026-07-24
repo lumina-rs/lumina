@@ -35,6 +35,18 @@ pub(super) enum ScrollDelivery {
     Consumed,
 }
 
+/// The result of yielding a declined edge pan to the next ancestor, told back
+/// to the `Begin` loop in [`ViewTree::drive_pan_move`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum YieldOutcome {
+    /// A next pan was armed and its threshold is already met — offer its `Begin`.
+    Crossed,
+    /// A next pan was armed but sits below its own threshold — wait for travel.
+    Pending,
+    /// No edge-matching ancestor remained; the pan interaction was cleared.
+    Exhausted,
+}
+
 impl ViewTree {
     // ==========================================================================
     // Event Dispatch (Public API)
@@ -1871,29 +1883,46 @@ impl ViewTree {
                     return None;
                 }
 
-                let pan = self.pan_interaction.as_ref()?;
-                let pan_view = pan.pan_view();
-                let (x, y) = pan.start();
-                let accepted = !matches!(
-                    self.fire_pan_handler(pan_view, PanPhase::Begin { x, y }),
-                    None | Some(EventResult::Propagate)
-                );
-                if !accepted {
-                    self.pan_interaction = None;
-                    return None;
+                // Offer `Begin` to the armed pan. A decline (`Propagate`) does
+                // not end the sequence: it yields the same edge drag to the
+                // next edge-matching ancestor behind it, and so on. This is the
+                // pan mirror of scroll chaining — a screen's back-swipe that
+                // refuses at its navigation root hands the leading-edge drag to
+                // a drawer's open-pan on an ancestor, so one gesture means back
+                // where a pop exists and open-drawer where it doesn't.
+                loop {
+                    let pan = self.pan_interaction.as_ref()?;
+                    let pan_view = pan.pan_view();
+                    let (x, y) = pan.start();
+                    let accepted = !matches!(
+                        self.fire_pan_handler(pan_view, PanPhase::Begin { x, y }),
+                        None | Some(EventResult::Propagate)
+                    );
+                    if accepted {
+                        // Steal the sequence: capture moves to the pan view and
+                        // the child's in-flight press is cancelled so no click
+                        // fires on lift.
+                        self.drag_interaction = None;
+                        self.clear_press_feedback(state);
+                        self.pointer_down_view = None;
+                        self.captured_view = Some(pan_view);
+                        if let Some(pan) = self.pan_interaction.as_mut() {
+                            pan.activate();
+                        }
+                        return Some(true);
+                    }
+                    match self.yield_pan_to_next_ancestor(pan_view, x, y, event) {
+                        // The re-armed pan's threshold is already met — loop to
+                        // offer its `Begin` this same frame.
+                        YieldOutcome::Crossed => continue,
+                        // Armed below its own (larger) threshold; later moves
+                        // drive it. Nothing to steal yet.
+                        YieldOutcome::Pending => return None,
+                        // No edge-matching ancestor behind it — the interaction
+                        // is already cleared; the child press resolves normally.
+                        YieldOutcome::Exhausted => return None,
+                    }
                 }
-
-                // Steal the sequence: capture moves to the pan view and the
-                // child's in-flight press is cancelled so no click fires on
-                // lift.
-                self.drag_interaction = None;
-                self.clear_press_feedback(state);
-                self.pointer_down_view = None;
-                self.captured_view = Some(pan_view);
-                if let Some(pan) = self.pan_interaction.as_mut() {
-                    pan.activate();
-                }
-                Some(true)
             }
             PanAction::Update {
                 translation_x,
@@ -1912,6 +1941,59 @@ impl ViewTree {
             // End and Disarm are produced only by handle_up.
             PanAction::End { .. } | PanAction::Disarm => None,
         }
+    }
+
+    /// After a pan declines its `Begin`, arms the next edge-matching ancestor
+    /// (climbing from the declined view) with the *same* press origin and
+    /// replays the current pointer position against it.
+    ///
+    /// The original press point is reused so the re-armed pan measures
+    /// translation from the edge, not from wherever the finger has reached, and
+    /// the touch floor is re-applied so a touch drag still arbitrates at the
+    /// slop. Replaces [`pan_interaction`](Self::pan_interaction) with the
+    /// re-armed pan, or clears it when no ancestor matches. The outcome tells
+    /// the caller whether that pan's threshold is already crossed.
+    fn yield_pan_to_next_ancestor(
+        &mut self,
+        declined: ViewId,
+        start_x: f32,
+        start_y: f32,
+        event: &PointerEvent,
+    ) -> YieldOutcome {
+        use super::pan::{PanAction, PanInteraction};
+
+        let touch = event.pointer_type == crate::api::events::PointerType::Touch;
+        let mut cursor = self.find_parent(declined);
+        while let Some(id) = cursor {
+            if let Some(gesture) = self
+                .view_at(id)
+                .and_then(|v| v.pan_config())
+                .map(|c| c.gesture)
+                && self.pan_press_within_edge(id, gesture, start_x, start_y)
+            {
+                let mut pan = PanInteraction::new(id, gesture, start_x, start_y, Instant::now());
+                if touch {
+                    pan = pan.with_threshold_floor(super::view_tree_winit::TOUCH_SLOP);
+                }
+                match pan.handle_move(event.x, event.y, Instant::now()) {
+                    PanAction::ThresholdCrossed => {
+                        self.pan_interaction = Some(pan);
+                        return YieldOutcome::Crossed;
+                    }
+                    PanAction::None => {
+                        self.pan_interaction = Some(pan);
+                        return YieldOutcome::Pending;
+                    }
+                    // Rejected means the drag is on this ancestor's cross axis —
+                    // not its gesture. Keep climbing to one that tracks it.
+                    // (Update/End/Disarm cannot arise from a first move.)
+                    _ => {}
+                }
+            }
+            cursor = self.find_parent(id);
+        }
+        self.pan_interaction = None;
+        YieldOutcome::Exhausted
     }
 
     /// Completes an armed pan on pointer lift. `Some(true)` when an active pan
@@ -4968,6 +5050,240 @@ mod tests {
             let mut tree = super::super::ViewTree::new(root).expect("tree");
             tree.compute_layout(400.0, 300.0).unwrap();
             (tree, clicks)
+        }
+
+        /// A 400×300 outer container (`outer`) wrapping a screen-filling middle
+        /// container (`middle`) that holds a clickable 100×50 button — each
+        /// container carries its own pan. Models the collision the drawer
+        /// open-pan resolves: the middle is the nearer pan (a navigation
+        /// back-swipe on the screen), the outer is the farther one (a drawer's
+        /// edge-open behind the whole stack).
+        fn nested_pan_tree(
+            outer_gesture: PanGesture,
+            outer: impl Fn(PanPhase) -> EventResult + 'static,
+            middle_gesture: PanGesture,
+            middle: impl Fn(PanPhase) -> EventResult + 'static,
+        ) -> (super::super::ViewTree, Arc<AtomicU32>) {
+            let clicks = Arc::new(AtomicU32::new(0));
+            let clicks_in = clicks.clone();
+            let btn = View::new()
+                .key("btn")
+                .style(Style::new().width(100.0).height(50.0))
+                .on_click(move || {
+                    clicks_in.fetch_add(1, Ordering::SeqCst);
+                });
+            let middle_view = View::new()
+                .key("middle")
+                .style(Style::new().width_percent(100.0).height_percent(100.0))
+                .on_pan(middle_gesture, middle)
+                .child(btn);
+            let root = View::new()
+                .key("outer")
+                .style(Style::new().width(400.0).height(300.0))
+                .on_pan(outer_gesture, outer)
+                .child(middle_view);
+            let mut tree = super::super::ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 300.0).unwrap();
+            (tree, clicks)
+        }
+
+        /// A leading-edge horizontal pan — the gesture both the navigation
+        /// back-swipe and the leading drawer register.
+        fn leading_pan() -> PanGesture {
+            PanGesture::new(PanAxis::Horizontal).from_edge(PanEdge::Leading)
+        }
+
+        /// A handler that counts `Begin` offers and returns `result` for them,
+        /// recording every phase, releasing on End/Cancel.
+        fn counting_handler(
+            begins: Rc<RefCell<u32>>,
+            phases: Rc<RefCell<Vec<PanPhase>>>,
+            result: EventResult,
+        ) -> impl Fn(PanPhase) -> EventResult + 'static {
+            move |phase| {
+                phases.borrow_mut().push(phase);
+                match phase {
+                    PanPhase::Begin { .. } => {
+                        *begins.borrow_mut() += 1;
+                        result
+                    }
+                    PanPhase::End { .. } | PanPhase::Cancel => EventResult::Release,
+                    PanPhase::Update { .. } => EventResult::Consume,
+                }
+            }
+        }
+
+        #[test]
+        fn decline_yields_edge_drag_to_ancestor_pan() {
+            let outer_begins = Rc::new(RefCell::new(0));
+            let middle_begins = Rc::new(RefCell::new(0));
+            let outer_phases = Rc::new(RefCell::new(Vec::new()));
+            let middle_phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = nested_pan_tree(
+                leading_pan(),
+                counting_handler(
+                    outer_begins.clone(),
+                    outer_phases.clone(),
+                    EventResult::Consume,
+                ),
+                leading_pan(),
+                // The nearer back-swipe refuses (it is at its navigation root).
+                counting_handler(
+                    middle_begins.clone(),
+                    middle_phases.clone(),
+                    EventResult::Propagate,
+                ),
+            );
+            let mut state = InteractionContext::new();
+            let outer_id = tree.find_view_by_key("outer").unwrap();
+
+            // Press on the button, inside the leading edge strip.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            assert!(
+                tree.pan_interaction.is_some(),
+                "the nearer (middle) pan arms"
+            );
+
+            // Crossing the threshold offers Begin to the middle, which declines;
+            // the same drag then falls through to the outer, which takes it.
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(30.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(*middle_begins.borrow(), 1, "middle offered Begin once");
+            assert_eq!(
+                *outer_begins.borrow(),
+                1,
+                "outer offered Begin after the middle declined"
+            );
+            assert_eq!(
+                tree.captured_view,
+                Some(outer_id),
+                "the outer pan owns the sequence"
+            );
+            assert!(
+                !state.is_pressed("btn"),
+                "the steal cancels the child press"
+            );
+
+            // Updates measure translation from the ORIGINAL press point (x=10),
+            // not from where the fall-through happened (x=30).
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(60.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(
+                outer_phases.borrow().last(),
+                Some(&PanPhase::Update {
+                    translation_x: 50.0,
+                    translation_y: 0.0
+                }),
+                "the re-armed ancestor measures from the edge press"
+            );
+
+            tree.handle_pointer_event(&mut state, pointer_event(80.0, 25.0), PointerEventKind::Up);
+            assert_eq!(
+                clicks.load(Ordering::SeqCst),
+                0,
+                "no click after a stolen press"
+            );
+        }
+
+        #[test]
+        fn edge_drag_declined_all_the_way_up_leaves_the_press() {
+            let outer_begins = Rc::new(RefCell::new(0));
+            let middle_begins = Rc::new(RefCell::new(0));
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = nested_pan_tree(
+                leading_pan(),
+                counting_handler(outer_begins.clone(), phases.clone(), EventResult::Propagate),
+                leading_pan(),
+                counting_handler(
+                    middle_begins.clone(),
+                    phases.clone(),
+                    EventResult::Propagate,
+                ),
+            );
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(40.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(*middle_begins.borrow(), 1);
+            assert_eq!(
+                *outer_begins.borrow(),
+                1,
+                "the outer was offered the drag after the middle declined"
+            );
+            assert!(
+                tree.pan_interaction.is_none(),
+                "both declined — the pan chain is exhausted"
+            );
+            assert!(
+                state.is_pressed("btn"),
+                "the child press survives a fully-declined edge drag"
+            );
+
+            tree.handle_pointer_event(&mut state, pointer_event(40.0, 25.0), PointerEventKind::Up);
+            assert_eq!(clicks.load(Ordering::SeqCst), 1, "the click survives");
+        }
+
+        #[test]
+        fn fall_through_re_checks_the_ancestor_edge_filter() {
+            let outer_begins = Rc::new(RefCell::new(0));
+            let middle_begins = Rc::new(RefCell::new(0));
+            let phases = Rc::new(RefCell::new(Vec::new()));
+            let (mut tree, clicks) = nested_pan_tree(
+                // The outer tracks the TRAILING edge, so a leading-edge drag
+                // must not fall through to it.
+                PanGesture::new(PanAxis::Horizontal).from_edge(PanEdge::Trailing),
+                counting_handler(outer_begins.clone(), phases.clone(), EventResult::Consume),
+                leading_pan(),
+                counting_handler(
+                    middle_begins.clone(),
+                    phases.clone(),
+                    EventResult::Propagate,
+                ),
+            );
+            let mut state = InteractionContext::new();
+
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(10.0, 25.0),
+                PointerEventKind::Down,
+            );
+            tree.handle_pointer_event(
+                &mut state,
+                pointer_event(40.0, 25.0),
+                PointerEventKind::Move,
+            );
+            assert_eq!(*middle_begins.borrow(), 1, "the leading pan is offered");
+            assert_eq!(
+                *outer_begins.borrow(),
+                0,
+                "the trailing-edge outer never sees a leading-edge drag"
+            );
+            assert!(
+                tree.pan_interaction.is_none(),
+                "no ancestor matched the edge"
+            );
+            assert!(state.is_pressed("btn"), "the press survives");
+
+            tree.handle_pointer_event(&mut state, pointer_event(40.0, 25.0), PointerEventKind::Up);
+            assert_eq!(clicks.load(Ordering::SeqCst), 1, "the click survives");
         }
 
         #[test]
