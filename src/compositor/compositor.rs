@@ -9771,10 +9771,14 @@ impl Compositor {
 
     /// Grows text instance buffers if overflow was detected last frame.
     ///
-    /// Mirrors [`GlyphAtlas::grow_if_needed`] — doubles capacity (up to max),
-    /// recreates all text instance GPU buffers. No GPU copy is needed because
-    /// text buffers are rewritten fresh each frame (unlike the glyph atlas
-    /// which preserves cached texture data).
+    /// Mirrors [`GlyphAtlas::grow_if_needed`] — doubles capacity, or jumps
+    /// straight to what the overflowing frame asked for when that is more than
+    /// double (a screen transition renders both screens over the live tree, so
+    /// the glyph count can triple between two frames, and one doubling per
+    /// frame would drop text on each frame it takes to catch up). Capped at
+    /// max, and recreates all text instance GPU buffers. No GPU copy is needed
+    /// because text buffers are rewritten fresh each frame (unlike the glyph
+    /// atlas which preserves cached texture data).
     ///
     /// Called from the begin-frame section of each render entry point,
     /// alongside atlas growth.
@@ -9790,7 +9794,10 @@ impl Compositor {
         state.text_buffer_needs_growth = false;
 
         let old_capacity = state.text_buffer_capacity;
-        let new_capacity = (old_capacity * 2).min(state.max_text_buffer_capacity);
+        let target = std::mem::take(&mut state.text_buffer_growth_target);
+        let new_capacity = (old_capacity * 2)
+            .max(target)
+            .min(state.max_text_buffer_capacity);
         if new_capacity == old_capacity {
             // Already at max — nothing to grow
             return;
@@ -10696,6 +10703,10 @@ impl Compositor {
         let rtt_count = if text_instances.len() > available {
             if rtt_cap < self.state.max_text_buffer_capacity {
                 self.state.text_buffer_needs_growth = true;
+                self.state.text_buffer_growth_target = self
+                    .state
+                    .text_buffer_growth_target
+                    .max(rtt_base + text_instances.len());
                 tracing::debug!(
                     needed = rtt_base + text_instances.len(),
                     capacity = rtt_cap,
@@ -10912,6 +10923,10 @@ impl Compositor {
         let rtt_count = if sdf_instances.len() > available {
             if rtt_cap < self.state.max_text_buffer_capacity {
                 self.state.text_buffer_needs_growth = true;
+                self.state.text_buffer_growth_target = self
+                    .state
+                    .text_buffer_growth_target
+                    .max(rtt_base + sdf_instances.len());
                 tracing::debug!(
                     needed = rtt_base + sdf_instances.len(),
                     capacity = rtt_cap,
