@@ -136,6 +136,39 @@ back-swipe on the same edge — the drawer should win where registered
 (nearest-pan-config-wins already gives an in-sheet pan priority; here both
 live on main-tree ancestors, so precedence needs a rule).
 
+**Design-first — decide before coding.** Trace the flow, then put the open
+questions to the project lead (`AskUserQuestion`) rather than picking:
+1. *API shape.* Is the edge-open gesture implicit in `.drawer(edge, &visible,
+   content)`, or opt-in (a builder flag / separate modifier)? Auto matches the
+   Android expectation but sharpens the collision in (3).
+2. *Where the open-pan lives.* The dismiss pan (`attach_dismiss_pan`,
+   lumina-ui `overlay/resolver.rs`) is on the drawer's *own* surface, which
+   exists only while presented. Opening needs a pan on the *host* view's edge,
+   armed while closed, that flips `visible` and drives entry progress 0→1.
+   `InteractiveDismiss { progress, released }` (lumina `layout/overlay.rs`)
+   already means `1.0` = open, so entry is the same field from the other end —
+   but the resolver's `pending_swipe_decisions`/`finalize_swipe_dismiss` path
+   only finalizes *dismiss* today; decide whether presenting-side needs its own
+   finalize, or the spring settling to open suffices.
+3. *Precedence.* `NavigationStack` attaches a `Leading`-edge back-swipe to every
+   screen (`nav/stack.rs`), the same edge a leading drawer opens from, and
+   `arm_pan` (lumina `layout/view_tree_events.rs`) takes the nearest ancestor —
+   tree-position-dependent, so it needs an explicit rule.
+
+**Watch for a missing primitive.** The whole dismiss architecture assumes the
+pan lives on a surface that *exists*. "A pan armed while the overlay is closed"
+may not be a wiring job — it may be an engine primitive we don't have (an edge
+pan on the main tree that instantiates a layer on threshold). If it is, **name
+it and bring the direction back to the lead** rather than working a surface into
+existence just to hang a pan on it. Leading with the real primitive over an
+approximation is the standing rule here.
+
+**Test at runtime shape.** Drive real `handle_touch` against a real tree — every
+gesture bug so far lived in the gap between recognizer state and the input path
+(see the postmortem behind items 1–2). The nav-back-swipe collision must be
+tested with both a `NavigationStack` and a drawer on the leading edge, not the
+recognizer in isolation. Touch-path only, so no golden.
+
 ## 4. Rubber-band overdrag
 
 **Problem:** dragging a surface past its resting point (sheet upward, leading
