@@ -1149,3 +1149,127 @@ fn golden_shared_element_reversal() {
         compare(&mut ctx, &tree, frame);
     }
 }
+
+/// The card route with a continuously rotating accent bar inside the hero —
+/// the live content whose advance through the flight is the claim under
+/// test. 0.75 rev/s at 20 fps turns the bar 13.5° per golden frame.
+fn hero_card_route_live() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.16, 0.13, 0.19))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding(16.0)
+        })
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(110.0)
+                        .height(52.0)
+                        .background(Color::srgb(0.85, 0.25, 0.25))
+                        .corner_radius(14.0)
+                        .padding(10.0)
+                        .row()
+                        .gap(8.0)
+                })
+                .child(
+                    View::new()
+                        .with_style(|s| {
+                            s.width(22.0)
+                                .height(6.0)
+                                .background(Color::WHITE)
+                                .corner_radius(3.0)
+                        })
+                        .animate(ContinuousAnimation::Rotate(0.75)),
+                )
+                .child(
+                    View::new()
+                        .text("Card")
+                        .font_size(15.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// The detail route with the same rotating bar, larger, in the header.
+fn hero_detail_route_live() -> View {
+    View::new()
+        .with_style(|s| {
+            s.background(Color::srgb(0.10, 0.16, 0.15))
+                .width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+        })
+        .child(View::new().with_style(|s| s.width(10.0).height(100.0)))
+        .child(
+            View::new()
+                .transition_id("hero")
+                .with_style(|s| {
+                    s.width(300.0)
+                        .height(120.0)
+                        .background(Color::srgb(0.20, 0.35, 0.85))
+                        .padding(14.0)
+                        .row()
+                        .gap(12.0)
+                })
+                .child(
+                    View::new()
+                        .with_style(|s| {
+                            s.width(40.0)
+                                .height(10.0)
+                                .background(Color::WHITE)
+                                .corner_radius(5.0)
+                        })
+                        .animate(ContinuousAnimation::Rotate(0.75)),
+                )
+                .child(
+                    View::new()
+                        .text("Detail")
+                        .font_size(24.0)
+                        .text_color(Color::WHITE),
+                ),
+        )
+}
+
+/// Golden sequence: an *animated* hero riding a screen push — §5.3's live
+/// endpoint fragments. Both screens slide while the hero flies between
+/// them, and the white bars inside both endpoint fragments visibly rotate
+/// across the frames: the outgoing content no longer freezes at full alpha
+/// (corner 3) and the incoming content no longer stutters through the slide
+/// (corner 2). The subtree-scoped generation refreshes exactly one hero per
+/// screen per tick.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_shared_element_live_push() {
+    use lumina::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle};
+
+    let mut ctx = hero_ctx();
+    let mut outgoing = ViewTree::new(hero_card_route_live()).expect("outgoing tree");
+    hero_layout(&mut ctx, &mut outgoing);
+    let mut incoming = ViewTree::new(hero_detail_route_live()).expect("incoming tree");
+    hero_layout(&mut ctx, &mut incoming);
+
+    let mut main = ViewTree::new(View::new().with_style(|s| {
+        s.background(Color::srgb(0.08, 0.09, 0.11))
+            .width_percent(100.0)
+            .height_percent(100.0)
+    }))
+    .expect("main tree");
+    hero_layout(&mut ctx, &mut main);
+
+    main.begin_screen_transition(ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        HERO_SPRING,
+    ));
+    assert!(
+        main.shared_transition().is_some(),
+        "screen push should auto-match the tagged hero"
+    );
+
+    compare_hero_frames(&mut ctx, &mut main, "shared_element_live_push");
+}

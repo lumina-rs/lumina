@@ -280,6 +280,18 @@ impl SceneCache {
         self.fragments.get(key)
     }
 
+    /// Whether `key`'s subtree contains a continuous animation — the key
+    /// itself is recorded animated, or an animated key has it as a keyed
+    /// ancestor. This is the complete live-content signal for a tree that
+    /// renders with a fixed neutral interaction state and no Signal-driven
+    /// rebuilds (a screen-transition tree): only time advances there, and
+    /// only continuous animations consume time.
+    pub(super) fn key_has_animated_content(&self, key: &str) -> bool {
+        self.animated_keys
+            .iter()
+            .any(|k| k.as_ref() == key || self.key_has_strict_ancestor(k, key))
+    }
+
     /// Stores a scene fragment for the given key, stamping it with the next
     /// generation. Construction-site `generation` values are overwritten here
     /// — this is the single stamp point.

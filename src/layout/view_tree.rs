@@ -3235,6 +3235,72 @@ impl ViewTree {
         result
     }
 
+    /// Regenerates one keyed subtree's scene fragment in place — the
+    /// subtree-scoped counterpart of
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache):
+    /// the same walk and the same dirty bookkeeping, bounded to `key`.
+    /// Ancestors on the root→target path contribute traversal context (clip
+    /// chain, scale, opacity, camera, text color) but neither replay from nor
+    /// write to the cache; off-path siblings are skipped entirely; the target
+    /// subtree runs the normal cache gates and re-inserts its fragment with a
+    /// fresh generation stamp. A clean (non-dirty) target replays and inserts
+    /// nothing, so calling this on static content costs one path walk.
+    ///
+    /// Screen-synced shared-element morphs call this per tick to keep an
+    /// animated hero's endpoint fragment live during the flight: screen trees
+    /// render through the uncached path, which never rewrites their fragment
+    /// caches, so without it both frozen endpoints stutter (§5.3). The
+    /// per-frame scroll-settle bookkeeping of the tree-wide entry point is
+    /// deliberately absent — this refreshes content in a laid-out, non-
+    /// scrolling tree, it is not a frame pipeline.
+    ///
+    /// Returns `false` when `key` has no laid-out view in this tree.
+    pub(super) fn generate_scoped_fragment(
+        &mut self,
+        key: &str,
+        state: &super::InteractionContext,
+        alpha: f32,
+    ) -> bool {
+        let Some(target) = self.find_view_by_key(key) else {
+            return false;
+        };
+        let Some(indices) = self.view_paths.get(&target) else {
+            return false;
+        };
+        let mut path = std::collections::HashSet::new();
+        let mut view = &self.root;
+        path.insert(view.id());
+        for &i in indices {
+            let Some(child) = view.children.get(i) else {
+                return false;
+            };
+            view = child;
+            path.insert(view.id());
+        }
+        self.scene_cache.force_dirty_animated();
+        self.scene_cache.detect_interaction_changes(state);
+        let mut scene_cache = std::mem::take(&mut self.scene_cache);
+        let scope = super::view_tree_scene::ScopedTarget { path, target };
+        super::view_tree_scene::generate_scoped_fragment(
+            self,
+            state,
+            alpha,
+            &scope,
+            &mut scene_cache,
+        );
+        scene_cache.clear_dirty();
+        self.scene_cache = scene_cache;
+        true
+    }
+
+    /// Whether `key`'s subtree contains a continuous animation (see
+    /// [`SceneCache::key_has_animated_content`](super::scene_cache::SceneCache::key_has_animated_content)).
+    /// Screen-synced morphs use this to skip the scoped refresh for static
+    /// heroes entirely.
+    pub(super) fn key_has_animated_content(&self, key: &str) -> bool {
+        self.scene_cache.key_has_animated_content(key)
+    }
+
     /// Returns the rebuild counter, incremented on each `set_root()` call.
     ///
     /// Used by content layer caching to detect when scroll container content
@@ -3912,6 +3978,15 @@ impl ViewTree {
             }
         }
         let animating = if transition.is_screen_synced() {
+            // Keep animated endpoint fragments live in both screen trees.
+            // This runs until clear, not until completion: a settled morph
+            // still renders while awaiting the consumer's clear, and its
+            // content must keep matching the (still animating) live copy the
+            // clear will un-hide.
+            transition.flight_time += dt;
+            if let Some(screens) = self.screen_transition.as_deref_mut() {
+                super::shared_element::refresh_screen_morph_fragments(&mut transition, screens);
+            }
             // One timeline: mirror the screen transition. A cleared or
             // interrupted screen slot snaps the morphs complete with it.
             match self.screen_transition.as_deref() {
