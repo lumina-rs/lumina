@@ -55,7 +55,7 @@ use crate::math::Spring1D;
 
 use super::layer_transform::LayerTransform;
 use super::scene_cache::{CachedRawQuad, CachedSceneFragment};
-use super::screen_transition::TransitionState;
+use super::screen_transition::{FLING_DECISIVE, TransitionState};
 use super::types::{ClipRegion, ClippedQuadGroup, NodeTransform, PositionedText, Rect};
 
 /// Z-depth base of the shared-element band.
@@ -247,6 +247,12 @@ fn strip_shadows(quad: &mut Quad) {
 pub struct SharedElementMorph {
     /// The transition id both endpoints carry.
     pub id: Cow<'static, str>,
+    /// Stable key of the origin view in the outgoing tree. Paired with
+    /// [`to_key`](Self::to_key) it identifies the morph's direction for
+    /// reversal continuity: a later arm whose pairs are these swapped (at the
+    /// same geometry) is a reverse navigation and inherits the interrupted
+    /// spring's state.
+    pub from_key: Cow<'static, str>,
     /// Stable key of the destination view — suppression handle and the
     /// scene-cache key its content binds from.
     pub to_key: Cow<'static, str>,
@@ -401,14 +407,85 @@ impl SharedElementMorph {
 /// Where a [`SharedElementTransition`]'s progress comes from.
 #[derive(Debug)]
 pub enum MorphDriver {
-    /// Standalone (rebuild case): the transition owns its spring, targeting
-    /// `1.0`.
+    /// Standalone (rebuild case): the transition owns its spring. Targets
+    /// `1.0` from construction, or `0.0`/`1.0` chosen by
+    /// [`release`](SharedElementTransition::release) after a held gesture —
+    /// the settle direction decides
+    /// [`Completed`](TransitionState::Completed) vs
+    /// [`Cancelled`](TransitionState::Cancelled).
     Spring(Spring1D),
     /// Riding a screen transition: progress mirrors
     /// [`ViewTree::screen_transition`](super::ViewTree::screen_transition)'s
     /// each tick and completes with it — one timeline by construction, so the
     /// hero cannot drift from the push it is riding.
     ScreenSync,
+    /// Gesture-held standalone morph: progress is pinned by
+    /// [`ViewTree::set_shared_transition_progress`](super::ViewTree::set_shared_transition_progress)
+    /// until [`release`](SharedElementTransition::release) hands it off to
+    /// the spring (which replaces this driver with [`Spring`](Self::Spring)).
+    /// The inert spring tracks the pinned progress so a release springs from
+    /// where the finger left it — [`ScreenTransition::new_interactive`](super::ScreenTransition::new_interactive)'s
+    /// shape.
+    Held(Spring1D),
+}
+
+/// One morph's identity within a [`SharedReversalCarry`]: its endpoint keys
+/// and geometry.
+///
+/// Bounds participate in reverse-matching because
+/// [`transition_id`](crate::View::transition_id) installs itself as the view
+/// key when none is set, so a morph's two keys are usually *identical* — key
+/// pairs alone would classify any same-id navigation as a reversal and seed
+/// its spring mid-flight between the wrong endpoints. A true reverse rebuild
+/// restores the old tree, so its morphs reproduce the carried geometry
+/// exactly.
+#[derive(Debug, Clone)]
+pub(super) struct CarriedMorph {
+    from_key: Cow<'static, str>,
+    to_key: Cow<'static, str>,
+    from_bounds: Rect,
+    to_bounds: Rect,
+    /// The interrupted flight's old-side content, which *is* the reverse
+    /// flight's new-side content (same element, same geometry — the reverse
+    /// match verifies it). Installing it at seeding matters in a way it never
+    /// does for from-rest morphs: their lazy one-frame-late bind hides behind
+    /// a near-zero cross-fade alpha, but a reversal seeds at mid-alpha, where
+    /// an unbound (or stale-cached, under the colliding installed-id key)
+    /// fragment would visibly pop.
+    from_fragment: FrozenFragment,
+}
+
+impl CarriedMorph {
+    /// Whether `morph` is this carried morph run backwards: keys swapped and
+    /// endpoints reproducing the carried geometry.
+    fn reversed_by(&self, morph: &SharedElementMorph) -> bool {
+        morph.from_key == self.to_key
+            && morph.to_key == self.from_key
+            && rects_close(morph.from.bounds, self.to_bounds)
+            && rects_close(morph.to.bounds, self.from_bounds)
+    }
+}
+
+/// Spring state recorded by an interrupting
+/// [`begin_shared_transition`](super::ViewTree::begin_shared_transition) from
+/// the transition it snap-commits, held until the next `set_root` decides
+/// whether the fresh morph set is the old one run backwards. Consumed (or
+/// dropped) by that `set_root` unconditionally, so a stale carry never leaks
+/// into an unrelated later rebuild.
+#[derive(Debug, Clone)]
+pub(super) struct SharedReversalCarry {
+    morphs: Vec<CarriedMorph>,
+    progress: f32,
+    velocity: f32,
+}
+
+/// Bounds equality within layout float-accumulation noise.
+fn rects_close(a: Rect, b: Rect) -> bool {
+    const EPS: f32 = 0.5;
+    (a.x - b.x).abs() < EPS
+        && (a.y - b.y).abs() < EPS
+        && (a.width - b.width).abs() < EPS
+        && (a.height - b.height).abs() < EPS
 }
 
 /// A transient set of shared-element morphs driven by one progress.
@@ -457,6 +534,27 @@ impl SharedElementTransition {
         }
     }
 
+    /// Creates a gesture-held transition: progress pinned at `0` under direct
+    /// drag control until [`release`](Self::release) hands it to the spring
+    /// (configured from `transition`).
+    ///
+    /// Mirrors [`ScreenTransition::new_interactive`](super::ScreenTransition::new_interactive):
+    /// no instant-complete case, even when nothing matched — an interactive
+    /// transition must be able to cancel, so it resolves only through
+    /// `release` and the consumer's commit-vs-navigate-back decision always
+    /// arrives.
+    pub(super) fn held(morphs: Vec<SharedElementMorph>, transition: Transition) -> Self {
+        Self {
+            morphs,
+            driver: MorphDriver::Held(
+                Spring1D::new(0.0).configure(transition.stiffness, transition.damping),
+            ),
+            progress: 0.0,
+            state: TransitionState::Running,
+            suppressed: Vec::new(),
+        }
+    }
+
     /// Creates a transition that mirrors the screen transition's progress.
     pub(super) fn screen_synced(morphs: Vec<SharedElementMorph>) -> Self {
         let instant = morphs.is_empty();
@@ -490,6 +588,124 @@ impl SharedElementTransition {
         self.state == TransitionState::Completed
     }
 
+    /// Whether a held morph's release settled at cancel (rested at `0`).
+    ///
+    /// The consumer must **not** commit the new route: it navigates back
+    /// (re-arms and rebuilds the origin route) before clearing — see
+    /// [`ViewTree::release_shared_transition`](super::ViewTree::release_shared_transition).
+    pub fn is_cancelled(&self) -> bool {
+        self.state == TransitionState::Cancelled
+    }
+
+    /// Whether the transition has settled either way
+    /// ([`Completed`](TransitionState::Completed) or
+    /// [`Cancelled`](TransitionState::Cancelled)).
+    pub fn is_settled(&self) -> bool {
+        self.state != TransitionState::Running
+    }
+
+    /// Drives a held morph's progress directly from a drag, clamped to
+    /// `[0, 1]`. The inert spring's position follows so a release springs
+    /// from where the finger left it. No-op for spring-driven and
+    /// screen-synced transitions.
+    pub fn set_progress(&mut self, progress: f32) {
+        if let MorphDriver::Held(spring) = &mut self.driver {
+            self.progress = progress.clamp(0.0, 1.0);
+            spring.set_position(self.progress);
+        }
+    }
+
+    /// Ends a held morph's drag, handing progress off to the spring.
+    ///
+    /// Same decision rule as [`ScreenTransition::release`](super::ScreenTransition::release),
+    /// with the shared [`FLING_DECISIVE`] constant so every gesture in the
+    /// engine feels identical: a decisive fling wins in its own direction; a
+    /// slower release falls back to position vs `threshold`. Forward settles
+    /// at `1` ([`Completed`](TransitionState::Completed)); backward settles
+    /// at `0` ([`Cancelled`](TransitionState::Cancelled)). No-op unless held.
+    pub fn release(&mut self, velocity: f32, threshold: f32) {
+        if let MorphDriver::Held(spring) = &mut self.driver {
+            let complete = if velocity.abs() > FLING_DECISIVE {
+                velocity > 0.0
+            } else {
+                self.progress >= threshold
+            };
+            let mut spring = spring.clone();
+            spring.set_velocity(velocity);
+            spring.set_target(if complete { 1.0 } else { 0.0 });
+            self.driver = MorphDriver::Spring(spring);
+        }
+    }
+
+    /// The state a reverse arm needs to continue this transition's motion, or
+    /// `None` when there is nothing to continue: a completed transition's
+    /// successor starts from rest anyway (`1 − 1 = 0` at zero velocity), and
+    /// a screen-synced one lives and dies with the screen slot, whose
+    /// interruption policy is its own. A cancelled one *does* carry — its
+    /// rest at `0` seeds the consumer's navigate-back arm at `1`, making the
+    /// post-cancel reverse rebuild an instant, pixel-exact commit instead of
+    /// a second flight.
+    pub(super) fn into_reversal_carry(self) -> Option<SharedReversalCarry> {
+        if self.state == TransitionState::Completed || self.morphs.is_empty() {
+            return None;
+        }
+        let spring = match self.driver {
+            MorphDriver::Spring(spring) | MorphDriver::Held(spring) => spring,
+            MorphDriver::ScreenSync => return None,
+        };
+        Some(SharedReversalCarry {
+            morphs: self
+                .morphs
+                .into_iter()
+                .map(|m| CarriedMorph {
+                    from_bounds: m.from.bounds,
+                    to_bounds: m.to.bounds,
+                    from_fragment: m.from.fragment,
+                    from_key: m.from_key,
+                    to_key: m.to_key,
+                })
+                .collect(),
+            progress: spring.current,
+            velocity: spring.velocity,
+        })
+    }
+
+    /// Whether `carry` describes this transition run backwards: every morph
+    /// reverses a carried one (see [`CarriedMorph::reversed_by`], and
+    /// [`CarriedMorph`] for why keys alone can't decide). Morphs the carry
+    /// never had — or a carried flight this set only partially reverses —
+    /// fail the match and start from rest.
+    fn reverses(&self, carry: &SharedReversalCarry) -> bool {
+        !self.morphs.is_empty()
+            && self
+                .morphs
+                .iter()
+                .all(|m| carry.morphs.iter().any(|c| c.reversed_by(m)))
+    }
+
+    /// Seeds the transition mid-flight for a reverse continuation
+    /// ([`reverses`](Self::reverses) must hold): the spring at position
+    /// `1 − carried progress` with velocity negated — the reversed endpoints
+    /// make that geometrically the point the interrupted flight was at, so
+    /// the container's path is continuous through the turnaround — and each
+    /// morph's new-side content bound from its carried partner, so the
+    /// mid-alpha cross-fade never renders a frame without it.
+    fn seed_reversed(&mut self, carry: SharedReversalCarry) {
+        let mut carried = carry.morphs;
+        for morph in &mut self.morphs {
+            if let Some(i) = carried.iter().position(|c| c.reversed_by(morph)) {
+                morph.to.fragment = carried.swap_remove(i).from_fragment;
+                morph.to_content_bound = true;
+            }
+        }
+        if let MorphDriver::Spring(spring) = &mut self.driver {
+            let position = (1.0 - carry.progress).clamp(0.0, 1.0);
+            spring.set_position(position);
+            spring.set_velocity(-carry.velocity);
+            self.progress = position;
+        }
+    }
+
     /// Whether this transition mirrors a screen transition's progress (and so
     /// lives and dies with the screen slot).
     ///
@@ -504,9 +720,14 @@ impl SharedElementTransition {
 
     /// Advances an owned spring by `dt`. Screen-synced transitions are
     /// advanced by [`ViewTree::update_shared_transition`](super::ViewTree::update_shared_transition)
-    /// mirroring the screen slot instead. Returns `true` while animating.
+    /// mirroring the screen slot instead, and a held one is inert — the
+    /// finger owns progress until [`release`](Self::release). Returns `true`
+    /// while animating. A settled spring resolves by its target — `1` is
+    /// [`Completed`](TransitionState::Completed), `0` (a released-backward
+    /// gesture) is [`Cancelled`](TransitionState::Cancelled) — the
+    /// screen-transition rule.
     pub(super) fn tick(&mut self, dt: f32) -> bool {
-        if self.state == TransitionState::Completed {
+        if self.state != TransitionState::Running {
             return false;
         }
         match self.driver {
@@ -514,11 +735,15 @@ impl SharedElementTransition {
                 let animating = spring.update(dt);
                 self.progress = spring.current;
                 if !animating {
-                    self.state = TransitionState::Completed;
+                    self.state = if spring.target >= 0.5 {
+                        TransitionState::Completed
+                    } else {
+                        TransitionState::Cancelled
+                    };
                 }
                 animating
             }
-            MorphDriver::ScreenSync => false,
+            MorphDriver::ScreenSync | MorphDriver::Held(_) => false,
         }
     }
 
@@ -604,14 +829,28 @@ impl SharedElementSnapshot {
     }
 }
 
+/// What [`begin_shared_transition`](super::ViewTree::begin_shared_transition)
+/// (or its interactive variant) armed for the next `set_root`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SharedArm {
+    /// Spring configuration for the transition once it resolves.
+    pub(super) transition: Transition,
+    /// Whether the resolved transition begins gesture-held
+    /// ([`MorphDriver::Held`]) instead of flying on its own spring.
+    pub(super) interactive: bool,
+}
+
 /// Old-side snapshots captured during an armed `set_root`, held on the tree
 /// until the next layout resolves their new endpoints.
 #[derive(Debug)]
 pub(super) struct PendingSharedCapture {
-    /// Spring configuration for the transition once it resolves.
-    pub(super) transition: Transition,
-    /// `(transition_id, old snapshot)` in old-tree document order.
-    pub(super) old: Vec<(Cow<'static, str>, SharedElementSnapshot)>,
+    /// How the transition was armed.
+    pub(super) arm: SharedArm,
+    /// Spring state from a snap-committed predecessor, applied at resolution
+    /// when the fresh morph set reverses it.
+    pub(super) carry: Option<SharedReversalCarry>,
+    /// `(transition_id, old key, old snapshot)` in old-tree document order.
+    pub(super) old: Vec<(Cow<'static, str>, Cow<'static, str>, SharedElementSnapshot)>,
 }
 
 /// The opacity-0 [`NodeTransform`] that hides a live copy while its morph
@@ -668,7 +907,11 @@ impl super::view_tree::ViewTree {
         old_root: &View,
         old_transforms: &[(Cow<'static, str>, NodeTransform)],
     ) {
-        let Some(transition) = self.shared_armed.take() else {
+        // Every rebuild consumes the reversal carry, armed or not — a carry
+        // is only meaningful for the set_root immediately following the
+        // interrupting arm, never a later unrelated one.
+        let carry = self.shared_carry.take();
+        let Some(arm) = self.shared_armed.take() else {
             return;
         };
         let (ids, duplicates) = collect_transition_ids(old_root);
@@ -702,12 +945,10 @@ impl super::view_tree::ViewTree {
                 .find(|(k, _)| *k == key)
                 .map(|(_, nt)| nt.opacity)
                 .unwrap_or(1.0);
-            old.push((
-                id,
-                SharedElementSnapshot::capture(view, node_opacity, bounds, frozen),
-            ));
+            let snapshot = SharedElementSnapshot::capture(view, node_opacity, bounds, frozen);
+            old.push((id, key, snapshot));
         }
-        self.shared_pending = Some(PendingSharedCapture { transition, old });
+        self.shared_pending = Some(PendingSharedCapture { arm, carry, old });
     }
 
     /// Resolves an armed rebuild's pending captures against the freshly
@@ -735,7 +976,7 @@ impl super::view_tree::ViewTree {
 
         let mut morphs = Vec::new();
         let mut suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)> = Vec::new();
-        for (id, from) in pending.old {
+        for (id, from_key, from) in pending.old {
             let Some(&key) = new_map.get(id.as_ref()) else {
                 continue; // exit-only: presence owns it
             };
@@ -753,6 +994,7 @@ impl super::view_tree::ViewTree {
             let node_opacity = prior.map(|nt| nt.opacity).unwrap_or(1.0);
             morphs.push(SharedElementMorph {
                 id,
+                from_key,
                 to_key: key.clone(),
                 from,
                 to: SharedElementSnapshot::capture(
@@ -769,7 +1011,19 @@ impl super::view_tree::ViewTree {
         for (key, _) in &suppressed {
             self.set_node_transform_by_key(key, suppression_transform());
         }
-        let mut transition = SharedElementTransition::with_spring(morphs, pending.transition);
+        let mut transition = if pending.arm.interactive {
+            SharedElementTransition::held(morphs, pending.arm.transition)
+        } else {
+            SharedElementTransition::with_spring(morphs, pending.arm.transition)
+        };
+        // A held morph ignores the carry: the finger owns progress from the
+        // first frame, so there is no spring state to continue.
+        if !pending.arm.interactive
+            && let Some(carry) = pending.carry
+            && transition.reverses(&carry)
+        {
+            transition.seed_reversed(carry);
+        }
         transition.suppressed = suppressed;
         self.shared_element_transition = Some(Box::new(transition));
     }
@@ -832,6 +1086,7 @@ impl super::view_tree::ViewTree {
             };
             morphs.push(SharedElementMorph {
                 id,
+                from_key: out_key.clone(),
                 to_key: in_key.clone(),
                 from,
                 to,
@@ -1114,6 +1369,7 @@ mod tests {
     fn card_morph() -> SharedElementMorph {
         SharedElementMorph {
             id: Cow::Borrowed("hero"),
+            from_key: Cow::Borrowed("hero"),
             to_key: Cow::Borrowed("hero"),
             from: snapshot(Rect::new(24.0, 180.0, 320.0, 96.0), [12.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 800.0, 320.0), [0.0; 4], BLUE, 1.0),
@@ -1207,6 +1463,7 @@ mod tests {
         // rects; radii must never exceed half the smaller dimension.
         let m = SharedElementMorph {
             id: Cow::Borrowed("x"),
+            from_key: Cow::Borrowed("x"),
             to_key: Cow::Borrowed("x"),
             from: snapshot(Rect::new(0.0, 0.0, 100.0, 100.0), [50.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 100.0, 4.0), [50.0; 4], RED, 1.0),
@@ -1608,6 +1865,313 @@ mod tests {
             tree.get_node_transform(id).is_none(),
             "suppression restored on snap-commit"
         );
+    }
+
+    // ---- reversal continuity ------------------------------------------------
+
+    /// The spring's `(progress, velocity)`, for asserting carry seeding.
+    fn spring_state(t: &SharedElementTransition) -> (f32, f32) {
+        match &t.driver {
+            MorphDriver::Spring(s) | MorphDriver::Held(s) => (s.current, s.velocity),
+            MorphDriver::ScreenSync => panic!("screen-synced transition has no owned spring"),
+        }
+    }
+
+    /// A mid-flight card→detail rebuild: armed, rebuilt, laid out, scene
+    /// regenerated (so the new tree's hero fragment is cached for a later
+    /// re-capture), and ticked to partial progress.
+    fn mid_flight_tree() -> super::super::view_tree::ViewTree {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        warm(&mut tree);
+        for _ in 0..3 {
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+        let t = tree.shared_transition().expect("running");
+        assert!(
+            t.progress > 0.0 && t.progress < 1.0,
+            "fixture must be mid-flight, got {}",
+            t.progress
+        );
+        tree
+    }
+
+    #[test]
+    fn reverse_arm_seeds_inverted_progress_and_velocity() {
+        let mut tree = mid_flight_tree();
+        let interrupted = tree.shared_transition().expect("running");
+        let (p, v) = spring_state(interrupted);
+        assert!(v > 0.0, "a flight toward 1 has positive velocity");
+        let container_at_interrupt = interrupted.morphs[0].sample(p).rect;
+
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+            .expect("reverse rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let reversed = tree.shared_transition().expect("reverse transition");
+        assert_eq!(reversed.state, TransitionState::Running);
+        let (rp, rv) = spring_state(reversed);
+        assert!((rp - (1.0 - p)).abs() < 1e-5, "seeded at 1 − progress");
+        assert!((rv + v).abs() < 1e-5, "velocity negated");
+        assert!((reversed.progress - rp).abs() < 1e-6, "progress mirrors");
+        // Continuity: the reversed morph sampled at its seed reproduces the
+        // container box the interrupted flight was at — no teleport.
+        let container_after_arm = reversed.morphs[0].sample(reversed.progress).rect;
+        assert!((container_after_arm.x - container_at_interrupt.x).abs() < 1e-3);
+        assert!((container_after_arm.y - container_at_interrupt.y).abs() < 1e-3);
+        assert!((container_after_arm.width - container_at_interrupt.width).abs() < 1e-3);
+        assert!((container_after_arm.height - container_at_interrupt.height).abs() < 1e-3);
+        assert!(
+            !reversed.morphs[0].from.fragment.quads.is_empty(),
+            "reverse from-content froze from the interrupted destination's cache"
+        );
+        // The carry transports the interrupted from-fragment as the reverse
+        // to-fragment: at mid-alpha there is no invisible window for a lazy
+        // bind to hide in, so the content must exist from the first frame.
+        assert!(
+            reversed.morphs[0].to_content_bound,
+            "reverse to-content is bound at resolution, not lazily"
+        );
+        assert!(!reversed.morphs[0].to.fragment.quads.is_empty());
+    }
+
+    #[test]
+    fn unrelated_arm_starts_from_rest() {
+        let mut tree = mid_flight_tree();
+        tree.begin_shared_transition(Transition::SNAPPY);
+        // Same id, but neither endpoint reproduces the interrupted pair's
+        // geometry — a different navigation, not a reversal.
+        tree.set_root(tree_with_hero(50.0, (200.0, 80.0), 4.0, RED))
+            .expect("unrelated rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("transition");
+        let (p, v) = spring_state(t);
+        assert_eq!(p, 0.0, "unrelated arm starts from rest");
+        assert_eq!(v, 0.0);
+    }
+
+    /// Column with two tagged heroes whose geometry is set per-id.
+    fn two_hero_tree(a: (f32, f32), b: (f32, f32)) -> View {
+        View::new()
+            .style(Style::new().width(400.0).height(400.0).column())
+            .child(
+                View::new()
+                    .style(Style::new().width(a.0).height(a.1))
+                    .background(RED)
+                    .transition_id("a"),
+            )
+            .child(
+                View::new()
+                    .style(Style::new().width(b.0).height(b.1))
+                    .background(BLUE)
+                    .transition_id("b"),
+            )
+    }
+
+    #[test]
+    fn partially_reversing_arm_starts_from_rest() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(two_hero_tree((100.0, 50.0), (80.0, 40.0)))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(two_hero_tree((300.0, 150.0), (200.0, 100.0)))
+            .expect("rebuild");
+        warm(&mut tree);
+        for _ in 0..3 {
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+
+        tree.begin_shared_transition(Transition::SNAPPY);
+        // Hero "a" reverses exactly; hero "b" flies somewhere new. One
+        // stray morph disqualifies the whole carry — per-morph seeding would
+        // desynchronize the set's shared progress.
+        tree.set_root(two_hero_tree((100.0, 50.0), (10.0, 10.0)))
+            .expect("mixed rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("transition");
+        assert_eq!(t.morphs.len(), 2);
+        let (p, v) = spring_state(t);
+        assert_eq!(p, 0.0, "partial reversal starts from rest");
+        assert_eq!(v, 0.0);
+    }
+
+    #[test]
+    fn rearming_before_set_root_drops_the_carry() {
+        let mut tree = mid_flight_tree();
+        tree.begin_shared_transition(Transition::SNAPPY);
+        // A second arm before any rebuild: the first arm's carry must not
+        // survive it (its snap-committed slot is long gone).
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+            .expect("reverse rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("transition");
+        let (p, v) = spring_state(t);
+        assert_eq!(p, 0.0, "carry did not leak across the re-arm");
+        assert_eq!(v, 0.0);
+    }
+
+    #[test]
+    fn mid_flight_capture_sees_live_destination_opacity() {
+        // The interruption order — clear (suppression restored), then arm —
+        // means the rebuild's old-side capture reads the element's real
+        // opacity, not the suppression's 0 (which the ghost rule would
+        // otherwise bake into the new from-snapshot, making the reverse
+        // flight invisible).
+        let mut tree = mid_flight_tree();
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+            .expect("reverse rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("transition");
+        assert_eq!(
+            t.morphs[0].from.opacity, 1.0,
+            "capture must see the live destination, not the suppressed one"
+        );
+    }
+
+    // ---- held (gesture-driven) lifecycle ------------------------------------
+
+    #[test]
+    fn held_arm_resolves_pinned_at_zero() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition_interactive(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("held transition");
+        assert_eq!(t.state, TransitionState::Running);
+        assert_eq!(t.progress, 0.0);
+        assert!(matches!(t.driver, MorphDriver::Held(_)));
+
+        // The finger owns progress: ticks are inert, drags move it.
+        assert!(!tree.update_shared_transition(1.0 / 60.0));
+        assert_eq!(tree.shared_transition().expect("held").progress, 0.0);
+        tree.set_shared_transition_progress(0.4);
+        tree.update_shared_transition(1.0 / 60.0);
+        assert_eq!(tree.shared_transition().expect("held").progress, 0.4);
+    }
+
+    #[test]
+    fn held_release_forward_completes() {
+        let mut t = SharedElementTransition::held(vec![card_morph()], Transition::SNAPPY);
+        t.set_progress(0.7);
+        t.release(0.0, 0.5);
+        assert!(matches!(t.driver, MorphDriver::Spring(_)), "spring owns it");
+        while t.tick(1.0 / 60.0) {}
+        assert_eq!(t.state, TransitionState::Completed);
+        assert!((t.progress - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn held_release_backward_cancels() {
+        let mut t = SharedElementTransition::held(vec![card_morph()], Transition::SNAPPY);
+        t.set_progress(0.3);
+        t.release(0.0, 0.5);
+        while t.tick(1.0 / 60.0) {}
+        assert_eq!(t.state, TransitionState::Cancelled);
+        assert!(t.is_cancelled());
+        assert!(t.is_settled());
+        assert!(t.progress.abs() < 1e-3, "rested at the origin geometry");
+        assert!(!t.tick(1.0 / 60.0), "inert once settled");
+    }
+
+    #[test]
+    fn held_decisive_fling_beats_position() {
+        // Past threshold, flung hard backward: the finger's direction wins.
+        let mut t = SharedElementTransition::held(vec![card_morph()], Transition::SNAPPY);
+        t.set_progress(0.85);
+        t.release(-(FLING_DECISIVE * 2.0), 0.5);
+        while t.tick(1.0 / 60.0) {}
+        assert_eq!(t.state, TransitionState::Cancelled);
+
+        // Before threshold, flung hard forward: completes.
+        let mut t = SharedElementTransition::held(vec![card_morph()], Transition::SNAPPY);
+        t.set_progress(0.15);
+        t.release(FLING_DECISIVE * 2.0, 0.5);
+        while t.tick(1.0 / 60.0) {}
+        assert_eq!(t.state, TransitionState::Completed);
+    }
+
+    #[test]
+    fn held_set_progress_clamps_and_release_is_terminal() {
+        let mut t = SharedElementTransition::held(vec![card_morph()], Transition::SNAPPY);
+        t.set_progress(1.5);
+        assert_eq!(t.progress, 1.0);
+        t.set_progress(-0.5);
+        assert_eq!(t.progress, 0.0);
+        t.set_progress(0.7);
+        t.release(0.0, 0.5);
+        t.set_progress(0.1);
+        assert_eq!(t.progress, 0.7, "the spring owns progress after release");
+        t.release(-(FLING_DECISIVE * 2.0), 0.5);
+        while t.tick(1.0 / 60.0) {}
+        assert_eq!(
+            t.state,
+            TransitionState::Completed,
+            "second release is a no-op; the first decision stands"
+        );
+    }
+
+    #[test]
+    fn cancelled_reverse_arm_commits_instantly() {
+        // The cancel contract: the consumer navigates back after a backward
+        // release. The carry seeds the reverse arm at 1 − 0 = 1, so the
+        // navigate-back is a pixel-exact commit, not a second flight.
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition_interactive(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        warm(&mut tree);
+        tree.set_shared_transition_progress(0.3);
+        tree.release_shared_transition(0.0);
+        while tree.update_shared_transition(1.0 / 60.0) {}
+        assert!(tree.shared_transition().expect("settled").is_cancelled());
+
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(0.0, (100.0, 50.0), 12.0, RED))
+            .expect("navigate back");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("reverse transition");
+        assert!((t.progress - 1.0).abs() < 1e-5, "seeded at the destination");
+        tree.update_shared_transition(1.0 / 60.0);
+        assert!(tree.shared_transition().expect("t").is_completed());
+    }
+
+    #[test]
+    fn interactive_reduced_motion_swaps_instantly() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 0.0, RED))
+                .expect("tree");
+        tree.set_motion_preference(MotionPreference::Reduce);
+        warm(&mut tree);
+        tree.begin_shared_transition_interactive(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let t = tree.shared_transition().expect("completed slot");
+        assert_eq!(t.state, TransitionState::Completed);
+        assert!(t.morphs.is_empty(), "nothing captured");
     }
 
     // ---- render collection --------------------------------------------------

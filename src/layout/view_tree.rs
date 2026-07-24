@@ -385,9 +385,15 @@ pub struct ViewTree {
     /// the screen slot: the allocation exists only while a morph is in
     /// flight.
     pub(super) shared_element_transition: Option<Box<SharedElementTransition>>,
-    /// Armed by [`begin_shared_transition`](Self::begin_shared_transition):
-    /// the next `set_root` captures old-side shared-element snapshots.
-    pub(super) shared_armed: Option<crate::api::Transition>,
+    /// Armed by [`begin_shared_transition`](Self::begin_shared_transition)
+    /// (or its interactive variant): the next `set_root` captures old-side
+    /// shared-element snapshots.
+    pub(super) shared_armed: Option<super::shared_element::SharedArm>,
+    /// Spring state recorded when an arm snap-committed a mid-flight
+    /// transition, consumed by the next `set_root` (any `set_root` — an
+    /// unarmed one drops it) so a reverse navigation continues the motion
+    /// instead of starting from rest.
+    pub(super) shared_carry: Option<super::shared_element::SharedReversalCarry>,
     /// Old-side snapshots captured during an armed `set_root`, awaiting
     /// new-endpoint resolution at the next layout.
     pub(super) shared_pending: Option<super::shared_element::PendingSharedCapture>,
@@ -466,6 +472,7 @@ impl ViewTree {
             screen_transition: None,
             shared_element_transition: None,
             shared_armed: None,
+            shared_carry: None,
             shared_pending: None,
         };
         tree.build_layout_tree()?;
@@ -3798,17 +3805,57 @@ impl ViewTree {
     ///
     /// Arming while a transition is `Running` snap-commits it first: the
     /// destination un-hides at its resting geometry and the snapshots drop —
-    /// the screen-transition coalescing policy.
+    /// the screen-transition coalescing policy. The snap-commit must precede
+    /// the arm so the rebuild's old-side capture sees a *live* destination
+    /// (a capture during suppression would inherit opacity `0` through the
+    /// ghost rule). On top of it rides reversal continuity: the interrupted
+    /// spring's state is carried to the next `set_root`, and when that
+    /// rebuild's morphs are the interrupted ones with endpoints swapped — a
+    /// reverse navigation — the new spring is seeded at `1 − progress` with
+    /// negated velocity, so the hero turns around in the air instead of
+    /// teleporting to rest and flying fresh. Any other rebuild drops the
+    /// carry and starts from rest.
     pub fn begin_shared_transition(&mut self, transition: crate::api::Transition) {
-        self.clear_shared_transition();
+        self.arm_shared(transition, false);
+    }
+
+    /// Arms shared-element matching for the next [`set_root`](Self::set_root)
+    /// with the resolved transition **gesture-held** at progress `0` instead
+    /// of flying on its own spring — the shared-element mirror of
+    /// [`ScreenTransition::new_interactive`](super::ScreenTransition::new_interactive).
+    ///
+    /// Drive it each pointer move with
+    /// [`set_shared_transition_progress`](Self::set_shared_transition_progress)
+    /// and end the drag with
+    /// [`release_shared_transition`](Self::release_shared_transition), which
+    /// settles it [`Completed`](super::TransitionState::Completed) (commit)
+    /// or [`Cancelled`](super::TransitionState::Cancelled) (the consumer
+    /// navigates back — see `release_shared_transition` for the contract).
+    ///
+    /// Everything else matches [`begin_shared_transition`](Self::begin_shared_transition):
+    /// same capture window, same interruption policy, same suppression.
+    /// Under reduced motion this too degrades to an instant swap — an app
+    /// offering a drag-preview gesture should gate it on the motion
+    /// preference, since there is no flight to preview.
+    pub fn begin_shared_transition_interactive(&mut self, transition: crate::api::Transition) {
+        self.arm_shared(transition, true);
+    }
+
+    fn arm_shared(&mut self, transition: crate::api::Transition, interactive: bool) {
+        let cleared = self.clear_shared_transition();
+        self.shared_carry = cleared.and_then(SharedElementTransition::into_reversal_carry);
         self.shared_pending = None;
         if self.motion_preference.prefers_reduced() {
             // Instant swap, both directions: no snapshots, no suppression.
             self.shared_element_transition = Some(Box::new(SharedElementTransition::completed()));
             self.shared_armed = None;
+            self.shared_carry = None;
             return;
         }
-        self.shared_armed = Some(transition);
+        self.shared_armed = Some(super::shared_element::SharedArm {
+            transition,
+            interactive,
+        });
     }
 
     /// Returns the in-flight shared-element transition, if any.
@@ -3864,12 +3911,54 @@ impl ViewTree {
         animating
     }
 
+    /// Drives a gesture-held shared-element transition's progress directly
+    /// from a drag, clamped to `[0, 1]`. A no-op when there is no transition
+    /// or it is not held — the mirror of
+    /// [`set_screen_transition_progress`](Self::set_screen_transition_progress).
+    pub fn set_shared_transition_progress(&mut self, progress: f32) {
+        if let Some(transition) = self.shared_element_transition.as_deref_mut() {
+            transition.set_progress(progress);
+        }
+    }
+
+    /// Ends a gesture-held shared-element transition's drag with the finger's
+    /// release velocity (progress-units/sec), handing progress off to the
+    /// spring with [`DEFAULT_RELEASE_THRESHOLD`](super::screen_transition::DEFAULT_RELEASE_THRESHOLD)
+    /// and the shared fling semantics ([`ScreenTransition::release`](super::ScreenTransition::release)).
+    /// A no-op when there is no transition or it is not held.
+    ///
+    /// # The cancel contract
+    ///
+    /// A released-backward morph settles
+    /// [`Cancelled`](super::TransitionState::Cancelled) at progress `0` —
+    /// rendering the *origin* element's frozen geometry. The engine cannot
+    /// restore that origin as live content: the rebuild model committed the
+    /// new route at `set_root`, and the origin element exists only in the
+    /// old tree, which is gone. (This is why the screen slot — which owns
+    /// both whole trees — is the primitive for fully gesture-cancellable
+    /// route changes.) On observing `Cancelled` the consumer must navigate
+    /// back — re-arm and `set_root` the origin route — rather than clear in
+    /// place; clearing a cancelled morph without rebuilding un-hides the new
+    /// route's destination, a visual teleport. The reversal carry makes the
+    /// navigate-back seamless: a cancelled flight rests at `0`, so the
+    /// reverse arm seeds at `1` and commits pixel-exactly on its first tick,
+    /// with no second flight.
+    pub fn release_shared_transition(&mut self, velocity: f32) {
+        if let Some(transition) = self.shared_element_transition.as_deref_mut() {
+            transition.release(velocity, DEFAULT_RELEASE_THRESHOLD);
+        }
+    }
+
     /// Removes and returns the shared-element transition slot, restoring the
     /// node transforms its suppression replaced (the destination re-appears
     /// at its resting geometry — pixel-identical to the settled morph).
     ///
     /// The consumer calls this after observing
-    /// [`Completed`](super::TransitionState::Completed).
+    /// [`Completed`](super::TransitionState::Completed) — or, for a held
+    /// morph that settled [`Cancelled`](super::TransitionState::Cancelled),
+    /// after navigating back (see
+    /// [`release_shared_transition`](Self::release_shared_transition));
+    /// the navigate-back's re-arm clears the cancelled slot itself.
     pub fn clear_shared_transition(&mut self) -> Option<SharedElementTransition> {
         let transition = self.shared_element_transition.take().map(|boxed| *boxed)?;
         for (key, prior) in &transition.suppressed {
