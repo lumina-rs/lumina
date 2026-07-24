@@ -80,6 +80,15 @@ pub(super) struct CachedSceneFragment {
     pub context_hash: u64,
     /// Hash of interaction state when this fragment was cached.
     pub interaction_hash: u64,
+    /// Freshness stamp assigned by [`SceneCache::insert`] from the cache's
+    /// monotonic write counter — the single write point, so a larger stamp
+    /// always means later content. Consumers that clone fragments across
+    /// frames (shared-element morphs) record the stamp they cloned and
+    /// re-clone when the cached stamp is newer. Unlike `dirty_keys` (a
+    /// per-frame, producer-side invalidation signal, cleared by design),
+    /// this is a cross-frame, consumer-side freshness ledger — order-
+    /// independent of where in the frame the consumer samples.
+    pub generation: u64,
 }
 
 /// Hashes the incoming traversal context that produces a keyed subtree's
@@ -204,6 +213,10 @@ pub struct SceneCache {
     /// during rebuilds — so that time-dependent animations keep updating even
     /// when no Signal-driven rebuild occurs.
     pub(super) animated_keys: HashSet<Cow<'static, str>>,
+    /// Monotonic counter behind fragment [`generation`](CachedSceneFragment::generation)
+    /// stamps. Incremented on every [`insert`](Self::insert); never reset, so
+    /// stamps stay comparable across rebuilds and fragment evictions.
+    generation_counter: u64,
 }
 
 impl SceneCache {
@@ -267,9 +280,21 @@ impl SceneCache {
         self.fragments.get(key)
     }
 
-    /// Stores a scene fragment for the given key.
-    pub(super) fn insert(&mut self, key: Cow<'static, str>, fragment: CachedSceneFragment) {
+    /// Stores a scene fragment for the given key, stamping it with the next
+    /// generation. Construction-site `generation` values are overwritten here
+    /// — this is the single stamp point.
+    pub(super) fn insert(&mut self, key: Cow<'static, str>, mut fragment: CachedSceneFragment) {
+        self.generation_counter += 1;
+        fragment.generation = self.generation_counter;
         self.fragments.insert(key, fragment);
+    }
+
+    /// The stamp of the most recently inserted fragment (`0` before any
+    /// insert). A consumer that records this and later accepts only fragments
+    /// stamped strictly greater is guaranteed content written *after* the
+    /// record point — the shared-element initial-bind gate.
+    pub(super) fn current_generation(&self) -> u64 {
+        self.generation_counter
     }
 
     /// Records a visual hash for a key during the current rebuild.
@@ -588,6 +613,7 @@ mod tests {
             size: (0.0, 0.0),
             context_hash: 0,
             interaction_hash: 0,
+            generation: 0,
         }
     }
 
@@ -734,6 +760,41 @@ mod tests {
         assert_eq!(cache.cached_count(), 0);
         // Visual hashes survive — they're needed for dirty detection
         assert!(cache.next_visual_hashes.contains_key("card"));
+    }
+
+    // =========================================================================
+    // Generation stamping
+    // =========================================================================
+
+    #[test]
+    fn insert_stamps_monotonic_generations() {
+        let mut cache = SceneCache::new();
+        assert_eq!(cache.current_generation(), 0);
+
+        cache.insert(Cow::Borrowed("a"), dummy_fragment(0.0, 0.0));
+        cache.insert(Cow::Borrowed("b"), dummy_fragment(1.0, 1.0));
+        let a1 = cache.get("a").expect("a").generation;
+        let b1 = cache.get("b").expect("b").generation;
+        assert!(b1 > a1, "later insert, larger stamp");
+        assert_eq!(cache.current_generation(), b1);
+
+        // Re-inserting a key rewrites its stamp — the construction-site
+        // value is overwritten at the single stamp point.
+        cache.insert(Cow::Borrowed("a"), dummy_fragment(2.0, 2.0));
+        assert!(cache.get("a").expect("a").generation > b1);
+    }
+
+    #[test]
+    fn generation_counter_survives_eviction_and_clear() {
+        let mut cache = SceneCache::new();
+        cache.insert(Cow::Borrowed("a"), dummy_fragment(0.0, 0.0));
+        let before = cache.current_generation();
+        cache.clear_fragments();
+        cache.insert(Cow::Borrowed("a"), dummy_fragment(0.0, 0.0));
+        assert!(
+            cache.get("a").expect("a").generation > before,
+            "stamps stay comparable across fragment clears — never reset"
+        );
     }
 
     // =========================================================================

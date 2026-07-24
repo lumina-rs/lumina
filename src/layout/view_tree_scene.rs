@@ -1293,6 +1293,7 @@ fn generate_clipped_scene_recursive(
                 size: (base_width, base_height),
                 context_hash,
                 interaction_hash,
+                generation: 0,
             },
         );
     }

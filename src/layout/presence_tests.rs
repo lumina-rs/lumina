@@ -188,6 +188,7 @@ fn fragment_at(x: f32, y: f32, w: f32, h: f32) -> CachedSceneFragment {
         size: (w, h),
         context_hash: 0,
         interaction_hash: 0,
+        generation: 0,
     }
 }
 
