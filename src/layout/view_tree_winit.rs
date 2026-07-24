@@ -841,7 +841,17 @@ impl ViewTree {
         // the very gesture the recognizer was about to claim — a sheet's own
         // swipe-to-dismiss would lose every fast drag.
         if self.any_armed_pan() {
-            let contested = self.armed_pan_axis() == Some(drag_axis(x - start.0, y - start.1));
+            // An **edge-filtered** pan is never contested. It disambiguated
+            // itself by where the press landed — inside a deliberate edge strip
+            // the user had to aim for — so a scroller underneath has no claim on
+            // the drag. Only a pan that blankets its whole view (a sheet's body,
+            // which is what this offer exists for) has to let the scroll
+            // pipeline go first and wait for the list's edge. Without the
+            // exception the app runner's own scroll wrapper, which consumes
+            // whenever content outgrows the window, swallows every edge swipe on
+            // touch the moment a page is taller than the screen — a phone.
+            let contested = self.armed_pan_axis() == Some(drag_axis(x - start.0, y - start.1))
+                && !self.armed_pan_is_edge_filtered();
             if crate::probe::is_enabled() {
                 crate::probe::push(format!(
                     " armed-pan contested={contested} axis={:?}",
@@ -1775,6 +1785,56 @@ mod sheet_scroll_coordination_tests {
         for &y in rest {
             tree.handle_touch(ctx, 1, TouchPhase::Moved, 200.0, y);
         }
+    }
+
+    /// An **edge-filtered** pan is the other half of the priority rule: it
+    /// aimed at a strip the user had to hit deliberately, so a scroller under
+    /// the finger — however hungry — must not preempt it.
+    ///
+    /// The app runner wraps every root in a scroll viewport that consumes
+    /// whenever content outgrows the window, i.e. on any phone-shaped page. With
+    /// the sheet-body rule applied blindly, that wrapper swallowed every edge
+    /// swipe on touch while a mouse (which never reaches this arbitration) kept
+    /// working.
+    #[test]
+    fn an_edge_pan_outranks_a_hungry_scroller_under_the_finger() {
+        let pan_log: PanLog = Arc::new(Mutex::new(Vec::new()));
+        let pan_in = pan_log.clone();
+
+        // A scroller that claims everything, like the app wrapper past its
+        // viewport height.
+        let greedy = View::new()
+            .key("greedy-scroll")
+            .style(Style::new().width(400.0).height(600.0))
+            .on_scroll(|_| EventResult::Consume);
+
+        let page = View::new()
+            .key("page")
+            .style(Style::new().width(400.0).height(600.0))
+            .on_pan(
+                PanGesture::new(PanAxis::Horizontal)
+                    .from_edge(crate::api::PanEdge::Leading)
+                    .edge_width(80.0),
+                move |phase| {
+                    pan_in.lock().unwrap().push(phase);
+                    EventResult::Consume
+                },
+            )
+            .child(greedy);
+
+        let mut tree = ViewTree::new(page).expect("page tree");
+        tree.compute_layout(400.0, 600.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        // Inside the 80 px strip, dragged inward past the touch slop.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 30.0, 400.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 62.0, 404.0);
+
+        assert!(
+            began(&pan_log),
+            "the edge pan must claim the drag; a scroller under it has no \
+             positional claim on a gesture aimed at the edge"
+        );
     }
 
     /// A scroller with no pan above it must keep the sequence even at an

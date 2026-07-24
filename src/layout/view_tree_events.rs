@@ -2139,6 +2139,20 @@ impl ViewTree {
             .map(|pan| pan.axis())
     }
 
+    /// Whether the armed pan, in this tree or an overlay, filters on a screen
+    /// edge — in which case it outranks a scroller at the touch slop.
+    pub(super) fn armed_pan_is_edge_filtered(&self) -> bool {
+        self.pan_interaction
+            .as_ref()
+            .or_else(|| {
+                self.overlays
+                    .iter()
+                    .find_map(|o| o.tree.pan_interaction.as_ref())
+            })
+            .and_then(|pan| pan.edge())
+            .is_some()
+    }
+
     /// Moves the armed pan's origin to `(x, y)` while something else owns the
     /// drag, so the distance that other thing consumed never counts toward the
     /// pan's threshold.
