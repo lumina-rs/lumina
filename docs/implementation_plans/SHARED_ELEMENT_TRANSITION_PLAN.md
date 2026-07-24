@@ -700,7 +700,7 @@ one that supersedes another last:
 
 1. [Geometric shadow lerp](#51-geometric-shadow-lerp--shipped) (small, additive) — SHIPPED
 2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption--shipped) (interaction quality; composes with the landed pan-gesture work) — SHIPPED
-3. [Live new-endpoint fragments](#53-live-new-endpoint-fragments) (small; unlocks animated heroes)
+3. [Live endpoint fragments](#53-live-endpoint-fragments-generation-stamped-freshness) (generation-stamped freshness; closes the stale-freeze bug at every corner with a live source — scope expanded 2026-07-24 from the original to-side-only slice)
 4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend) (render-path work; first consumer of the dormant `BlendMode::Additive` lane)
 5. [Per-frame re-layout content morphing](#55-per-frame-re-layout-content-morphing) (largest; supersedes cross-fade — and 5.3 — for opted-in heroes)
 
@@ -854,39 +854,101 @@ Golden `shared_element_reversal_00..05`: frames 00/01 straddle the reverse
 arm (container box continuous, both contents present at mid-alpha), 02–05
 fly back to the card.
 
-### 5.3 Live new-endpoint fragments
+### 5.3 Live endpoint fragments (generation-stamped freshness)
 
-**Trigger:** a hero whose destination contains a running animation (spinner,
-progress bar, signal-driven color) currently flies a stale freeze — the
-`to` fragment binds once from the scene cache
-(`update_shared_transition`'s `to_content_bound` one-shot) and never
-refreshes, so the animation stutters for the flight's duration and jumps on
-handoff.
+**Trigger:** a hero whose endpoint contains a running animation (spinner,
+progress bar, signal-driven color) flies a stale freeze. The bug has four
+corners:
 
-**Design.** Rebinding stays in `update_shared_transition`; the one-shot flag
-becomes a staleness check. `CachedSceneFragment` gains a monotonically
-increasing `generation` stamped when the cache writes the fragment, and the
-morph records the generation it bound; a tick whose cached generation is
-newer re-clones (`FrozenFragment::from_cached`) — static heroes bind exactly
-once and never re-clone, animated heroes track at cache-refresh rate. (The
-per-frame `dirty_keys` set is not the right signal: it is cleared each
-frame and the tick runs before scene generation, so the flag would be
-racing its own frame. The generation comparison is order-independent —
-a fragment regenerated after this frame's tick is picked up next tick,
-one frame late, invisible while the `to` cross-fade alpha is near zero.)
+1. **Rebuild case, `to` side** — the fragment binds once from the scene
+   cache (`update_shared_transition`'s `to_content_bound` one-shot) and
+   never refreshes: the animation stutters for the flight and jumps on
+   handoff.
+2. **Screen case, `to` side** — the incoming screen's hero is frozen
+   eagerly at match time; an animated hero riding a push stutters for the
+   whole slide.
+3. **Screen case, `from` side** — the *most* visible corner, unlisted in
+   v1: the outgoing screen's hero freezes at **full alpha** the instant the
+   push starts, while its live (suppressed, still animating) copy sits
+   right there in the outgoing tree.
+4. **Rebuild case, `from` side** — frozen **by definition**, not a bug:
+   after `set_root` the source element exists nowhere; the frozen fragment
+   is a ghost by the same rule presence exits follow, and it fades out.
+   Nothing to close here (5.5's opt-in relayout is the only thing that ever
+   supersedes it, under a different, paid-for model).
 
-**Scope.** Spring-driven rebuild morphs only. Screen-case morphs keep the
-eager freeze: screen trees render through the uncached path, so a live
-refresh there would mean a full cached scene generation of the incoming
-tree per tick — the exact cost the eager one-generation freeze was chosen
-to avoid.
+Corners 1–3 are in scope: everywhere a live source exists, the flight
+tracks it. This section fully closes the bug, not the cheapest slice of it.
 
-**Tests.** A destination whose color animates under a signal produces
-different fragment quads across two ticks (rebound); a static destination's
-fragment vec pointer/content is cloned exactly once across the flight
-(generation unchanged ⇒ no re-clone); handoff after an animated flight is
-seamless (settled frame equals live destination — the existing invariant,
-now under animation).
+**Design — the freshness primitive.** `CachedSceneFragment` gains a
+`generation: u64` stamped by `SceneCache::insert` from a monotonically
+increasing per-cache counter (one write point, no wraparound concern). The
+morph records, per bound endpoint, the generation it bound; a tick whose
+cached generation is newer re-clones (`FrozenFragment::from_cached`).
+Static heroes bind exactly once and thereafter pay one map lookup plus a
+`u64` compare per tick; animated heroes track at cache-refresh rate.
+
+The stamp **complements `dirty_keys`, never replaces it** — they answer
+different questions. `dirty_keys` is the producer-side invalidation signal
+("regenerate this key this frame"), per-frame and cleared by design; the
+generation is the consumer-side freshness ledger ("has this been rewritten
+since I sampled it"), cross-frame by design. `dirty_keys` is specifically
+the *wrong* signal here: the tick runs before scene generation, so a
+per-frame flag races its own frame. The generation comparison is
+order-independent — a fragment regenerated after this frame's tick is
+picked up next tick, one frame of animation lag, not a pop.
+
+**Design — gate the initial bind too.** Resolution records the cache's
+current counter on the morph; the lazy bind accepts only fragments stamped
+*after* it. This retires the last ordering assumption: today a tick that
+runs between `set_root` and the first post-rebuild generation would bind
+the **old route's** fragment under the colliding installed-id key (§5.2
+found this; the reversal work routes around it via the carry, but from-rest
+morphs still lean on blessed frame order). With the gate, pre-rebuild
+content is structurally unbindable; the one-shot flag reduces to the
+"bound empty" distinction. Reversal seeding (§5.2's carried fragment)
+records the resolve-time generation on its seeded bind, so a reversed
+morph whose destination animates still refreshes once it regenerates.
+
+**Design — screen endpoints (corners 2–3).** The eager freeze stays as the
+baseline. Per tick, for each screen-synced morph endpoint whose key is
+animation-dirty in its screen tree, refresh via a **subtree-scoped cached
+generation** — generate one keyed subtree with a neutral interaction
+state into that tree's fragment cache. This is a named missing primitive,
+not a workaround: the match-time freeze already runs exactly this
+generation tree-wide; the scoped variant is the same operation bounded to
+the hero. Cost: a static hero adds zero; an animated hero pays one
+hero-sized generation per frame, only during the flight. (Fallback if
+scoping proves hairy: regenerate that screen's cached scene only on ticks
+where its hero key is dirty — bounded by dirtiness, but name the tradeoff
+in the doc if taken.) Both endpoints refresh through the same path; each
+screen tree's cache has its own counter, so the morph records
+`(endpoint, generation)` per side.
+
+**Precondition (validate with unit tests FIRST, both contexts).** The
+feature is moot unless a *suppressed* subtree's animation keeps dirtying
+and regenerating its fragment. Content-wise this holds (fragments beneath
+a fading key store full-alpha content — the group-opacity capture rule),
+but per-frame regeneration under an opacity-0 `NodeTransform` is unproven
+in the main tree, and screen trees normally render uncached (their
+fragment caches may only be written when the scoped generation tickles
+them). If either context fails, keeping morph-owned suppressed subtrees
+generating becomes part of this scope — not a workaround around it.
+
+**Tests.** Precondition pair above; animated destination produces
+different fragment quads across two ticks (rebound); static destination's
+recorded generation never changes after first bind (exactly one clone);
+the initial-bind gate refuses a pre-rebuild fragment (tick before any
+post-rebuild generation binds nothing; after generation, binds); handoff
+after an animated flight is seamless (settled frame equals live
+destination — the existing invariant, now under animation); reversal-
+seeded content rebinds after its destination regenerates; screen case —
+outgoing and incoming animated heroes both update mid-slide, static heroes
+trigger zero scoped generations. Golden: an animated hero mid-flight at
+two ticks showing the content advance.
+
+**Order.** Precondition tests → stamp + rebuild-case bind/rebind (small,
+shippable alone) → subtree-scoped generation + both screen endpoints.
 
 ### 5.4 `plus-lighter` fragment blend
 
