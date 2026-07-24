@@ -1,6 +1,6 @@
 # Interactive Gesture Follow-ups
 
-> **Status:** Item 1 done; 2–6 proposed. Items surfaced by the on-device
+> **Status:** Item 1 done, item 2 engine-side done; 3–6 proposed. Items surfaced by the on-device
 > verification of
 > [`INTERACTIVE_GESTURE_TRANSITION_PLAN.md`](../completed/INTERACTIVE_GESTURE_TRANSITION_PLAN.md)
 > (2026-07-23, Android Chrome via the `navigation_demo_web` wasm harness).
@@ -63,13 +63,59 @@ inside a sheet can never be touch-drag-scrolled: the sheet drags instead.
 Touch drag-scroll exists (`TouchMode::Scrolling`), so this is a live conflict,
 merely invisible in today's demos (no scrollable sheet content).
 
-**Direction:** iOS-style coordination — the inner scroller owns the drag
-until it is at its content edge in the dismiss direction; only then does the
-surface pan claim it. Mechanically: the recognizer's threshold race needs an
-"is there a scrollable under the press that can scroll in this direction?"
-consult, or the surface pan's threshold rises above `TOUCH_SLOP` when the
-press lands on a scrollable. Design before code — this is the hard one.
-The grabber must always drag the sheet regardless.
+**Status: engine done; needs the lumina-ui half to hand off.**
+
+**The conflict was total, not marginal.** The 5 px / 8 px gap is not the
+mechanism — the scroller was never offered the gesture at all. `drive_pan_move`
+runs on *every* pointer move, including those inside the slop, so the pan
+claimed at 5 px before `resolve_touch_drag` ever ran; and once there, an armed
+pan returned before the scroll offer was reached. That early claim was
+deliberate (`1250da0`): offering to the scroll pipeline first let a blocking
+overlay swallow the movement, because `handle_scroll_event` returned `true` for
+"an overlay was under the finger" — it discarded the inner tree's result
+entirely. Two bugs propping each other up.
+
+**Who answers "the scroller is at its edge".** Not the engine. It mirrors
+scroll offsets for hit-testing and scene generation, but lumina-ui stores the
+offset on a *content wrapper child* while the viewport is its parent, so "the
+offset applied to container C's content" has no general definition; a geometric
+bounds-union needs a whole-subtree walk that virtualized lists defeat anyway.
+The widget owns `Scroller` with real bounds and already has a channel to say
+so — `EventResult`. It just always returned `Consume`, even pinned at a bound.
+So: `Scroller::can_consume_vertical/horizontal` (judged on the *clamped*
+offset, so a rubber-band bounce is not mistaken for room), and `scroll_view`
+returns `Propagate` when it cannot move. A third-party scroller that keeps
+claiming still scrolls and merely cannot hand off — strictly safer than
+today's "can never scroll".
+
+**Design, as built.**
+- `TOUCH_SLOP` becomes the arbitration point for touch: a pan armed from a
+  touch press gets `with_threshold_floor(TOUCH_SLOP)`, so it cannot settle the
+  contest by having a smaller number. The slop test is inclusive for the same
+  reason.
+- At the slop, when the drag's dominant axis is the armed pan's axis, the
+  movement is offered to the scroll pipeline first and the pan waits. Every
+  other case keeps the pan's priority, so `1250da0` stays fixed — and it now
+  stays fixed honestly, because `handle_scroll_event` reports what *consumed*
+  rather than what was routed. Blocked-but-unconsumed is a real state.
+- While the scroller consumes, the pan's origin tracks the finger
+  (`PanInteraction::rebase`), so the scrolled distance never counts toward its
+  threshold. The first move the scroller declines is the first the pan
+  measures: the sheet picks up the drag where the list stopped, in one gesture,
+  and moves only after the finger travels the threshold *past* that point.
+  Reversing back into available content rebases again — no dead zone, no
+  latch, no hand-back machinery, no extra `TouchMode`.
+- A scroll steal now cancels the pressed child's press without ending gesture
+  arbitration (`cancel_press_everywhere`). The full pointer cancel disarmed the
+  very pan that was deliberately waiting.
+- The grabber needs no special case: nothing scrollable sits under it, so the
+  scroll offer declines and the pan claims immediately.
+
+**Open:** the lumina-ui `scroll_view` change (`Propagate` at the edge) — until
+it lands, the list scrolls but the sheet does not take over at the edge. And
+`handle_scroll_event_internal` still does not bubble a declined scroll to the
+*next* scrollable ancestor, so nested scroller chaining remains unbuilt; the
+same `EventResult` signal is what it would need.
 
 ## 3. Edge-swipe-to-open (drawer)
 

@@ -3087,86 +3087,85 @@ fn overlay_non_blocking_allows_passthrough() {
     assert!(!handled);
 }
 
-#[test]
-fn overlay_scroll_routes_to_overlay() {
-    use crate::api::{Modifiers, ScrollEvent, ScrollPhase};
-    use crate::layout::OverlayLayer;
+/// Which tree's `on_scroll` handler saw an event.
+#[cfg(test)]
+fn scroll_routing_probe() -> (
+    ViewTree,
+    std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+) {
+    use crate::api::EventResult;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
 
+    let main_seen = seen.clone();
     let mut tree = ViewTree::new(
         View::new()
             .style(Style::new().width(800.0).height(600.0))
-            .background(Color::WHITE),
+            .on_scroll(move |_| {
+                main_seen.lock().unwrap().push("main");
+                EventResult::Consume
+            }),
     )
     .unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
+    let overlay_seen = seen.clone();
     let mut overlay_tree = ViewTree::new(
         View::new()
             .style(Style::new().width(200.0).height(200.0))
-            .background(Color::RED),
+            .on_scroll(move |_| {
+                overlay_seen.lock().unwrap().push("overlay");
+                EventResult::Consume
+            }),
     )
     .unwrap();
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
+    tree.set_overlay(crate::layout::OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
+    (tree, seen)
+}
 
-    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
-
-    // Scroll inside overlay
-    let event = ScrollEvent {
-        x: 100.0,
-        y: 100.0,
+#[cfg(test)]
+fn scroll_at(x: f32, y: f32) -> crate::api::ScrollEvent {
+    use crate::api::{Modifiers, ScrollEvent, ScrollPhase};
+    ScrollEvent {
+        x,
+        y,
         delta_x: 0.0,
         delta_y: 10.0,
         precise: false,
         phase: ScrollPhase::Unknown,
         momentum: false,
         modifiers: Modifiers::default(),
-    };
+    }
+}
 
-    // Should be handled (overlay owns the event)
+#[test]
+fn overlay_scroll_routes_to_overlay() {
+    let (mut tree, seen) = scroll_routing_probe();
     let mut state = InteractionContext::new();
-    let handled = tree.handle_scroll_event(&mut state, event);
-    assert!(handled);
+
+    let consumed = tree.handle_scroll_event(&mut state, scroll_at(100.0, 100.0));
+
+    assert_eq!(*seen.lock().unwrap(), ["overlay"]);
+    assert!(consumed, "the overlay's scroll handler consumed it");
 }
 
 #[test]
 fn overlay_scroll_blocked_outside_blocking_overlay() {
-    use crate::api::{Modifiers, ScrollEvent, ScrollPhase};
-    use crate::layout::OverlayLayer;
-
-    let mut tree = ViewTree::new(
-        View::new()
-            .style(Style::new().width(800.0).height(600.0))
-            .background(Color::WHITE),
-    )
-    .unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    let mut overlay_tree = ViewTree::new(
-        View::new()
-            .style(Style::new().width(100.0).height(100.0))
-            .background(Color::RED),
-    )
-    .unwrap();
-    overlay_tree.compute_layout(100.0, 100.0).unwrap();
-
-    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).blocks_pointer(true));
-
-    // Scroll outside overlay (on backdrop)
-    let event = ScrollEvent {
-        x: 500.0,
-        y: 500.0,
-        delta_x: 0.0,
-        delta_y: 10.0,
-        precise: false,
-        phase: ScrollPhase::Unknown,
-        momentum: false,
-        modifiers: Modifiers::default(),
-    };
-
-    // Should be blocked
+    let (mut tree, seen) = scroll_routing_probe();
     let mut state = InteractionContext::new();
-    let handled = tree.handle_scroll_event(&mut state, event);
-    assert!(handled);
+
+    // On the backdrop, outside the overlay's 200x200 box.
+    let consumed = tree.handle_scroll_event(&mut state, scroll_at(500.0, 500.0));
+
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a blocking overlay must keep the scroll off the main tree"
+    );
+    assert!(
+        !consumed,
+        "blocked is not consumed: nothing scrolled, and the touch layer needs \
+         that apart so a drag here can still reach a pan recognizer"
+    );
 }
 
 #[test]
