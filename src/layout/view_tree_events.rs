@@ -1808,6 +1808,15 @@ impl ViewTree {
         if self.pan_interaction.is_some() {
             return;
         }
+        if crate::probe::is_enabled() {
+            crate::probe::push(format!(
+                "DOWN {:.0},{:.0} {:?} hit={}",
+                event.x,
+                event.y,
+                event.pointer_type,
+                self.probe_label(view_id)
+            ));
+        }
         let mut cursor = Some(view_id);
         while let Some(id) = cursor {
             let gesture = self
@@ -1815,7 +1824,18 @@ impl ViewTree {
                 .and_then(|v| v.pan_config())
                 .map(|c| c.gesture);
             if let Some(gesture) = gesture {
-                if self.pan_press_within_edge(id, gesture, event.x, event.y) {
+                let within = self.pan_press_within_edge(id, gesture, event.x, event.y);
+                if crate::probe::is_enabled() {
+                    crate::probe::push(format!(
+                        " arm {} edge={:?} w={:.0} b={} -> {}",
+                        self.probe_label(id),
+                        gesture.edge,
+                        gesture.edge_width,
+                        self.probe_bounds(id),
+                        if within { "ARM" } else { "reject(stop)" }
+                    ));
+                }
+                if within {
                     let mut pan = super::pan::PanInteraction::new(
                         id,
                         gesture,
@@ -1834,6 +1854,22 @@ impl ViewTree {
                 return;
             }
             cursor = self.find_parent(id);
+        }
+    }
+
+    /// A view's key (or its id) for [`probe`](crate::probe) lines.
+    pub(super) fn probe_label(&self, view_id: ViewId) -> String {
+        self.view_at(view_id)
+            .and_then(|v| v.get_key())
+            .map(|k| k.to_owned())
+            .unwrap_or_else(|| format!("#{}", view_id.0))
+    }
+
+    /// A view's rendered bounds for [`probe`](crate::probe) lines.
+    pub(super) fn probe_bounds(&self, view_id: ViewId) -> String {
+        match self.get_rendered_bounds(view_id) {
+            Some(r) => format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.width, r.height),
+            None => "none".to_owned(),
         }
     }
 
@@ -1923,6 +1959,13 @@ impl ViewTree {
                         self.fire_pan_handler(pan_view, PanPhase::Begin { x, y }),
                         None | Some(EventResult::Propagate)
                     );
+                    if crate::probe::is_enabled() {
+                        crate::probe::push(format!(
+                            " begin {} -> {}",
+                            self.probe_label(pan_view),
+                            if accepted { "ACCEPT" } else { "decline(yield)" }
+                        ));
+                    }
                     if accepted {
                         // Steal the sequence: capture moves to the pan view and
                         // the child's in-flight press is cancelled so no click
@@ -2007,8 +2050,20 @@ impl ViewTree {
                 .view_at(id)
                 .and_then(|v| v.pan_config())
                 .map(|c| c.gesture)
-                && (same_edge(gesture.edge, declined_edge)
-                    || self.pan_press_within_edge(id, gesture, start_x, start_y))
+                && {
+                    let ok = same_edge(gesture.edge, declined_edge)
+                        || self.pan_press_within_edge(id, gesture, start_x, start_y);
+                    if crate::probe::is_enabled() {
+                        crate::probe::push(format!(
+                            " yield-> {} edge={:?} b={} -> {}",
+                            self.probe_label(id),
+                            gesture.edge,
+                            self.probe_bounds(id),
+                            if ok { "take" } else { "skip" }
+                        ));
+                    }
+                    ok
+                }
             {
                 let mut pan = PanInteraction::new(id, gesture, start_x, start_y, Instant::now());
                 if touch {

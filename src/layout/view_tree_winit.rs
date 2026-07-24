@@ -815,6 +815,16 @@ impl ViewTree {
                 .overlays
                 .iter()
                 .any(|o| o.tree.captured().is_some() || o.tree.drag_interaction.is_some());
+        if crate::probe::is_enabled() {
+            crate::probe::push(format!(
+                "SLOP d={:.0},{:.0} owned={} armed={:?} overlays={}",
+                x - start.0,
+                y - start.1,
+                owned,
+                self.armed_pan_axis(),
+                self.overlays.len()
+            ));
+        }
         if owned {
             let event = self.touch_pointer_event(x, y);
             self.handle_pointer_event(state, event, PointerEventKind::Move);
@@ -832,6 +842,12 @@ impl ViewTree {
         // swipe-to-dismiss would lose every fast drag.
         if self.any_armed_pan() {
             let contested = self.armed_pan_axis() == Some(drag_axis(x - start.0, y - start.1));
+            if crate::probe::is_enabled() {
+                crate::probe::push(format!(
+                    " armed-pan contested={contested} axis={:?}",
+                    drag_axis(x - start.0, y - start.1)
+                ));
+            }
             if contested
                 && self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started)
                     == ScrollDelivery::Consumed
@@ -860,7 +876,11 @@ impl ViewTree {
         // a gesture handed to pointer dispatch never returns. Only a drag with
         // no scroll container under it at all belongs to the pressed view,
         // matching mouse press-drag semantics.
-        match self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started) {
+        let delivery = self.dispatch_touch_scroll(state, x, y, dx, dy, ScrollPhase::Started);
+        if crate::probe::is_enabled() {
+            crate::probe::push(format!(" no-pan scroll={delivery:?}"));
+        }
+        match delivery {
             ScrollDelivery::Consumed | ScrollDelivery::Declined => {
                 let cancel = self.touch_pointer_event(x, y);
                 self.cancel_press_everywhere(state, &cancel);
