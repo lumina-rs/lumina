@@ -119,7 +119,9 @@ impl SdfTextPipeline {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Text Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sdf_text.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/sdf_text.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)

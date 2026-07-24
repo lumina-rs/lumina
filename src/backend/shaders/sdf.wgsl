@@ -1275,6 +1275,58 @@ fn calculate_shape_sdf(
 }
 
 // ============================================================================
+// Shape Coverage
+// ============================================================================
+
+// Everything `shape_coverage` needs to ask what fraction of one pixel a shape
+// covers at a fragment: the shape itself, where the fragment sits in the shape's
+// space, and how far one device pixel spans there.
+//
+// `px_dx`/`px_dy` must be derived from derivatives *and consumed* in uniform
+// control flow. A derivative whose only reader sits past an early return is
+// evaluated by the backend at that reader, in a 2x2 quad whose returned lanes
+// are dead — which is why `shade_quad` builds this before its interior elision.
+struct ShapeProbe {
+    // Fragment position in the space the SDF is evaluated in.
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    // Local-space span of one device pixel along the screen x and y axes.
+    px_dx: vec2<f32>,
+    px_dy: vec2<f32>,
+    // The SDF at `p`, and the isotropic (L2) distance step per device pixel.
+    dist: f32,
+    px: f32,
+    shape_type: u32,
+    polygon_id: u32,
+    vertex_count: u32,
+    corner_smoothing: f32,
+}
+
+// Fraction of this pixel covered by the shape shrunk inward by `inset` — the
+// silhouette at `inset = 0`, the fill inside a stroke at `inset = border_width`.
+// The estimator itself lives in the prelude; this walks the cells with the
+// shape SDF, in the shape's own space rather than device pixels.
+fn shape_coverage(probe: ShapeProbe, inset: f32) -> f32 {
+    let edge = probe.dist + inset;
+    if !coverage_needs_grid(edge, probe.px) {
+        return coverage_single(edge, probe.px);
+    }
+
+    var covered = 0.0;
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let off = coverage_cell_offset(i);
+        let sp = probe.p + off.x * probe.px_dx + off.y * probe.px_dy;
+        let d = calculate_shape_sdf(
+            sp, probe.half_size, probe.radii, probe.shape_type,
+            probe.polygon_id, probe.vertex_count, probe.corner_smoothing
+        );
+        covered = covered + coverage_cell_area(d + inset, probe.px);
+    }
+    return covered / f32(COVERAGE_CELL_COUNT);
+}
+
+// ============================================================================
 // Gradient Utilities
 // ============================================================================
 
@@ -1897,27 +1949,30 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         mat.corner_smoothing
     );
 
-    // Anti-aliased edge calculation.
-    // Minimum of 0.5 ensures stable anti-aliasing even with sub-pixel movement,
-    // which prevents edge flickering at high refresh rates (120Hz+).
-    let aa_width = max(fwidth(dist), 0.5);
-
-    // Isotropic (L2) footprint, for coverage that must stay uniform across edge
-    // orientation. fwidth is the L1 gradient sum, so on a normalised SDF it is
-    // ~1 on an axis-aligned edge but ~sqrt(2) on a 45-degree one. The border
-    // partition below divides coverage by the footprint, and the middle of every
-    // rounded corner runs at 45 degrees — an L1 footprint there renders the
-    // annulus ~0.71x as opaque as the straight sides, pinching the corners.
-    // length(grad) is the true per-pixel distance step at any orientation.
+    // Isotropic (L2) footprint: the distance step per device pixel, whatever the
+    // edge orientation. fwidth is the L1 gradient sum instead, ~1 on an
+    // axis-aligned edge but ~sqrt(2) on a 45-degree one — coverage divides by the
+    // footprint, and the middle of every rounded corner runs at 45 degrees, so an
+    // L1 footprint renders an annulus there ~0.71x as opaque as the straight
+    // sides. The floor keeps anti-aliasing stable under sub-pixel movement, which
+    // prevents edge flickering at high refresh rates (120Hz+).
     let aa_iso = max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5);
 
-    // Local-space span of one device pixel along x and y, captured here in
-    // uniform control flow for the border-coverage supersampling below.
-    // Derivatives are illegal past the interior-elision early return, so they
-    // must be taken now; skewed_pos is the space the SDF is evaluated in, so
-    // offsets built from these axes land at the right sub-pixel positions.
-    let px_dx = dpdx(skewed_pos);
-    let px_dy = dpdy(skewed_pos);
+    // skewed_pos is the space the SDF is evaluated in, so offsets built from
+    // these axes land at the right sub-pixel positions.
+    let probe = ShapeProbe(
+        skewed_pos,
+        half_size,
+        radii,
+        dpdx(skewed_pos),
+        dpdy(skewed_pos),
+        dist,
+        aa_iso,
+        in.shape_type,
+        in.polygon_id,
+        in.vertex_count,
+        mat.corner_smoothing,
+    );
 
     // -------------------------------------------------------------------------
     // 2. Base color, texture, and gradient
@@ -1948,28 +2003,52 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         fill_color = blend_over(fill_color, gradient_color);
     }
 
+    // Quantise the border to a whole number of device pixels so every equal
+    // border renders the same device thickness regardless of sub-pixel position
+    // — the "invasion of the border snappers" bug is deriving the width from two
+    // independently-rounded edges; we set it directly. Only borders that are
+    // already at least one device pixel are rounded; a genuinely sub-pixel border
+    // (e.g. a 0.5px glass rim) is left exact, so quantising never *thickens* an
+    // intentionally-hairline stroke — it is uniformly faint, which is not the
+    // snapper bug. `border_width` is logical and `frame.scale` is logical→device.
+    // A no-op at integer scale with integer widths; it bites at fractional scale.
+    let dev_bw = mat.border_width * frame.scale;
+    let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0) / frame.scale;
+
+    // The shape's coverage is a conserved partition: the border annulus takes
+    // `shape_alpha - fill_cov` and the fill takes `fill_cov`, so the two never
+    // double-count and a grid-aligned hairline reaches full opacity. (The old
+    // `outer * inner` product could not: for a stroke at or below the AA
+    // footprint both factors sit below 1.0 at the band centre, capping alpha
+    // near 0.7 — an accent-coloured 1px border read as washed-out grey.)
+    //
+    // Both are needed here, above the elision: `fill_cov` is what decides it,
+    // and evaluating the probe's derivatives in uniform control flow is what
+    // keeps them valid for the lanes that survive.
+    let shape_alpha = shape_coverage(probe, 0.0);
+    let fill_cov = shape_coverage(probe, bw);
+
     // =====================================================================
     // Interior Fill Elision
     // =====================================================================
-    // For pixels deep inside a shape, the SDF guarantees:
-    //   shape_alpha = 1.0  (smoothstep saturated — fully inside)
-    //   shadow      = 0.0  (shadow lives outside the shape boundary)
-    //   border      = 0.0  (border is at the edge band)
-    //   specular    = 0.0  (specular depends on edge proximity)
+    // Where the fill covers the whole pixel, the rest of the pipeline has
+    // nothing left to add: the border annulus is `shape_alpha - fill_cov`,
+    // which is zero; outer shadows are masked by `1 - shape_alpha`, also zero;
+    // and specular, ripple, reveal and surface effects are edge- or
+    // interior-driven and all inactive below. The output is just the fill
+    // color, so skip the shadow SDFs, the border compositing and every
+    // conditional effect evaluation.
     //
-    // When no interior-dependent effects are active (inset, ripple, reveal,
-    // surface), the output is just the premultiplied fill color — skipping
-    // the shadow SDF, border compositing, and every conditional effect
-    // evaluation.
-    //
-    // The threshold accounts for border_width (border extends inward from
-    // the edge) and bevel_spread so neither border nor bevel contributions
-    // near their inner edges are incorrectly elided.
+    // The condition is that coverage itself rather than a distance threshold:
+    // a threshold has to restate every reach in the full path — stroke width,
+    // footprint, sample spread — and renders a seam the moment one drifts.
+    // A bevel is the one contribution coverage cannot speak for, since it
+    // fades over its own spread inward from the edge.
     // =====================================================================
     let bevel_reach = mat.bevel_spread * step(0.001, mat.bevel_intensity);
-    let interior_threshold = -(aa_width * 2.0 + bevel_reach + mat.border_width);
 
-    if dist < interior_threshold
+    if fill_cov >= 1.0
+        && dist < -bevel_reach
         && mat.shadow_count == 0u
         && mat.ripple_count == 0u
         && mat.reveal.z <= 0.001
@@ -1999,9 +2078,6 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // reverse. The loop contains no textureSample, so control flow stays uniform.
     // -------------------------------------------------------------------------
     var result = vec4<f32>(0.0);
-
-    // Coverage of the actual shape at this fragment (1 inside, 0 outside).
-    let inside_shape = 1.0 - smoothstep(-aa_width, aa_width, dist);
 
     // Caustic shadow tint: light focused through the glass projects the
     // backdrop's color onto the surface below. Average a small cross of
@@ -2065,7 +2141,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             // Weight by sampled alpha: no scene capture → solid fallback.
             shadow_rgb = mix(s.color.rgb, caustic_rgb, caustic_light.a);
         }
-        let src = vec4<f32>(shadow_rgb, s.color.a * cov * (1.0 - inside_shape));
+        let src = vec4<f32>(shadow_rgb, s.color.a * cov * (1.0 - shape_alpha));
         result = blend_over(result, src);
     }
 
@@ -2106,89 +2182,29 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         fill_color = blend_over(fill_color, bevel);
     }
 
-    // Shape alpha for the main fill
-    let shape_alpha = 1.0 - smoothstep(-aa_width, aa_width, dist);
-
     // -------------------------------------------------------------------------
     // 4. Border
+    //
+    // The annulus is what the silhouette covers and the fill does not. With no
+    // border `bw` is zero, so `fill_cov` and `shape_alpha` are the same coverage
+    // and the annulus vanishes — one expression covers both cases.
+    //
+    // The two cover disjoint parts of the pixel, so their contributions *add*.
+    // Compositing one over the other instead would treat the coverages as
+    // independent and drop the overlap term, so a pixel split half-and-half
+    // between stroke and fill reached 0.75 opacity rather than 1.0 — a seam
+    // along the stroke's inner edge, worst around the corner arcs, and a
+    // silhouette that shifted the moment a border was added.
+    //
+    // Within the annulus the border paints over the fill rather than replacing
+    // it: a background extends under the border box (CSS background-clip).
     // -------------------------------------------------------------------------
-    var final_color = fill_color;
-
-    if mat.border_width > 0.0 {
-        // Quantise the width to a whole number of device pixels so every equal
-        // border renders the same device thickness regardless of sub-pixel
-        // position — the "invasion of the border snappers" bug is deriving the
-        // width from two independently-rounded edges; we set it directly. Only
-        // borders that are already at least one device pixel are rounded; a
-        // genuinely sub-pixel border (e.g. a 0.5px glass rim) is left exact, so
-        // quantising never *thickens* an intentionally-hairline stroke — it is
-        // uniformly faint, which is not the snapper bug. `border_width` is
-        // logical and `frame.scale` is logical→device. A no-op at integer scale
-        // with integer widths; it bites at fractional scale.
-        let dev_bw = mat.border_width * frame.scale;
-        let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0) / frame.scale;
-        let inner_dist = dist + bw;
-        let px = aa_iso;
-
-        // The border is a conserved partition of the shape's coverage: the annulus
-        // takes outer_cov - inner_cov and the fill takes inner_cov, so the two
-        // never double-count and a grid-aligned hairline saturates. The coverages
-        // are a one-pixel box filter of the signed distance — analytically exact
-        // for a straight edge, but it over-counts a convex curved edge, which
-        // pinches the border and lets the fill encroach at rounded corners.
-        //
-        // Recover the true area coverage there by supersampling: average an
-        // 8x grid of sub-pixel offsets, evaluating the real SDF at each. Curvature
-        // is captured for every shape with no per-shape math. Confine the 8x eval
-        // to the stroke band — interior and exterior are flat, so one sample is
-        // exact and the band gate keeps the cost off the rest of the quad. Eight
-        // samples give 0.125 coverage steps, so a border animating sub-pixel on a
-        // 1x display resolves smoothly instead of crawling between coarse levels.
-        var outer_cov: f32;
-        var inner_cov: f32;
-        if abs(dist + 0.5 * bw) < 0.5 * bw + 2.0 * px {
-            // D3D standard 8x MSAA sample positions, in pixel units (1/16 grid).
-            var offs = array<vec2<f32>, 8>(
-                vec2<f32>(0.0625, -0.1875),
-                vec2<f32>(-0.0625, 0.1875),
-                vec2<f32>(0.3125, 0.0625),
-                vec2<f32>(-0.1875, -0.3125),
-                vec2<f32>(-0.3125, 0.3125),
-                vec2<f32>(-0.4375, -0.0625),
-                vec2<f32>(0.1875, 0.4375),
-                vec2<f32>(0.4375, -0.4375),
-            );
-            // Point-sample the geometry (hard inside/outside test) at each offset;
-            // the average across the grid IS the reconstruction filter, giving the
-            // true fractional pixel area. A per-sample box filter would blur twice
-            // — a 1px AA then averaged over the offset spread — and desaturate.
-            var oc = 0.0;
-            var ic = 0.0;
-            for (var i = 0u; i < 8u; i = i + 1u) {
-                let sp = skewed_pos + offs[i].x * px_dx + offs[i].y * px_dy;
-                let d = calculate_shape_sdf(
-                    sp, half_size, radii, in.shape_type,
-                    in.polygon_id, in.vertex_count, mat.corner_smoothing
-                );
-                oc = oc + select(0.0, 1.0, d < 0.0);       // inside the shape
-                ic = ic + select(0.0, 1.0, d + bw < 0.0);  // inside the fill
-            }
-            outer_cov = oc * 0.125;
-            inner_cov = ic * 0.125;
-        } else {
-            outer_cov = clamp(0.5 - dist / px, 0.0, 1.0);
-            inner_cov = clamp(0.5 - inner_dist / px, 0.0, 1.0);
-        }
-        let border_alpha = outer_cov - inner_cov;
-
-        let border_contribution = vec4<f32>(mat.border_color.rgb, mat.border_color.a * border_alpha);
-        let fill_contribution = vec4<f32>(fill_color.rgb, fill_color.a * inner_cov);
-
-        final_color = blend_over(fill_contribution, border_contribution);
-    } else {
-        // No border, just apply shape alpha
-        final_color = vec4<f32>(fill_color.rgb, fill_color.a * shape_alpha);
-    }
+    let border_alpha = shape_alpha - fill_cov;
+    let stroked = blend_over(fill_color, mat.border_color);
+    let covered = vec4<f32>(stroked.rgb * stroked.a, stroked.a) * border_alpha
+        + vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a) * fill_cov;
+    // Back to the non-premultiplied form the rest of the pipeline blends in.
+    let final_color = vec4<f32>(covered.rgb / max(covered.a, 0.0001), covered.a);
 
     // Composite final color over shadow
     result = blend_over(result, final_color);
@@ -2224,7 +2240,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             );
             inner_cov = gaussian_coverage(sd, s.sigma);
         }
-        let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * inside_shape);
+        let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * shape_alpha);
         result = blend_over(result, src);
     }
 
@@ -2333,7 +2349,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         // Normalized z from clip position (0=near, 1=far)
         let z_norm = in.clip_position.z;
         // Shape alpha for masking debug output to visible shapes
-        let debug_alpha = smoothstep(aa_width, -aa_width, dist);
+        let debug_alpha = smoothstep(aa_iso, -aa_iso, dist);
 
         if frame.debug_mode == 1u {
             // Z-index heatmap: blue(near) → cyan → green → yellow → red(far)
@@ -2459,23 +2475,31 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     // Feather (extra soft-edge width) encoded in the quad's color alpha channel.
     // 0.0 = crisp AA edge, >0 = additionally softened edge.
     //
-    // A crisp mask (no feather) must put 50% coverage exactly on the shape
-    // boundary (dist = 0), like the direct SDF path (fs_main,
-    // `smoothstep(-aa, aa)`). The old edge ran `smoothstep(-feather, 0)` with a
-    // 0.5px floor, putting 50% coverage at dist = -0.25 — so a mask-clipped
-    // corner rendered ~0.25px tighter than an SDF-drawn one, and a rounded
-    // border wrapping clipped content showed mismatched corner radii (visible at
-    // HiDPI).
+    // A crisp mask must be the same edge the direct SDF path draws, or a rounded
+    // border wrapping clipped content shows mismatched corner radii (visible at
+    // HiDPI). So it is the same `shape_coverage`, not an imitation of it: the
+    // mask lands on the shape's true per-pixel area, corner arcs included.
     //
-    // The AA half-width `aa` is centred on the boundary; an intentional feather
-    // pulls the *upper* edge back to 0 and extends the *lower* edge inward, so
-    // wide feathers keep the original inward-only falloff (staying within the
-    // mask's render-target bounds). For any feather ≥ aa this is identical to
-    // the old `smoothstep(-feather, 0)`; only the crisp case moves.
+    // A feathered mask is a different thing — a deliberate soft falloff, not an
+    // edge reconstruction — so it keeps its inward-only ramp, which stays within
+    // the mask's render-target bounds. The two meet where the feather reaches the
+    // AA floor.
     let aa = max(fwidth(dist), 0.5);
-    let lo = -max(in.color.a, aa);     // inward extent (feather, ≥ aa floor)
-    let hi = max(aa - in.color.a, 0.0); // +aa when crisp → centred AA; 0 once feathered
-    let alpha = 1.0 - smoothstep(lo, hi, dist);
+    let probe = ShapeProbe(
+        skewed_pos,
+        half_size,
+        radii,
+        dpdx(skewed_pos),
+        dpdy(skewed_pos),
+        dist,
+        max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5),
+        in.shape_type,
+        in.polygon_id,
+        in.vertex_count,
+        mat.corner_smoothing,
+    );
+    let feathered = 1.0 - smoothstep(-max(in.color.a, aa), 0.0, dist);
+    let alpha = select(shape_coverage(probe, 0.0), feathered, in.color.a > 0.0);
 
     return vec4<f32>(alpha, 0.0, 0.0, 1.0);
 }

@@ -103,7 +103,10 @@ impl DropShadowPipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drop Shadow Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/drop_shadow.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/drop_shadow.wgsl"))
+                    .into(),
+            ),
         });
 
         let uniform_bind_group_layout =

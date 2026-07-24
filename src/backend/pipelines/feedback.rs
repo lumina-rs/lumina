@@ -144,7 +144,9 @@ impl FeedbackPipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Feedback Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/feedback.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/feedback.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)

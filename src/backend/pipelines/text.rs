@@ -112,7 +112,9 @@ impl TextPipeline {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Text Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/text.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/text.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0) — dynamic offset so each
@@ -465,7 +467,10 @@ impl StyledTextPipeline {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Styled Text Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/styled_text.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/styled_text.wgsl"))
+                    .into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0) — dynamic offset so each

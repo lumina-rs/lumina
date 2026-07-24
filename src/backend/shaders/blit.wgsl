@@ -131,6 +131,26 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return max(max(d_tl, d_tr), max(d_br, d_bl));
 }
 
+// Coverage of the clip shape at this fragment.
+//
+// `p` is in device pixels, so one pixel is one unit of distance: the prelude's
+// cell offsets apply directly and no derivatives are involved, unlike the
+// shape-space path in sdf.wgsl. Same estimator either way, so a rounded clip
+// lands on the same edge as a border drawn around it.
+fn clip_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
+    let dist = sd_rounded_box(p, half_size, radii);
+    if !coverage_needs_grid(dist, 1.0) {
+        return coverage_single(dist, 1.0);
+    }
+
+    var covered = 0.0;
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let d = sd_rounded_box(p + coverage_cell_offset(i), half_size, radii);
+        covered = covered + coverage_cell_area(d, 1.0);
+    }
+    return covered / f32(COVERAGE_CELL_COUNT);
+}
+
 // Calculate alpha for SDF-based masking with anti-aliasing
 fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     // Check if masking is enabled (clip_rect has non-zero size)
@@ -150,12 +170,7 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     let p = frag_pos - clip_center;
 
-    // Calculate SDF
-    let half_size = clip_size * 0.5;
-    let dist = sd_rounded_box(p, half_size, uniforms.corner_radii);
-
-    // Anti-aliased edge (1 pixel transition)
-    return 1.0 - smoothstep(-1.0, 1.0, dist);
+    return clip_coverage(p, clip_size * 0.5, uniforms.corner_radii);
 }
 
 // Simple copy with tint.

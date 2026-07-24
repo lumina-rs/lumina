@@ -56,18 +56,25 @@ fn peak_luma(px: &[u8], w: u32, x0: u32, x1: u32, y0: u32, y1: u32) -> u8 {
 /// The old `outer * inner` product capped a grid-aligned 2px stroke at 0.844
 /// coverage — sRGB byte ~237 — so both the absolute-saturation and the
 /// corner-vs-edge uniformity assertions below would fail on it.
-/// A 1px border must stay as solid at its rounded corners as on its straight
-/// sides. A single-sample box filter of the signed distance is exact for a
-/// straight edge but over-counts a convex curved edge, so it pinches the border
-/// and lets the fill encroach at rounded corners — the corner reads thin and
-/// washed while the axis-aligned sides stay saturated. The border coverage
-/// supersamples the true area across the stroke band (an 8x grid of the real
-/// SDF), which is curvature-exact, so the corner peak matches the edge.
-/// Guards the 1px case the 2px `..._perimeter` test can't: a 2px stroke
-/// saturates even with the pinch.
+/// A 1px border must cover its true area at a rounded corner.
+///
+/// A single-sample box filter of the signed distance is exact for a straight
+/// edge but over-counts a convex curved one, so it pinched the border and let
+/// the fill encroach at rounded corners — the corner read thin and washed at
+/// ~219 while the axis-aligned sides stayed saturated. Guards the 1px case the
+/// 2px `..._perimeter` test can't: a 2px stroke saturates even with the pinch.
+///
+/// The target is the true area, not parity with the straight edge. Where the
+/// arc runs at 45 degrees the 1px stroke crosses the pixel diagonally, so its
+/// band `|x + y| < 1/sqrt(2)` leaves two corner triangles of the unit pixel
+/// uncovered: area = 1 - 2 * (1 - 0.7071)^2 / 2 = 0.914, which is sRGB byte 245.
+/// A grid-aligned straight edge covers the whole pixel and reads 255. Demanding
+/// the two match would be demanding 9% more ink than the geometry has — the
+/// previous 8x point-sampled estimator did round it up to 255, having landed all
+/// eight of its samples inside the band.
 #[test]
 #[ignore = "requires GPU backend"]
-fn thin_border_corner_matches_straight_edge() {
+fn thin_border_corner_covers_its_true_area() {
     // 1px white border, large radius so the top-left arc has a clean 45-degree
     // run. Corner center = (left+R, top+R) = (70,70); the 45-degree outer point
     // is at (70 - R/sqrt2, 70 - R/sqrt2) ~= (41.7, 41.7).
@@ -103,17 +110,69 @@ fn thin_border_corner_matches_straight_edge() {
     let edge = peak(98, 103, 26, 40); // mid top straight edge, band ~y=30
     let corner = peak(38, 46, 38, 46); // 45-degree arc point ~(42,42)
 
-    // Supersampling holds both at full saturation (255/255); a single-sample box
-    // filter pinches the corner to ~219 here.
     assert!(
         edge >= 250,
         "straight edge of a 1px border must saturate; got {edge}"
     );
     assert!(
-        corner >= 250 && edge - corner <= 5,
-        "1px border corner must stay uniform with the straight edge; \
+        (241..=249).contains(&corner),
+        "1px border corner must cover its true diagonal area (0.914 -> byte 245); \
          edge={edge} corner={corner} (a single-sample box filter pinches it to ~219)"
     );
+}
+
+/// A bordered shape whose fill and border share one opaque colour must render as
+/// one solid silhouette — no seam where the annulus meets the fill.
+///
+/// The border coverage supersamples the SDF at offsets built from `dpdx/dpdy` of
+/// the fragment position. Those derivatives are written above the interior-fill
+/// elision but were read only below it, so the backend evaluated them at the
+/// read: inside a 2x2 quad straddling the elision threshold, where the elided
+/// lanes have already returned and their registers are dead. The garbage offsets
+/// dropped the fill's coverage to ~0.74 for one row just inside the stroke — a
+/// faint ring around every thin-bordered element.
+///
+/// It only fires when the threshold `-(aa*2 + aa_iso*2 + reach + border_width)`
+/// falls *inside* a quad rather than between two, so the parity of the shape's
+/// position decides it: at `top = 30` widths 1 and 3 rang and 2 was clean; at
+/// `top = 31` exactly the reverse. Both parities are covered here.
+#[test]
+#[ignore = "requires GPU backend"]
+fn bordered_fill_has_no_interior_seam() {
+    for top in [30.0f32, 31.0] {
+        for bw in [1.0f32, 2.0, 3.0] {
+            let rect = View::new().with_style(move |s| {
+                s.absolute()
+                    .top(top)
+                    .left(30.0)
+                    .width(140.0)
+                    .height(140.0)
+                    .corner_radius(40.0)
+                    .background(Color::WHITE)
+                    .border(bw, Color::WHITE)
+            });
+            let root = View::new()
+                .with_style(|s| s.width(200.0).height(200.0))
+                .child(rect);
+            let px = render_pixels(200, 200, root);
+
+            // Down the middle of the top edge, from the first covered row to well
+            // past the elision threshold. Every row is interior to a white-on-white
+            // shape, so every row must be white.
+            let start = top as u32;
+            let dark = peak_luma(&px, 200, 100, 101, start, start + 10);
+            let min = (start..start + 10)
+                .map(|y| px[((y * 200 + 100) * 4) as usize])
+                .min()
+                .unwrap_or(0);
+            assert_eq!(
+                (dark, min),
+                (255, 255),
+                "white fill under a white {bw}px border at top={top} must be solid; \
+                 darkest row byte {min} (a dead-lane derivative rings it at ~188)"
+            );
+        }
+    }
 }
 
 #[test]

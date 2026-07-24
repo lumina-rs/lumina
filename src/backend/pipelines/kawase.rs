@@ -89,7 +89,9 @@ impl KawasePipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Kawase Blur Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/kawase.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/kawase.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)
@@ -421,7 +423,9 @@ impl KawasePipeline {
     ) -> KawaseStencilPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Kawase Blur Shader (Stencil)"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/kawase.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/kawase.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)

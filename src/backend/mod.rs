@@ -62,6 +62,7 @@ pub mod pipelines;
 pub mod polygon_buffer;
 pub mod readback;
 pub mod render_targets;
+pub mod shaders;
 pub mod style_buffer;
 pub mod textures;
 

@@ -117,7 +117,10 @@ impl DualFilterPipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("DualFilter Blur Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/dual_filter.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/dual_filter.wgsl"))
+                    .into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)
@@ -598,7 +601,10 @@ impl DualFilterPipeline {
     ) -> DualFilterStencilPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("DualFilter Blur Shader (Stencil)"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/dual_filter.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/dual_filter.wgsl"))
+                    .into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)
