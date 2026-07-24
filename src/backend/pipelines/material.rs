@@ -367,6 +367,11 @@ pub struct MaterialPipeline {
     /// Dynamic uniform buffer for multi-region rendering.
     /// Sized for `max_regions * ALIGNED_UNIFORM_SIZE` bytes.
     dynamic_uniform_buffer: wgpu::Buffer,
+    /// Dynamic uniform bind group layout (group 0).
+    /// Stored so `set_max_regions` can rebind a resized buffer without
+    /// rebuilding the pipeline (which would drop the polygon binding
+    /// installed by `update_polygon_buffer`).
+    dynamic_uniform_bind_group_layout: wgpu::BindGroupLayout,
     /// Bind group for dynamic uniform buffer (uses dynamic offsets).
     dynamic_uniform_bind_group: wgpu::BindGroup,
     /// Maximum number of regions this pipeline supports.
@@ -858,25 +863,8 @@ impl MaterialPipeline {
 
         // Create dynamic uniform buffer for multi-region mode
         let max_regions = max_regions.max(1);
-        let dynamic_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Dynamic Uniform Buffer"),
-            size: (max_regions as u64) * ALIGNED_UNIFORM_SIZE,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let dynamic_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Material Dynamic Uniform Bind Group"),
-            layout: &dynamic_uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &dynamic_uniform_buffer,
-                    offset: 0,
-                    size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
-                }),
-            }],
-        });
+        let (dynamic_uniform_buffer, dynamic_uniform_bind_group) =
+            Self::create_dynamic_uniforms(device, &dynamic_uniform_bind_group_layout, max_regions);
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Uniform Bind Group"),
@@ -923,6 +911,7 @@ impl MaterialPipeline {
             cached_temporal_bind_groups: RefCell::new(HashMap::new()),
             // Multi-region support
             dynamic_uniform_buffer,
+            dynamic_uniform_bind_group_layout,
             dynamic_uniform_bind_group,
             max_regions,
             dynamic_material_pipeline,
@@ -1479,6 +1468,63 @@ impl MaterialPipeline {
     /// Returns the maximum number of regions this pipeline supports.
     pub fn max_regions(&self) -> usize {
         self.max_regions
+    }
+
+    /// Allocates the dynamic uniform buffer for `max_regions` and binds it.
+    fn create_dynamic_uniforms(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        max_regions: usize,
+    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Material Dynamic Uniform Buffer"),
+            size: (max_regions as u64) * ALIGNED_UNIFORM_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material Dynamic Uniform Bind Group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
+                }),
+            }],
+        });
+
+        (buffer, bind_group)
+    }
+
+    /// Resizes the region uniform buffer so the pipeline can composite
+    /// `max_regions` backdrop regions per frame.
+    ///
+    /// Only the dynamic uniform buffer, its bind group, and the index allocator
+    /// change — the render pipelines and the auxiliary bind group (blue noise +
+    /// polygon storage) are left intact, so a resize cannot silently unbind the
+    /// polygon buffer installed by
+    /// [`update_polygon_buffer`](Self::update_polygon_buffer).
+    ///
+    /// Call between frames: any [`RegionIndex`] from the current frame refers to
+    /// the old buffer.
+    pub fn set_max_regions(&mut self, device: &wgpu::Device, max_regions: usize) {
+        let max_regions = max_regions.max(1);
+        if max_regions == self.max_regions {
+            return;
+        }
+
+        let (buffer, bind_group) = Self::create_dynamic_uniforms(
+            device,
+            &self.dynamic_uniform_bind_group_layout,
+            max_regions,
+        );
+        self.dynamic_uniform_buffer = buffer;
+        self.dynamic_uniform_bind_group = bind_group;
+        self.max_regions = max_regions;
+        self.region_allocator.borrow_mut().set_capacity(max_regions);
     }
 
     /// Updates the polygon storage buffer in the auxiliary bind group.

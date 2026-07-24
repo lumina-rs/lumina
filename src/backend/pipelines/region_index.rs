@@ -88,6 +88,16 @@ impl RegionIndexAllocator {
         self.capacity
     }
 
+    /// Resizes the allocator to match a resized uniform buffer.
+    ///
+    /// The generation is preserved, so indices handed out this frame stay
+    /// detectable as stale next frame — a reset to generation 0 could alias
+    /// with indices from the pipeline's first frame.
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity;
+        self.count = self.count.min(capacity);
+    }
+
     /// Returns the number of indices allocated in the current frame.
     pub fn allocated_count(&self) -> usize {
         self.count

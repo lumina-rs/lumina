@@ -89,7 +89,9 @@ pub use overlay::OverlayCompositor;
 pub use profiler::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
 };
-pub use region_blur_pool::{DEFAULT_MAX_REGIONS, ExpandedRect, MAX_REGIONS_LIMIT, RegionBlurPool};
+pub use region_blur_pool::{
+    DEFAULT_MAX_REGIONS, ExpandedRect, MAX_REGIONS_LIMIT, RegionBlurPool, clamp_max_regions,
+};
 pub use request::{
     AutoBackdropRequest, BackdropRequest, FadeComposite, InstanceBackdropRequest,
     InstanceRenderRequest, RenderRequest, RttComposite,

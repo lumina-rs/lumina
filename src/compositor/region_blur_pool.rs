@@ -34,6 +34,15 @@ pub const DEFAULT_MAX_REGIONS: usize = 8;
 /// Absolute maximum regions supported (for validation).
 pub const MAX_REGIONS_LIMIT: usize = 16;
 
+/// Clamps a requested region capacity into the supported `1..=`[`MAX_REGIONS_LIMIT`] range.
+///
+/// Every entry point that accepts a capacity from a caller funnels through here,
+/// so an out-of-range request degrades to the nearest supported capacity instead
+/// of allocating a texture array the pool cannot address.
+pub fn clamp_max_regions(max_regions: usize) -> usize {
+    max_regions.clamp(1, MAX_REGIONS_LIMIT)
+}
+
 /// Bucket size for texture dimension rounding (64 pixels).
 pub const BUCKET_SIZE: u32 = 64;
 
@@ -461,13 +470,11 @@ impl RegionBlurPool {
     ///
     /// # Arguments
     /// * `device` - The WGPU device
-    /// * `max_regions` - Maximum number of simultaneous regions (default: 8, max: 16)
+    /// * `max_regions` - Maximum number of simultaneous regions, clamped to
+    ///   `1..=`[`MAX_REGIONS_LIMIT`]
     /// * `width` - Width of each blur target in pixels (at downsample resolution)
     /// * `height` - Height of each blur target in pixels (at downsample resolution)
     /// * `format` - Texture format (should match other render targets)
-    ///
-    /// # Panics
-    /// Panics if `max_regions` exceeds `MAX_REGIONS_LIMIT` (16).
     pub fn new(
         device: &wgpu::Device,
         max_regions: usize,
@@ -475,14 +482,7 @@ impl RegionBlurPool {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> Self {
-        assert!(
-            max_regions <= MAX_REGIONS_LIMIT,
-            "max_regions ({}) exceeds limit ({})",
-            max_regions,
-            MAX_REGIONS_LIMIT
-        );
-
-        let requested_capacity = max_regions.max(1);
+        let requested_capacity = clamp_max_regions(max_regions);
         let mut pool = TextureArrayPool::with_default_capacity();
 
         let (
@@ -653,12 +653,6 @@ impl RegionBlurPool {
     #[inline]
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
-    }
-
-    /// Checks if the pool has enough capacity for the given region count.
-    #[inline]
-    pub fn has_capacity_for(&self, region_count: usize) -> bool {
-        region_count <= self.capacity
     }
 
     /// Returns the number of texture array pairs currently in the internal pool.

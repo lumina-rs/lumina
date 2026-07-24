@@ -1357,6 +1357,23 @@ pub struct CompositorResources {
 }
 
 impl CompositorResources {
+    /// Backdrop regions this frame can actually blur and composite.
+    ///
+    /// A region needs both a blur workspace in the pool *and* a uniform slot in
+    /// the material pipeline, so the budget is the smaller of the two. They can
+    /// disagree: the pool rounds its texture-array capacity up to a bucket (4,
+    /// 8, 16), so a compositor configured for 12 regions holds 16 blur layers
+    /// but only 12 uniform slots. Taking the pool's word alone would over-admit
+    /// regions the composite pass has nowhere to draw.
+    ///
+    /// Zero when either half is absent — nothing can be composited.
+    pub(crate) fn backdrop_region_capacity(&self) -> usize {
+        match (&self.region_blur_pool, &self.material_pipeline) {
+            (Some(pool), Some(pipeline)) => pool.capacity().min(pipeline.max_regions()),
+            _ => 0,
+        }
+    }
+
     /// Prepares every owned instance buffer for a new frame.
     ///
     /// Resets each [`InstanceBuffer`]'s [`AppendWriter`] cursor to 0 and clears

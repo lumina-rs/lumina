@@ -35,6 +35,10 @@ use crate::compositor::{
 };
 use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
 
+/// Backdrop-region budget the harness builds with by default: the maximum, so
+/// multi-region visual tests are never limited by the cap.
+const DEFAULT_HARNESS_REGIONS: usize = crate::compositor::MAX_REGIONS_LIMIT;
+
 /// Error type for compositor test harness operations.
 #[derive(Debug)]
 pub enum CompositorHarnessError {
@@ -107,7 +111,27 @@ impl CompositorTestHarness {
         config: HeadlessConfig,
         golden_dir: impl AsRef<Path>,
     ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(config, golden_dir, false).await
+        Self::with_config_impl(config, golden_dir, false, DEFAULT_HARNESS_REGIONS).await
+    }
+
+    /// Like [`new`](Self::new) but with an explicit backdrop-region budget.
+    ///
+    /// The default harness is built at the maximum so multi-region tests never
+    /// trip the cap incidentally. Tests that are *about* the cap — what an
+    /// over-budget scene renders, whether raising the budget takes effect —
+    /// need to start below it.
+    pub async fn with_backdrop_regions(
+        width: u32,
+        height: u32,
+        max_regions: usize,
+    ) -> Result<Self, CompositorHarnessError> {
+        Self::with_config_impl(
+            HeadlessConfig::new(width, height),
+            "tests/golden",
+            false,
+            max_regions,
+        )
+        .await
     }
 
     /// Like [`new`](Self::new) but with text rendering enabled, for tests that
@@ -116,7 +140,13 @@ impl CompositorTestHarness {
     /// [`render_clipped_groups`](Self::render_clipped_groups).
     #[cfg(feature = "text")]
     pub async fn new_with_text(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(HeadlessConfig::new(width, height), "tests/golden", true).await
+        Self::with_config_impl(
+            HeadlessConfig::new(width, height),
+            "tests/golden",
+            true,
+            DEFAULT_HARNESS_REGIONS,
+        )
+        .await
     }
 
     /// Like [`new_with_text`](Self::new_with_text) but with a custom
@@ -127,13 +157,14 @@ impl CompositorTestHarness {
         config: HeadlessConfig,
         golden_dir: impl AsRef<Path>,
     ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(config, golden_dir, true).await
+        Self::with_config_impl(config, golden_dir, true, DEFAULT_HARNESS_REGIONS).await
     }
 
     async fn with_config_impl(
         config: HeadlessConfig,
         golden_dir: impl AsRef<Path>,
         enable_text: bool,
+        max_backdrop_regions: usize,
     ) -> Result<Self, CompositorHarnessError> {
         let width = config.width;
         let height = config.height;
@@ -141,13 +172,12 @@ impl CompositorTestHarness {
 
         let ctx = HeadlessContext::new(config).await?;
 
-        // Use rich pipeline set to include Material pipeline for backdrop blur
-        // and increase max backdrop regions for multi-region tests
+        // Rich pipeline set so the Material pipeline exists for backdrop blur.
         let builder = Compositor::builder()
             .size(width, height)
             .scale(1.0) // Tests use scale factor 1.0 for predictable results
             .prewarm(PipelineSet::rich())
-            .max_backdrop_regions(16);
+            .max_backdrop_regions(max_backdrop_regions);
         #[cfg(feature = "text")]
         let builder = if enable_text {
             builder.with_text()

@@ -164,3 +164,265 @@ fn backdrop_config_reduced_transparency() {
     assert!((fallback.r - 0.9).abs() < 0.01);
     assert!((fallback.a - 0.95).abs() < 0.01);
 }
+
+// ============================================================================
+// Region budget: over-budget scenes degrade, they don't lose the frame
+// ============================================================================
+
+/// A striped background — high-contrast detail so a blurred region is
+/// unmistakably different from the same region left sharp.
+fn striped_background(width: f32, height: f32) -> Vec<lumina::backend::buffers::QuadInstance> {
+    use lumina::api::Color;
+    use lumina::backend::buffers::QuadInstance;
+
+    const STRIPE: f32 = 10.0;
+    let count = (width / STRIPE).ceil() as usize;
+    (0..count)
+        .map(|i| {
+            let dark = i % 2 == 0;
+            QuadInstance::new()
+                .at(i as f32 * STRIPE, 0.0)
+                .size(STRIPE, height)
+                .color(if dark {
+                    Color::srgb(0.05, 0.05, 0.15)
+                } else {
+                    Color::srgb(0.95, 0.85, 0.2)
+                })
+        })
+        .collect()
+}
+
+/// A 3x3 grid of frosted panels — the widget-gallery shape that first hit the
+/// region cap.
+fn nine_panels() -> Vec<BackdropRegion> {
+    let mut regions = Vec::with_capacity(9);
+    for row in 0..3 {
+        for col in 0..3 {
+            let x = 20.0 + col as f32 * 260.0;
+            let y = 20.0 + row as f32 * 190.0;
+            regions
+                .push(BackdropRegion::frosted_glass(x, y, 240.0, 170.0).with_corner_radius(16.0));
+        }
+    }
+    regions
+}
+
+/// Center pixel of the panel at grid slot `index`, as a byte offset into a
+/// row-major RGBA readback.
+fn panel_center_offset(index: usize, width: u32) -> usize {
+    let (col, row) = (index % 3, index / 3);
+    let x = (20.0 + col as f32 * 260.0 + 120.0) as u32;
+    let y = (20.0 + row as f32 * 190.0 + 85.0) as u32;
+    ((y * width + x) * 4) as usize
+}
+
+/// Nine glass panels against a four-region budget must still produce a frame.
+/// Before backdrop budgeting this returned `TooManyBackdropRegions` before the
+/// render pass was even set up, so the window came up black — no clear, no
+/// content, one line on stderr per frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn over_budget_backdrop_regions_still_render_a_frame() {
+    use lumina::testing::CompositorTestHarness;
+
+    let mut harness = pollster::block_on(CompositorTestHarness::with_backdrop_regions(800, 600, 4))
+        .expect("create harness");
+
+    let regions = nine_panels();
+    assert!(
+        regions.len() > harness.compositor().max_backdrop_regions().unwrap(),
+        "test needs an over-budget scene"
+    );
+
+    let pixels = harness
+        .render_with_backdrop(
+            &striped_background(800.0, 600.0),
+            &regions,
+            &[],
+            wgpu::Color::BLACK,
+        )
+        .expect("an over-budget scene must still render");
+
+    // The striped background proves content drew: a frame that aborted before
+    // its render pass leaves the target untouched (uniform), and one that
+    // cleared but drew nothing leaves it uniformly black.
+    let distinct: std::collections::HashSet<[u8; 4]> = pixels
+        .chunks_exact(4)
+        .map(|p| [p[0], p[1], p[2], p[3]])
+        .collect();
+    assert!(
+        distinct.len() > 4,
+        "frame has only {} distinct colors — content did not render",
+        distinct.len()
+    );
+}
+
+/// `set_max_backdrop_regions` must raise the *whole* capacity chain. It used to
+/// recreate only the blur texture pool, leaving the material pipeline's uniform
+/// allocator at its original size — so the next frame hit the identical
+/// capacity error and the knob appeared to do nothing.
+#[test]
+#[ignore = "requires GPU backend"]
+fn runtime_setter_raises_the_blur_budget_for_real() {
+    use lumina::testing::CompositorTestHarness;
+
+    let mut harness = pollster::block_on(CompositorTestHarness::with_backdrop_regions(800, 600, 4))
+        .expect("create harness");
+
+    let (width, _) = harness.dimensions();
+    let background = striped_background(800.0, 600.0);
+    let regions = nine_panels();
+    let last = regions.len() - 1;
+
+    let before = harness
+        .render_with_backdrop(&background, &regions, &[], wgpu::Color::BLACK)
+        .expect("render at the narrow budget");
+
+    let device = harness.device().clone();
+    harness
+        .compositor_mut()
+        .set_max_backdrop_regions(&device, regions.len())
+        .expect("raise the budget");
+    assert!(
+        harness.compositor().max_backdrop_regions().unwrap() >= regions.len(),
+        "reported capacity must cover the raised budget"
+    );
+
+    let after = harness
+        .render_with_backdrop(&background, &regions, &[], wgpu::Color::BLACK)
+        .expect("render at the raised budget");
+
+    // The ninth panel was over budget before and blurred after, so its center
+    // must change. The first four fit both budgets and must not.
+    let over_budget = panel_center_offset(last, width);
+    assert_ne!(
+        before[over_budget..over_budget + 4],
+        after[over_budget..over_budget + 4],
+        "the ninth panel did not gain its blur — the runtime setter left the \
+         material pipeline's region allocator behind"
+    );
+
+    let within_budget = panel_center_offset(0, width);
+    assert_eq!(
+        before[within_budget..within_budget + 4],
+        after[within_budget..within_budget + 4],
+        "panels that fit the original budget must render identically"
+    );
+}
+
+/// Region capacity is clamped, not asserted: a caller asking for more than
+/// `MAX_REGIONS_LIMIT` gets the limit rather than a panic out of the pool.
+#[test]
+#[ignore = "requires GPU backend"]
+fn runtime_setter_clamps_instead_of_panicking() {
+    use lumina::testing::CompositorTestHarness;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("create harness");
+    let device = harness.device().clone();
+
+    harness
+        .compositor_mut()
+        .set_max_backdrop_regions(&device, 10_000)
+        .expect("clamped, not rejected");
+    assert_eq!(
+        harness.compositor().max_backdrop_regions(),
+        Some(MAX_REGIONS_LIMIT)
+    );
+
+    harness
+        .compositor_mut()
+        .set_max_backdrop_regions(&device, 0)
+        .expect("clamped, not rejected");
+    assert_eq!(harness.compositor().max_backdrop_regions(), Some(1));
+}
+
+/// The clipped path — the one a view tree of glass cards renders through —
+/// budgets its regions per stratum. Nine sibling cards at the same z merge into
+/// a single stratum, so the trim happens inside it: the first four blur, the
+/// rest keep their card and lose only the blur behind it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_path_over_budget_trims_regions_not_the_frame() {
+    use lumina::api::{Color, Quad};
+    use lumina::backend::materials::Material;
+    use lumina::layout::ClippedQuadGroup;
+    use lumina::testing::CompositorTestHarness;
+
+    fn group(quads: Vec<Quad>) -> ClippedQuadGroup {
+        ClippedQuadGroup {
+            filter: None,
+            clip_rect: None,
+            clip_shapes: vec![],
+            alpha_mask: None,
+            quads,
+            overlay_index: None,
+            screen_layer: None,
+            shared_element: false,
+            isolated_layer: None,
+            scroll_container_key: None,
+        }
+    }
+
+    let mut harness = pollster::block_on(CompositorTestHarness::with_backdrop_regions(800, 600, 4))
+        .expect("create harness");
+    let (width, _) = harness.dimensions();
+
+    // Stripes as z=0 content, then nine glass cards sharing z=1.
+    let stripes: Vec<Quad> = (0..80)
+        .map(|i| {
+            Quad::new()
+                .at(i as f32 * 10.0, 0.0)
+                .z(0.0)
+                .size(10.0, 600.0)
+                .color(if i % 2 == 0 {
+                    Color::srgb(0.05, 0.05, 0.15)
+                } else {
+                    Color::srgb(0.95, 0.85, 0.2)
+                })
+        })
+        .collect();
+
+    let cards: Vec<Quad> = (0..9)
+        .map(|i| {
+            let (col, row) = (i % 3, i / 3);
+            Quad::new()
+                .at(20.0 + col as f32 * 260.0, 20.0 + row as f32 * 190.0)
+                .z(1.0)
+                .size(240.0, 170.0)
+                .corner_radius(16.0)
+                .with_material(Material::glass_clear())
+        })
+        .collect();
+
+    let groups = vec![group(stripes), group(cards)];
+
+    let before = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("an over-budget clipped scene must still render");
+
+    let device = harness.device().clone();
+    harness
+        .compositor_mut()
+        .set_max_backdrop_regions(&device, 9)
+        .expect("raise the budget");
+
+    let after = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("render at the raised budget");
+
+    let over_budget = panel_center_offset(8, width);
+    assert_ne!(
+        before[over_budget..over_budget + 4],
+        after[over_budget..over_budget + 4],
+        "the ninth card never gained its blur — the clipped path is not \
+         budgeting per stratum"
+    );
+
+    let within_budget = panel_center_offset(0, width);
+    assert_eq!(
+        before[within_budget..within_budget + 4],
+        after[within_budget..within_budget + 4],
+        "cards that fit the original budget must render identically"
+    );
+}
