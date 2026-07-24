@@ -130,7 +130,10 @@ impl VibrantTextPipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Vibrant Text Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/vibrant_text.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/vibrant_text.wgsl"))
+                    .into(),
+            ),
         });
 
         // Uniform bind group layout (group 0) — dynamic offset so each pass

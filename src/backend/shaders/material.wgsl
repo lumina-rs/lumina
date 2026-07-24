@@ -1205,6 +1205,35 @@ fn sdf_gradient_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, 
     return vec2<f32>(gx, gy);
 }
 
+// Coverage of the clip shape at this fragment.
+//
+// `p` is in device pixels (already counter-rotated into the shape's local
+// space), so one pixel is one unit of distance: the prelude's cell offsets apply
+// directly and no derivatives are involved, unlike the shape-space path in
+// sdf.wgsl. Same estimator either way, so a rounded clip lands on the same edge
+// as a border drawn around it.
+fn clip_coverage(
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32,
+    shape_type: u32,
+) -> f32 {
+    let dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
+    if !coverage_needs_grid(dist, 1.0) {
+        return coverage_single(dist, 1.0);
+    }
+
+    var covered = 0.0;
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let d = sdf_for_shape(
+            p + coverage_cell_offset(i), half_size, radii, smoothing, shape_type
+        );
+        covered = covered + coverage_cell_area(d, 1.0);
+    }
+    return covered / f32(COVERAGE_CELL_COUNT);
+}
+
 // Calculate alpha for SDF-based masking with anti-aliasing
 fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     // Check if masking is enabled (clip_rect has non-zero size)
@@ -1243,13 +1272,14 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
         );
     }
 
-    // Calculate SDF based on shape type (in un-rotated local space)
-    let half_size = clip_size * 0.5;
-    let corner_smoothing = uniforms.corner_smoothing.x;
-    let dist = sdf_for_shape(p, half_size, uniforms.corner_radii, corner_smoothing, shape_type);
-
-    // Anti-aliased edge (1 pixel transition)
-    return 1.0 - smoothstep(-1.0, 1.0, dist);
+    // Coverage of the clip shape (in un-rotated local space)
+    return clip_coverage(
+        p,
+        clip_size * 0.5,
+        uniforms.corner_radii,
+        uniforms.corner_smoothing.x,
+        shape_type,
+    );
 }
 
 // ============================================================================

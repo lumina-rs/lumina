@@ -10,10 +10,10 @@
 //! then fails WGSL validation on *every* WebGPU browser at shader-module
 //! creation. Only the browser's own validator closes it.
 //!
-//! Each `.wgsl` file under `src/backend/shaders/` is a complete module included
-//! verbatim by exactly one pipeline, so validating the files validates what
-//! ships. If shaders ever gain a prelude/composition step, this harness has to
-//! validate the composed text instead of the raw files.
+//! Each `.wgsl` file under `src/backend/shaders/` is compiled by exactly one
+//! pipeline, through `backend::shaders::compose` — which prepends the shared
+//! prelude. This harness composes them the same way, so it validates the text
+//! that ships rather than a body missing its declarations.
 //!
 //! Ignored by default (they shell out to a browser, like the golden tests do to
 //! a GPU). Run them with:
@@ -190,16 +190,20 @@ fn failure_count(report: &str) -> usize {
         .unwrap_or_else(|| panic!("malformed report from the browser:\n{report}"))
 }
 
-/// Shader sources, sorted by name so a failure list reads the same every run.
+/// Shader sources as the pipelines compile them — prelude included — sorted by
+/// name so a failure list reads the same every run. The prelude itself is not
+/// validated on its own: it is not a module, and it reaches the browser inside
+/// every shader that follows.
 fn read_shaders(dir: &Path) -> Vec<(String, String)> {
+    let prelude_name = "common.wgsl";
     let mut shaders: Vec<(String, String)> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("could not read {}: {e}", dir.display()))
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".wgsl"))
+        .filter(|name| name.ends_with(".wgsl") && name != prelude_name)
         .map(|name| {
-            let source = std::fs::read_to_string(dir.join(&name))
+            let body = std::fs::read_to_string(dir.join(&name))
                 .unwrap_or_else(|e| panic!("could not read {name}: {e}"));
-            (name, source)
+            (name, lumina::backend::shaders::compose(&body))
         })
         .collect();
     shaders.sort();

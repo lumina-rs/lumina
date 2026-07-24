@@ -117,7 +117,10 @@ impl ColorMatrixPipeline {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Color Matrix Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/color_matrix.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/color_matrix.wgsl"))
+                    .into(),
+            ),
         });
 
         let uniform_bind_group_layout =

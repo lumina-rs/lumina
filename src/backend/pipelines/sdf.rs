@@ -366,8 +366,9 @@ pub struct SdfPipeline {
     frame_uniforms_writes: Cell<u32>,
     /// Stored for creating pipeline variants
     pipeline_layout: wgpu::PipelineLayout,
-    /// Stored for creating pipeline variants
-    shader_source: &'static str,
+    /// Stored for creating pipeline variants, composed with the shared prelude
+    /// so a variant compiles the same text as the pipeline it varies.
+    shader_source: String,
     /// Surface format for pipeline variants
     surface_format: wgpu::TextureFormat,
 }
@@ -381,7 +382,9 @@ impl SdfPipeline {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sdf.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/sdf.wgsl")).into(),
+            ),
         });
 
         // Create texture bind group layout (group 0)
@@ -805,8 +808,8 @@ impl SdfPipeline {
                 ],
             });
 
-        // Shader source constant for creating pipeline variants
-        const SHADER_SOURCE: &str = include_str!("../shaders/sdf.wgsl");
+        // Shader source for creating pipeline variants
+        let shader_source = crate::backend::shaders::compose(include_str!("../shaders/sdf.wgsl"));
 
         Self {
             pipeline,
@@ -827,7 +830,7 @@ impl SdfPipeline {
             frame_uniforms_slot: Cell::new(0),
             frame_uniforms_writes: Cell::new(0),
             pipeline_layout,
-            shader_source: SHADER_SOURCE,
+            shader_source,
             surface_format,
         }
     }
@@ -1134,7 +1137,7 @@ impl SdfPipeline {
     ) -> SdfStencilPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Shader (Stencil Variant)"),
-            source: wgpu::ShaderSource::Wgsl(self.shader_source.into()),
+            source: wgpu::ShaderSource::Wgsl(self.shader_source.as_str().into()),
         });
 
         // Stencil write uses a dedicated fragment entry point that discards
@@ -1205,7 +1208,7 @@ impl SdfPipeline {
     pub fn create_mask_write_variant(&self, device: &wgpu::Device) -> SdfMaskWritePipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("SDF Shader (Mask Write Variant)"),
-            source: wgpu::ShaderSource::Wgsl(self.shader_source.into()),
+            source: wgpu::ShaderSource::Wgsl(self.shader_source.as_str().into()),
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

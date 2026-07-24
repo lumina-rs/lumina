@@ -64,7 +64,9 @@ impl TonemapPipeline {
         let _span = tracing::debug_span!("TonemapPipeline::new", ?target_format).entered();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Tonemap Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/tonemap.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/tonemap.wgsl")).into(),
+            ),
         });
 
         // Single bind group: texture + sampler + uniforms

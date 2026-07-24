@@ -1303,52 +1303,27 @@ struct ShapeProbe {
     corner_smoothing: f32,
 }
 
-// Cells per axis in the coverage quadrature below.
-const COVERAGE_CELLS: i32 = 3;
-
 // Fraction of this pixel covered by the shape shrunk inward by `inset` — the
 // silhouette at `inset = 0`, the fill inside a stroke at `inset = border_width`.
-//
-// A one-pixel box filter of the signed distance is analytically exact for a
-// straight edge but over-counts a convex curved one, which pinches a stroke and
-// lets the fill encroach at rounded corners. Near the edge, split the pixel into
-// a uniform grid of cells and sum each cell's own coverage, evaluating the real
-// SDF at every cell. Curvature is resolved at the cell scale, for every shape,
-// with no per-shape math and no tuning constant.
-//
-// Each cell is filtered at *its own* footprint, not the pixel's: the cell
-// filters tile the pixel, so a straight edge stays exact at any orientation and
-// a grid-aligned one still saturates. (Filtering every cell at the full pixel
-// width would blur twice — a 1px ramp, then averaged over the cell spread — and
-// desaturates a grid-aligned edge to byte 225.) Hard inside/outside tests would
-// avoid that but quantise coverage to 1/N^2, and a staircase that coarse is
-// visible as banding along a shallow edge and shifts under any resampling; the
-// per-cell ramp keeps the field smooth.
-//
-// Away from the edge coverage is flat, so one sample is exact there and the gate
-// keeps the cost to a thin ring around the boundary.
+// The estimator itself lives in the prelude; this walks the cells with the
+// shape SDF, in the shape's own space rather than device pixels.
 fn shape_coverage(probe: ShapeProbe, inset: f32) -> f32 {
     let edge = probe.dist + inset;
-    if abs(edge) > 2.0 * probe.px {
-        return clamp(0.5 - edge / probe.px, 0.0, 1.0);
+    if !coverage_needs_grid(edge, probe.px) {
+        return coverage_single(edge, probe.px);
     }
 
-    let cells = f32(COVERAGE_CELLS);
-    let cell_px = probe.px / cells;
     var covered = 0.0;
-    for (var j = 0; j < COVERAGE_CELLS; j = j + 1) {
-        for (var i = 0; i < COVERAGE_CELLS; i = i + 1) {
-            // Cell centres, from -(1/2 - 1/2N) to +(1/2 - 1/2N) of a pixel.
-            let off = (vec2<f32>(f32(i), f32(j)) + 0.5) / cells - 0.5;
-            let sp = probe.p + off.x * probe.px_dx + off.y * probe.px_dy;
-            let d = calculate_shape_sdf(
-                sp, probe.half_size, probe.radii, probe.shape_type,
-                probe.polygon_id, probe.vertex_count, probe.corner_smoothing
-            );
-            covered = covered + clamp(0.5 - (d + inset) / cell_px, 0.0, 1.0);
-        }
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let off = coverage_cell_offset(i);
+        let sp = probe.p + off.x * probe.px_dx + off.y * probe.px_dy;
+        let d = calculate_shape_sdf(
+            sp, probe.half_size, probe.radii, probe.shape_type,
+            probe.polygon_id, probe.vertex_count, probe.corner_smoothing
+        );
+        covered = covered + coverage_cell_area(d + inset, probe.px);
     }
-    return covered / (cells * cells);
+    return covered / f32(COVERAGE_CELL_COUNT);
 }
 
 // ============================================================================

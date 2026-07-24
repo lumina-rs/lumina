@@ -410,7 +410,9 @@ impl MaterialPipeline {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Material Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/material.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/material.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0) - static version for single-region mode

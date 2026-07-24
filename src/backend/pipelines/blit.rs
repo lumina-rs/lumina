@@ -216,7 +216,9 @@ impl BlitPipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Blit Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/blit.wgsl")).into(),
+            ),
         });
 
         // Create uniform bind group layout (group 0)
@@ -920,7 +922,9 @@ impl BlitPipeline {
     ) -> MaskedBlitPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Blit Shader (Masked Variant)"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/blit.wgsl")).into(),
+            ),
         });
 
         // Reuse group 0 (uniforms) and group 1 (source texture) layouts from copy_pipeline
@@ -1038,7 +1042,9 @@ impl BlitPipeline {
     ) -> PremultCompositePipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Blit Shader (Premultiplied Composite Variant)"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/blit.wgsl")).into(),
+            ),
         });
 
         // Reuse group 0 (uniforms) and group 1 (source texture) layouts.
