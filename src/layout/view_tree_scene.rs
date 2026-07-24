@@ -101,6 +101,7 @@ pub fn generate_clipped_scene(
         &mut scroll_containers,
         scene_cache,
         &mut fade_layers,
+        None,
     );
 
     // Exit ghosts: frozen primitives of presence-managed views whose keys left
@@ -247,6 +248,81 @@ pub fn generate_clipped_scene_uncached(
     scene
 }
 
+/// One keyed subtree singled out for regeneration: the root→target ancestor
+/// chain contributes traversal context only, off-path siblings are skipped,
+/// and the target subtree runs the normal walk — including its cache insert,
+/// which is the point.
+pub(super) struct ScopedTarget {
+    /// Every [`ViewId`](crate::api::ViewId) on the root→target chain, target
+    /// inclusive.
+    pub path: std::collections::HashSet<crate::api::ViewId>,
+    /// The keyed view whose subtree regenerates normally.
+    pub target: crate::api::ViewId,
+}
+
+/// Regenerates one keyed subtree's fragment into `scene_cache` — the same
+/// walk [`generate_clipped_scene`] runs tree-wide, bounded to `scope`.
+///
+/// The emitted quads/text are discarded: the product is the cache insert the
+/// target subtree performs at the end of its walk (with a fresh generation
+/// stamp), which is exactly what a shared-element morph re-clones. Ancestors
+/// on the path accumulate context (position, clips, scale, opacity, camera,
+/// text color) precisely as the tree-wide walk would, so the fragment's
+/// baked-in coordinates and its context hash agree with a full generation of
+/// the same tree — but they neither replay from nor write to the cache:
+/// replaying would stop the walk above the target, and writing would store
+/// ancestor fragments missing their off-path siblings' content.
+pub(super) fn generate_scoped_fragment(
+    tree: &ViewTree,
+    state: &InteractionContext,
+    alpha: f32,
+    scope: &ScopedTarget,
+    scene_cache: &mut super::scene_cache::SceneCache,
+) {
+    let mut raw_quads = Vec::new();
+    let mut text_items = Vec::new();
+    let mut scroll_containers = Vec::new();
+    let mut fade_layers = Vec::new();
+
+    let apply_transform = tree.effective_render_transform().is_some();
+    let transform_animating = tree
+        .effective_render_transform()
+        .is_some_and(|t| !t.is_pure_translation());
+
+    generate_clipped_scene_recursive(
+        tree,
+        state,
+        &tree.root,
+        TraversalContext {
+            pos: TraversalPosition {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_z: 0.0,
+                accumulated_scale: 1.0,
+                camera: None,
+            },
+            clip: None,
+            clip_shapes: &[],
+            alpha_mask: None,
+            filter: None,
+            inherited_text_color: None,
+            scroll_key: None,
+            apply_transform,
+            alpha,
+            accumulated_opacity: 1.0,
+            fade_capture: FadeCapture::None,
+            dynamic: transform_animating,
+        },
+        &std::collections::HashSet::new(),
+        &mut raw_quads,
+        &mut text_items,
+        &mut scroll_containers,
+        scene_cache,
+        &mut fade_layers,
+        Some(scope),
+    );
+}
+
 /// Strips the scroll-container keys the walk tags onto quad groups and
 /// re-merges the groups.
 ///
@@ -306,6 +382,7 @@ fn capture_fade_subtree(
     scene_cache: &mut super::scene_cache::SceneCache,
     fade_layers: &mut Vec<FadeLayer>,
     opacity: f32,
+    scope: Option<&ScopedTarget>,
 ) {
     let mut captured_quads = Vec::new();
     let mut captured_text = Vec::new();
@@ -323,6 +400,7 @@ fn capture_fade_subtree(
         scroll_containers,
         scene_cache,
         fade_layers,
+        scope,
     );
 
     let flattenable = ctx.clip.is_none()
@@ -399,7 +477,25 @@ fn generate_clipped_scene_recursive(
     scroll_containers: &mut Vec<ScrollContainerInfo>,
     scene_cache: &mut super::scene_cache::SceneCache,
     fade_layers: &mut Vec<FadeLayer>,
+    mut scope: Option<&ScopedTarget>,
 ) {
+    // Scoped generation (see [`generate_scoped_fragment`]): at the target the
+    // scope lifts and the subtree runs the normal walk; on the ancestor chain
+    // the walk accumulates context but must not touch the cache; everywhere
+    // else it stops.
+    let scoped_ancestor = match scope {
+        Some(s) if view.id() == s.target => {
+            scope = None;
+            false
+        }
+        Some(s) => {
+            if !s.path.contains(&view.id()) {
+                return;
+            }
+            true
+        }
+        None => false,
+    };
     let TraversalPosition {
         parent_x,
         parent_y,
@@ -453,6 +549,7 @@ fn generate_clipped_scene_recursive(
             scene_cache,
             fade_layers,
             nt.opacity,
+            scope,
         );
         return;
     }
@@ -501,6 +598,7 @@ fn generate_clipped_scene_recursive(
     // SCENE FRAGMENT CACHE: Check if this keyed subtree can be skipped
     // ===================================================================
     if let Some(ref key) = view.key
+        && !scoped_ancestor
         && !scene_cache.is_dirty(key)
         && let Some(cached) = scene_cache.get(key)
     {
@@ -1251,13 +1349,16 @@ fn generate_clipped_scene_recursive(
             scroll_containers,
             scene_cache,
             fade_layers,
+            scope,
         );
     }
 
     // ===================================================================
     // SCENE FRAGMENT CACHE: Store output for this keyed subtree
     // ===================================================================
-    if let Some(ref key) = view.key {
+    if let Some(ref key) = view.key
+        && !scoped_ancestor
+    {
         let raw_quads: Vec<_> = quads[quads_start..]
             .iter()
             .map(
@@ -1298,6 +1399,7 @@ fn generate_clipped_scene_recursive(
                 size: (base_width, base_height),
                 context_hash,
                 interaction_hash,
+                generation: 0,
             },
         );
     }

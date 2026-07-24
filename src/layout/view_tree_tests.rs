@@ -12171,6 +12171,7 @@ fn presence_ghost_strips_scroll_and_view_keys() {
         size: (50.0, 20.0),
         context_hash: 0,
         interaction_hash: 0,
+        generation: 0,
     };
 
     let mut tree = ViewTree::new(View::new()).unwrap();

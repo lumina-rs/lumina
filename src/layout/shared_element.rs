@@ -261,11 +261,33 @@ pub struct SharedElementMorph {
     pub from: SharedElementSnapshot,
     /// The new endpoint (resolved after layout / from the incoming screen).
     pub to: SharedElementSnapshot,
-    /// Whether the new endpoint's content has been bound from the scene
-    /// cache. `to.fragment` may legitimately stay empty for a content-less
-    /// destination; this flag distinguishes "not yet bound" from "bound
-    /// empty".
+    /// Whether the new endpoint's content has been bound (from the scene
+    /// cache, or seeded by a reversal carry). `to.fragment` may legitimately
+    /// stay empty for a content-less destination; this flag distinguishes
+    /// "not yet bound" from "bound empty".
     pub(super) to_content_bound: bool,
+    /// Bind gate: only destination fragments stamped strictly after this —
+    /// the destination cache's write counter at resolution — may bind.
+    /// Pre-rebuild content cached under a colliding installed-id key (the
+    /// same `transition_id` on both routes installs the same view key) is
+    /// thereby structurally unbindable, whatever order the frame's tick and
+    /// scene generation run in.
+    pub(super) to_min_generation: u64,
+    /// Stamp of the currently bound destination fragment; a newer cached
+    /// stamp re-clones it, so an animating destination flies live instead of
+    /// freezing at first bind. `None` until content from the destination's
+    /// cache binds — reversal-seeded content stays `None` because its
+    /// carried fragment predates the resolution gate by construction, so the
+    /// destination's first post-rebuild generation refreshes it.
+    pub(super) to_bound_generation: Option<u64>,
+    /// Stamp of the bound origin fragment — the screen case's outgoing-tree
+    /// counterpart of [`to_bound_generation`](Self::to_bound_generation),
+    /// compared only against the outgoing screen tree's own cache
+    /// (generations are per-cache and never comparable across trees).
+    /// `None` for rebuild morphs: their origin stopped existing at
+    /// `set_root`, so the frozen from-fragment is a ghost by definition and
+    /// never refreshes.
+    pub(super) from_bound_generation: Option<u64>,
 }
 
 impl SharedElementMorph {
@@ -508,6 +530,14 @@ pub struct SharedElementTransition {
     /// Empty for screen-synced morphs (the suppressed screen trees die with
     /// the screen transition).
     pub(super) suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)>,
+    /// Seconds of flight accumulated from tick `dt`s — the animation clock
+    /// for the screen-synced endpoint refresh. The eager match-time freeze
+    /// runs at a fresh neutral context (time `0`), so a clock that starts at
+    /// `0` and advances by `dt` continues each hero's animation phase from
+    /// exactly the frame the freeze showed. Rebuild morphs never read it:
+    /// their destination refreshes through the main tree's own generation,
+    /// which runs on the app's real clock.
+    pub(super) flight_time: f32,
 }
 
 impl SharedElementTransition {
@@ -531,6 +561,7 @@ impl SharedElementTransition {
                 TransitionState::Running
             },
             suppressed: Vec::new(),
+            flight_time: 0.0,
         }
     }
 
@@ -552,6 +583,7 @@ impl SharedElementTransition {
             progress: 0.0,
             state: TransitionState::Running,
             suppressed: Vec::new(),
+            flight_time: 0.0,
         }
     }
 
@@ -568,6 +600,7 @@ impl SharedElementTransition {
                 TransitionState::Running
             },
             suppressed: Vec::new(),
+            flight_time: 0.0,
         }
     }
 
@@ -580,6 +613,7 @@ impl SharedElementTransition {
             progress: 1.0,
             state: TransitionState::Completed,
             suppressed: Vec::new(),
+            flight_time: 0.0,
         }
     }
 
@@ -690,6 +724,12 @@ impl SharedElementTransition {
     /// the container's path is continuous through the turnaround — and each
     /// morph's new-side content bound from its carried partner, so the
     /// mid-alpha cross-fade never renders a frame without it.
+    ///
+    /// The seeded bind leaves `to_bound_generation` at `None`: the carried
+    /// fragment predates the resolution-time gate by construction, so once
+    /// the (animating or not) destination regenerates post-rebuild, the
+    /// generation-gated rebind replaces the carried content with live
+    /// content.
     fn seed_reversed(&mut self, carry: SharedReversalCarry) {
         let mut carried = carry.morphs;
         for morph in &mut self.morphs {
@@ -864,11 +904,13 @@ fn suppression_transform() -> NodeTransform {
 }
 
 /// Captures one endpoint snapshot from a live, laid-out tree with a warm
-/// scene cache (the screen-transition match path).
+/// scene cache (the screen-transition match path), paired with the cached
+/// fragment's generation stamp so the flight can tell when that tree's cache
+/// rewrites the content.
 fn snapshot_from_tree(
     tree: &super::view_tree::ViewTree,
     key: &str,
-) -> Option<SharedElementSnapshot> {
+) -> Option<(SharedElementSnapshot, u64)> {
     let fragment = tree.scene_cache_fragment(key)?;
     let bounds = Rect::new(
         fragment.position.0,
@@ -876,6 +918,7 @@ fn snapshot_from_tree(
         fragment.size.0,
         fragment.size.1,
     );
+    let generation = fragment.generation;
     let frozen = FrozenFragment::from_cached(fragment);
     let view = find_view_by_key_in(tree.root(), key)?;
     let node_opacity = tree
@@ -883,12 +926,64 @@ fn snapshot_from_tree(
         .and_then(|id| tree.node_transforms.get(&id))
         .map(|nt| nt.opacity)
         .unwrap_or(1.0);
-    Some(SharedElementSnapshot::capture(
-        view,
-        node_opacity,
-        bounds,
-        frozen,
+    Some((
+        SharedElementSnapshot::capture(view, node_opacity, bounds, frozen),
+        generation,
     ))
+}
+
+/// Per-tick screen-endpoint refresh — corners 2–3 of the stale-freeze bug:
+/// while the flight runs, each morph endpoint whose hero has animated
+/// content in its screen tree regenerates that one subtree into the tree's
+/// fragment cache (at the transition's flight clock, with a neutral
+/// interaction state — the screen-freeze rule, so hover styling still never
+/// enters the flight) and re-clones whenever the cached stamp is newer than
+/// the bound one. A static hero triggers neither the scoped generation nor
+/// the clone; an animated one pays one hero-sized generation per tick, only
+/// during the flight. Both endpoints go through the same path against their
+/// own tree's cache — generations are never compared across caches.
+pub(super) fn refresh_screen_morph_fragments(
+    transition: &mut SharedElementTransition,
+    screens: &mut super::screen_transition::ScreenTransition,
+) {
+    let mut neutral = super::InteractionContext::new();
+    neutral.set_time(transition.flight_time);
+    for morph in &mut transition.morphs {
+        refresh_screen_endpoint(
+            &mut screens.outgoing,
+            &morph.from_key,
+            &neutral,
+            &mut morph.from,
+            &mut morph.from_bound_generation,
+        );
+        refresh_screen_endpoint(
+            &mut screens.incoming,
+            &morph.to_key,
+            &neutral,
+            &mut morph.to,
+            &mut morph.to_bound_generation,
+        );
+    }
+}
+
+/// One endpoint of [`refresh_screen_morph_fragments`]: a scoped regeneration
+/// if (and only if) the hero animates, then a generation-gated re-clone.
+fn refresh_screen_endpoint(
+    tree: &mut super::view_tree::ViewTree,
+    key: &str,
+    neutral: &super::InteractionContext,
+    snapshot: &mut SharedElementSnapshot,
+    bound_generation: &mut Option<u64>,
+) {
+    if tree.key_has_animated_content(key) {
+        tree.generate_scoped_fragment(key, neutral, 1.0);
+    }
+    if let Some(fragment) = tree.scene_cache_fragment(key)
+        && bound_generation.is_none_or(|bound| fragment.generation > bound)
+    {
+        snapshot.fragment = FrozenFragment::from_cached(fragment);
+        *bound_generation = Some(fragment.generation);
+    }
 }
 
 impl super::view_tree::ViewTree {
@@ -976,6 +1071,11 @@ impl super::view_tree::ViewTree {
 
         let mut morphs = Vec::new();
         let mut suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)> = Vec::new();
+        // The bind gate: the cache's write counter at resolution. Everything
+        // stamped at or before it — notably the *old* route's fragment under
+        // a colliding installed-id key — predates this rebuild and must
+        // never bind as destination content.
+        let min_generation = self.scene_cache_generation();
         for (id, from_key, from) in pending.old {
             let Some(&key) = new_map.get(id.as_ref()) else {
                 continue; // exit-only: presence owns it
@@ -1004,6 +1104,9 @@ impl super::view_tree::ViewTree {
                     FrozenFragment::default(),
                 ),
                 to_content_bound: false,
+                to_min_generation: min_generation,
+                to_bound_generation: None,
+                from_bound_generation: None,
             });
             suppressed.push((key, prior));
         }
@@ -1078,10 +1181,12 @@ impl super::view_tree::ViewTree {
 
         let mut morphs = Vec::new();
         for (id, out_key, in_key) in pairs {
-            let Some(from) = snapshot_from_tree(&transition.outgoing, &out_key) else {
+            let Some((from, from_generation)) = snapshot_from_tree(&transition.outgoing, &out_key)
+            else {
                 continue;
             };
-            let Some(to) = snapshot_from_tree(&transition.incoming, &in_key) else {
+            let Some((to, to_generation)) = snapshot_from_tree(&transition.incoming, &in_key)
+            else {
                 continue;
             };
             morphs.push(SharedElementMorph {
@@ -1091,6 +1196,9 @@ impl super::view_tree::ViewTree {
                 from,
                 to,
                 to_content_bound: true,
+                to_min_generation: 0,
+                to_bound_generation: Some(to_generation),
+                from_bound_generation: Some(from_generation),
             });
             transition
                 .outgoing
@@ -1374,6 +1482,9 @@ mod tests {
             from: snapshot(Rect::new(24.0, 180.0, 320.0, 96.0), [12.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 800.0, 320.0), [0.0; 4], BLUE, 1.0),
             to_content_bound: true,
+            to_min_generation: 0,
+            to_bound_generation: None,
+            from_bound_generation: None,
         }
     }
 
@@ -1468,6 +1579,9 @@ mod tests {
             from: snapshot(Rect::new(0.0, 0.0, 100.0, 100.0), [50.0; 4], RED, 1.0),
             to: snapshot(Rect::new(0.0, 0.0, 100.0, 4.0), [50.0; 4], RED, 1.0),
             to_content_bound: true,
+            to_min_generation: 0,
+            to_bound_generation: None,
+            from_bound_generation: None,
         };
         let f = m.sample(0.9);
         let h = 100.0 + (4.0 - 100.0) * 0.9;
@@ -1591,6 +1705,7 @@ mod tests {
             size: (100.0, 50.0),
             context_hash: 0,
             interaction_hash: 0,
+            generation: 0,
         };
         let frozen = FrozenFragment::from_cached(&fragment);
         assert!(frozen.quads[0].style.box_shadows.is_empty());
@@ -2336,5 +2451,458 @@ mod tests {
             tree.shared_transition().is_none(),
             "nothing tagged, no slot"
         );
+    }
+
+    // ---- live endpoint fragments (5.3) --------------------------------------
+
+    /// Column root whose hero rotates continuously, so its cached fragment's
+    /// content is a function of [`InteractionContext::time`].
+    fn tree_with_rotating_hero(spacer: f32) -> View {
+        let mut root = View::new().style(Style::new().width(400.0).height(400.0).column());
+        if spacer > 0.0 {
+            root = root.child(View::new().style(Style::new().width(10.0).height(spacer)));
+        }
+        root.child(
+            View::new()
+                .style(Style::new().width(100.0).height(50.0))
+                .background(RED)
+                .transition_id("hero")
+                .animate(crate::api::ContinuousAnimation::Rotate(1.0)),
+        )
+    }
+
+    /// The hero's own quad from its cached scene fragment.
+    fn hero_fragment_quad(tree: &super::super::view_tree::ViewTree) -> Quad {
+        let fragment = tree
+            .scene_cache()
+            .get("hero")
+            .expect("hero fragment cached");
+        fragment.raw_quads[0].quad.clone()
+    }
+
+    /// Precondition for live endpoint fragments, main-tree context: a hero
+    /// suppressed by the morph's opacity-0 [`NodeTransform`] must keep
+    /// dirtying and rewriting its scene-cache fragment as its animation
+    /// advances — at full alpha (the group-opacity capture rule) — or a
+    /// generation-gated rebind would have nothing fresh to bind.
+    #[test]
+    fn suppressed_animated_hero_keeps_regenerating_in_main_tree() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_rotating_hero(0.0)).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        let mut state = InteractionContext::new();
+        state.set_time(0.125);
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        let before = hero_fragment_quad(&tree);
+
+        tree.set_node_transform_by_key("hero", suppression_transform());
+        state.set_time(0.25);
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        let after = hero_fragment_quad(&tree);
+
+        assert_ne!(
+            after.style.rotation, before.style.rotation,
+            "the suppressed hero's fragment must track its animation"
+        );
+        assert_eq!(
+            after.style.background.a, 1.0,
+            "fragments beneath a fading key store full-alpha content"
+        );
+
+        state.set_time(0.375);
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        assert_ne!(
+            hero_fragment_quad(&tree).style.rotation,
+            after.style.rotation,
+            "regeneration continues every frame, not just on the suppression edge"
+        );
+    }
+
+    /// Precondition for live endpoint fragments, screen-tree context: screen
+    /// trees render through the uncached path, which never touches their
+    /// persistent fragment caches — the stale-freeze gap — while an explicit
+    /// cached generation rewrites the suppressed hero's fragment with
+    /// advanced content. The scoped per-tick generation is that write path.
+    #[test]
+    fn screen_tree_fragment_refreshes_only_through_cached_generation() {
+        use super::super::screen_transition::{
+            NavDirection, ScreenTransition, ScreenTransitionStyle,
+        };
+        let screen = |spacer: f32| {
+            let mut t = super::super::view_tree::ViewTree::new(tree_with_rotating_hero(spacer))
+                .expect("screen tree");
+            t.compute_layout(400.0, 400.0).expect("layout");
+            t
+        };
+        let mut tree = super::super::view_tree::ViewTree::new(
+            View::new().style(Style::new().width(400.0).height(400.0)),
+        )
+        .expect("host tree");
+        tree.begin_screen_transition(ScreenTransition::new(
+            screen(0.0),
+            screen(100.0),
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SNAPPY,
+        ));
+
+        let st = tree.screen_transition.as_deref_mut().expect("screen slot");
+        let frozen = hero_fragment_quad(&st.incoming);
+        assert_eq!(
+            frozen.style.rotation, 0.0,
+            "the eager match-time freeze ran at the neutral clock"
+        );
+
+        // The flight renders screens uncached; the persistent cache is inert.
+        let mut later = InteractionContext::new();
+        later.set_time(0.25);
+        let _ = super::super::view_tree_scene::generate_clipped_scene_uncached(
+            &st.incoming,
+            &later,
+            1.0,
+        );
+        assert_eq!(
+            hero_fragment_quad(&st.incoming).style.rotation,
+            frozen.style.rotation,
+            "uncached rendering must not be counted on to refresh fragments"
+        );
+
+        // An explicit cached generation rewrites it, suppression and all.
+        let _ = st
+            .incoming
+            .generate_clipped_scene_with_cache(&later, 1.0, &HashSet::new());
+        let refreshed = hero_fragment_quad(&st.incoming);
+        assert_ne!(
+            refreshed.style.rotation, frozen.style.rotation,
+            "an explicit cached generation advances the suppressed hero"
+        );
+        assert_eq!(refreshed.style.background.a, 1.0);
+    }
+
+    /// A rebuild whose destination hero animates: armed from a warm rotating
+    /// origin, rebuilt to a rotating destination, laid out.
+    fn rebuild_to_rotating_hero() -> super::super::view_tree::ViewTree {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_rotating_hero(0.0)).expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_rotating_hero(100.0))
+            .expect("rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        tree
+    }
+
+    /// The morph's currently bound destination-content quad.
+    fn bound_to_quad(tree: &super::super::view_tree::ViewTree) -> Quad {
+        let m = &tree.shared_transition().expect("running").morphs[0];
+        assert!(m.to_content_bound, "destination content bound");
+        m.to.fragment.quads[0].clone()
+    }
+
+    #[test]
+    fn animated_destination_rebinds_across_ticks() {
+        let mut tree = rebuild_to_rotating_hero();
+        let mut state = InteractionContext::new();
+
+        state.set_time(0.125);
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        tree.update_shared_transition(1.0 / 60.0);
+        let first = bound_to_quad(&tree);
+
+        state.set_time(0.25);
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        tree.update_shared_transition(1.0 / 60.0);
+        let second = bound_to_quad(&tree);
+
+        assert_ne!(
+            second.style.rotation, first.style.rotation,
+            "an animating destination re-binds fresh content each tick"
+        );
+    }
+
+    #[test]
+    fn static_destination_binds_exactly_once() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 0.0, RED))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        warm(&mut tree);
+        tree.update_shared_transition(1.0 / 60.0);
+        let bound = tree.shared_transition().expect("running").morphs[0].to_bound_generation;
+        assert!(bound.is_some(), "first render binds");
+
+        // Further clean frames neither rewrite the fragment nor re-clone it.
+        for _ in 0..3 {
+            warm(&mut tree);
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+        assert_eq!(
+            tree.shared_transition().expect("running").morphs[0].to_bound_generation,
+            bound,
+            "a static destination's bound generation never changes after first bind"
+        );
+    }
+
+    #[test]
+    fn initial_bind_gate_refuses_pre_rebuild_fragments() {
+        // `transition_id` installs itself as the view key, so the old and new
+        // route's heroes collide in the scene cache under "hero". The old
+        // route's fragment survives the rebuild (its key is live in the new
+        // tree) — without the gate, a tick before the first post-rebuild
+        // generation would bind it as destination content.
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 0.0, RED))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        assert!(
+            tree.scene_cache().get("hero").is_some(),
+            "collision precondition: the old route's fragment is still cached"
+        );
+
+        tree.update_shared_transition(1.0 / 60.0);
+        let m = &tree.shared_transition().expect("running").morphs[0];
+        assert!(!m.to_content_bound, "pre-rebuild content is unbindable");
+        assert!(m.to.fragment.quads.is_empty());
+
+        // Once the destination renders, the fresh fragment binds — with the
+        // new route's content, not the stale collision.
+        warm(&mut tree);
+        tree.update_shared_transition(1.0 / 60.0);
+        let quad = bound_to_quad(&tree);
+        assert_eq!(quad.style.background, BLUE);
+        assert_eq!(quad.size, [300.0, 150.0]);
+    }
+
+    #[test]
+    fn handoff_after_animated_flight_is_seamless() {
+        let mut tree = rebuild_to_rotating_hero();
+        let mut state = InteractionContext::new();
+        let mut time = 0.0;
+        for _ in 0..600 {
+            time += 1.0 / 60.0;
+            state.set_time(time);
+            let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+            if !tree.update_shared_transition(1.0 / 60.0) {
+                break;
+            }
+        }
+        let t = tree.shared_transition().expect("settled");
+        assert_eq!(t.state, TransitionState::Completed);
+
+        // At settle, the bound content is the destination's latest generated
+        // frame — `sample(1)` renders it at identity, so un-suppressing the
+        // live copy at clear is pixel-identical (the existing handoff
+        // invariant, now holding under animation).
+        assert_eq!(
+            t.morphs[0].to.fragment.quads[0].style.rotation,
+            hero_fragment_quad(&tree).style.rotation,
+            "settled morph content equals the live destination's"
+        );
+    }
+
+    #[test]
+    fn reversal_seeded_content_rebinds_after_regeneration() {
+        // Forward flight between rotating heroes, interrupted mid-air by a
+        // reverse navigation. The carry seeds the reverse morph's to-content
+        // with the interrupted flight's from-fragment (frozen at time 0)…
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_rotating_hero(0.0)).expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_rotating_hero(100.0))
+            .expect("rebuild");
+        warm(&mut tree);
+        for _ in 0..3 {
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_rotating_hero(0.0))
+            .expect("reverse rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        let m = &tree.shared_transition().expect("reversed").morphs[0];
+        assert!(m.to_content_bound, "carry seeded the reverse to-content");
+        assert!(
+            m.to_bound_generation.is_none(),
+            "seeded content is not a cache bind"
+        );
+        let carried = m.to.fragment.quads[0].clone();
+
+        // …and once the (still animating) destination regenerates, the
+        // generation gate replaces the carried freeze with live content.
+        let mut state = InteractionContext::new();
+        state.set_time(0.5);
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        tree.update_shared_transition(1.0 / 60.0);
+        let rebound = bound_to_quad(&tree);
+        assert_ne!(rebound.style.rotation, carried.style.rotation);
+        assert_eq!(
+            rebound.style.rotation,
+            hero_fragment_quad(&tree).style.rotation,
+            "reversal content tracks the live destination after regeneration"
+        );
+    }
+
+    #[test]
+    fn scoped_generation_refreshes_only_its_target() {
+        // Two animated keyed siblings: a scoped refresh of one rewrites its
+        // fragment at the given clock and leaves the other untouched — the
+        // walk never enters off-path subtrees, so their stamps cannot move.
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0).column())
+            .child(
+                View::new()
+                    .style(Style::new().width(100.0).height(50.0))
+                    .background(RED)
+                    .transition_id("hero")
+                    .animate(crate::api::ContinuousAnimation::Rotate(1.0)),
+            )
+            .child(
+                View::new()
+                    .key("other")
+                    .style(Style::new().width(100.0).height(50.0))
+                    .background(BLUE)
+                    .animate(crate::api::ContinuousAnimation::Rotate(1.0)),
+            );
+        let mut tree = super::super::view_tree::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        let mut state = InteractionContext::new();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+        let hero_before = tree.scene_cache().get("hero").expect("hero").clone();
+        let other_before = tree.scene_cache().get("other").expect("other").clone();
+
+        state.set_time(0.25);
+        assert!(tree.generate_scoped_fragment("hero", &state, 1.0));
+
+        let hero = tree.scene_cache().get("hero").expect("hero");
+        assert!(hero.generation > hero_before.generation);
+        let expected = 0.25 * std::f32::consts::TAU;
+        assert!(
+            (hero.raw_quads[0].quad.style.rotation - expected).abs() < 1e-5,
+            "the scoped walk runs the target at the given clock"
+        );
+        assert_eq!(
+            hero.position, hero_before.position,
+            "ancestor context accumulation reproduces the tree-wide walk"
+        );
+        assert_eq!(hero.size, hero_before.size);
+
+        let other = tree.scene_cache().get("other").expect("other");
+        assert_eq!(other.generation, other_before.generation);
+        assert_eq!(
+            other.raw_quads[0].quad.style.rotation, other_before.raw_quads[0].quad.style.rotation,
+            "off-path siblings are skipped, not regenerated"
+        );
+
+        assert!(
+            !tree.generate_scoped_fragment("nonexistent", &state, 1.0),
+            "an unknown key refreshes nothing"
+        );
+    }
+
+    #[test]
+    fn screen_case_both_endpoints_update_mid_slide() {
+        use super::super::screen_transition::{
+            NavDirection, ScreenTransition, ScreenTransitionStyle,
+        };
+        let screen = |spacer: f32| {
+            let mut t = super::super::view_tree::ViewTree::new(tree_with_rotating_hero(spacer))
+                .expect("screen tree");
+            t.compute_layout(400.0, 400.0).expect("layout");
+            t
+        };
+        let mut tree = super::super::view_tree::ViewTree::new(
+            View::new().style(Style::new().width(400.0).height(400.0)),
+        )
+        .expect("host tree");
+        tree.begin_screen_transition(ScreenTransition::new(
+            screen(0.0),
+            screen(100.0),
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SNAPPY,
+        ));
+
+        let m = &tree.shared_transition().expect("auto-matched").morphs[0];
+        let from_frozen = m.from.fragment.quads[0].style.rotation;
+        let to_frozen = m.to.fragment.quads[0].style.rotation;
+        let from_gen = m.from_bound_generation.expect("eager from bind");
+        let to_gen = m.to_bound_generation.expect("eager to bind");
+
+        for _ in 0..2 {
+            tree.update_screen_transition(1.0 / 60.0);
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+
+        let m = &tree.shared_transition().expect("running").morphs[0];
+        assert_ne!(
+            m.from.fragment.quads[0].style.rotation, from_frozen,
+            "the outgoing hero animates mid-slide instead of freezing (corner 3)"
+        );
+        assert_ne!(
+            m.to.fragment.quads[0].style.rotation, to_frozen,
+            "the incoming hero animates mid-slide instead of freezing (corner 2)"
+        );
+        assert!(m.from_bound_generation.expect("rebound") > from_gen);
+        assert!(m.to_bound_generation.expect("rebound") > to_gen);
+        assert_eq!(
+            m.to.fragment.quads[0].style.background.a, 1.0,
+            "refreshed content stays full-alpha under suppression"
+        );
+
+        // The refresh clock continues the freeze's phase: two ticks of dt.
+        let expected = (2.0 / 60.0) * std::f32::consts::TAU;
+        assert!((m.to.fragment.quads[0].style.rotation - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn static_screen_heroes_trigger_zero_scoped_generations() {
+        use super::super::screen_transition::{
+            NavDirection, ScreenTransition, ScreenTransitionStyle,
+        };
+        let outgoing = laid_out_screen(0.0, (100.0, 50.0), RED);
+        let incoming = laid_out_screen(100.0, (300.0, 150.0), BLUE);
+        let mut tree = super::super::view_tree::ViewTree::new(
+            View::new().style(Style::new().width(400.0).height(400.0)),
+        )
+        .expect("host tree");
+        tree.begin_screen_transition(ScreenTransition::new(
+            outgoing,
+            incoming,
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SNAPPY,
+        ));
+
+        let m = &tree.shared_transition().expect("auto-matched").morphs[0];
+        let (from_gen, to_gen) = (m.from_bound_generation, m.to_bound_generation);
+        let st = tree.screen_transition().expect("screen slot");
+        let out_counter = st.outgoing.scene_cache_generation();
+        let in_counter = st.incoming.scene_cache_generation();
+
+        for _ in 0..3 {
+            tree.update_screen_transition(1.0 / 60.0);
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+
+        let st = tree.screen_transition().expect("screen slot");
+        assert_eq!(
+            st.outgoing.scene_cache_generation(),
+            out_counter,
+            "a static hero writes nothing to its screen tree's cache"
+        );
+        assert_eq!(st.incoming.scene_cache_generation(), in_counter);
+        let m = &tree.shared_transition().expect("running").morphs[0];
+        assert_eq!(m.from_bound_generation, from_gen, "and re-clones nothing");
+        assert_eq!(m.to_bound_generation, to_gen);
     }
 }

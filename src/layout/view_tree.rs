@@ -1860,6 +1860,12 @@ impl ViewTree {
         self.scene_cache.get(key)
     }
 
+    /// The scene cache's current write counter — the shared-element
+    /// resolution records it as the destination bind gate.
+    pub(super) fn scene_cache_generation(&self) -> u64 {
+        self.scene_cache.current_generation()
+    }
+
     /// Clears all cached scene fragments.
     ///
     /// Call after window resize: layout positions change but visual hashes
@@ -3229,6 +3235,72 @@ impl ViewTree {
         result
     }
 
+    /// Regenerates one keyed subtree's scene fragment in place — the
+    /// subtree-scoped counterpart of
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache):
+    /// the same walk and the same dirty bookkeeping, bounded to `key`.
+    /// Ancestors on the root→target path contribute traversal context (clip
+    /// chain, scale, opacity, camera, text color) but neither replay from nor
+    /// write to the cache; off-path siblings are skipped entirely; the target
+    /// subtree runs the normal cache gates and re-inserts its fragment with a
+    /// fresh generation stamp. A clean (non-dirty) target replays and inserts
+    /// nothing, so calling this on static content costs one path walk.
+    ///
+    /// Screen-synced shared-element morphs call this per tick to keep an
+    /// animated hero's endpoint fragment live during the flight: screen trees
+    /// render through the uncached path, which never rewrites their fragment
+    /// caches, so without it both frozen endpoints stutter (§5.3). The
+    /// per-frame scroll-settle bookkeeping of the tree-wide entry point is
+    /// deliberately absent — this refreshes content in a laid-out, non-
+    /// scrolling tree, it is not a frame pipeline.
+    ///
+    /// Returns `false` when `key` has no laid-out view in this tree.
+    pub(super) fn generate_scoped_fragment(
+        &mut self,
+        key: &str,
+        state: &super::InteractionContext,
+        alpha: f32,
+    ) -> bool {
+        let Some(target) = self.find_view_by_key(key) else {
+            return false;
+        };
+        let Some(indices) = self.view_paths.get(&target) else {
+            return false;
+        };
+        let mut path = std::collections::HashSet::new();
+        let mut view = &self.root;
+        path.insert(view.id());
+        for &i in indices {
+            let Some(child) = view.children.get(i) else {
+                return false;
+            };
+            view = child;
+            path.insert(view.id());
+        }
+        self.scene_cache.force_dirty_animated();
+        self.scene_cache.detect_interaction_changes(state);
+        let mut scene_cache = std::mem::take(&mut self.scene_cache);
+        let scope = super::view_tree_scene::ScopedTarget { path, target };
+        super::view_tree_scene::generate_scoped_fragment(
+            self,
+            state,
+            alpha,
+            &scope,
+            &mut scene_cache,
+        );
+        scene_cache.clear_dirty();
+        self.scene_cache = scene_cache;
+        true
+    }
+
+    /// Whether `key`'s subtree contains a continuous animation (see
+    /// [`SceneCache::key_has_animated_content`](super::scene_cache::SceneCache::key_has_animated_content)).
+    /// Screen-synced morphs use this to skip the scoped refresh for static
+    /// heroes entirely.
+    pub(super) fn key_has_animated_content(&self, key: &str) -> bool {
+        self.scene_cache.key_has_animated_content(key)
+    }
+
     /// Returns the rebuild counter, incremented on each `set_root()` call.
     ///
     /// Used by content layer caching to detect when scroll container content
@@ -3870,25 +3942,51 @@ impl ViewTree {
     ///
     /// Call once per frame beside
     /// [`update_screen_transition`](Self::update_screen_transition). Also
-    /// lazily binds new-endpoint content from the warm scene cache (a fresh
-    /// destination's fragment exists only after its first generated frame —
-    /// invisible in practice, since the new content's cross-fade alpha is
-    /// still near zero then). Returns `true` while a spring-driven transition
-    /// is animating; a screen-synced one mirrors the screen transition's
-    /// progress instead and never owes frames itself.
+    /// binds — and re-binds — new-endpoint content from the warm scene
+    /// cache, gated by fragment generation: only fragments stamped after
+    /// resolution may bind (pre-rebuild content under a colliding
+    /// installed-id key is structurally unbindable), and a fragment stamped
+    /// after the currently bound one re-clones, so an animating destination
+    /// flies live instead of freezing at first bind. The initial bind lands
+    /// one frame after the destination first renders — invisible in
+    /// practice, since the new content's cross-fade alpha is still near zero
+    /// then — and each re-bind likewise trails its generation by at most one
+    /// tick: one frame of animation lag, never a pop. Returns `true` while a
+    /// spring-driven transition is animating; a screen-synced one mirrors
+    /// the screen transition's progress instead and never owes frames
+    /// itself.
     pub fn update_shared_transition(&mut self, dt: f32) -> bool {
         let Some(mut transition) = self.shared_element_transition.take() else {
             return false;
         };
-        for morph in &mut transition.morphs {
-            if !morph.to_content_bound
-                && let Some(fragment) = self.scene_cache.get(&morph.to_key)
-            {
-                morph.to.fragment = super::shared_element::FrozenFragment::from_cached(fragment);
-                morph.to_content_bound = true;
+        // Screen-synced morphs bind from their screen trees' own caches (see
+        // the screen-synced arm below) — generations are per-cache and never
+        // comparable across trees, so the main cache must not touch them.
+        if !transition.is_screen_synced() {
+            for morph in &mut transition.morphs {
+                if let Some(fragment) = self.scene_cache.get(&morph.to_key)
+                    && fragment.generation > morph.to_min_generation
+                    && morph
+                        .to_bound_generation
+                        .is_none_or(|bound| fragment.generation > bound)
+                {
+                    morph.to.fragment =
+                        super::shared_element::FrozenFragment::from_cached(fragment);
+                    morph.to_content_bound = true;
+                    morph.to_bound_generation = Some(fragment.generation);
+                }
             }
         }
         let animating = if transition.is_screen_synced() {
+            // Keep animated endpoint fragments live in both screen trees.
+            // This runs until clear, not until completion: a settled morph
+            // still renders while awaiting the consumer's clear, and its
+            // content must keep matching the (still animating) live copy the
+            // clear will un-hide.
+            transition.flight_time += dt;
+            if let Some(screens) = self.screen_transition.as_deref_mut() {
+                super::shared_element::refresh_screen_morph_fragments(&mut transition, screens);
+            }
             // One timeline: mirror the screen transition. A cleared or
             // interrupted screen slot snaps the morphs complete with it.
             match self.screen_transition.as_deref() {

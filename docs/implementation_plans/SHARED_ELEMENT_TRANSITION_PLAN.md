@@ -6,9 +6,9 @@
 > `SharedTransition` builder, `transition_group`, runner handshake, demo,
 > goldens) merged to lumina-ui main. Phase 5 refinements are designed below
 > ([Phase 5 — refinement designs](#phase-5--refinement-designs)); 5.1
-> (shadow lerp) and 5.2 (reversal continuity + held driver) are shipped,
-> 5.3–5.5 are not started. See [Implementation status](#implementation-status)
-> for as-built deltas.
+> (shadow lerp), 5.2 (reversal continuity + held driver), and 5.3 (live
+> endpoint fragments) are shipped, 5.4–5.5 are not started. See
+> [Implementation status](#implementation-status) for as-built deltas.
 >
 > **Problem:** lumina-ui Phase 5.4 (Shared Element Transitions) needs the
 > classic hero animation: a card in a list morphs into the header of a detail
@@ -700,7 +700,7 @@ one that supersedes another last:
 
 1. [Geometric shadow lerp](#51-geometric-shadow-lerp--shipped) (small, additive) — SHIPPED
 2. [Reversal continuity](#52-reversal-continuity-retarget-on-reverse-interruption--shipped) (interaction quality; composes with the landed pan-gesture work) — SHIPPED
-3. [Live endpoint fragments](#53-live-endpoint-fragments-generation-stamped-freshness) (generation-stamped freshness; closes the stale-freeze bug at every corner with a live source — scope expanded 2026-07-24 from the original to-side-only slice)
+3. [Live endpoint fragments](#53-live-endpoint-fragments-generation-stamped-freshness--shipped) (generation-stamped freshness; closes the stale-freeze bug at every corner with a live source — scope expanded 2026-07-24 from the original to-side-only slice) — SHIPPED
 4. [`plus-lighter` fragment blend](#54-plus-lighter-fragment-blend) (render-path work; first consumer of the dormant `BlendMode::Additive` lane)
 5. [Per-frame re-layout content morphing](#55-per-frame-re-layout-content-morphing) (largest; supersedes cross-fade — and 5.3 — for opted-in heroes)
 
@@ -854,7 +854,7 @@ Golden `shared_element_reversal_00..05`: frames 00/01 straddle the reverse
 arm (container box continuous, both contents present at mid-alpha), 02–05
 fly back to the card.
 
-### 5.3 Live endpoint fragments (generation-stamped freshness)
+### 5.3 Live endpoint fragments (generation-stamped freshness) — SHIPPED
 
 **Trigger:** a hero whose endpoint contains a running animation (spinner,
 progress bar, signal-driven color) flies a stale freeze. The bug has four
@@ -925,30 +925,81 @@ in the doc if taken.) Both endpoints refresh through the same path; each
 screen tree's cache has its own counter, so the morph records
 `(endpoint, generation)` per side.
 
-**Precondition (validate with unit tests FIRST, both contexts).** The
+**Precondition (validated with unit tests FIRST, both contexts).** The
 feature is moot unless a *suppressed* subtree's animation keeps dirtying
-and regenerating its fragment. Content-wise this holds (fragments beneath
-a fading key store full-alpha content — the group-opacity capture rule),
-but per-frame regeneration under an opacity-0 `NodeTransform` is unproven
-in the main tree, and screen trees normally render uncached (their
-fragment caches may only be written when the scoped generation tickles
-them). If either context fails, keeping morph-owned suppressed subtrees
-generating becomes part of this scope — not a workaround around it.
+and regenerating its fragment. **Outcomes:** the main tree holds — a
+suppressed (opacity-0 `NodeTransform`) animated hero keeps rewriting its
+fragment every cached generation, at full alpha (the group-opacity capture
+rule; the fade-capture re-entry passes through the cache insert). Screen
+trees fail exactly as suspected: the uncached flight render never touches
+their persistent fragment caches, and an explicit cached generation
+rewrites the suppressed hero fine — so "keeping suppressed subtrees
+generating" for screens *is* the scoped generation itself, already in
+scope. Both pinned by the `suppressed_animated_hero_keeps_regenerating…` /
+`screen_tree_fragment_refreshes_only_through_cached_generation` pair.
 
-**Tests.** Precondition pair above; animated destination produces
-different fragment quads across two ticks (rebound); static destination's
-recorded generation never changes after first bind (exactly one clone);
-the initial-bind gate refuses a pre-rebuild fragment (tick before any
-post-rebuild generation binds nothing; after generation, binds); handoff
-after an animated flight is seamless (settled frame equals live
-destination — the existing invariant, now under animation); reversal-
-seeded content rebinds after its destination regenerates; screen case —
-outgoing and incoming animated heroes both update mid-slide, static heroes
-trigger zero scoped generations. Golden: an animated hero mid-flight at
-two ticks showing the content advance.
+**As-built notes:**
 
-**Order.** Precondition tests → stamp + rebuild-case bind/rebind (small,
-shippable alone) → subtree-scoped generation + both screen endpoints.
+- **The scoped primitive shipped, not the fallback.**
+  `ViewTree::generate_scoped_fragment(key, state, alpha)` runs the
+  tree-wide cached walk bounded by a `ScopedTarget` (the root→target
+  `ViewId` chain from `view_paths`): ancestors accumulate traversal
+  context exactly as the full walk would but neither replay from nor
+  write to the cache — an ancestor replay would stop the walk above the
+  target, and an ancestor insert would store a fragment missing its
+  off-path siblings' content; off-path subtrees return before their
+  layout lookup; the target subtree runs the normal cache gates
+  (including the fade-capture path when the hero is suppressed) and
+  re-inserts with a fresh stamp. Same dirty bookkeeping as the tree-wide
+  entry (`force_dirty_animated` → walk → `clear_dirty`); the per-frame
+  scroll-settle logic is deliberately absent — it refreshes content in a
+  static-layout tree, it is not a frame pipeline.
+- **Animation-dirtiness is `SceneCache::key_has_animated_content`** —
+  the persistent `animated_keys` set plus the keyed-ancestor relation.
+  For a screen tree this signal is *complete*: it renders with a fixed
+  neutral interaction state and receives no Signal-driven rebuilds, so
+  only time advances, and only continuous animations consume time.
+- **The screen refresh clock is flight-relative.**
+  `SharedElementTransition::flight_time` accumulates tick `dt`s and is
+  stamped on the neutral `InteractionContext` each refresh. The eager
+  match-time freeze runs at a fresh neutral context (time `0`), so the
+  clock continues each hero's animation phase from exactly the frozen
+  frame; at commit the app's own clock takes over, and any phase offset
+  there predates 5.3 (v1's freeze had the same seam, plus a frozen
+  flight).
+- **`update_shared_transition`'s documented lifecycle changed.** The
+  one-shot lazy bind became the generation-gated bind/rebind described
+  above; `to_content_bound` now means "content present (cache-bound or
+  reversal-seeded)" and the stamps live in `to_min_generation` /
+  `to_bound_generation` / `from_bound_generation`. Screen-synced morphs
+  are excluded from the main-cache bind loop entirely — generations are
+  per-cache and never comparable across trees — and refresh inside the
+  screen-synced arm instead, which runs until *clear*, not completion:
+  a settled morph still renders while awaiting the consumer's clear, and
+  its content keeps matching the (still animating) live copy the clear
+  un-hides. `from_bound_generation` stays `None` for rebuild morphs —
+  corner 4 remains a ghost by definition.
+- **Reversal seeding composes with the gate for free.** The seeded bind
+  leaves `to_bound_generation` at `None`; the carried fragment predates
+  the resolution-recorded `to_min_generation` by construction, so it
+  survives exactly until the destination's first post-rebuild generation
+  and then refreshes — no special casing.
+
+**Verification.** Unit: the precondition pair; generation stamping
+(monotonic, survives eviction/clear); animated destination re-binds
+across ticks; static destination's bound generation never changes after
+first bind; the initial-bind gate refuses the colliding pre-rebuild
+fragment and then binds the new route's content; handoff after an
+animated flight is seamless (settled morph content equals the live
+destination's latest fragment); reversal-seeded content rebinds after its
+destination regenerates; scoped generation refreshes only its target
+(off-path sibling stamps untouched, target content matches the given
+clock, position/size reproduce the tree-wide walk); screen case — both
+endpoints update mid-slide on the flight clock at full alpha, static
+heroes leave both screen caches' write counters untouched. Golden
+`shared_element_live_push_00..09`: rotating bars inside both heroes
+advance through the slide and keep turning after the geometry settles —
+frames that frozen endpoints rendered pairwise identical.
 
 ### 5.4 `plus-lighter` fragment blend
 
