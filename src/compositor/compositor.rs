@@ -5363,11 +5363,14 @@ impl Compositor {
                 });
 
                 if has_band_quads {
-                    self.render_scroll_container_content(
+                    self.render_groups_to_layer_target(
                         encoder,
                         target,
                         &key_ref,
-                        band_marker,
+                        |gr| {
+                            gr.scroll_container_key.as_deref() == Some(key_ref.as_str())
+                                && gr.z_band == band_marker
+                        },
                         !rtt_cleared,
                         &group_ranges,
                         rtt_frame_uniforms_offset,
@@ -11050,12 +11053,12 @@ impl Compositor {
             .unwrap_or(crate::compositor::resources::DEFAULT_MAX_ACTIVE_TARGETS)
     }
 
-    /// Renders one cached scroll container's quad groups into its RTT, in
+    /// Renders the quad groups `matches` selects into an offscreen target, in
     /// document order, dispatching per group:
     ///
     /// * plain groups — one content pass over the group's instance range;
     /// * backdrop groups — per-stratum passes with blur sub-passes
-    ///   interleaved, sampling the RTT itself (the strata rendered so far);
+    ///   interleaved, sampling the target itself (the strata rendered so far);
     /// * stencil-clipped groups — the same write-then-test passes the main
     ///   target uses, against a transient stencil buffer sized to this
     ///   texture (attachment dimensions must match the color target), with
@@ -11064,18 +11067,27 @@ impl Compositor {
     ///
     /// Per-group passes keep document order exact — a stencil group must
     /// paint above earlier plain content and below later content, exactly as
-    /// the uncached path would. Containers re-render rarely under coverage
-    /// validity (boundary crossings and settles), so the extra pass overhead
-    /// and the transient stencil allocation are not hot-path costs.
+    /// the uncached path would.
+    ///
+    /// Two callers, one contract. A cached scroll container selects one
+    /// container key and z-band, and re-renders rarely under coverage validity,
+    /// so the extra pass overhead and the transient stencil allocation are not
+    /// hot-path costs. A screen of an in-flight transition selects one screen
+    /// layer and z-band. Both need the same thing: everything inside the
+    /// subtree, at full fidelity, in a texture — which is also what makes the
+    /// subtree an isolated layer, since a backdrop stratum inside it can only
+    /// sample what this target already holds.
+    ///
+    /// `label` names the subtree in traces.
     // unused_assignments: the final `ensure_cleared!` invocation's
     // Clear → Load flip is intentionally dead; earlier invocations read it.
     #[allow(clippy::too_many_arguments, unused_assignments)]
-    fn render_scroll_container_content(
+    fn render_groups_to_layer_target(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &std::sync::Arc<crate::compositor::resources::ViewTreeTarget>,
-        key: &str,
-        z_band: u32,
+        label: &str,
+        matches: impl Fn(&ClippedGroupRange) -> bool,
         clear_rtt: bool,
         group_ranges: &[ClippedGroupRange],
         rtt_frame_uniforms_offset: u32,
@@ -11096,13 +11108,11 @@ impl Compositor {
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
 
-        let matches = |gr: &&ClippedGroupRange| -> bool {
-            gr.scroll_container_key.as_deref() == Some(key) && gr.z_band == z_band
-        };
+        let matches = |gr: &&ClippedGroupRange| -> bool { matches(gr) };
 
-        // Transient stencil buffer for this container's stencil groups. The
+        // Transient stencil buffer for this subtree's stencil groups. The
         // main pass's clip_stencil_buffer is window-sized and can't attach to
-        // a container-sized color target.
+        // a smaller color target.
         let any_stencil = group_ranges
             .iter()
             .filter(matches)
@@ -11113,7 +11123,7 @@ impl Compositor {
                 target.width,
                 target.height,
                 crate::backend::render_targets::DepthStencilMode::StencilOnly,
-                Some("Scroll RTT Stencil Buffer"),
+                Some("Layer Target Stencil Buffer"),
             )
             .ok()
         } else {
@@ -11321,18 +11331,18 @@ impl Compositor {
                 // Alpha-masked group: the full SDF mask path the main target
                 // uses — content into a pool RTT in mask-local space, the
                 // mask shape into the pool's mask texture, then a masked
-                // blit into the scroll RTT. Rounded clips inside cached
+                // blit into the layer target. Rounded clips inside cached
                 // containers render rounded, not square. Rendered standalone
-                // (no coalescing): container re-renders are rare under
-                // coverage validity, so the batching optimization isn't
-                // worth a second copy of that machinery here.
+                // (no coalescing): re-renders into a layer target are rare, so
+                // the batching optimization isn't worth a second copy of that
+                // machinery here.
                 if gr.has_backdrop() {
                     // Backdrop blur inside an alpha-masked group inside a
-                    // cached container isn't composed yet; content renders
+                    // layer target isn't composed yet; content renders
                     // unblurred rather than not at all.
                     tracing::warn!(
-                        container = key,
-                        "backdrop blur inside an alpha-masked group of a cached scroll                          container renders unblurred; disable cache_scroll_content on                          this container if the blur matters"
+                        layer = label,
+                        "backdrop blur inside an alpha-masked group of an offscreen layer                          renders unblurred; for a scroll container, disable                          cache_scroll_content on it if the blur matters"
                     );
                 }
                 ensure_cleared!();

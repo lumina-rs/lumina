@@ -55,6 +55,35 @@ pub struct FadeComposite {
     pub overlay_index: Option<usize>,
 }
 
+/// One screen of an in-flight transition, to be rendered into a target of its
+/// own and composited from it.
+///
+/// Unlike [`FadeComposite`] this carries no `target_index`: the caller has the
+/// screen's clipped groups but not the machinery to render them at full
+/// fidelity (backdrop strata, stencil clips, alpha masks, text bands), so the
+/// compositor acquires the target and renders into it. This describes only
+/// where the finished image goes.
+///
+/// Rendering a screen alone is what makes it an isolated layer: a backdrop-blur
+/// surface inside it samples the screen's own content rather than whatever the
+/// screen happens to be sliding over, and [`opacity`](Self::opacity) fades the
+/// finished image instead of each primitive in it.
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenComposite {
+    /// Which screen this is — back = 0, front = 1, matching
+    /// [`ClippedQuadGroup::screen_layer`](crate::layout::ClippedQuadGroup::screen_layer).
+    pub layer: u8,
+    /// The screen's laid-out extent in logical pixels `[x, y, w, h]` — what its
+    /// target covers, and the space its untransformed content is in.
+    pub bounds: [f32; 4],
+    /// Where the finished screen lands this frame, in logical pixels. The
+    /// transform's scale shows up as this rect differing in size from
+    /// [`bounds`](Self::bounds).
+    pub dest_rect: [f32; 4],
+    /// Group opacity applied by the composite blit (0.0 to 1.0).
+    pub opacity: f32,
+}
+
 /// Request for automatic backdrop extraction from materials.
 ///
 /// This is a simplified render request that lets the compositor automatically

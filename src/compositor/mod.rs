@@ -94,7 +94,7 @@ pub use region_blur_pool::{
 };
 pub use request::{
     AutoBackdropRequest, BackdropRequest, FadeComposite, InstanceBackdropRequest,
-    InstanceRenderRequest, RenderRequest, RttComposite,
+    InstanceRenderRequest, RenderRequest, RttComposite, ScreenComposite,
 };
 #[cfg(feature = "text")]
 pub use state::TextHitCache;

@@ -182,6 +182,24 @@ impl LayerTransform {
         }
     }
 
+    /// Where an `[x, y, w, h]` rect lands under this transform.
+    ///
+    /// The geometric half of the transform on its own — the destination a
+    /// layer rendered into its own target blits to, where the per-primitive
+    /// paths instead move each primitive by the same amount. Opacity is not
+    /// part of it: an offscreen layer applies opacity once to its finished
+    /// image rather than to each thing inside it.
+    #[inline]
+    pub fn apply_rect(&self, rect: [f32; 4]) -> [f32; 4] {
+        let mut out = rect;
+        if self.has_scale() {
+            self.scale_rect(&mut out);
+        }
+        out[0] += self.offset[0];
+        out[1] += self.offset[1];
+        out
+    }
+
     /// Scales an `[x, y, w, h]` rect around the anchor, per-axis.
     #[inline]
     fn scale_rect(&self, rect: &mut [f32; 4]) {
