@@ -898,6 +898,72 @@ fn style_override_saturation() {
 }
 
 #[test]
+fn style_apply_override_gradient_blends_stopwise() {
+    use crate::backend::gradients::Gradient;
+
+    let grey = Gradient::linear(90.0)
+        .stop(Color::srgba(0.0, 0.0, 0.0, 1.0), 0.0)
+        .stop(Color::srgba(0.0, 0.0, 0.0, 1.0), 1.0)
+        .build();
+    let blue = Gradient::linear(90.0)
+        .stop(Color::srgba(0.0, 0.0, 1.0, 1.0), 0.0)
+        .stop(Color::srgba(0.0, 0.0, 1.0, 1.0), 1.0)
+        .build();
+
+    let base = Style::new().inline_gradient(grey);
+    let hover = StyleOverride::new().inline_gradient(blue);
+
+    let mid = base.apply_override(&hover, 0.5);
+    let stops = mid.inline_gradient.expect("gradient survives the override");
+    assert!((stops.stop_colors[0][2] - 0.5).abs() < 1e-6);
+    assert!((stops.stop_colors[1][2] - 0.5).abs() < 1e-6);
+
+    let done = base.apply_override(&hover, 1.0);
+    let stops = done
+        .inline_gradient
+        .expect("gradient survives the override");
+    assert!((stops.stop_colors[0][2] - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn style_apply_override_gradient_blends_from_flat_background() {
+    use crate::backend::gradients::Gradient;
+
+    let target = Gradient::linear(90.0)
+        .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 0.0)
+        .stop(Color::srgba(1.0, 0.0, 0.0, 1.0), 1.0)
+        .build();
+
+    // No base gradient: the flat background is what the blend starts from.
+    let base = Style::new().background(Color::srgba(0.0, 0.0, 0.0, 1.0));
+    let so = StyleOverride::new().inline_gradient(target);
+
+    let mid = base.apply_override(&so, 0.5);
+    let stops = mid.inline_gradient.expect("override installs a gradient");
+    assert!((stops.stop_colors[0][0] - 0.5).abs() < 1e-6);
+    assert_eq!(stops.stop_count(), 2);
+}
+
+#[test]
+fn style_apply_override_gradient_leaves_base_untouched_at_zero() {
+    use crate::backend::gradients::Gradient;
+
+    let base_gradient = Gradient::linear(90.0)
+        .stop(Color::WHITE, 0.0)
+        .stop(Color::BLACK, 1.0)
+        .build();
+    let other = Gradient::linear(90.0)
+        .stop(Color::RED, 0.0)
+        .stop(Color::BLUE, 1.0)
+        .build();
+
+    let base = Style::new().inline_gradient(base_gradient);
+    let result = base.apply_override(&StyleOverride::new().inline_gradient(other), 0.0);
+    let stops = result.inline_gradient.expect("gradient survives");
+    assert_eq!(stops.stop_colors, base_gradient.stop_colors);
+}
+
+#[test]
 fn style_apply_override_skew() {
     let base = Style::new().skew(0.0);
     let so = StyleOverride::new().skew(0.4);

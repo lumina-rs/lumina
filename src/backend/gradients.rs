@@ -203,6 +203,51 @@ impl GradientDefinition {
         params1: [0.0; 4],
         _padding: [0.0; 4],
     };
+
+    /// Number of color stops this definition carries.
+    pub fn stop_count(&self) -> usize {
+        (self.config[3] as usize).min(MAX_GRADIENT_STOPS)
+    }
+
+    /// A copy of this gradient's geometry with every stop set to one flat
+    /// color — the gradient a solid fill "already is", so an animation from a
+    /// flat background into a gradient has something to blend from.
+    pub fn flattened_to(&self, color: Color) -> Self {
+        let mut def = *self;
+        let stop = [color.r, color.g, color.b, color.a];
+        for slot in def.stop_colors.iter_mut().take(self.stop_count()) {
+            *slot = stop;
+        }
+        def
+    }
+
+    /// Interpolates toward `to` at `t`.
+    ///
+    /// Two gradients blend stop-wise only when they agree on shape — type,
+    /// tile mode, color space, and stop count. Anything else has no meaningful
+    /// per-stop correspondence (a 3-stop linear does not morph into a 5-stop
+    /// radial), so those swap discretely at the midpoint, matching how
+    /// `lerp_filter_chain` treats mismatched chains.
+    pub fn lerp(&self, to: &Self, t: f32) -> Self {
+        let same_shape = self.config == to.config;
+        if !same_shape {
+            return if t < 0.5 { *self } else { *to };
+        }
+        let lerp4 = |a: [f32; 4], b: [f32; 4]| -> [f32; 4] {
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+        };
+        let mut def = *self;
+        for i in 0..self.stop_count() {
+            def.stop_colors[i] = lerp4(self.stop_colors[i], to.stop_colors[i]);
+        }
+        for i in 0..2 {
+            def.stop_positions[i] = lerp4(self.stop_positions[i], to.stop_positions[i]);
+            def.stop_easing[i] = lerp4(self.stop_easing[i], to.stop_easing[i]);
+        }
+        def.params0 = lerp4(self.params0, to.params0);
+        def.params1 = lerp4(self.params1, to.params1);
+        def
+    }
 }
 
 impl Default for GradientDefinition {
@@ -1256,5 +1301,103 @@ mod tests {
         assert_eq!(grad.stop_easing[0][0], 1.0); // First stop easing is default
         assert_eq!(grad.stop_easing[0][1], 0.5); // Second stop
         assert_eq!(grad.stop_easing[0][2], 2.0); // Third stop
+    }
+
+    #[test]
+    fn lerp_blends_stops_when_shapes_match() {
+        let from = Gradient::linear(90.0)
+            .stop(Color::srgba(0.0, 0.0, 0.0, 1.0), 0.0)
+            .stop(Color::srgba(0.0, 0.0, 0.0, 1.0), 1.0)
+            .build();
+        let to = Gradient::linear(90.0)
+            .stop(Color::srgba(1.0, 1.0, 1.0, 1.0), 0.0)
+            .stop(Color::srgba(1.0, 1.0, 1.0, 1.0), 1.0)
+            .build();
+
+        let mid = from.lerp(&to, 0.5);
+        assert_eq!(mid.stop_count(), 2);
+        for i in 0..2 {
+            assert!((mid.stop_colors[i][0] - 0.5).abs() < 1e-6);
+        }
+        assert_eq!(mid.config, from.config);
+    }
+
+    #[test]
+    fn lerp_endpoints_are_exact() {
+        let from = Gradient::linear(0.0)
+            .stop(Color::RED, 0.0)
+            .stop(Color::BLUE, 1.0)
+            .build();
+        let to = Gradient::linear(0.0)
+            .stop(Color::GREEN, 0.0)
+            .stop(Color::WHITE, 1.0)
+            .build();
+
+        assert_eq!(from.lerp(&to, 0.0).stop_colors, from.stop_colors);
+        assert_eq!(from.lerp(&to, 1.0).stop_colors, to.stop_colors);
+    }
+
+    #[test]
+    fn lerp_swaps_at_midpoint_when_stop_counts_differ() {
+        let two = Gradient::linear(0.0)
+            .stop(Color::RED, 0.0)
+            .stop(Color::BLUE, 1.0)
+            .build();
+        let three = Gradient::linear(0.0)
+            .stop(Color::RED, 0.0)
+            .stop(Color::WHITE, 0.5)
+            .stop(Color::BLUE, 1.0)
+            .build();
+
+        assert_eq!(two.lerp(&three, 0.49).stop_colors, two.stop_colors);
+        assert_eq!(two.lerp(&three, 0.51).stop_colors, three.stop_colors);
+    }
+
+    #[test]
+    fn lerp_swaps_at_midpoint_across_gradient_types() {
+        let linear = Gradient::linear(0.0)
+            .stop(Color::RED, 0.0)
+            .stop(Color::BLUE, 1.0)
+            .build();
+        let radial = Gradient::radial()
+            .stop(Color::RED, 0.0)
+            .stop(Color::BLUE, 1.0)
+            .build();
+
+        assert_eq!(linear.lerp(&radial, 0.49).config, linear.config);
+        assert_eq!(linear.lerp(&radial, 0.51).config, radial.config);
+    }
+
+    #[test]
+    fn flattened_to_makes_every_stop_the_same_color() {
+        let shaped = Gradient::linear(90.0)
+            .stop(Color::RED, 0.0)
+            .stop(Color::WHITE, 0.4)
+            .stop(Color::BLUE, 1.0)
+            .build();
+
+        let flat = shaped.flattened_to(Color::GREEN);
+        assert_eq!(flat.config, shaped.config);
+        assert_eq!(flat.stop_positions, shaped.stop_positions);
+        let expected = [
+            Color::GREEN.r,
+            Color::GREEN.g,
+            Color::GREEN.b,
+            Color::GREEN.a,
+        ];
+        for i in 0..flat.stop_count() {
+            assert_eq!(flat.stop_colors[i], expected);
+        }
+    }
+
+    #[test]
+    fn flattening_then_lerping_reaches_the_target_gradient() {
+        let target = Gradient::linear(90.0)
+            .stop(Color::RED, 0.0)
+            .stop(Color::BLUE, 1.0)
+            .build();
+
+        let blended = target.flattened_to(Color::WHITE).lerp(&target, 1.0);
+        assert_eq!(blended.stop_colors, target.stop_colors);
     }
 }

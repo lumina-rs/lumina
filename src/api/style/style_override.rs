@@ -3,6 +3,7 @@
 use crate::api::Color;
 use crate::api::Rotation3D;
 use crate::api::filter::FilterChain;
+use crate::backend::gradients::GradientDefinition;
 use crate::backend::materials::Shadow;
 
 /// Partial style that only overrides specific properties.
@@ -46,6 +47,20 @@ pub struct StyleOverride {
     /// CSS `filter` chain override. Replaces the base chain; during a transition
     /// it swaps at the midpoint (chains have no general element-wise blend).
     pub filter: Option<FilterChain>,
+    /// Multi-stop fill gradient override.
+    ///
+    /// Blends stop-wise against the base style's `inline_gradient` when both
+    /// agree on type, tile mode, color space, and stop count; otherwise it
+    /// swaps at the midpoint. A base style with no gradient blends from its
+    /// flat `background`, so a control can animate from a solid fill into a
+    /// gradient one.
+    ///
+    /// [`brightness`](Self::brightness) and [`saturation`](Self::saturation)
+    /// already adjust whatever fill a view has, and cover the common case of a
+    /// state that merely lightens. Reach for this when the state changes *hue*
+    /// — a neutral control washing blue on hover — which no brightness
+    /// adjustment can express.
+    pub inline_gradient: Option<Box<GradientDefinition>>,
     /// Corner radii override [top-left, top-right, bottom-right, bottom-left].
     pub corner_radii: Option<[f32; 4]>,
 
@@ -118,6 +133,7 @@ impl StyleOverride {
             border_color: None,
             box_shadows: None,
             filter: None,
+            inline_gradient: None,
             corner_radii: None,
             scale_3d: None,
             rotation: None,
@@ -183,6 +199,13 @@ impl StyleOverride {
     #[inline]
     pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
         self.box_shadows = Some(shadows.into());
+        self
+    }
+
+    /// Sets the multi-stop fill gradient override.
+    #[inline]
+    pub fn inline_gradient(mut self, gradient: GradientDefinition) -> Self {
+        self.inline_gradient = Some(Box::new(gradient));
         self
     }
 
@@ -404,6 +427,7 @@ impl StyleOverride {
             && self.border_color.is_none()
             && self.box_shadows.is_none()
             && self.filter.is_none()
+            && self.inline_gradient.is_none()
             && self.corner_radii.is_none()
             && self.scale_3d.is_none()
             && self.rotation.is_none()

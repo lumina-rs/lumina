@@ -2654,6 +2654,16 @@ impl Style {
         if let Some(ref target) = override_style.filter {
             result.filter = lerp_filter_chain(&result.filter, target, t);
         }
+        if let Some(ref target) = override_style.inline_gradient {
+            // With no base gradient the view fills flat, so the blend starts
+            // from that background flattened into the target's own shape —
+            // which also means a solid control can animate into a glossy one.
+            let base = match result.inline_gradient.as_deref() {
+                Some(base) => *base,
+                None => target.flattened_to(result.background),
+            };
+            result.inline_gradient = Some(Box::new(base.lerp(target, t)));
+        }
         if let Some(cr) = override_style.corner_radii {
             result.corner_radii = lerp_array(result.corner_radii, cr, t);
         }
