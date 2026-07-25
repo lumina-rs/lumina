@@ -66,8 +66,9 @@ pub use layer_transform::LayerTransform;
 pub use overlay::{Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayLayer, OverlayResolver};
 pub use screen_transition::{
     DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, NavDirection, SCREEN_TRANSITION_LAYER_SPAN,
-    SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
-    ScreenTransitionStyle, TransitionState, collect_screen_transition_clipped,
+    SCREEN_TRANSITION_Z, ScreenLayerRenderData, ScreenRole, ScreenTransition,
+    ScreenTransitionResolution, ScreenTransitionStyle, TransitionState,
+    collect_screen_transition_clipped, collect_screen_transition_layers,
     collect_screen_transition_render_data,
 };
 pub use scroll::{

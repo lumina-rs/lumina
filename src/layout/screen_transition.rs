@@ -619,31 +619,90 @@ pub fn collect_screen_transition_render_data(
     (quads, text)
 }
 
-/// Collects the composited render data for both screens as clipped quad groups.
+/// One screen's clipped content, in the screen's own coordinate space, paired
+/// with the transform that places it on screen.
+///
+/// Splitting the two is what lets a screen be rendered *once* into its own
+/// target and composited many times: the content is what a snapshot captures,
+/// the transform is what moves every frame. A consumer that has no target to
+/// render into folds the transform back into the content with
+/// [`apply_to_content`](Self::apply_to_content).
+pub struct ScreenLayerRenderData {
+    /// Which screen this is — back = 0, front = 1, matching
+    /// [`ClippedQuadGroup::screen_layer`](super::ClippedQuadGroup::screen_layer).
+    pub layer: u8,
+    /// Whether this screen is the one being navigated to or from.
+    pub role: ScreenRole,
+    /// The screen's clipped quad groups, untransformed and already tagged with
+    /// [`layer`](Self::layer).
+    pub groups: Vec<super::types::ClippedQuadGroup>,
+    /// The screen's text, untransformed.
+    pub text: Vec<super::types::PositionedText>,
+    /// Where this screen's image goes, how much it is scaled, and how
+    /// transparent it is this frame.
+    pub transform: super::layer_transform::LayerTransform,
+    /// The screen's laid-out extent — what an offscreen target for it covers.
+    pub bounds: Rect,
+}
+
+impl ScreenLayerRenderData {
+    /// Bakes the transform into the content, reproducing what a screen looked
+    /// like before screens had targets of their own.
+    ///
+    /// Two things are lost by doing it this way, which is why it is not the
+    /// preferred path. Opacity multiplies each primitive's alpha separately, so
+    /// overlapping translucent content darkens twice instead of fading as one
+    /// image. And every primitive lands in the shared scene, so a backdrop-blur
+    /// surface inside the screen samples whatever is beneath the screen rather
+    /// than the screen's own content.
+    pub fn apply_to_content(
+        mut self,
+    ) -> (
+        Vec<super::types::ClippedQuadGroup>,
+        Vec<super::types::PositionedText>,
+    ) {
+        // Content is clamped into this layer's z-band (see
+        // SCREEN_TRANSITION_LAYER_SPAN): a screen's own z-index must not lift it
+        // over the other screen, and text must stay inside the band the
+        // compositor partitions each screen's phase by.
+        let z_ceiling =
+            self.transform.z_offset + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
+        for group in &mut self.groups {
+            for quad in &mut group.quads {
+                self.transform.apply_quad(quad);
+                quad.position[2] = quad.position[2].min(z_ceiling);
+            }
+            self.transform.apply_clip(group);
+        }
+        for t in &mut self.text {
+            self.transform.apply_text(t);
+            t.z_index = t.z_index.min(z_ceiling);
+        }
+        (self.groups, self.text)
+    }
+}
+
+/// Collects each screen's clipped content and the transform that places it.
 ///
 /// The clipped-path analog of [`collect_screen_transition_render_data`]: it
 /// generates each screen's *clipped* groups (preserving overflow clipping within
-/// a screen), applies the screen's [`LayerTransform`](super::LayerTransform), and
-/// tags each group with its [`screen_layer`](super::ClippedQuadGroup::screen_layer)
-/// (back = 0, front = 1) so the compositor renders the two screens in dedicated
-/// phases between the main phase and the overlays. Both the renderer and the
-/// headless mirror call this, keeping the clipped paths in lockstep.
+/// a screen) and tags each group with its
+/// [`screen_layer`](super::ClippedQuadGroup::screen_layer) (back = 0, front = 1)
+/// so the compositor renders the two screens in dedicated phases between the
+/// main phase and the overlays. Both the renderer and the headless mirror call
+/// this, keeping the clipped paths in lockstep.
 ///
-/// Returns the groups in back-to-front order plus the composited text (z-banded
-/// so the compositor routes each screen's text into its own phase).
-pub fn collect_screen_transition_clipped(
+/// Layers come back in back-to-front order. A screen whose interpolated opacity
+/// has reached zero contributes nothing and is omitted entirely.
+pub fn collect_screen_transition_layers(
     transition: &ScreenTransition,
     state: &super::InteractionContext,
     viewport: (f32, f32),
-) -> (
-    Vec<super::types::ClippedQuadGroup>,
-    Vec<super::types::PositionedText>,
-) {
+) -> Vec<ScreenLayerRenderData> {
     use super::layer_transform::LayerTransform;
 
     let vw = transition.slide_width(viewport);
-    let mut groups = Vec::new();
-    let mut text = Vec::new();
+    let mut layers = Vec::new();
 
     for (layer_idx, (role, base_z)) in transition.draw_order().into_iter().enumerate() {
         let role_progress = transition.role_progress(role);
@@ -653,6 +712,7 @@ pub fn collect_screen_transition_clipped(
                 .away_state(role, transition.direction, vw, transition.trailing_sign);
         let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
 
+        // Fully transparent screen contributes nothing.
         if opacity < 0.001 {
             continue;
         }
@@ -662,44 +722,60 @@ pub fn collect_screen_transition_clipped(
         // borrowed immutably from the transition, so this uses the uncached scene
         // path (which also excludes them from scroll content-layer caching).
         let scene = screen.generate_clipped_scene_uncached(state, 1.0);
-        let content_groups = scene.quad_groups;
-        let content_text = scene.text;
+        let mut groups = scene.quad_groups;
 
         let bounds = screen
             .cached_bounds()
             .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
-        let xform = LayerTransform {
-            scale: LayerTransform::uniform_scale(scale),
-            anchor: [
-                bounds.x + bounds.width * away.scale_anchor[0],
-                bounds.y + bounds.height * away.scale_anchor[1],
-            ],
-            offset: [offset_x, offset_y],
-            opacity,
-            z_offset: base_z,
-        };
 
-        // Clamp content into this layer's z-band (see the flat collector and
-        // SCREEN_TRANSITION_LAYER_SPAN): keeps screen text inside the z-band the
-        // compositor partitions it by, so text never lands in the wrong screen's
-        // phase regardless of the screen's internal z-index.
-        let z_ceiling = base_z + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
-        for mut group in content_groups {
-            for quad in &mut group.quads {
-                xform.apply_quad(quad);
-                quad.position[2] = quad.position[2].min(z_ceiling);
-            }
-            xform.apply_clip(&mut group);
-            group.screen_layer = Some(layer_idx as u8);
-            groups.push(group);
+        let layer = layer_idx as u8;
+        for group in &mut groups {
+            group.screen_layer = Some(layer);
         }
-        for mut t in content_text {
-            xform.apply_text(&mut t);
-            t.z_index = t.z_index.min(z_ceiling);
-            text.push(t);
-        }
+
+        layers.push(ScreenLayerRenderData {
+            layer,
+            role,
+            groups,
+            text: scene.text,
+            transform: LayerTransform {
+                scale: LayerTransform::uniform_scale(scale),
+                anchor: [
+                    bounds.x + bounds.width * away.scale_anchor[0],
+                    bounds.y + bounds.height * away.scale_anchor[1],
+                ],
+                offset: [offset_x, offset_y],
+                opacity,
+                z_offset: base_z,
+            },
+            bounds,
+        });
     }
 
+    layers
+}
+
+/// Collects both screens as clipped quad groups with their transforms already
+/// baked in — the pre-target compositing path.
+///
+/// Returns the groups in back-to-front order plus the composited text (z-banded
+/// so the compositor routes each screen's text into its own phase). See
+/// [`ScreenLayerRenderData::apply_to_content`] for what baking costs.
+pub fn collect_screen_transition_clipped(
+    transition: &ScreenTransition,
+    state: &super::InteractionContext,
+    viewport: (f32, f32),
+) -> (
+    Vec<super::types::ClippedQuadGroup>,
+    Vec<super::types::PositionedText>,
+) {
+    let mut groups = Vec::new();
+    let mut text = Vec::new();
+    for layer in collect_screen_transition_layers(transition, state, viewport) {
+        let (layer_groups, layer_text) = layer.apply_to_content();
+        groups.extend(layer_groups);
+        text.extend(layer_text);
+    }
     (groups, text)
 }
 
