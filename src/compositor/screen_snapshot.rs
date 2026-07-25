@@ -98,6 +98,16 @@ impl<T> ScreenSnapshotCache<T> {
         self.entries[idx] = Some(ScreenSnapshot { target, key });
     }
 
+    /// Drops one layer's entry, if it had one.
+    ///
+    /// Used when a screen turns out not to be reusable: leaving the old entry
+    /// behind would let it serve again the moment the screen went static.
+    pub(crate) fn remove(&mut self, layer: u8) {
+        if let Some(slot) = self.entries.get_mut(layer as usize) {
+            *slot = None;
+        }
+    }
+
     /// Drops every entry, releasing the targets. Returns whether anything was
     /// dropped — the caller invalidates address-keyed caches on that.
     ///
@@ -229,6 +239,28 @@ mod tests {
             "clearing an empty cache drops nothing, so callers must not \
              invalidate their address-keyed caches for it every frame"
         );
+    }
+
+    /// A screen that turns out not to be reusable — one carrying a continuous
+    /// animation — must not leave an entry behind that could serve a frozen
+    /// image the moment it went static again.
+    #[test]
+    fn removing_a_layer_drops_only_that_layer() {
+        let mut cache = cache();
+        let k = key((7, 0), (1024, 720));
+        cache.insert(0, target(), k);
+        cache.insert(1, target(), k);
+
+        cache.remove(0);
+        assert!(cache.get(0, k).is_none());
+        assert!(
+            cache.get(1, k).is_some(),
+            "one screen re-rendering must not cost the other its image"
+        );
+
+        cache.remove(0);
+        cache.remove(9);
+        assert_eq!(cache.len(), 1, "removing what is not there is a no-op");
     }
 
     #[test]

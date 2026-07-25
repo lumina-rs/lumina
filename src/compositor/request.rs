@@ -86,6 +86,14 @@ pub struct ScreenComposite {
     /// [`id`]: crate::layout::ScreenTransition::id
     /// [`content_generation`]: crate::layout::ScreenTransition::content_generation
     pub content_key: (u64, u64),
+    /// Whether this screen's image may be reused across frames.
+    ///
+    /// False for a screen carrying a continuous animation, which advances with
+    /// the clock and would visibly freeze. Such a screen still renders into a
+    /// target of its own — isolation is how a screen composites, not an
+    /// optimization, and the two screens must not composite by different rules
+    /// — it simply re-renders into it every frame.
+    pub cacheable: bool,
     /// The screen's laid-out extent in logical pixels `[x, y, w, h]` — what its
     /// target covers, and the space its untransformed content is in.
     pub bounds: [f32; 4],

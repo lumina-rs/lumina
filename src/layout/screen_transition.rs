@@ -690,6 +690,17 @@ pub struct ScreenLayerRenderData {
     pub transform: super::layer_transform::LayerTransform,
     /// The screen's laid-out extent — what an offscreen target for it covers.
     pub bounds: Rect,
+    /// Whether this screen looks the same on every frame it exists for, so a
+    /// consumer may render it once and reuse the image.
+    ///
+    /// False when the screen carries a [`ContinuousAnimation`] — a rotation,
+    /// pulse or breathe, which advances with the clock rather than with a tree
+    /// rebuild, and which reusing an image would freeze. Everything *else* about
+    /// a screen is static for the ~250 ms it exists: nothing ticks a screen
+    /// tree's own springs, and the transient screens receive no pointer events.
+    ///
+    /// [`ContinuousAnimation`]: crate::api::ContinuousAnimation
+    pub content_is_static: bool,
 }
 
 impl ScreenLayerRenderData {
@@ -800,6 +811,7 @@ pub fn collect_screen_transition_layers(
                 z_offset: base_z,
             },
             bounds,
+            content_is_static: !screen.has_continuous_animations(),
         });
     }
 
@@ -1267,5 +1279,195 @@ mod tests {
         t.release(-FLING_DECISIVE * 2.0, 0.5);
         settle(&mut t);
         assert_eq!(t.state, TransitionState::Completed);
+    }
+
+    /// A screen tree laid out at `VW`×600, so the collector has real bounds.
+    fn laid_out(view: View) -> ViewTree {
+        let mut tree = ViewTree::new(view).expect("tree");
+        tree.compute_layout(VW, 600.0).expect("layout");
+        tree
+    }
+
+    fn layers_of(t: &ScreenTransition) -> Vec<ScreenLayerRenderData> {
+        collect_screen_transition_layers(t, &crate::layout::InteractionContext::new(), (VW, 600.0))
+    }
+
+    /// The assumption the whole snapshot cache rests on: an ordinary screen
+    /// looks the same on every frame it exists for.
+    #[test]
+    fn an_ordinary_screen_reports_static_content() {
+        let t = ScreenTransition::new(
+            laid_out(View::new()),
+            laid_out(View::new()),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        assert!(
+            layers_of(&t).iter().all(|l| l.content_is_static),
+            "nothing ticks a screen tree's own animations, so a plain screen \
+             is reusable"
+        );
+    }
+
+    /// A screen carrying a rotation advances with the clock, so reusing one
+    /// rendered image would freeze it mid-spin.
+    #[test]
+    fn a_screen_with_a_continuous_animation_reports_non_static_content() {
+        use crate::api::ContinuousAnimation;
+
+        let spinner = View::new()
+            .with_style(|s| s.width(40.0).height(40.0))
+            .animate(ContinuousAnimation::Rotate(1.0));
+        let t = ScreenTransition::new(
+            laid_out(View::new()),
+            laid_out(View::new().child(spinner)),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+
+        let layers = layers_of(&t);
+        let incoming = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Incoming)
+            .expect("incoming screen composites");
+        let outgoing = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Outgoing)
+            .expect("outgoing screen composites");
+
+        assert!(
+            !incoming.content_is_static,
+            "the spinning screen must re-render every frame"
+        );
+        assert!(
+            outgoing.content_is_static,
+            "one animated screen must not cost the other its reuse"
+        );
+    }
+
+    /// A `Relayout` hero reflows its subtree at the interpolated box every
+    /// frame — but into a *scratch* tree cloned from the endpoint, not into the
+    /// screen the endpoint lives in. So the screen itself stays static and its
+    /// rendered image stays reusable.
+    ///
+    /// This is the one place the snapshot cache's staticness claim meets
+    /// something that genuinely re-lays-out per frame, so it is asserted rather
+    /// than argued from reading the code. The collector returns untransformed
+    /// content, so the slide's own motion cannot mask a mutation.
+    #[test]
+    fn a_relayout_hero_does_not_mutate_the_screen_it_flew_from() {
+        use crate::api::{Color, TransitionContent};
+
+        let hero = |size: f32| {
+            View::new()
+                .with_style(move |s| s.width(size).height(size).background(Color::RED))
+                .transition_id("hero")
+                .transition_content(TransitionContent::Relayout)
+        };
+        let geometry = |t: &ScreenTransition| -> Vec<(u8, [f32; 3], [f32; 2])> {
+            layers_of(t)
+                .iter()
+                .flat_map(|l| {
+                    l.groups
+                        .iter()
+                        .flat_map(|g| &g.quads)
+                        .map(move |q| (l.layer, q.position, q.size))
+                })
+                .collect()
+        };
+
+        // The heroes are suppressed in their screens while the morph flies, so
+        // each screen also carries ordinary content — otherwise there would be
+        // nothing left to compare and the test would pass vacuously.
+        let screen_with = |size: f32, page: Color| {
+            View::new()
+                .with_style(move |s| {
+                    s.width_percent(100.0)
+                        .height_percent(100.0)
+                        .column()
+                        .background(page)
+                })
+                .child(hero(size))
+                .child(View::new().with_style(|s| {
+                    s.width(120.0)
+                        .height(40.0)
+                        .background(Color::srgb(0.2, 0.6, 0.9))
+                }))
+        };
+
+        let mut tree = ViewTree::new(View::new()).expect("host tree");
+        tree.compute_layout(VW, 600.0).expect("layout");
+        tree.begin_screen_transition(ScreenTransition::new(
+            laid_out(screen_with(80.0, Color::srgb(0.1, 0.1, 0.12))),
+            laid_out(screen_with(200.0, Color::srgb(0.1, 0.2, 0.15))),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        ));
+        assert_eq!(
+            tree.shared_transition().map(|t| t.morphs.len()),
+            Some(1),
+            "the tagged heroes must match, or this test proves nothing"
+        );
+
+        let before = geometry(tree.screen_transition().expect("running"));
+        assert!(!before.is_empty(), "the screens must contribute quads");
+
+        // Five ticks of the morph, each running the endpoint refresh.
+        for _ in 0..5 {
+            tree.update_screen_transition(1.0 / 60.0);
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+
+        assert_eq!(
+            geometry(tree.screen_transition().expect("running")),
+            before,
+            "a Relayout endpoint reflows a scratch clone; the screen tree it \
+             was cloned from must be untouched, or a cached screen image would \
+             go stale without anything marking it so"
+        );
+    }
+
+    /// Identity is per transition, so a replacement can never be served the
+    /// screens it interrupted.
+    #[test]
+    fn each_transition_gets_a_distinct_id() {
+        let a = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        let b = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.content_generation(), 0, "a fresh transition starts at 0");
+    }
+
+    /// The generation is what an SVG resolve bumps to invalidate a cached
+    /// screen image.
+    #[test]
+    fn marking_content_changed_advances_the_generation() {
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        let id = t.id();
+        t.mark_content_changed();
+        assert_eq!(t.content_generation(), 1);
+        t.mark_content_changed();
+        assert_eq!(t.content_generation(), 2);
+        assert_eq!(t.id(), id, "identity is stable across content changes");
     }
 }

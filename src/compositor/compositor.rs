@@ -4998,6 +4998,7 @@ impl Compositor {
             std::sync::Arc<crate::compositor::resources::ViewTreeTarget>,
         > = screen_composites
             .iter()
+            .filter(|composite| composite.cacheable)
             .filter_map(|composite| {
                 let (_, physical_size) = screen_rtt_geometry.get(&composite.layer).copied()?;
                 let key = crate::compositor::screen_snapshot::SnapshotKey {
@@ -5936,8 +5937,17 @@ impl Compositor {
                 }
             }
 
-            self.screen_snapshots
-                .insert(composite.layer, std::sync::Arc::clone(target), *key);
+            // A screen that advances with the clock is rendered fresh every
+            // frame and never stored — an entry for it could only ever serve a
+            // frozen image. Any stale entry for this layer goes with it, so a
+            // screen that becomes animated mid-flight cannot fall back on what
+            // it looked like before.
+            if composite.cacheable {
+                self.screen_snapshots
+                    .insert(composite.layer, std::sync::Arc::clone(target), *key);
+            } else {
+                self.screen_snapshots.remove(composite.layer);
+            }
             self.composite_screen(
                 &device,
                 encoder,

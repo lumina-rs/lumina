@@ -1,6 +1,7 @@
 # RTT-Backed Screen-Transition Snapshots
 
-**Status:** design agreed, not started.
+**Status:** COMPLETE — Phases 1–3 landed. One optimization deliberately left open, in Remaining
+work below.
 **Worktree:** `<workspace>/lumina-screen-transition-rtt`, branch `screen-transition-rtt`.
 Verification worktree `<workspace>/lumina-ui-screen-transition-rtt` (branch
 `screen-transition-rtt-verify`) carries a `.cargo/config.toml` `paths` override onto the lumina
@@ -201,8 +202,23 @@ changes rather than tangled with validity logic.
       lumina's own `shared_element_push` / `shared_element_live_push` animations, whose whole
       diff was a single 1 px column at the screen seam. Every frame inspected. No other golden
       in either repo moved.
-- [ ] **Slice 1.2** — Eligibility (decision 4) and the skip cases (decision 9), including the
-      mixed case where one screen goes through a target and the other renders live.
+- [x] **Slice 1.2** — Eligibility (decision 4). `ScreenLayerRenderData::content_is_static` is
+      `!ViewTree::has_continuous_animations()` — a rotation, pulse or breathe advances with the
+      clock rather than with a tree rebuild, and is the one thing reuse would freeze. It reaches
+      the compositor as `ScreenComposite::cacheable`.
+
+      **Eligibility gates reuse, not isolation.** An animated screen still renders into a target
+      of its own and simply re-renders into it every frame. Isolation is *how a screen
+      composites*, not an optimization on top, and the two screens must not composite by
+      different rules — a frosted surface cannot blur screen-local content on one screen and the
+      live tree on the other. The cost is a per-frame target allocation for that screen, which is
+      what Phase 1 paid for both.
+
+      An ineligible screen is never stored, and any existing entry for its layer is dropped, so a
+      screen that becomes animated mid-flight cannot fall back on what it looked like before.
+      Tested at the collector (`a_screen_with_a_continuous_animation_reports_non_static_content`,
+      which also pins the mixed case — one animated screen must not cost the other its reuse) and
+      at the cache (`removing_a_layer_drops_only_that_layer`).
 
 ### Phase 2 — Capture once
 
@@ -243,23 +259,25 @@ the master invariant exact.
       viewport-sized textures, and reports whether it dropped anything so the address-keyed blit
       bind-group cache is invalidated exactly then and not every frame.
 - [x] **Slice 3.3** — Benchmark and results, above.
-- [ ] **Slice 3.1** — Shared-element endpoints under `Relayout`. Reduced to a test: `Relayout`
-      clones a scratch tree via `View::clone_structural` rather than re-laying out the screen in
-      place, so a screen tree is not mutated mid-flight and the snapshot stays valid. That is
-      currently an argument from reading the code; it should be an assertion.
+- [x] **Slice 3.1** — Shared-element endpoints under `Relayout`. Reduced to a test, and now
+      asserted rather than argued: `a_relayout_hero_does_not_mutate_the_screen_it_flew_from`
+      matches two tagged `Relayout` heroes, ticks the morph five times, and requires the screens'
+      untransformed quads to be unchanged. `Relayout` reflows a scratch clone
+      (`View::clone_structural`), so the screen it was cloned from stays static and its image
+      stays valid. The test carries its own anti-vacuity guard — heroes are suppressed in their
+      screens while the morph flies, so the screens need ordinary content or there would be
+      nothing left to compare; the first version of the test tripped that guard.
 
 ### Remaining work
 
-Neither of these is a correctness gap; both are named so nobody has to rediscover them.
+Not a correctness gap, but named so nobody has to rediscover it.
 
-- **Slice 1.2 — eligibility (decisions 4 and 9) is not implemented.** Every screen is snapshotted
-  today, so a screen carrying a continuous animation freezes for the ~250 ms it slides. No
-  current screen does — nothing ticks a screen tree's own animations — which is why this did not
-  block Phase 2, but a caller *can* build one.
-- **The scene walk and text accumulation still run for cached screens.** They are ~0.3–0.5× of a
-  settled frame and pure waste on a hit. Cutting them means the renderer asking the compositor
-  whether the snapshot is valid *before* walking, which inverts the current one-way flow — worth
-  doing, worth designing rather than bolting on.
+- **The scene walk and text accumulation still run for cached screens.** They are the bulk of the
+  remaining ~0.3–0.5× of a settled frame, and pure waste on a hit. Cutting them means the
+  renderer asking the compositor whether the snapshot is valid *before* walking the screen trees,
+  which inverts the current one-way flow (layout produces, compositor consumes). Worth doing, and
+  worth designing rather than bolting on — a wrong answer there shows up as a screen that renders
+  nothing.
 
 ## Testing strategy
 
