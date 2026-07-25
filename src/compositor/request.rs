@@ -55,6 +55,56 @@ pub struct FadeComposite {
     pub overlay_index: Option<usize>,
 }
 
+/// One screen of an in-flight transition, to be rendered into a target of its
+/// own and composited from it.
+///
+/// Unlike [`FadeComposite`] this carries no `target_index`: the caller has the
+/// screen's clipped groups but not the machinery to render them at full
+/// fidelity (backdrop strata, stencil clips, alpha masks, text bands), so the
+/// compositor acquires the target and renders into it. This describes only
+/// where the finished image goes.
+///
+/// Rendering a screen alone is what makes it an isolated layer: a backdrop-blur
+/// surface inside it samples the screen's own content rather than whatever the
+/// screen happens to be sliding over, and [`opacity`](Self::opacity) fades the
+/// finished image instead of each primitive in it.
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenComposite {
+    /// Which screen this is — back = 0, front = 1, matching
+    /// [`ClippedQuadGroup::screen_layer`](crate::layout::ClippedQuadGroup::screen_layer).
+    pub layer: u8,
+    /// Identifies the content in [`bounds`](Self::bounds) — the owning
+    /// transition's [`id`] and [`content_generation`]. The compositor renders a
+    /// screen once and reuses the texture while this holds, so it must change
+    /// whenever the screen's pixels would.
+    ///
+    /// Deliberately says nothing about progress: an interactive transition
+    /// scrubs backwards and can settle back at 0, and none of that changes what
+    /// a screen looks like — only where it sits, which is
+    /// [`dest_rect`](Self::dest_rect)'s job.
+    ///
+    /// [`id`]: crate::layout::ScreenTransition::id
+    /// [`content_generation`]: crate::layout::ScreenTransition::content_generation
+    pub content_key: (u64, u64),
+    /// Whether this screen's image may be reused across frames.
+    ///
+    /// False for a screen carrying a continuous animation, which advances with
+    /// the clock and would visibly freeze. Such a screen still renders into a
+    /// target of its own — isolation is how a screen composites, not an
+    /// optimization, and the two screens must not composite by different rules
+    /// — it simply re-renders into it every frame.
+    pub cacheable: bool,
+    /// The screen's laid-out extent in logical pixels `[x, y, w, h]` — what its
+    /// target covers, and the space its untransformed content is in.
+    pub bounds: [f32; 4],
+    /// Where the finished screen lands this frame, in logical pixels. The
+    /// transform's scale shows up as this rect differing in size from
+    /// [`bounds`](Self::bounds).
+    pub dest_rect: [f32; 4],
+    /// Group opacity applied by the composite blit (0.0 to 1.0).
+    pub opacity: f32,
+}
+
 /// Request for automatic backdrop extraction from materials.
 ///
 /// This is a simplified render request that lets the compositor automatically

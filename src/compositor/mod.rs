@@ -60,6 +60,7 @@ mod region_blur_pool;
 mod render;
 mod request;
 mod resources;
+pub(crate) mod screen_snapshot;
 mod state;
 #[cfg(feature = "text")]
 mod text_builder;
@@ -94,7 +95,7 @@ pub use region_blur_pool::{
 };
 pub use request::{
     AutoBackdropRequest, BackdropRequest, FadeComposite, InstanceBackdropRequest,
-    InstanceRenderRequest, RenderRequest, RttComposite,
+    InstanceRenderRequest, RenderRequest, RttComposite, ScreenComposite,
 };
 #[cfg(feature = "text")]
 pub use state::TextHitCache;

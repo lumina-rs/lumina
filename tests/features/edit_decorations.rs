@@ -55,6 +55,7 @@ fn make_text(text: &str, edit_info: Option<TextEditInfo>) -> PositionedText {
         scroll_container_key: None,
         filter_layer: None,
         isolated_layer: None,
+        screen_layer: None,
         view_key: None,
         edit_info,
         scalable: false,

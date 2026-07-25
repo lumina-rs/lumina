@@ -73,6 +73,15 @@ pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 200.0;
 /// (and out of the next layer's / the overlay band).
 const SCREEN_LAYER_Z_EPSILON: f32 = 0.01;
 
+/// Hands out [`ScreenTransition::id`]s. Wrapping would take 2^64 transitions in
+/// one process; at one per frame at 240 Hz that is longer than the age of the
+/// universe.
+static NEXT_TRANSITION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_transition_id() -> u64 {
+    NEXT_TRANSITION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Which screen a tree represents in a transition.
 ///
 /// The role drives both the screen's transform curve (via
@@ -261,6 +270,23 @@ pub struct ScreenTransition {
     /// [`release`](Self::release): the spring is inert and `progress` is driven
     /// by [`set_progress`](Self::set_progress); `tick` is a no-op while set.
     interactive_held: bool,
+    /// Process-unique identity, so a replacement transition is never mistaken
+    /// for the one it replaced. Paired with
+    /// [`content_generation`](Self::content_generation) it answers "are these
+    /// screens still the ones that were rendered?".
+    id: u64,
+    /// Bumped whenever something mutates a screen tree's content — today, the
+    /// renderer's SVG resolve pass writing rasterized textures into their
+    /// styles.
+    ///
+    /// A screen is otherwise static for the ~250 ms it exists: nothing ticks a
+    /// screen tree's own animations ([`update_screen_transition`] advances only
+    /// the shared spring), and the transient screens receive no pointer events.
+    /// So this counter, not a per-frame diff, is what a consumer caching a
+    /// screen's rendered pixels watches.
+    ///
+    /// [`update_screen_transition`]: super::ViewTree::update_screen_transition
+    content_generation: u64,
     /// Mirror of `spring.current` for the renderer to read without touching the
     /// spring. In `[0, 1]` for a critically-damped `Transition` (SMOOTH/SNAPPY/…);
     /// an under-damped one (e.g. `Transition::BOUNCY`, damping `0.7`) may overshoot
@@ -329,6 +355,8 @@ impl ScreenTransition {
             },
             spring,
             interactive_held: false,
+            id: next_transition_id(),
+            content_generation: 0,
         }
     }
 
@@ -364,7 +392,26 @@ impl ScreenTransition {
             state: TransitionState::Running,
             spring: Spring1D::new(0.0).configure(transition.stiffness, transition.damping),
             interactive_held: true,
+            id: next_transition_id(),
+            content_generation: 0,
         }
+    }
+
+    /// This transition's process-unique identity.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// How many times a screen tree's content has been mutated since this
+    /// transition was created. See [`content_generation`](Self::content_generation).
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
+    /// Records that a screen tree's content changed, invalidating anything
+    /// cached from its rendered pixels.
+    pub fn mark_content_changed(&mut self) {
+        self.content_generation += 1;
     }
 
     /// Drives progress directly from a drag, clamped to `[0, 1]`. The spring's
@@ -619,31 +666,101 @@ pub fn collect_screen_transition_render_data(
     (quads, text)
 }
 
-/// Collects the composited render data for both screens as clipped quad groups.
+/// One screen's clipped content, in the screen's own coordinate space, paired
+/// with the transform that places it on screen.
+///
+/// Splitting the two is what lets a screen be rendered *once* into its own
+/// target and composited many times: the content is what a snapshot captures,
+/// the transform is what moves every frame. A consumer that has no target to
+/// render into folds the transform back into the content with
+/// [`apply_to_content`](Self::apply_to_content).
+pub struct ScreenLayerRenderData {
+    /// Which screen this is — back = 0, front = 1, matching
+    /// [`ClippedQuadGroup::screen_layer`](super::ClippedQuadGroup::screen_layer).
+    pub layer: u8,
+    /// Whether this screen is the one being navigated to or from.
+    pub role: ScreenRole,
+    /// The screen's clipped quad groups, untransformed and already tagged with
+    /// [`layer`](Self::layer).
+    pub groups: Vec<super::types::ClippedQuadGroup>,
+    /// The screen's text, untransformed.
+    pub text: Vec<super::types::PositionedText>,
+    /// Where this screen's image goes, how much it is scaled, and how
+    /// transparent it is this frame.
+    pub transform: super::layer_transform::LayerTransform,
+    /// The screen's laid-out extent — what an offscreen target for it covers.
+    pub bounds: Rect,
+    /// Whether this screen looks the same on every frame it exists for, so a
+    /// consumer may render it once and reuse the image.
+    ///
+    /// False when the screen carries a [`ContinuousAnimation`] — a rotation,
+    /// pulse or breathe, which advances with the clock rather than with a tree
+    /// rebuild, and which reusing an image would freeze. Everything *else* about
+    /// a screen is static for the ~250 ms it exists: nothing ticks a screen
+    /// tree's own springs, and the transient screens receive no pointer events.
+    ///
+    /// [`ContinuousAnimation`]: crate::api::ContinuousAnimation
+    pub content_is_static: bool,
+}
+
+impl ScreenLayerRenderData {
+    /// Bakes the transform into the content, reproducing what a screen looked
+    /// like before screens had targets of their own.
+    ///
+    /// Two things are lost by doing it this way, which is why it is not the
+    /// preferred path. Opacity multiplies each primitive's alpha separately, so
+    /// overlapping translucent content darkens twice instead of fading as one
+    /// image. And every primitive lands in the shared scene, so a backdrop-blur
+    /// surface inside the screen samples whatever is beneath the screen rather
+    /// than the screen's own content.
+    pub fn apply_to_content(
+        mut self,
+    ) -> (
+        Vec<super::types::ClippedQuadGroup>,
+        Vec<super::types::PositionedText>,
+    ) {
+        // Content is clamped into this layer's z-band (see
+        // SCREEN_TRANSITION_LAYER_SPAN): a screen's own z-index must not lift it
+        // over the other screen, and text must stay inside the band the
+        // compositor partitions each screen's phase by.
+        let z_ceiling =
+            self.transform.z_offset + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
+        for group in &mut self.groups {
+            for quad in &mut group.quads {
+                self.transform.apply_quad(quad);
+                quad.position[2] = quad.position[2].min(z_ceiling);
+            }
+            self.transform.apply_clip(group);
+        }
+        for t in &mut self.text {
+            self.transform.apply_text(t);
+            t.z_index = t.z_index.min(z_ceiling);
+        }
+        (self.groups, self.text)
+    }
+}
+
+/// Collects each screen's clipped content and the transform that places it.
 ///
 /// The clipped-path analog of [`collect_screen_transition_render_data`]: it
 /// generates each screen's *clipped* groups (preserving overflow clipping within
-/// a screen), applies the screen's [`LayerTransform`](super::LayerTransform), and
-/// tags each group with its [`screen_layer`](super::ClippedQuadGroup::screen_layer)
-/// (back = 0, front = 1) so the compositor renders the two screens in dedicated
-/// phases between the main phase and the overlays. Both the renderer and the
-/// headless mirror call this, keeping the clipped paths in lockstep.
+/// a screen) and tags each group with its
+/// [`screen_layer`](super::ClippedQuadGroup::screen_layer) (back = 0, front = 1)
+/// so the compositor renders the two screens in dedicated phases between the
+/// main phase and the overlays. Both the renderer and the headless mirror call
+/// this, keeping the clipped paths in lockstep.
 ///
-/// Returns the groups in back-to-front order plus the composited text (z-banded
-/// so the compositor routes each screen's text into its own phase).
-pub fn collect_screen_transition_clipped(
+/// Layers come back in back-to-front order. A screen whose interpolated opacity
+/// has reached zero contributes nothing and is omitted entirely.
+pub fn collect_screen_transition_layers(
     transition: &ScreenTransition,
     state: &super::InteractionContext,
     viewport: (f32, f32),
-) -> (
-    Vec<super::types::ClippedQuadGroup>,
-    Vec<super::types::PositionedText>,
-) {
+) -> Vec<ScreenLayerRenderData> {
     use super::layer_transform::LayerTransform;
 
     let vw = transition.slide_width(viewport);
-    let mut groups = Vec::new();
-    let mut text = Vec::new();
+    let mut layers = Vec::new();
 
     for (layer_idx, (role, base_z)) in transition.draw_order().into_iter().enumerate() {
         let role_progress = transition.role_progress(role);
@@ -653,6 +770,7 @@ pub fn collect_screen_transition_clipped(
                 .away_state(role, transition.direction, vw, transition.trailing_sign);
         let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
 
+        // Fully transparent screen contributes nothing.
         if opacity < 0.001 {
             continue;
         }
@@ -662,44 +780,65 @@ pub fn collect_screen_transition_clipped(
         // borrowed immutably from the transition, so this uses the uncached scene
         // path (which also excludes them from scroll content-layer caching).
         let scene = screen.generate_clipped_scene_uncached(state, 1.0);
-        let content_groups = scene.quad_groups;
-        let content_text = scene.text;
+        let mut groups = scene.quad_groups;
 
         let bounds = screen
             .cached_bounds()
             .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
-        let xform = LayerTransform {
-            scale: LayerTransform::uniform_scale(scale),
-            anchor: [
-                bounds.x + bounds.width * away.scale_anchor[0],
-                bounds.y + bounds.height * away.scale_anchor[1],
-            ],
-            offset: [offset_x, offset_y],
-            opacity,
-            z_offset: base_z,
-        };
 
-        // Clamp content into this layer's z-band (see the flat collector and
-        // SCREEN_TRANSITION_LAYER_SPAN): keeps screen text inside the z-band the
-        // compositor partitions it by, so text never lands in the wrong screen's
-        // phase regardless of the screen's internal z-index.
-        let z_ceiling = base_z + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
-        for mut group in content_groups {
-            for quad in &mut group.quads {
-                xform.apply_quad(quad);
-                quad.position[2] = quad.position[2].min(z_ceiling);
-            }
-            xform.apply_clip(&mut group);
-            group.screen_layer = Some(layer_idx as u8);
-            groups.push(group);
+        let layer = layer_idx as u8;
+        for group in &mut groups {
+            group.screen_layer = Some(layer);
         }
-        for mut t in content_text {
-            xform.apply_text(&mut t);
-            t.z_index = t.z_index.min(z_ceiling);
-            text.push(t);
+        let mut text = scene.text;
+        for t in &mut text {
+            t.screen_layer = Some(layer);
         }
+
+        layers.push(ScreenLayerRenderData {
+            layer,
+            role,
+            groups,
+            text,
+            transform: LayerTransform {
+                scale: LayerTransform::uniform_scale(scale),
+                anchor: [
+                    bounds.x + bounds.width * away.scale_anchor[0],
+                    bounds.y + bounds.height * away.scale_anchor[1],
+                ],
+                offset: [offset_x, offset_y],
+                opacity,
+                z_offset: base_z,
+            },
+            bounds,
+            content_is_static: !screen.has_continuous_animations(),
+        });
     }
 
+    layers
+}
+
+/// Collects both screens as clipped quad groups with their transforms already
+/// baked in — the pre-target compositing path.
+///
+/// Returns the groups in back-to-front order plus the composited text (z-banded
+/// so the compositor routes each screen's text into its own phase). See
+/// [`ScreenLayerRenderData::apply_to_content`] for what baking costs.
+pub fn collect_screen_transition_clipped(
+    transition: &ScreenTransition,
+    state: &super::InteractionContext,
+    viewport: (f32, f32),
+) -> (
+    Vec<super::types::ClippedQuadGroup>,
+    Vec<super::types::PositionedText>,
+) {
+    let mut groups = Vec::new();
+    let mut text = Vec::new();
+    for layer in collect_screen_transition_layers(transition, state, viewport) {
+        let (layer_groups, layer_text) = layer.apply_to_content();
+        groups.extend(layer_groups);
+        text.extend(layer_text);
+    }
     (groups, text)
 }
 
@@ -1140,5 +1279,195 @@ mod tests {
         t.release(-FLING_DECISIVE * 2.0, 0.5);
         settle(&mut t);
         assert_eq!(t.state, TransitionState::Completed);
+    }
+
+    /// A screen tree laid out at `VW`×600, so the collector has real bounds.
+    fn laid_out(view: View) -> ViewTree {
+        let mut tree = ViewTree::new(view).expect("tree");
+        tree.compute_layout(VW, 600.0).expect("layout");
+        tree
+    }
+
+    fn layers_of(t: &ScreenTransition) -> Vec<ScreenLayerRenderData> {
+        collect_screen_transition_layers(t, &crate::layout::InteractionContext::new(), (VW, 600.0))
+    }
+
+    /// The assumption the whole snapshot cache rests on: an ordinary screen
+    /// looks the same on every frame it exists for.
+    #[test]
+    fn an_ordinary_screen_reports_static_content() {
+        let t = ScreenTransition::new(
+            laid_out(View::new()),
+            laid_out(View::new()),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        assert!(
+            layers_of(&t).iter().all(|l| l.content_is_static),
+            "nothing ticks a screen tree's own animations, so a plain screen \
+             is reusable"
+        );
+    }
+
+    /// A screen carrying a rotation advances with the clock, so reusing one
+    /// rendered image would freeze it mid-spin.
+    #[test]
+    fn a_screen_with_a_continuous_animation_reports_non_static_content() {
+        use crate::api::ContinuousAnimation;
+
+        let spinner = View::new()
+            .with_style(|s| s.width(40.0).height(40.0))
+            .animate(ContinuousAnimation::Rotate(1.0));
+        let t = ScreenTransition::new(
+            laid_out(View::new()),
+            laid_out(View::new().child(spinner)),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+
+        let layers = layers_of(&t);
+        let incoming = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Incoming)
+            .expect("incoming screen composites");
+        let outgoing = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Outgoing)
+            .expect("outgoing screen composites");
+
+        assert!(
+            !incoming.content_is_static,
+            "the spinning screen must re-render every frame"
+        );
+        assert!(
+            outgoing.content_is_static,
+            "one animated screen must not cost the other its reuse"
+        );
+    }
+
+    /// A `Relayout` hero reflows its subtree at the interpolated box every
+    /// frame — but into a *scratch* tree cloned from the endpoint, not into the
+    /// screen the endpoint lives in. So the screen itself stays static and its
+    /// rendered image stays reusable.
+    ///
+    /// This is the one place the snapshot cache's staticness claim meets
+    /// something that genuinely re-lays-out per frame, so it is asserted rather
+    /// than argued from reading the code. The collector returns untransformed
+    /// content, so the slide's own motion cannot mask a mutation.
+    #[test]
+    fn a_relayout_hero_does_not_mutate_the_screen_it_flew_from() {
+        use crate::api::{Color, TransitionContent};
+
+        let hero = |size: f32| {
+            View::new()
+                .with_style(move |s| s.width(size).height(size).background(Color::RED))
+                .transition_id("hero")
+                .transition_content(TransitionContent::Relayout)
+        };
+        let geometry = |t: &ScreenTransition| -> Vec<(u8, [f32; 3], [f32; 2])> {
+            layers_of(t)
+                .iter()
+                .flat_map(|l| {
+                    l.groups
+                        .iter()
+                        .flat_map(|g| &g.quads)
+                        .map(move |q| (l.layer, q.position, q.size))
+                })
+                .collect()
+        };
+
+        // The heroes are suppressed in their screens while the morph flies, so
+        // each screen also carries ordinary content — otherwise there would be
+        // nothing left to compare and the test would pass vacuously.
+        let screen_with = |size: f32, page: Color| {
+            View::new()
+                .with_style(move |s| {
+                    s.width_percent(100.0)
+                        .height_percent(100.0)
+                        .column()
+                        .background(page)
+                })
+                .child(hero(size))
+                .child(View::new().with_style(|s| {
+                    s.width(120.0)
+                        .height(40.0)
+                        .background(Color::srgb(0.2, 0.6, 0.9))
+                }))
+        };
+
+        let mut tree = ViewTree::new(View::new()).expect("host tree");
+        tree.compute_layout(VW, 600.0).expect("layout");
+        tree.begin_screen_transition(ScreenTransition::new(
+            laid_out(screen_with(80.0, Color::srgb(0.1, 0.1, 0.12))),
+            laid_out(screen_with(200.0, Color::srgb(0.1, 0.2, 0.15))),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        ));
+        assert_eq!(
+            tree.shared_transition().map(|t| t.morphs.len()),
+            Some(1),
+            "the tagged heroes must match, or this test proves nothing"
+        );
+
+        let before = geometry(tree.screen_transition().expect("running"));
+        assert!(!before.is_empty(), "the screens must contribute quads");
+
+        // Five ticks of the morph, each running the endpoint refresh.
+        for _ in 0..5 {
+            tree.update_screen_transition(1.0 / 60.0);
+            tree.update_shared_transition(1.0 / 60.0);
+        }
+
+        assert_eq!(
+            geometry(tree.screen_transition().expect("running")),
+            before,
+            "a Relayout endpoint reflows a scratch clone; the screen tree it \
+             was cloned from must be untouched, or a cached screen image would \
+             go stale without anything marking it so"
+        );
+    }
+
+    /// Identity is per transition, so a replacement can never be served the
+    /// screens it interrupted.
+    #[test]
+    fn each_transition_gets_a_distinct_id() {
+        let a = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        let b = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.content_generation(), 0, "a fresh transition starts at 0");
+    }
+
+    /// The generation is what an SVG resolve bumps to invalidate a cached
+    /// screen image.
+    #[test]
+    fn marking_content_changed_advances_the_generation() {
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        let id = t.id();
+        t.mark_content_changed();
+        assert_eq!(t.content_generation(), 1);
+        t.mark_content_changed();
+        assert_eq!(t.content_generation(), 2);
+        assert_eq!(t.id(), id, "identity is stable across content changes");
     }
 }

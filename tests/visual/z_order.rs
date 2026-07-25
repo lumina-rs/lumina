@@ -202,6 +202,7 @@ fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::Position
         scroll_container_key: scroll_key.map(str::to_string),
         filter_layer: None,
         isolated_layer: None,
+        screen_layer: None,
         view_key: None,
         edit_info: None,
         scalable: false,

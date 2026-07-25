@@ -352,8 +352,14 @@ impl ViewTree {
         }
         let screens_changed = match self.screen_transition.as_deref_mut() {
             Some(screens) => {
-                screens.outgoing.apply_svg_textures(resolved)
-                    | screens.incoming.apply_svg_textures(resolved)
+                let changed = screens.outgoing.apply_svg_textures(resolved)
+                    | screens.incoming.apply_svg_textures(resolved);
+                // The screens' pixels just changed, so anything cached from
+                // them (a snapshot of a screen's rendered image) is stale.
+                if changed {
+                    screens.mark_content_changed();
+                }
+                changed
             }
             None => false,
         };

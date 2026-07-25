@@ -784,6 +784,14 @@ pub struct PositionedText {
     /// top of the composited result. The sibling of
     /// [`filter_layer`](Self::filter_layer).
     pub isolated_layer: Option<u64>,
+    /// Which screen of an in-flight transition this text belongs to (back = 0,
+    /// front = 1), matching [`ClippedQuadGroup::screen_layer`]. The compositor
+    /// renders it into that screen's own target rather than into the scene.
+    ///
+    /// Routing identity, carried rather than inferred: a screen's text is in
+    /// the screen's own coordinates, so its `z_index` says where it sits
+    /// *within* that screen and cannot also say which screen it is.
+    pub screen_layer: Option<u8>,
     /// The view's own key, if set. Used as the cache key for text hit-testing
     /// so widgets can look up click-to-position results by their view key.
     pub view_key: Option<String>,
@@ -1255,6 +1263,7 @@ mod tests {
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: None,
             edit_info: None,
             scalable: false,

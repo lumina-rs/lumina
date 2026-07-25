@@ -1081,6 +1081,7 @@ impl HeadlessContext {
             0,
             &[],
             &[],
+            &[],   // this entry point takes raw groups, never a screen transition
             false, // headless: no content-layer caching, nothing may validate
         ) {
             tracing::error!(error = %e, "Headless clipped groups render failed");
@@ -1146,17 +1147,34 @@ impl HeadlessContext {
         let viewport_w = self.width as f32;
         let viewport_h = self.height as f32;
 
-        // Screen transition (clipped path), tagged with `screen_layer` for the
-        // compositor's dedicated screen-transition phases — mirrors
-        // render_overlay_groups in renderer.rs.
+        // Screen transition (clipped path): untransformed groups tagged with
+        // `screen_layer`, plus where each screen's rendered image lands —
+        // mirrors render_overlay_groups in renderer.rs, so goldens composite
+        // transitions exactly as the windowed renderer does.
+        let mut screen_composites: Vec<crate::compositor::ScreenComposite> = Vec::new();
         if let Some(st) = tree.screen_transition() {
-            let (st_groups, st_text) = crate::layout::collect_screen_transition_clipped(
+            for layer in crate::layout::collect_screen_transition_layers(
                 st,
                 &self.interaction_state,
                 (viewport_w, viewport_h),
-            );
-            groups.extend(st_groups);
-            self.compositor.queue_positioned_text(st_text);
+            ) {
+                let bounds = [
+                    layer.bounds.x,
+                    layer.bounds.y,
+                    layer.bounds.width,
+                    layer.bounds.height,
+                ];
+                screen_composites.push(crate::compositor::ScreenComposite {
+                    layer: layer.layer,
+                    content_key: (st.id(), st.content_generation()),
+                    cacheable: layer.content_is_static,
+                    bounds,
+                    dest_rect: layer.transform.apply_rect(bounds),
+                    opacity: layer.transform.opacity,
+                });
+                groups.extend(layer.groups);
+                self.compositor.queue_positioned_text(layer.text);
+            }
         }
 
         // Shared-element morphs (clipped path) — mirrors render_overlay_groups
@@ -1304,6 +1322,7 @@ impl HeadlessContext {
             0,   // headless: no caching (rebuild_counter always 0 = always miss)
             &[], // headless: no scroll container caching
             &fade_composites,
+            &screen_composites,
             false, // headless: no content-layer caching, nothing may validate
         )?;
 

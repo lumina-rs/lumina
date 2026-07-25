@@ -1044,6 +1044,11 @@ pub struct QueuedText {
     /// quads and takes the layer's weight in the sum. Carried over from
     /// [`crate::layout::PositionedText::isolated_layer`].
     pub isolated_layer: Option<u64>,
+    /// Which screen of an in-flight transition this glyph belongs to. When
+    /// set, the compositor renders it into that screen's own target rather
+    /// than into the scene. Carried over from
+    /// [`crate::layout::PositionedText::screen_layer`].
+    pub screen_layer: Option<u8>,
     /// The view's own key, if set. Used as the preferred cache key for
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
@@ -2295,6 +2300,7 @@ mod tests {
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2351,6 +2357,7 @@ mod tests {
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2406,6 +2413,7 @@ mod tests {
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: None,
             edit_info: None,
         }];
@@ -2764,6 +2772,7 @@ mod tests {
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: None,
             edit_info: None,
         };

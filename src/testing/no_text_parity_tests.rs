@@ -297,6 +297,7 @@ fn clipped_scene_renders_with_fade_composites() {
             0,
             &[],
             &composites,
+            &[],
             false,
         )
         .expect("clipped render succeeds");
