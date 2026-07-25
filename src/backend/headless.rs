@@ -1166,6 +1166,7 @@ impl HeadlessContext {
                 ];
                 screen_composites.push(crate::compositor::ScreenComposite {
                     layer: layer.layer,
+                    content_key: (st.id(), st.content_generation()),
                     bounds,
                     dest_rect: layer.transform.apply_rect(bounds),
                     opacity: layer.transform.opacity,

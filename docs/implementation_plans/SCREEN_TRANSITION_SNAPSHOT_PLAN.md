@@ -209,24 +209,57 @@ changes rather than tangled with validity logic.
 Turn Phase 1's per-frame render into a cached one. No semantic change here at all, which makes
 the master invariant exact.
 
-- [ ] **Slice 2.1** — `ScreenSnapshot` and its validity key (decision 5), with the frame-sequence
-      unit tests written first: resize, scale change, svg-resolve bump, suppression bump,
-      replacement transition, and a full interactive scrub forward-and-back-to-zero that must
-      capture exactly once.
-- [ ] **Slice 2.2** — Serve the composite from the cached target. **Master invariant test:** a
-      mid-flight frame served from a snapshot is byte-identical (max channel diff 0) to the same
-      frame with the cache forced off — Phase 1 having already moved the semantics, this is an
-      exact comparison, not an SSIM one. Every golden from Phase 1 must stay pixel-identical;
-      any diff in Phase 2 is a cache bug, full stop.
+- [x] **Slice 2.1** — `ScreenSnapshot` and its validity key (decision 5). `ScreenTransition`
+      carries a process-unique `id` and a `content_generation` that the SVG resolve pass bumps —
+      the only thing that mutates a screen mid-flight, since `Relayout` endpoints clone a scratch
+      tree (`clone_structural`) rather than re-laying out the screen in place. The key is
+      `(id, generation, physical size)`; resize and DPI fold together because both reach a screen
+      only by changing how large it renders. Nine unit tests, GPU-free — the cache is generic
+      over its payload precisely so the validity model is testable, since a `ViewTreeTarget`
+      cannot be built without a device. The suppression bump the plan asked for turned out to be
+      unnecessary: `match_screen_shared_elements` sets `suppression_transform()` during the
+      layout pass, strictly before the renderer captures anything.
+- [x] **Slice 2.2** — Serve the composite from the cached target. Fresh and cached screens share
+      one `composite_screen`, so a served frame cannot drift from the frame that captured it.
+      **Master invariant test** (`cached_screen_frame_matches_a_freshly_rendered_one`): one
+      harness renders at progress(3), advances a tick, and serves from cache; a second ticks
+      straight to progress(4) with a different transition id, so nothing it does can hit a cache.
+      Byte-identical, with instrumentation used once to confirm both layers really did serve from
+      cache rather than the test passing trivially. Every golden stayed pixel-identical, as
+      Phase 2 requires.
+
+      **Found and fixed inline:** the per-frame backdrop region budget counted regions belonging
+      to screens that serve from cache and never blur, so an over-budget frame could truncate a
+      live main-tree blur in favour of a reserved-but-unused one — a bug Phase 1 could not have,
+      since every screen rendered. The cache decision is now taken once, before the budget, and
+      the render loop looks it up rather than re-deriving it, which also removes any chance of
+      the two disagreeing.
 
 ### Phase 3 — Close the loop
 
-- [ ] **Slice 3.1** — Shared-element endpoints under `Relayout`: refresh the snapshot or leave
-      that endpoint live; whichever, pinned by a test.
-- [ ] **Slice 3.2** — Pool lifetime: release both targets at `clear_screen_transition` and on
-      eviction. The scroll cache leaked full-window textures on exactly this path
-      (`SCROLL_CONTENT_LAYER_CACHE_PLAN.md` bug #2); this slice exists so that does not repeat.
-- [ ] **Slice 3.3** — Benchmark, docs, and the before/after table below.
+- [x] **Slice 3.2** — Target lifetime. Landed with 2.2 rather than as its own slice, because the
+      release path is three lines and leaving it for later is how the scroll cache's leak
+      happened: the cache empties on the first frame with no screen transition, dropping both
+      viewport-sized textures, and reports whether it dropped anything so the address-keyed blit
+      bind-group cache is invalidated exactly then and not every frame.
+- [x] **Slice 3.3** — Benchmark and results, above.
+- [ ] **Slice 3.1** — Shared-element endpoints under `Relayout`. Reduced to a test: `Relayout`
+      clones a scratch tree via `View::clone_structural` rather than re-laying out the screen in
+      place, so a screen tree is not mutated mid-flight and the snapshot stays valid. That is
+      currently an argument from reading the code; it should be an assertion.
+
+### Remaining work
+
+Neither of these is a correctness gap; both are named so nobody has to rediscover them.
+
+- **Slice 1.2 — eligibility (decisions 4 and 9) is not implemented.** Every screen is snapshotted
+  today, so a screen carrying a continuous animation freezes for the ~250 ms it slides. No
+  current screen does — nothing ticks a screen tree's own animations — which is why this did not
+  block Phase 2, but a caller *can* build one.
+- **The scene walk and text accumulation still run for cached screens.** They are ~0.3–0.5× of a
+  settled frame and pure waste on a hit. Cutting them means the renderer asking the compositor
+  whether the snapshot is valid *before* walking, which inverts the current one-way flow — worth
+  doing, worth designing rather than bolting on.
 
 ## Testing strategy
 
@@ -258,13 +291,21 @@ to quote.
 
 | case | before | after Phase 1 | after Phase 2 | target |
 |---|---|---|---|---|
-| Glass, mid-flight ÷ settled | 2.96× | 2.85–2.94× | _tbd_ | ≈ 1× |
-| Frosted, mid-flight ÷ settled | 1.77× | _noisy_ | _tbd_ | ≈ 1× |
+| Glass, mid-flight ÷ settled | 2.96× | 2.85–2.94× | **1.32–1.51×** | ≈ 1× |
+| Frosted, mid-flight ÷ settled | 1.77× | _noisy_ | **1.47–1.49×** | ≈ 1× |
 
-Phase 1 leaving the ratio where it was is the expected result, not a disappointment: it still
-renders both screens every frame and now also allocates two viewport-sized targets per frame on
-top. Phase 2 is the slice that removes the re-render, and re-baselining these numbers on an idle
-machine belongs there.
+Phase 1 leaving the ratio where it was was the expected result, not a disappointment: it still
+rendered both screens every frame and allocated two viewport-sized targets on top of that.
+
+Phase 2 takes Glass from three full renders of a blurred UI per frame to roughly one and a
+third. The CPU scene walk reading 0.260 ms in the Phase 2 runs — the same figure as the original
+baseline, to three digits — is the check that the machine was comparable; the runs where it read
+1.07 ms were discarded.
+
+**What the remaining ~0.3–0.5× is.** A cached screen no longer *renders*, but the frame still
+walks both screen trees (0.26 ms), accumulates their text into the shared instance buffers, and
+runs two viewport-sized composite blits. The walk and the accumulation are pure waste on a cache
+hit and are the obvious next cut — see remaining work.
 
 ## Risks / notes for anyone picking this up
 

@@ -103,6 +103,11 @@ pub struct Compositor {
     /// Persists across frames — the rebuild counter determines validity.
     pub(crate) content_layer_cache: super::content_layer::ContentLayerCache,
 
+    /// One rendered screen per layer of an in-flight transition, reused while
+    /// the screen's content and geometry hold. Emptied the frame no transition
+    /// composites, which is what releases the targets.
+    pub(crate) screen_snapshots: super::screen_snapshot::ScreenSnapshotCache,
+
     /// Cache of finished filtered layers (`filter: blur()` results), keyed by a
     /// content fingerprint. Persists across frames so a static filtered element is
     /// rendered + blurred once, then composited from the cached texture.
@@ -261,6 +266,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            screen_snapshots: super::screen_snapshot::ScreenSnapshotCache::new(),
             layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             #[cfg(feature = "gpu-profiler")]
             gpu_timestamps: None,
@@ -678,6 +684,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            screen_snapshots: super::screen_snapshot::ScreenSnapshotCache::new(),
             layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             #[cfg(feature = "gpu-profiler")]
             gpu_timestamps,
@@ -1201,6 +1208,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            screen_snapshots: super::screen_snapshot::ScreenSnapshotCache::new(),
             layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             #[cfg(feature = "gpu-profiler")]
             gpu_timestamps,
@@ -4980,6 +4988,36 @@ impl Compositor {
                 })
                 .collect();
 
+        // Which screens already have a rendered image. Decided once, here,
+        // because two things downstream must agree about it: the backdrop
+        // region budget just below, and the render loop much further down. A
+        // screen serving from cache runs no passes, so its backdrop regions
+        // must not reserve capacity that a live region is then truncated for.
+        let screen_snapshot_hits: std::collections::HashMap<
+            u8,
+            std::sync::Arc<crate::compositor::resources::ViewTreeTarget>,
+        > = screen_composites
+            .iter()
+            .filter_map(|composite| {
+                let (_, physical_size) = screen_rtt_geometry.get(&composite.layer).copied()?;
+                let key = crate::compositor::screen_snapshot::SnapshotKey {
+                    content: composite.content_key,
+                    physical_size,
+                };
+                let target = self.screen_snapshots.get(composite.layer, key)?;
+                Some((composite.layer, std::sync::Arc::clone(target)))
+            })
+            .collect();
+        for gr in &mut group_ranges {
+            if let Some(layer) = gr.screen_layer
+                && screen_snapshot_hits.contains_key(&layer)
+            {
+                for stratum in &mut gr.strata {
+                    stratum.backdrop_regions.clear();
+                }
+            }
+        }
+
         // Backdrop regions inside a subtree that renders into its own target
         // blur and composite within that target, whose space is the subtree's
         // own — shift them from window space into it up front, so the uniform
@@ -5698,40 +5736,82 @@ impl Compositor {
         // These composite after the main phase and before the overlay phases,
         // so the on-top screen occludes the beneath screen's text and both sit
         // beneath any overlay opened during the transition.
-        // Every screen's target is allocated before any of them renders, and
-        // they all stay alive until the last composite. Allocating one per
-        // iteration would let the first be dropped and the second land on the
-        // same heap address — and the blit pipeline caches bind groups by
-        // texture-view address, so the second screen would composite the
-        // first's pixels.
-        let screen_targets: Vec<_> = screen_composites
-            .iter()
-            .filter_map(|composite| {
-                let (origin, (tex_w, tex_h)) =
-                    screen_rtt_geometry.get(&composite.layer).copied()?;
-                Some((
-                    composite,
-                    origin,
-                    (tex_w, tex_h),
-                    std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
-                        &device,
-                        surface_format,
-                        tex_w,
-                        tex_h,
-                    )),
-                ))
-            })
-            .collect();
-        // Last frame's screen targets are gone; anything cached against their
-        // addresses would now describe freed textures.
-        if !screen_targets.is_empty()
+        // A screen is rendered once and composited for every frame it slides.
+        // Each entry is (composite, origin, size, target, already_rendered):
+        // a cache hit brings its texture forward untouched, a miss allocates.
+        //
+        // Every target is resolved before any of them renders, and they all
+        // stay alive until the last composite. Allocating one per iteration
+        // would let the first be dropped and the second land on the same heap
+        // address — and the blit pipeline caches bind groups by texture-view
+        // address, so the second screen would composite the first's pixels.
+        // The transition ended: release both viewport-sized textures rather
+        // than holding them for the life of the compositor. The scroll cache
+        // shipped exactly this leak by only evicting when the cache was
+        // non-empty.
+        if screen_composites.is_empty()
+            && self.screen_snapshots.clear()
             && let Some(resources) = self.resources.as_ref()
         {
             resources.blit_pipeline.clear_bind_group_cache();
         }
 
-        for (composite, origin, (tex_w, tex_h), target) in &screen_targets {
+        let mut allocated_any = false;
+        let screen_targets: Vec<_> = screen_composites
+            .iter()
+            .filter_map(|composite| {
+                let (origin, (tex_w, tex_h)) =
+                    screen_rtt_geometry.get(&composite.layer).copied()?;
+                let key = crate::compositor::screen_snapshot::SnapshotKey {
+                    content: composite.content_key,
+                    physical_size: (tex_w, tex_h),
+                };
+                // The same decision the region budget was computed against —
+                // looked up, not re-derived, so the two cannot disagree.
+                let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
+                    Some(target) => (std::sync::Arc::clone(target), true),
+                    None => {
+                        allocated_any = true;
+                        (
+                            std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
+                                &device,
+                                surface_format,
+                                tex_w,
+                                tex_h,
+                            )),
+                            false,
+                        )
+                    }
+                };
+                Some((composite, origin, (tex_w, tex_h), target, rendered, key))
+            })
+            .collect();
+        // Only when a target was actually allocated: a freed texture's address
+        // can be reused, so anything cached against it would describe the wrong
+        // texture. Clearing on every frame instead would throw away the cache
+        // this slice exists to build.
+        if allocated_any && let Some(resources) = self.resources.as_ref() {
+            resources.blit_pipeline.clear_bind_group_cache();
+        }
+
+        for (composite, origin, (tex_w, tex_h), target, already_rendered, key) in &screen_targets {
             let (origin, tex_w, tex_h) = (*origin, *tex_w, *tex_h);
+
+            // A screen already in the cache skips straight to its composite —
+            // this is the whole point of the slice.
+            if *already_rendered {
+                self.composite_screen(
+                    &device,
+                    encoder,
+                    target,
+                    composite,
+                    &scene_view,
+                    scale,
+                    width,
+                    height,
+                );
+                continue;
+            }
 
             // Every pass into this target views the screen's space through
             // (viewport_offset = the screen's origin, viewport_size = texture
@@ -5856,43 +5936,18 @@ impl Compositor {
                 }
             }
 
-            // The finished screen, into the scene at where it slid to. The
-            // target holds premultiplied alpha (it was cleared transparent),
-            // and the transform's scale shows up as dest_rect differing in
-            // size from the texture.
-            //
-            // The destination snaps to whole physical pixels. A slide offset
-            // is a spring value, so it is fractional on almost every frame,
-            // and a fractional destination resamples the texture — softening
-            // every glyph and edge that the SDF pipeline had just rasterized
-            // sharply. Sub-pixel position error at slide speeds is
-            // imperceptible where that softening is not, and the transition
-            // hands off to the live tree at rest. Same tradeoff, same reason,
-            // as the scroll content-layer cache's snapped blits. An unscaled
-            // screen therefore composites as an exact 1:1 texel copy; a scaled
-            // one resamples because scaling is resampling.
-            if let Some(resources) = self.resources.as_ref() {
-                resources.blit_pipeline.encode_positioned(
-                    encoder,
-                    &device,
-                    &crate::backend::pipelines::BlitPositionedParams {
-                        source_premultiplied: true,
-                        source: &target.view,
-                        target: &scene_view,
-                        source_rect: [0.0, 0.0, 1.0, 1.0],
-                        dest_rect: [
-                            (composite.dest_rect[0] * scale).round(),
-                            (composite.dest_rect[1] * scale).round(),
-                            composite.dest_rect[2] * scale,
-                            composite.dest_rect[3] * scale,
-                        ],
-                        viewport_size: [width as f32, height as f32],
-                        opacity: composite.opacity,
-                        corner_radii: [0.0; 4],
-                        clear: false,
-                    },
-                );
-            }
+            self.screen_snapshots
+                .insert(composite.layer, std::sync::Arc::clone(target), *key);
+            self.composite_screen(
+                &device,
+                encoder,
+                target,
+                composite,
+                &scene_view,
+                scale,
+                width,
+                height,
+            );
         }
 
         // Shared-element phase: every flying morph's quads, then the morphs'
@@ -11241,6 +11296,61 @@ impl Compositor {
             .as_ref()
             .map(|r| r.view_tree_targets.max_active())
             .unwrap_or(crate::compositor::resources::DEFAULT_MAX_ACTIVE_TARGETS)
+    }
+
+    /// Blits one finished screen into the scene at where it has slid to.
+    ///
+    /// The target holds premultiplied alpha (it was cleared transparent), and
+    /// the layer transform's scale shows up as `dest_rect` differing in size
+    /// from the texture.
+    ///
+    /// The destination snaps to whole physical pixels. A slide offset is a
+    /// spring value, so it is fractional on almost every frame, and a
+    /// fractional destination resamples the texture — softening every glyph and
+    /// edge the SDF pipeline had just rasterized sharply. Sub-pixel position
+    /// error at slide speeds is imperceptible where that softening is not, and
+    /// the transition hands off to the live tree at rest. Same tradeoff, and
+    /// the same reason, as the scroll content-layer cache's snapped blits. An
+    /// unscaled screen therefore composites as an exact 1:1 texel copy; a
+    /// scaled one resamples, because scaling is resampling.
+    ///
+    /// Freshly rendered and cache-served screens both come through here, so a
+    /// cached frame cannot drift from the frame that captured it.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_screen(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &crate::compositor::resources::ViewTreeTarget,
+        composite: &ScreenComposite,
+        scene_view: &wgpu::TextureView,
+        scale: f32,
+        width: u32,
+        height: u32,
+    ) {
+        let Some(resources) = self.resources.as_ref() else {
+            return;
+        };
+        resources.blit_pipeline.encode_positioned(
+            encoder,
+            device,
+            &crate::backend::pipelines::BlitPositionedParams {
+                source_premultiplied: true,
+                source: &target.view,
+                target: scene_view,
+                source_rect: [0.0, 0.0, 1.0, 1.0],
+                dest_rect: [
+                    (composite.dest_rect[0] * scale).round(),
+                    (composite.dest_rect[1] * scale).round(),
+                    composite.dest_rect[2] * scale,
+                    composite.dest_rect[3] * scale,
+                ],
+                viewport_size: [width as f32, height as f32],
+                opacity: composite.opacity,
+                corner_radii: [0.0; 4],
+                clear: false,
+            },
+        );
     }
 
     /// Renders the quad groups `matches` selects into an offscreen target, in

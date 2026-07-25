@@ -60,6 +60,7 @@ mod region_blur_pool;
 mod render;
 mod request;
 mod resources;
+pub(crate) mod screen_snapshot;
 mod state;
 #[cfg(feature = "text")]
 mod text_builder;

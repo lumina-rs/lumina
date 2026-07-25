@@ -73,6 +73,19 @@ pub struct ScreenComposite {
     /// Which screen this is — back = 0, front = 1, matching
     /// [`ClippedQuadGroup::screen_layer`](crate::layout::ClippedQuadGroup::screen_layer).
     pub layer: u8,
+    /// Identifies the content in [`bounds`](Self::bounds) — the owning
+    /// transition's [`id`] and [`content_generation`]. The compositor renders a
+    /// screen once and reuses the texture while this holds, so it must change
+    /// whenever the screen's pixels would.
+    ///
+    /// Deliberately says nothing about progress: an interactive transition
+    /// scrubs backwards and can settle back at 0, and none of that changes what
+    /// a screen looks like — only where it sits, which is
+    /// [`dest_rect`](Self::dest_rect)'s job.
+    ///
+    /// [`id`]: crate::layout::ScreenTransition::id
+    /// [`content_generation`]: crate::layout::ScreenTransition::content_generation
+    pub content_key: (u64, u64),
     /// The screen's laid-out extent in logical pixels `[x, y, w, h]` — what its
     /// target covers, and the space its untransformed content is in.
     pub bounds: [f32; 4],

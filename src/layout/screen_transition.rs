@@ -73,6 +73,15 @@ pub const SCREEN_TRANSITION_LAYER_SPAN: f32 = 200.0;
 /// (and out of the next layer's / the overlay band).
 const SCREEN_LAYER_Z_EPSILON: f32 = 0.01;
 
+/// Hands out [`ScreenTransition::id`]s. Wrapping would take 2^64 transitions in
+/// one process; at one per frame at 240 Hz that is longer than the age of the
+/// universe.
+static NEXT_TRANSITION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_transition_id() -> u64 {
+    NEXT_TRANSITION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Which screen a tree represents in a transition.
 ///
 /// The role drives both the screen's transform curve (via
@@ -261,6 +270,23 @@ pub struct ScreenTransition {
     /// [`release`](Self::release): the spring is inert and `progress` is driven
     /// by [`set_progress`](Self::set_progress); `tick` is a no-op while set.
     interactive_held: bool,
+    /// Process-unique identity, so a replacement transition is never mistaken
+    /// for the one it replaced. Paired with
+    /// [`content_generation`](Self::content_generation) it answers "are these
+    /// screens still the ones that were rendered?".
+    id: u64,
+    /// Bumped whenever something mutates a screen tree's content — today, the
+    /// renderer's SVG resolve pass writing rasterized textures into their
+    /// styles.
+    ///
+    /// A screen is otherwise static for the ~250 ms it exists: nothing ticks a
+    /// screen tree's own animations ([`update_screen_transition`] advances only
+    /// the shared spring), and the transient screens receive no pointer events.
+    /// So this counter, not a per-frame diff, is what a consumer caching a
+    /// screen's rendered pixels watches.
+    ///
+    /// [`update_screen_transition`]: super::ViewTree::update_screen_transition
+    content_generation: u64,
     /// Mirror of `spring.current` for the renderer to read without touching the
     /// spring. In `[0, 1]` for a critically-damped `Transition` (SMOOTH/SNAPPY/…);
     /// an under-damped one (e.g. `Transition::BOUNCY`, damping `0.7`) may overshoot
@@ -329,6 +355,8 @@ impl ScreenTransition {
             },
             spring,
             interactive_held: false,
+            id: next_transition_id(),
+            content_generation: 0,
         }
     }
 
@@ -364,7 +392,26 @@ impl ScreenTransition {
             state: TransitionState::Running,
             spring: Spring1D::new(0.0).configure(transition.stiffness, transition.damping),
             interactive_held: true,
+            id: next_transition_id(),
+            content_generation: 0,
         }
+    }
+
+    /// This transition's process-unique identity.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// How many times a screen tree's content has been mutated since this
+    /// transition was created. See [`content_generation`](Self::content_generation).
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
+    /// Records that a screen tree's content changed, invalidating anything
+    /// cached from its rendered pixels.
+    pub fn mark_content_changed(&mut self) {
+        self.content_generation += 1;
     }
 
     /// Drives progress directly from a drag, clamped to `[0, 1]`. The spring's
