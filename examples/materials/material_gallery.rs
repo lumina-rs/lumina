@@ -187,7 +187,7 @@ impl MaterialDef {
     }
 
     /// Converts this MaterialDef to a Material with all effects.
-    fn to_material(&self) -> lumina::backend::materials::QuadMaterial {
+    fn to_material(&self) -> Material {
         let mut mat = Material::new();
 
         // Add backdrop blur for glass materials
@@ -230,7 +230,7 @@ impl MaterialDef {
             mat = mat.distortion(strength);
         }
 
-        mat.build().unwrap()
+        mat
     }
 }
 
@@ -936,12 +936,7 @@ impl ApplicationHandler for MaterialGalleryApp {
         let bg_material_id = compositor
             .materials_mut()
             .expect("compositor initialized")
-            .get_or_insert(
-                Material::new()
-                    .advanced_gradient(bg_gradient_id)
-                    .build()
-                    .unwrap(),
-            );
+            .get_or_insert(Material::new().advanced_gradient(bg_gradient_id));
         self.background_material_id = Some(bg_material_id);
 
         // Hover border material with glow
@@ -951,9 +946,7 @@ impl ApplicationHandler for MaterialGalleryApp {
             .get_or_insert(
                 Material::new()
                     .border(2.0, Color::srgba(0.4, 0.9, 1.0, 0.9))
-                    .shadow(12.0, Color::srgba(0.2, 0.8, 1.0, 0.5), [0.0, 0.0])
-                    .build()
-                    .unwrap(),
+                    .shadow(12.0, Color::srgba(0.2, 0.8, 1.0, 0.5), [0.0, 0.0]),
             );
         self.hover_border_material_id = Some(hover_border_id);
 
@@ -964,9 +957,7 @@ impl ApplicationHandler for MaterialGalleryApp {
             .get_or_insert(
                 Material::new()
                     .border(3.0, Color::srgba(1.0, 0.4, 0.8, 1.0))
-                    .shadow(16.0, Color::srgba(1.0, 0.3, 0.7, 0.6), [0.0, 0.0])
-                    .build()
-                    .unwrap(),
+                    .shadow(16.0, Color::srgba(1.0, 0.3, 0.7, 0.6), [0.0, 0.0]),
             );
         self.selected_border_material_id = Some(selected_border_id);
 
