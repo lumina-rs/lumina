@@ -1,0 +1,259 @@
+# RTT-Backed Screen-Transition Snapshots
+
+**Status:** design agreed, not started.
+**Worktree:** `<workspace>/lumina-screen-transition-rtt`, branch `screen-transition-rtt`.
+Verification worktree `<workspace>/lumina-ui-screen-transition-rtt` (branch
+`screen-transition-rtt-verify`) carries a `.cargo/config.toml` `paths` override onto the lumina
+worktree; the shared `<workspace>/lumina-ui` checkout is untouched.
+
+## Problem
+
+A `ScreenTransition` owns two whole `ViewTree`s and composites both over the live main tree
+every frame. Each frame regenerates each screen's scene from scratch
+(`generate_clipped_scene_uncached`) and re-rasterizes it. Under a theme whose surfaces carry
+backdrop blur that is three full renders of a blurred UI per frame, and the animation drops
+below 60 fps.
+
+Measured on the real `widgets_demo` scene driven to mid-slide, 20 renders each, release,
+1024×720 headless (`lumina-ui/tests/bench_transition.rs`; absolute values include a readback a
+windowed frame does not pay — the ratios are the signal):
+
+| case | ms/frame | vs settled |
+|---|---|---|
+| Frosted settled | 3.12 | — |
+| Frosted mid-flight | 5.52 | 1.77× |
+| Glass settled | 6.93 | — |
+| Glass mid-flight | 20.53 | **2.96×** |
+| CPU scene walk, both screen trees | 0.275 | — |
+
+Glass mid-flight costs almost exactly three settled renders. The CPU walk is 1.3% of the
+mid-flight frame, so tree traversal is not the cost — GPU work proportional to the number of
+full UI renders is.
+
+Backdrop blur is the driver. A filter layer's cache key
+(`src/compositor/clip_planning.rs:297`) is deliberately translation-invariant, so a sliding
+filtered subtree reuses its blur. A backdrop region cannot: it samples the scene *beneath its
+own position*, and that position moves every frame of the slide.
+
+**Target:** Glass mid-flight at or near the settled 6.93 ms.
+
+## The fix
+
+Render each screen once into a pooled render target when the transition is installed, then
+composite that texture with the screen's `LayerTransform` each frame. A screen's content is
+static for the ~250 ms it exists — the same assumption the presence-ghost and shared-element
+freezes already make, and here it is close to a theorem rather than an approximation (see
+decision 4).
+
+## Master invariant
+
+A frame composited from snapshots must be indistinguishable from the same frame rendered
+live, **except** for the three semantic changes named in decisions 1–3, each of which is a
+deliberate correction rather than an accepted loss. Every phase adds tests that enforce this.
+Web (`wasm32-unknown-unknown`) stays first-class.
+
+## What a screen's backdrop blurs today — the crux
+
+The clipped path renders every phase into one accumulating texture. `scene_view` *is*
+`clipped_scene_target` (`compositor.rs:4567`); the screen phases render into it with
+`LoadOp::Load` after the main phase (`compositor.rs:5666`); and a stratum's backdrop sub-pass
+samples that same accumulating texture (`compositor.rs:8010`, `backdrop_subpass.rs:294`).
+
+So today a frosted surface inside a sliding screen blurs **everything drawn beneath it in the
+final composite** — the live main tree, plus the other screen. Rendering a screen alone into
+its own target cannot reproduce that: its backdrop can only blur screen-local content.
+
+This is the one real design question, and the answer is that the current behaviour was never
+desirable. lumina-ui reached the same conclusion independently yesterday from the visual side
+(`lumina-ui@8dd0a37`, "screens paint their own backing"): a screen you can see through
+double-exposes the two screens behind it, so every demo screen now paints the theme background,
+and under Glass carries its own copy of the wallpaper so its surfaces have something local to
+blur. Blur-through-to-the-live-tree and see-through-to-the-live-tree were the same bug wearing
+two faces.
+
+## Architecture decisions
+
+Locked in; everything below cascades from these.
+
+1. **A screen in a transition is an isolated layer.** Its backdrop regions sample only that
+   screen's own content. This is what CSS containment does for a composited layer, it is what
+   the demo already requires of itself, and it is the only version that is cacheable at all —
+   a blur that samples the moving live scene is per-frame by construction. Documented on
+   `ScreenTransition` as the compositing contract, not as an implementation detail: *a screen
+   composites as if it were alone on the display, then the result is transformed.*
+
+2. **Opacity becomes group opacity.** `LayerTransform::apply_quad` multiplies each quad's alpha
+   individually, so two overlapping translucent elements in the `Slide` style's dimmed beneath
+   screen darken twice. A snapshot flattens first and applies opacity once to the finished
+   image — the CSS `opacity` semantic, and what "a screen fading out" should mean. Goldens
+   carrying the default `dim: 0.08` will move slightly; each such move gets inspected and
+   re-baselined, not tolerance-widened.
+
+3. **Scale resamples instead of re-rasterizing.** Compositing a texture under the parallax
+   scale samples it rather than re-evaluating SDFs and re-shaping glyphs at the new size. At
+   the default parallax this is sub-pixel over ~250 ms, and it is strictly *better* for text:
+   `render_quads_and_text_to_texture` already documents this exact tradeoff for scaled view
+   trees ("rendered at 100% scale here and composited with the transform applied — avoiding
+   font-atlas churn during scale animations"). A `Custom` style with a large scale range is
+   where this would show; it is named in the docs and left to the caller.
+
+4. **Staticness is a property, not a hope.** Nothing ticks a screen tree's own animations —
+   `update_screen_transition` advances only the shared spring. The per-frame-varying inputs to
+   a screen's render are exactly three:
+   - the `time` uniform reaching continuous/time-driven materials, ripples and reveals;
+   - `InteractionContext`, which the transient screens never receive events for;
+   - the SVG resolve pass writing textures into their styles.
+
+   So eligibility is a small, non-arbitrary rule: **a screen is ineligible iff its content
+   depends on `time`**, which is exactly `ViewTree::has_continuous_animations()`. The scroll
+   cache's `should_bypass_content_caches` also folds in `has_active_ripples_or_reveals()`, but
+   that predicate lives on `InteractionContext` (`interaction_state.rs:577`) — a ripple is
+   started by a pointer event, and the transient screens receive none, so a ripple inside a
+   screen is structurally impossible rather than merely unlikely. An ineligible screen stays on
+   the live path; the other may still snapshot. The interaction-state assumption gets a test
+   rather than a comment.
+
+5. **Validity is a level check, never an edge.** This is the lesson the scroll content-layer
+   cache had to learn twice (`docs/completed/SCROLL_CONTENT_LAYER_CACHE_PLAN.md`, decision 1).
+   A snapshot is valid for a frame iff its recorded `(viewport physical size, scale factor,
+   screen tree identity, svg-resolve epoch, suppression epoch)` all match this frame's. Nothing
+   about progress enters the key — interactive transitions scrub backwards and may settle at 0,
+   and a snapshot must not care.
+
+6. **Capture on the renderer side, after the SVG resolve pass.** `Renderer::resolve_svg_images`
+   (`renderer.rs:1975`) rasterizes `svg_image` sources at their laid-out size and writes
+   textures into both screen trees' styles; it runs after layout, in the renderer. A snapshot
+   taken during the layout pass holds unresolved icons. `apply_svg_textures` already returns
+   whether it changed anything (`view_tree_render.rs:342`) — that boolean is the svg-resolve
+   epoch bump, so a steady-state frame re-applying cached textures costs nothing.
+
+7. **The screen trees stay live.** They are the source for `refresh_screen_morph_fragments`
+   (per-tick re-freeze of animated endpoints) and `rebind_screen_morph_fragments` (retake after
+   a resolve), both of which read the screen trees' scene caches. Snapshots change where a
+   screen's *pixels* come from; they do not let the trees be dropped. Capture happens with each
+   endpoint's `suppression_transform()` already applied, so a hero does not double-draw beneath
+   its flying morph — and a `rebind` bumps the suppression epoch, invalidating the snapshot.
+
+8. **Reuse the existing offscreen machinery; add no new pipeline.** Three pieces already exist
+   and compose into this feature:
+   - `CompositorResources::view_tree_targets` — the pooled RTT the fade-composite path uses.
+   - `BlitPipeline::encode_positioned` (`compositor.rs:10192`) — source rect, dest rect,
+     opacity, corner radii, `source_premultiplied: true`. That is decisions 2 and 3's composite
+     in one call, and the premultiplied flag is the one the scroll cache's Slice 4.1 had to
+     discover the hard way.
+   - `render_scroll_container_content` — the full-fidelity dispatcher that renders a set of
+     clipped groups into an offscreen target with per-pass `viewport_offset` uniforms, handling
+     stencil groups, alpha masks, backdrop strata and vibrant text.
+
+   The screen-snapshot pass is that third one with a full-screen viewport and the screen's own
+   group set. `render_quads_and_text_to_texture` is the flat-path analog but takes flat quads
+   and would lose overflow clipping — the demo screens contain a scroll view, so the clipped
+   variant is the one that matters and the flat path snapshots via the same helper only once it
+   can carry groups.
+
+9. **Never capture what is never composited.** `ScreenTransitionStyle::None` begins already
+   `Completed`; a role whose interpolated opacity is below the existing `0.001` cutoff
+   contributes nothing; reduced motion resolves on the first tick. All three skip capture
+   entirely rather than capturing and discarding.
+
+10. **Headless captures identically.** `HeadlessContext` mirrors the renderer's call sites
+    (`headless.rs:1152`); the capture is a compositor-level helper both call, so there is one
+    implementation and the goldens cannot diverge from the windowed renderer.
+
+## Slices
+
+Each slice is one commit; the full suite passes after every slice. Record the golden baseline
+before slice 1 — any change in the failure count after a slice is a signal.
+
+### Phase 1 — Isolation, re-rendered every frame
+
+Isolation cannot be landed "on the live path": a screen-local blur source *is* an offscreen
+target, so Phase 1 already builds the offscreen render and the composite. What it deliberately
+does **not** build is the cache — each screen re-renders into its target every frame. Cost stays
+where it is (three renders), and the whole golden diff is attributable to the two semantic
+changes rather than tangled with validity logic.
+
+- [ ] **Slice 1.1** — Render a screen into its own target and composite it. The clipped-path
+      capture via the `render_scroll_container_content` generalization, called from the renderer
+      after `resolve_svg_images` and mirrored in headless; composited with
+      `encode_positioned` in the screen's existing phase and z-band. Both semantic changes fall
+      out of this one slice — the backdrop source becomes screen-local because the target
+      contains only that screen, and opacity becomes group opacity because it lands on the blit
+      instead of on each quad. Goldens re-baselined with inspection; the
+      `screen_transition_golden` and `shared_transition_golden` fixtures gain a translucent
+      screen with overlapping translucent content, so both changes are *visible* in a fixture
+      rather than only in the demo.
+- [ ] **Slice 1.2** — Eligibility (decision 4) and the skip cases (decision 9), including the
+      mixed case where one screen goes through a target and the other renders live.
+
+### Phase 2 — Capture once
+
+Turn Phase 1's per-frame render into a cached one. No semantic change here at all, which makes
+the master invariant exact.
+
+- [ ] **Slice 2.1** — `ScreenSnapshot` and its validity key (decision 5), with the frame-sequence
+      unit tests written first: resize, scale change, svg-resolve bump, suppression bump,
+      replacement transition, and a full interactive scrub forward-and-back-to-zero that must
+      capture exactly once.
+- [ ] **Slice 2.2** — Serve the composite from the cached target. **Master invariant test:** a
+      mid-flight frame served from a snapshot is byte-identical (max channel diff 0) to the same
+      frame with the cache forced off — Phase 1 having already moved the semantics, this is an
+      exact comparison, not an SSIM one. Every golden from Phase 1 must stay pixel-identical;
+      any diff in Phase 2 is a cache bug, full stop.
+
+### Phase 3 — Close the loop
+
+- [ ] **Slice 3.1** — Shared-element endpoints under `Relayout`: refresh the snapshot or leave
+      that endpoint live; whichever, pinned by a test.
+- [ ] **Slice 3.2** — Pool lifetime: release both targets at `clear_screen_transition` and on
+      eviction. The scroll cache leaked full-window textures on exactly this path
+      (`SCROLL_CONTENT_LAYER_CACHE_PLAN.md` bug #2); this slice exists so that does not repeat.
+- [ ] **Slice 3.3** — Benchmark, docs, and the before/after table below.
+
+## Testing strategy
+
+- **Frame-sequence unit tests before any GPU work** (project convention: validate the
+  assumption with a unit test first). Validity transitions are pure logic and belong in a test
+  that runs in milliseconds.
+- **Master invariant test** (Slice 2.2): cache-served vs cache-off, exact.
+- **Existing goldens are the Phase 1 evidence.** `lumina-ui/tests/screen_transition_golden.rs`
+  (mid-flight plain, and tagged plates flying as a hero carrying SVG icons) and
+  `shared_transition_golden.rs` (mid-flight and settled morphs) are the regression guard for
+  icons and heroes surviving the band. Phase 2 must not move them at all; Phase 1 moves them
+  only where decisions 1–2 say it should, and each such move is inspected before commit.
+- **Full suites:** `cargo test --features testing` in lumina-ui (1047 unit + 138 goldens),
+  `cargo test --lib` in lumina (~3890), plus `cargo test --test wgsl_web_validation -- --ignored`
+  if any `.wgsl` changes.
+
+## Results
+
+| case | before | after | target |
+|---|---|---|---|
+| Frosted mid-flight | 5.52 ms | _tbd_ | ≈ 3.12 ms |
+| Glass mid-flight | 20.53 ms | _tbd_ | ≈ 6.93 ms |
+
+## Risks / notes for anyone picking this up
+
+- **The semantic change and the cache land in separate phases, deliberately.** Phase 1 pays the
+  full render cost on purpose. Fusing it with Phase 2 to "save a step" makes every golden diff
+  ambiguous between "the cache is wrong" and "the semantics moved" — the two most expensive
+  hours on this branch.
+- **`source_premultiplied: true`.** An RTT rendered over a transparent clear holds
+  premultiplied alpha. Blitting it as straight alpha squares the alpha on every AA fringe and
+  reads as "translucent content looks slightly dark". The scroll cache shipped that bug and had
+  to re-capture a baseline that had recorded it.
+- **Bind groups are owned beside their resource, never cached by texture-view address.** Pool
+  targets are recycled; a bind group keyed on `&view as *const _` goes stale silently (project
+  memory, and CLAUDE.md's GPU-buffer-ownership invariant).
+- **The deferred-write clobber.** Per-pass uniforms via dynamic offsets already exist for SDF
+  and all three text pipelines (scroll cache slices 2.1–2.2). Do not reintroduce a shared
+  `queue.write_buffer` for the snapshot pass's `viewport_offset` — writes are immediate, passes
+  are deferred, and the symptom appears as a text-positioning bug far from the cause.
+- **Interactive transitions scrub backwards.** Nothing in the validity key may reference
+  progress, direction, or monotonicity. The scrub-to-zero test in Slice 2.1 is what keeps this
+  honest.
+- **The eligibility rule is a real limitation.** A screen containing a spinner or a shimmering
+  placeholder stays on the live path and keeps the old cost. That is the correct tradeoff for
+  now — freezing a spinner for 250 ms is a visible defect, and the demo's screens are static.
+  If a future screen needs both, the answer is a partial snapshot (static subtree cached,
+  animated subtree live), which is a larger feature and explicitly out of scope here.
