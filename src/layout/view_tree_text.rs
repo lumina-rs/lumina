@@ -327,6 +327,7 @@ fn generate_text_recursive(
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
             scalable: tc.scalable,
@@ -692,6 +693,7 @@ fn generate_clipped_text_recursive(
             // never filtered. See [`PositionedText::filter_layer`].
             filter_layer: None,
             isolated_layer: None,
+            screen_layer: None,
             view_key: view.key.as_ref().map(|k| k.to_string()),
             edit_info: tc.edit_info.clone(),
             scalable: tc.scalable,

@@ -41,7 +41,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::request::{FadeComposite, RttComposite};
+use crate::compositor::request::{FadeComposite, RttComposite, ScreenComposite};
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
@@ -4180,6 +4180,7 @@ impl Compositor {
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         fade_composites: &[FadeComposite],
+        screen_composites: &[ScreenComposite],
         quiescent: bool,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
@@ -4963,16 +4964,38 @@ impl Compositor {
             geometry
         };
 
-        // Backdrop regions inside a scroll subtree blur and composite within
-        // that container's RTT, whose space is the container's own — shift
-        // them from window space into it up front, so the uniform prep below,
-        // the blur source UVs, and the composite geometry all agree.
+        // Each screen of a transition renders into a target covering its
+        // laid-out extent, in the screen's own coordinates. Physical-pixel
+        // aligned like the scroll geometry above, so target texels stay
+        // aligned with window texels through the composite.
+        let screen_rtt_geometry: std::collections::HashMap<u8, ([f32; 2], (u32, u32))> =
+            screen_composites
+                .iter()
+                .map(|sc| {
+                    let ox = (sc.bounds[0] * scale).floor();
+                    let oy = (sc.bounds[1] * scale).floor();
+                    let tw = (((sc.bounds[0] + sc.bounds[2]) * scale).ceil() - ox).max(1.0) as u32;
+                    let th = (((sc.bounds[1] + sc.bounds[3]) * scale).ceil() - oy).max(1.0) as u32;
+                    (sc.layer, ([ox, oy], (tw, th)))
+                })
+                .collect();
+
+        // Backdrop regions inside a subtree that renders into its own target
+        // blur and composite within that target, whose space is the subtree's
+        // own — shift them from window space into it up front, so the uniform
+        // prep below, the blur source UVs, and the composite geometry all
+        // agree.
         for gr in &mut group_ranges {
-            if let Some(([ox, oy], _)) = gr
+            let origin = gr
                 .scroll_container_key
                 .as_deref()
                 .and_then(|k| scroll_rtt_geometry.get(k))
-            {
+                .or_else(|| {
+                    gr.screen_layer
+                        .and_then(|layer| screen_rtt_geometry.get(&layer))
+                })
+                .map(|(origin, _)| *origin);
+            if let Some([ox, oy]) = origin {
                 for stratum in &mut gr.strata {
                     for region in &mut stratum.backdrop_regions {
                         region.rect[0] -= ox / scale;
@@ -5661,41 +5684,214 @@ impl Compositor {
             height,
         )?;
 
-        // Screen-transition phases: each screen's quads (back to front), then
-        // that screen's text, interleaved per z-band exactly like the main
-        // phase. These render after the main phase and before the overlay
-        // phases, so the on-top screen occludes the beneath screen's text and
-        // both sit beneath any overlay opened during the transition.
-        for layer in 0..num_screen_layers {
-            let layer_marker = layer as u8;
-            let num_bands = text_plan.plain[1 + layer].len();
+        // Screen-transition phases: each screen renders into a target of its
+        // own — quads and text interleaved per z-band exactly like the main
+        // phase — and that target composites into the scene, back to front.
+        //
+        // Rendering a screen alone is what makes it an isolated layer: a
+        // backdrop stratum inside it samples the target, which holds only this
+        // screen's own content, so a frosted surface blurs the screen it
+        // belongs to rather than whatever the screen is sliding over. The
+        // composite carries the layer's opacity, so a dimmed screen fades as
+        // one image instead of per primitive.
+        //
+        // These composite after the main phase and before the overlay phases,
+        // so the on-top screen occludes the beneath screen's text and both sit
+        // beneath any overlay opened during the transition.
+        // Every screen's target is allocated before any of them renders, and
+        // they all stay alive until the last composite. Allocating one per
+        // iteration would let the first be dropped and the second land on the
+        // same heap address — and the blit pipeline caches bind groups by
+        // texture-view address, so the second screen would composite the
+        // first's pixels.
+        let screen_targets: Vec<_> = screen_composites
+            .iter()
+            .filter_map(|composite| {
+                let (origin, (tex_w, tex_h)) =
+                    screen_rtt_geometry.get(&composite.layer).copied()?;
+                Some((
+                    composite,
+                    origin,
+                    (tex_w, tex_h),
+                    std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
+                        &device,
+                        surface_format,
+                        tex_w,
+                        tex_h,
+                    )),
+                ))
+            })
+            .collect();
+        // Last frame's screen targets are gone; anything cached against their
+        // addresses would now describe freed textures.
+        if !screen_targets.is_empty()
+            && let Some(resources) = self.resources.as_ref()
+        {
+            resources.blit_pipeline.clear_bind_group_cache();
+        }
+
+        for (composite, origin, (tex_w, tex_h), target) in &screen_targets {
+            let (origin, tex_w, tex_h) = (*origin, *tex_w, *tex_h);
+
+            // Every pass into this target views the screen's space through
+            // (viewport_offset = the screen's origin, viewport_size = texture
+            // size): instance data stays in the screen's own coordinates, the
+            // vertex shader translates, and the fragment clip test maps back.
+            let screen_uniforms_offset = {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let mut uniforms =
+                    SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
+                        .with_blend_space(self.blend_space())
+                        .with_debug_mode(self.state.debug_mode)
+                        .with_scale(self.state.scale_factor);
+                uniforms.viewport_offset = origin;
+                resources
+                    .sdf_pipeline
+                    .write_frame_uniforms(queue, &uniforms)
+            };
+
+            let layer_marker = composite.layer;
+            let phase = 1 + layer_marker as usize;
+            let num_bands = text_plan.plain[phase].len();
+            // The first band into this target clears it; later bands compose
+            // over the earlier ones (and over any text band between them).
+            let mut cleared = false;
             for band in 0..num_bands {
                 let band_marker = band as u32;
-                self.render_clipped_quad_groups(
+                let has_band_quads = group_ranges
+                    .iter()
+                    .any(|gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker);
+
+                if has_band_quads {
+                    self.render_groups_to_layer_target(
+                        encoder,
+                        target,
+                        "screen",
+                        |gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker,
+                        !cleared,
+                        &group_ranges,
+                        screen_uniforms_offset,
+                        origin,
+                        needs_stencil,
+                        textures,
+                        time,
+                        scale,
+                    )?;
+                    cleared = true;
+                } else if !cleared {
+                    // A text-first band must not land on an uninitialized
+                    // texture.
+                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Screen Layer Clear"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target.view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    cleared = true;
+                }
+
+                // This band's text, into the same target.
+                #[cfg(feature = "text")]
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    render_text_groups_to_target(
+                        resources,
+                        &device,
+                        queue,
+                        encoder,
+                        &target.view,
+                        &text_plan.plain[phase][band],
+                        &text_plan.styled[phase][band],
+                        &text_plan.sdf[phase][band],
+                        self.state.text_buffer_capacity,
+                        tex_w,
+                        tex_h,
+                        origin,
+                    )?;
+                    // Vibrant text adapts to what's behind it — here, the
+                    // screen's own content. Copy the target to the scene
+                    // scratch texture (a texture can't be sampled while it is
+                    // the render target) and run the vibrant pass into it.
+                    for &(start, count, ref config) in &text_plan.vibrant[phase][band] {
+                        if count == 0 {
+                            continue;
+                        }
+                        self.blit_output_to_scene(
+                            &device,
+                            queue,
+                            encoder,
+                            &target.view,
+                            tex_w,
+                            tex_h,
+                        )?;
+                        self.render_vibrant_text_instance_range(
+                            &device,
+                            encoder,
+                            &target.view,
+                            start,
+                            count,
+                            config,
+                            false,
+                            tex_w,
+                            tex_h,
+                            origin,
+                        )?;
+                    }
+                }
+            }
+
+            // The finished screen, into the scene at where it slid to. The
+            // target holds premultiplied alpha (it was cleared transparent),
+            // and the transform's scale shows up as dest_rect differing in
+            // size from the texture.
+            //
+            // The destination snaps to whole physical pixels. A slide offset
+            // is a spring value, so it is fractional on almost every frame,
+            // and a fractional destination resamples the texture — softening
+            // every glyph and edge that the SDF pipeline had just rasterized
+            // sharply. Sub-pixel position error at slide speeds is
+            // imperceptible where that softening is not, and the transition
+            // hands off to the live tree at rest. Same tradeoff, same reason,
+            // as the scroll content-layer cache's snapped blits. An unscaled
+            // screen therefore composites as an exact 1:1 texel copy; a scaled
+            // one resamples because scaling is resampling.
+            if let Some(resources) = self.resources.as_ref() {
+                resources.blit_pipeline.encode_positioned(
                     encoder,
-                    &scene_view,
-                    &group_ranges,
-                    wgpu::LoadOp::Load,
-                    frame_uniforms_offset,
-                    width,
-                    height,
-                    scale,
-                    time,
-                    textures,
-                    needs_stencil,
-                    |gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker,
-                )?;
-                self.draw_clipped_text_phase(
                     &device,
-                    encoder,
-                    &scene_view,
-                    &text_plan.plain[1 + layer][band],
-                    &text_plan.styled[1 + layer][band],
-                    &text_plan.sdf[1 + layer][band],
-                    &text_plan.vibrant[1 + layer][band],
-                    width,
-                    height,
-                )?;
+                    &crate::backend::pipelines::BlitPositionedParams {
+                        source_premultiplied: true,
+                        source: &target.view,
+                        target: &scene_view,
+                        source_rect: [0.0, 0.0, 1.0, 1.0],
+                        dest_rect: [
+                            (composite.dest_rect[0] * scale).round(),
+                            (composite.dest_rect[1] * scale).round(),
+                            composite.dest_rect[2] * scale,
+                            composite.dest_rect[3] * scale,
+                        ],
+                        viewport_size: [width as f32, height as f32],
+                        opacity: composite.opacity,
+                        corner_radii: [0.0; 4],
+                        clear: false,
+                    },
+                );
             }
         }
 
@@ -5900,12 +6096,6 @@ impl Compositor {
         // two whole screens in a band between the main content and the
         // overlays, each screen in its own phase so the on-top screen
         // occludes the beneath screen's text.
-        let screen_z = crate::layout::SCREEN_TRANSITION_Z;
-        let screen_span = crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
-        // Top of the screen-transition band (exclusive). Text at or above this
-        // (but below the overlay band) stays main-tree text.
-        let screen_band_hi = screen_z + (num_screen_layers as f32) * screen_span;
-
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
 
@@ -5945,21 +6135,20 @@ impl Compositor {
         // phases below.
         let (main_text, special_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
-            .partition(|t| is_main_phase_text(t, num_screen_layers, has_shared_phase));
+            .partition(|t| is_main_phase_text(t, has_shared_phase));
 
         let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = special_text
             .into_iter()
             .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
 
         // Below-overlay specials are screen-transition text, shared-element
-        // text, or scroll-container text. The screen and shared bands are
-        // carved first: a scroll-keyed item inside a live band belongs to its
-        // band's phase (it left the scroll flow with its screen/morph),
-        // matching the group routing.
+        // text, or scroll-container text. The screen tag and the shared band
+        // are carved first: a scroll-keyed item belonging to a screen or a
+        // morph left the scroll flow with it, matching the group routing.
         let (screen_text, below_screen): (Vec<_>, Vec<_>) = if num_screen_layers > 0 {
             below_overlay
                 .into_iter()
-                .partition(|t| t.z_index >= screen_z && t.z_index < screen_band_hi)
+                .partition(crate::compositor::clip_planning::is_screen_transition_text)
         } else {
             (Vec::new(), below_overlay)
         };
@@ -6351,11 +6540,10 @@ impl Compositor {
         // [main, screen.., overlay..].
         let mut remaining_screen_text = screen_text;
         for layer in 0..num_screen_layers {
-            let z_lo = screen_z + layer as f32 * screen_span;
-            let z_hi = z_lo + screen_span;
+            let layer_marker = layer as u8;
             let (this_text, rest): (Vec<_>, Vec<_>) = remaining_screen_text
                 .into_iter()
-                .partition(|t| t.z_index >= z_lo && t.z_index < z_hi);
+                .partition(|t| t.screen_layer == Some(layer_marker));
             remaining_screen_text = rest;
 
             let cuts = phase_cuts
@@ -9391,6 +9579,7 @@ impl Compositor {
                 scroll_container_key: item.scroll_container_key,
                 filter_layer: item.filter_layer,
                 isolated_layer: item.isolated_layer,
+                screen_layer: item.screen_layer,
                 view_key: item.view_key,
                 edit_info: item.edit_info,
             });
@@ -10349,6 +10538,7 @@ impl Compositor {
                     // with `scroll_container_key` above).
                     filter_layer: None,
                     isolated_layer: None,
+                    screen_layer: None,
                     view_key: None,
                     edit_info: None,
                 }

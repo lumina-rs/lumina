@@ -173,16 +173,34 @@ does **not** build is the cache — each screen re-renders into its target every
 where it is (three renders), and the whole golden diff is attributable to the two semantic
 changes rather than tangled with validity logic.
 
-- [ ] **Slice 1.1** — Render a screen into its own target and composite it. The clipped-path
-      capture via the `render_scroll_container_content` generalization, called from the renderer
-      after `resolve_svg_images` and mirrored in headless; composited with
-      `encode_positioned` in the screen's existing phase and z-band. Both semantic changes fall
-      out of this one slice — the backdrop source becomes screen-local because the target
-      contains only that screen, and opacity becomes group opacity because it lands on the blit
-      instead of on each quad. Goldens re-baselined with inspection; the
-      `screen_transition_golden` and `shared_transition_golden` fixtures gain a translucent
-      screen with overlapping translucent content, so both changes are *visible* in a fixture
-      rather than only in the demo.
+- [x] **Slice 1.1** — Render a screen into its own target and composite it. Landed as planned;
+      `render_scroll_container_content` became `render_groups_to_layer_target`, taking a group
+      predicate. Three things the plan had not anticipated:
+
+      **Text needed a routing tag.** Screen text is now in the screen's own coordinates, so its
+      `z_index` no longer lands in the 500–900 band the compositor routed screen text by — it
+      fell back into the main phase and vanished under the screens. `PositionedText`/`QueuedText`
+      gained `screen_layer`, the sibling of `isolated_layer`, and the partition keys on it.
+      `in_screen_transition_band` is gone; the z-band arithmetic it fed was dead once routing
+      became a tag.
+
+      **The blit bind-group cache aliases.** Allocating each screen's target inside the loop let
+      the first drop and the second land on the same heap address, so both screens composited
+      the first's pixels. All targets are now allocated before any renders and outlive the loop,
+      and the cache is cleared once. The hazard is the one in the project memory and the scroll
+      plan's Risks; it reproduced exactly.
+
+      **The composite snaps to whole physical pixels.** A slide offset is a spring value, so a
+      fractional destination resamples the texture and softens every glyph the SDF pipeline had
+      just rasterized sharply. Snapping costs ≤0.5 px of position — invisible at ~28 px/frame —
+      and makes an unscaled screen an exact 1:1 texel copy. Same tradeoff and reason as the
+      scroll cache's decision 7.
+
+      Goldens: `screen_transition_midflight` and `screen_transition_hero_midflight` re-baselined
+      (the beneath screen's dim becomes group opacity; the parallax scale resamples), and
+      lumina's own `shared_element_push` / `shared_element_live_push` animations, whose whole
+      diff was a single 1 px column at the screen seam. Every frame inspected. No other golden
+      in either repo moved.
 - [ ] **Slice 1.2** — Eligibility (decision 4) and the skip cases (decision 9), including the
       mixed case where one screen goes through a target and the other renders live.
 
@@ -216,6 +234,12 @@ the master invariant exact.
   assumption with a unit test first). Validity transitions are pure logic and belong in a test
   that runs in milliseconds.
 - **Master invariant test** (Slice 2.2): cache-served vs cache-off, exact.
+- **The isolation invariant is an assertion, not a picture**
+  (`screen_transition_blur_cannot_reach_the_tree_beneath`). Two opaque screens, each with a
+  backdrop-blurred bar, rendered over two completely different main trees: the pixels the
+  screens cover must be byte-identical. Verified to fail on the pre-Slice-1.1 path with 56
+  bleed-through pixels. The test also asserts the two main trees *do* differ where nothing
+  covers them, so it cannot pass by comparing two identical images.
 - **Existing goldens are the Phase 1 evidence.** `lumina-ui/tests/screen_transition_golden.rs`
   (mid-flight plain, and tagged plates flying as a hero carrying SVG icons) and
   `shared_transition_golden.rs` (mid-flight and settled morphs) are the regression guard for
@@ -227,10 +251,20 @@ the master invariant exact.
 
 ## Results
 
-| case | before | after | target |
-|---|---|---|---|
-| Frosted mid-flight | 5.52 ms | _tbd_ | ≈ 3.12 ms |
-| Glass mid-flight | 20.53 ms | _tbd_ | ≈ 6.93 ms |
+Absolute milliseconds are only comparable within a single run on an idle machine — a loaded
+one moved the *settled* Frosted case, which contains no transition at all, between 3.1 and 10.8
+ms. The mid-flight-to-settled **ratio** taken in the same run is the stable figure and the one
+to quote.
+
+| case | before | after Phase 1 | after Phase 2 | target |
+|---|---|---|---|---|
+| Glass, mid-flight ÷ settled | 2.96× | 2.85–2.94× | _tbd_ | ≈ 1× |
+| Frosted, mid-flight ÷ settled | 1.77× | _noisy_ | _tbd_ | ≈ 1× |
+
+Phase 1 leaving the ratio where it was is the expected result, not a disappointment: it still
+renders both screens every frame and now also allocates two viewport-sized targets per frame on
+top. Phase 2 is the slice that removes the re-render, and re-baselining these numbers on an idle
+machine belongs there.
 
 ## Risks / notes for anyone picking this up
 

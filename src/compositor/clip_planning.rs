@@ -346,16 +346,15 @@ pub(super) fn is_isolation_carved_text(t: &crate::compositor::state::QueuedText)
     t.isolated_layer.is_some() && t.vibrant.is_none()
 }
 
-/// True when `z` falls inside the live screen-transition band (any layer).
-/// Always false when no transition is running.
+/// True when a queued text item belongs to a screen of an in-flight
+/// transition.
+///
+/// A tag, not a z range: a screen's text is in the screen's own coordinates,
+/// so its `z_index` orders it *within* that screen and says nothing about
+/// which screen it is.
 #[cfg(feature = "text")]
-pub(super) fn in_screen_transition_band(z: f32, num_screen_layers: usize) -> bool {
-    if num_screen_layers == 0 {
-        return false;
-    }
-    let lo = crate::layout::SCREEN_TRANSITION_Z;
-    let hi = lo + num_screen_layers as f32 * crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
-    z >= lo && z < hi
+pub(super) fn is_screen_transition_text(t: &crate::compositor::state::QueuedText) -> bool {
+    t.screen_layer.is_some()
 }
 
 /// True when `z` falls inside the live shared-element band. Always false when
@@ -377,14 +376,13 @@ pub(super) fn in_shared_element_band(z: f32, has_shared_phase: bool) -> bool {
 #[cfg(feature = "text")]
 pub(super) fn is_main_phase_text(
     t: &crate::compositor::state::QueuedText,
-    num_screen_layers: usize,
     has_shared_phase: bool,
 ) -> bool {
     !is_filter_carved_text(t)
         && !is_isolation_carved_text(t)
         && t.scroll_container_key.is_none()
         && t.z_index < OVERLAY_Z_OFFSET
-        && !in_screen_transition_band(t.z_index, num_screen_layers)
+        && !is_screen_transition_text(t)
         && !in_shared_element_band(t.z_index, has_shared_phase)
 }
 
@@ -527,9 +525,7 @@ pub(super) fn compute_phase_cuts(
     }
 
     let main = super::z_band::compute_cuts(
-        text_z_where(queued_text, |t| {
-            is_main_phase_text(t, num_screen_layers, has_shared_phase)
-        }),
+        text_z_where(queued_text, |t| is_main_phase_text(t, has_shared_phase)),
         quad_z_where(groups, |g| {
             g.overlay_index.is_none()
                 && g.screen_layer.is_none()
@@ -540,11 +536,8 @@ pub(super) fn compute_phase_cuts(
 
     let screen = (0..num_screen_layers)
         .map(|layer| {
-            let lo = crate::layout::SCREEN_TRANSITION_Z
-                + layer as f32 * crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
-            let hi = lo + crate::layout::SCREEN_TRANSITION_LAYER_SPAN;
             super::z_band::compute_cuts(
-                text_z_where(queued_text, move |t| t.z_index >= lo && t.z_index < hi),
+                text_z_where(queued_text, move |t| t.screen_layer == Some(layer as u8)),
                 quad_z_where(groups, move |g| g.screen_layer == Some(layer as u8)),
             )
         })
@@ -584,7 +577,7 @@ pub(super) fn compute_phase_cuts(
             text_z_where(queued_text, |t| {
                 t.scroll_container_key.as_deref() == Some(key)
                     && t.z_index < OVERLAY_Z_OFFSET
-                    && !in_screen_transition_band(t.z_index, num_screen_layers)
+                    && !is_screen_transition_text(t)
                     && !in_shared_element_band(t.z_index, has_shared_phase)
             }),
             quad_z_where(groups, |g| g.scroll_container_key.as_deref() == Some(key)),

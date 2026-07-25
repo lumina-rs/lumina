@@ -473,6 +473,7 @@ impl CompositorTestHarness {
             0,     // test harness: no caching
             &[],   // test harness: no scroll container caching
             &[],   // test harness: no fade layers
+            &[],   // test harness: no screen transition
             false, // test harness: no caching, nothing may validate
         )?;
 
@@ -525,6 +526,7 @@ impl CompositorTestHarness {
             rebuild_counter,
             scroll_containers,
             &[], // test harness: no fade layers
+            &[], // test harness: no screen transition
             quiescent,
         )?;
 

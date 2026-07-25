@@ -732,12 +732,16 @@ pub fn collect_screen_transition_layers(
         for group in &mut groups {
             group.screen_layer = Some(layer);
         }
+        let mut text = scene.text;
+        for t in &mut text {
+            t.screen_layer = Some(layer);
+        }
 
         layers.push(ScreenLayerRenderData {
             layer,
             role,
             groups,
-            text: scene.text,
+            text,
             transform: LayerTransform {
                 scale: LayerTransform::uniform_scale(scale),
                 anchor: [

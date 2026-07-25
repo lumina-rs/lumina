@@ -2152,6 +2152,7 @@ impl<'window> Renderer<'window> {
             rtt_trees: Vec::new(),
             clipped_groups: None,
             scroll_containers: Vec::new(),
+            screen_composites: Vec::new(),
             rebuild_counter: 0,
             content_quiescent: false,
             fade_layers: Vec::new(),
@@ -2596,6 +2597,9 @@ pub struct Frame<'r, 'window> {
     /// Scroll containers detected during scene generation (includes cached
     /// containers whose subtrees were skipped).
     scroll_containers: Vec<crate::layout::ScrollContainerInfo>,
+    /// Each screen of an in-flight transition, and where its rendered image
+    /// lands this frame. Filled alongside the screens' untransformed groups.
+    screen_composites: Vec<crate::compositor::ScreenComposite>,
     /// ViewTree rebuild counter for content layer cache validity.
     rebuild_counter: u64,
     /// True if no content-cache bypass condition was active when the scene
@@ -3206,20 +3210,36 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
-        // Screen transition: composite both screens as their own clipped groups,
-        // tagged with `screen_layer` so the compositor renders them in dedicated
-        // phases between the main content and the overlays (correct two-screen
-        // occlusion without a depth buffer).
+        // Screen transition: each screen's clipped groups, untransformed and
+        // tagged with `screen_layer`, plus where that screen's rendered image
+        // goes. The compositor renders each screen into a target of its own and
+        // composites it between the main content and the overlays — correct
+        // two-screen occlusion without a depth buffer, and an isolated layer
+        // per screen.
         if let Some(st) = tree.screen_transition() {
-            let (st_groups, st_text) = crate::layout::collect_screen_transition_clipped(
+            for layer in crate::layout::collect_screen_transition_layers(
                 st,
                 &self.renderer.interaction_state,
                 (viewport_w, viewport_h),
-            );
-            if let Some(ref mut groups) = self.clipped_groups {
-                groups.extend(st_groups);
+            ) {
+                let bounds = [
+                    layer.bounds.x,
+                    layer.bounds.y,
+                    layer.bounds.width,
+                    layer.bounds.height,
+                ];
+                self.screen_composites
+                    .push(crate::compositor::ScreenComposite {
+                        layer: layer.layer,
+                        bounds,
+                        dest_rect: layer.transform.apply_rect(bounds),
+                        opacity: layer.transform.opacity,
+                    });
+                if let Some(ref mut groups) = self.clipped_groups {
+                    groups.extend(layer.groups);
+                }
+                self.queue_scene_text(layer.text);
             }
-            self.queue_scene_text(st_text);
         }
 
         // Shared-element morphs: one group per flying hero, clipped to its
@@ -3740,6 +3760,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 self.rebuild_counter,
                 &self.scroll_containers,
                 &fade_composites,
+                &self.screen_composites,
                 self.content_quiescent,
             )?;
         } else {

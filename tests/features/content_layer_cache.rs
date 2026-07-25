@@ -1091,6 +1091,7 @@ fn vibrant_text_renders_inside_cached_container() {
         scroll_container_key: Some("scroller".to_string()),
         filter_layer: None,
         isolated_layer: None,
+        screen_layer: None,
         view_key: None,
         edit_info: None,
         scalable: false,
@@ -1136,6 +1137,7 @@ fn vibrant_text_renders_inside_cached_container() {
             None,
             1,
             &infos,
+            &[],
             &[],
             true,
         )
@@ -1299,6 +1301,7 @@ fn text_renders_inside_cached_container() {
         scroll_container_key: scroll_key,
         filter_layer: None,
         isolated_layer: None,
+        screen_layer: None,
         view_key: None,
         edit_info: None,
         scalable: false,
@@ -1360,6 +1363,7 @@ fn text_renders_inside_cached_container() {
                 None,
                 1,
                 &infos,
+                &[],
                 &[],
                 true,
             )
