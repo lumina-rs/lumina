@@ -437,75 +437,78 @@ impl App for BreakoutApp {
         let quads = build_quads(&self.game, w, h, time);
 
         // --- Queue HUD text ---
-        frame
-            .renderer
-            .text(&format!("SCORE: {}", self.game.score))
-            .at(16.0, 12.0)
-            .size(20.0)
-            .color(Color::WHITE)
-            .queue();
+        #[cfg(feature = "text")]
+        {
+            frame
+                .renderer
+                .text(&format!("SCORE: {}", self.game.score))
+                .at(16.0, 12.0)
+                .size(20.0)
+                .color(Color::WHITE)
+                .queue();
 
-        // Lives as hearts
-        let lives_str: String = (0..self.game.lives).map(|_| '\u{2665}').collect();
-        frame
-            .renderer
-            .text(&format!("LIVES: {lives_str}"))
-            .at(w - 160.0, 12.0)
-            .size(20.0)
-            .color(Color::srgba(1.0, 0.4, 0.4, 1.0))
-            .queue();
+            // Lives as hearts
+            let lives_str: String = (0..self.game.lives).map(|_| '\u{2665}').collect();
+            frame
+                .renderer
+                .text(&format!("LIVES: {lives_str}"))
+                .at(w - 160.0, 12.0)
+                .size(20.0)
+                .color(Color::srgba(1.0, 0.4, 0.4, 1.0))
+                .queue();
 
-        // Phase banners
-        match self.game.phase {
-            Phase::Ready => {
-                frame
-                    .renderer
-                    .text("SPACE to launch")
-                    .at(w / 2.0 - 90.0, h / 2.0 + 40.0)
-                    .size(22.0)
-                    .color(Color::srgba(1.0, 1.0, 1.0, 0.6 + (time * 2.5).sin() * 0.4))
-                    .queue();
+            // Phase banners
+            match self.game.phase {
+                Phase::Ready => {
+                    frame
+                        .renderer
+                        .text("SPACE to launch")
+                        .at(w / 2.0 - 90.0, h / 2.0 + 40.0)
+                        .size(22.0)
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.6 + (time * 2.5).sin() * 0.4))
+                        .queue();
+                }
+                Phase::Won => {
+                    frame
+                        .renderer
+                        .text("YOU WIN!")
+                        .at(w / 2.0 - 80.0, h / 2.0 - 30.0)
+                        .size(48.0)
+                        .color(Color::rgb(80, 250, 123))
+                        .queue();
+                    frame
+                        .renderer
+                        .text("SPACE to play again")
+                        .at(w / 2.0 - 110.0, h / 2.0 + 30.0)
+                        .size(22.0)
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
+                        .queue();
+                }
+                Phase::GameOver => {
+                    frame
+                        .renderer
+                        .text("GAME OVER")
+                        .at(w / 2.0 - 100.0, h / 2.0 - 30.0)
+                        .size(48.0)
+                        .color(Color::rgb(255, 85, 85))
+                        .queue();
+                    frame
+                        .renderer
+                        .text(&format!("Final score: {}", self.game.score))
+                        .at(w / 2.0 - 90.0, h / 2.0 + 30.0)
+                        .size(22.0)
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
+                        .queue();
+                    frame
+                        .renderer
+                        .text("SPACE to restart")
+                        .at(w / 2.0 - 95.0, h / 2.0 + 60.0)
+                        .size(20.0)
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
+                        .queue();
+                }
+                Phase::Playing => {}
             }
-            Phase::Won => {
-                frame
-                    .renderer
-                    .text("YOU WIN!")
-                    .at(w / 2.0 - 80.0, h / 2.0 - 30.0)
-                    .size(48.0)
-                    .color(Color::rgb(80, 250, 123))
-                    .queue();
-                frame
-                    .renderer
-                    .text("SPACE to play again")
-                    .at(w / 2.0 - 110.0, h / 2.0 + 30.0)
-                    .size(22.0)
-                    .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
-                    .queue();
-            }
-            Phase::GameOver => {
-                frame
-                    .renderer
-                    .text("GAME OVER")
-                    .at(w / 2.0 - 100.0, h / 2.0 - 30.0)
-                    .size(48.0)
-                    .color(Color::rgb(255, 85, 85))
-                    .queue();
-                frame
-                    .renderer
-                    .text(&format!("Final score: {}", self.game.score))
-                    .at(w / 2.0 - 90.0, h / 2.0 + 30.0)
-                    .size(22.0)
-                    .color(Color::srgba(1.0, 1.0, 1.0, 0.7))
-                    .queue();
-                frame
-                    .renderer
-                    .text("SPACE to restart")
-                    .at(w / 2.0 - 95.0, h / 2.0 + 60.0)
-                    .size(20.0)
-                    .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
-                    .queue();
-            }
-            Phase::Playing => {}
         }
 
         // --- Render ---

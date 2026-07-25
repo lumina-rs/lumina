@@ -62,6 +62,8 @@ enum Seed {
 /// One selectable automaton: rule, seeding strategy, and palette.
 struct World {
     name: &'static str,
+    /// Surfaced only through the HUD, which the `text` feature gates.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     notation: &'static str,
     rule: Box<dyn Rule>,
     seed: Seed,
@@ -428,36 +430,39 @@ impl App for LifeApp {
         }
 
         // --- HUD text ---
-        let boundary = match self.grid.boundary() {
-            Boundary::Wrap => "wrap",
-            Boundary::Dead => "dead",
-        };
-        let paused = if self.paused { "  ·  PAUSED" } else { "" };
-        frame
-            .renderer
-            .text(&format!(
-                "{}  ({})   gen {}   pop {}   {} gen/s{}",
-                world.name,
-                world.notation,
-                self.generation,
-                self.grid.population(),
-                SPEEDS[self.speed_idx],
-                paused,
-            ))
-            .at(12.0, 6.0)
-            .size(16.0)
-            .color(Color::WHITE)
-            .queue();
-        frame
-            .renderer
-            .text(&format!(
-                "1-6 world · space pause · s step · r reseed · c clear · \
-                 b boundary: {boundary} · up/down speed · drag paint · e electron"
-            ))
-            .at(12.0, 27.0)
-            .size(13.0)
-            .color(Color::srgba(1.0, 1.0, 1.0, 0.45))
-            .queue();
+        #[cfg(feature = "text")]
+        {
+            let boundary = match self.grid.boundary() {
+                Boundary::Wrap => "wrap",
+                Boundary::Dead => "dead",
+            };
+            let paused = if self.paused { "  ·  PAUSED" } else { "" };
+            frame
+                .renderer
+                .text(&format!(
+                    "{}  ({})   gen {}   pop {}   {} gen/s{}",
+                    world.name,
+                    world.notation,
+                    self.generation,
+                    self.grid.population(),
+                    SPEEDS[self.speed_idx],
+                    paused,
+                ))
+                .at(12.0, 6.0)
+                .size(16.0)
+                .color(Color::WHITE)
+                .queue();
+            frame
+                .renderer
+                .text(&format!(
+                    "1-6 world · space pause · s step · r reseed · c clear · \
+                     b boundary: {boundary} · up/down speed · drag paint · e electron"
+                ))
+                .at(12.0, 27.0)
+                .size(13.0)
+                .color(Color::srgba(1.0, 1.0, 1.0, 0.45))
+                .queue();
+        }
 
         // --- Render ---
         frame

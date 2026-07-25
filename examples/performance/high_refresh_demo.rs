@@ -285,6 +285,8 @@ impl HighRefreshApp {
         self.ticks_this_second += 1;
     }
 
+    /// Display-only: the HUD is the sole consumer, so it follows the gate.
+    #[cfg(feature = "text")]
     fn presentation_mode_name(&self) -> &'static str {
         match self.presentation_mode_index {
             0 => "VSync",
@@ -357,17 +359,22 @@ impl HighRefreshApp {
         // Compute damage region before we use it for visualization
         let damage = self.damage_tracker.compute_scissor_region();
 
-        // Capture values for text before borrowing compositor mutably
+        // Hoisted above the `compositor` borrow: the HUD block below cannot
+        // read `self` while that borrow is live.
+        #[cfg(feature = "text")]
         let fps_text = format!(
             "FPS: {:.1}  Frame: {:.2}ms",
             self.cached_fps, self.cached_frame_time
         );
+        #[cfg(feature = "text")]
         let tps_text = format!(
             "Physics: {}Hz ({} ticks/s)",
             self.engine.tick_rate_hz(),
             self.cached_tps
         );
+        #[cfg(feature = "text")]
         let mode_text = format!("[M] Mode: {}", self.presentation_mode_name());
+        #[cfg(feature = "text")]
         let interp_text = format!(
             "[Space] Interpolation: {}",
             if self.interpolation_enabled {
@@ -376,21 +383,25 @@ impl HighRefreshApp {
                 "OFF"
             }
         );
+        #[cfg(feature = "text")]
         let damage_text = format!(
             "[D] Damage viz: {}",
             if self.show_damage { "ON" } else { "OFF" }
         );
 
+        #[cfg(feature = "text")]
         let mode_color = match self.presentation_mode_index {
             1 => Color::srgba(0.2, 1.0, 0.2, 1.0), // Mailbox - green
             2 => Color::srgba(1.0, 0.8, 0.2, 1.0), // Immediate - yellow
             _ => Color::srgba(0.8, 0.8, 0.8, 1.0), // Others - gray
         };
+        #[cfg(feature = "text")]
         let interp_color = if self.interpolation_enabled {
             Color::srgba(0.2, 1.0, 0.2, 1.0) // Green when ON
         } else {
             Color::srgba(1.0, 0.3, 0.3, 1.0) // Red when OFF
         };
+        #[cfg(feature = "text")]
         let damage_viz_color = if self.show_damage {
             Color::srgba(1.0, 0.5, 0.5, 1.0) // Reddish when showing
         } else {
@@ -422,57 +433,59 @@ impl HighRefreshApp {
                 .to_instance(compositor),
         );
 
-        // Queue HUD text using high-level API
-        let text_x = 20.0;
-        let mut text_y = 24.0;
-        let line_height = 20.0;
+        #[cfg(feature = "text")]
+        {
+            let text_x = 20.0;
+            let mut text_y = 24.0;
+            let line_height = 20.0;
 
-        compositor
-            .text("High-Refresh Demo")
-            .at(text_x, text_y)
-            .size(16.0)
-            .color(Color::WHITE)
-            .queue();
-        text_y += line_height + 4.0;
+            compositor
+                .text("High-Refresh Demo")
+                .at(text_x, text_y)
+                .size(16.0)
+                .color(Color::WHITE)
+                .queue();
+            text_y += line_height + 4.0;
 
-        compositor
-            .text(&fps_text)
-            .at(text_x, text_y)
-            .size(14.0)
-            .color(Color::srgba(0.5, 1.0, 0.5, 1.0))
-            .queue();
-        text_y += line_height;
+            compositor
+                .text(&fps_text)
+                .at(text_x, text_y)
+                .size(14.0)
+                .color(Color::srgba(0.5, 1.0, 0.5, 1.0))
+                .queue();
+            text_y += line_height;
 
-        compositor
-            .text(&tps_text)
-            .at(text_x, text_y)
-            .size(14.0)
-            .color(Color::srgba(0.5, 0.8, 1.0, 1.0))
-            .queue();
-        text_y += line_height;
+            compositor
+                .text(&tps_text)
+                .at(text_x, text_y)
+                .size(14.0)
+                .color(Color::srgba(0.5, 0.8, 1.0, 1.0))
+                .queue();
+            text_y += line_height;
 
-        compositor
-            .text(&mode_text)
-            .at(text_x, text_y)
-            .size(14.0)
-            .color(mode_color)
-            .queue();
-        text_y += line_height;
+            compositor
+                .text(&mode_text)
+                .at(text_x, text_y)
+                .size(14.0)
+                .color(mode_color)
+                .queue();
+            text_y += line_height;
 
-        compositor
-            .text(&interp_text)
-            .at(text_x, text_y)
-            .size(14.0)
-            .color(interp_color)
-            .queue();
-        text_y += line_height;
+            compositor
+                .text(&interp_text)
+                .at(text_x, text_y)
+                .size(14.0)
+                .color(interp_color)
+                .queue();
+            text_y += line_height;
 
-        compositor
-            .text(&damage_text)
-            .at(text_x, text_y)
-            .size(14.0)
-            .color(damage_viz_color)
-            .queue();
+            compositor
+                .text(&damage_text)
+                .at(text_x, text_y)
+                .size(14.0)
+                .color(damage_viz_color)
+                .queue();
+        }
 
         // Get surface texture
         let output = match gpu.surface.get_current_texture() {

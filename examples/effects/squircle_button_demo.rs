@@ -791,21 +791,28 @@ impl App for SquircleApp {
         let renderer = &mut *frame.renderer;
 
         // Layout with text measurement
-        let text_renderer = renderer
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
+        #[cfg(feature = "text")]
+        {
+            let text_renderer = renderer
+                .compositor_mut()
+                .text_renderer_mut()
+                .expect("compositor should have text support");
+            tree.compute_layout_with_text(w, h, text_renderer)
+                .expect("layout computation failed");
+        }
+        #[cfg(not(feature = "text"))]
+        tree.compute_layout(w, h)
             .expect("layout computation failed");
 
-        // Generate quads and text from ViewTree
         let ui_quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text(None);
 
-        // Queue positioned text
-        renderer
-            .compositor_mut()
-            .queue_positioned_text(positioned_text.to_vec());
+        #[cfg(feature = "text")]
+        {
+            let positioned_text = tree.generate_positioned_text(None);
+            renderer
+                .compositor_mut()
+                .queue_positioned_text(positioned_text.to_vec());
+        }
 
         // Combine background and UI quads
         let mut all_quads = background_quads;

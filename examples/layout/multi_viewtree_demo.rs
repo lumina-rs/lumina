@@ -213,6 +213,22 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
 // Application
 // ============================================================================
 
+/// Lays out `tree`, measuring text when a measurer is available.
+#[cfg(feature = "text")]
+fn layout_tree(renderer: &mut lumina::Renderer, tree: &mut ViewTree, w: f32, h: f32) {
+    if let Some(text_renderer) = renderer.compositor_mut().text_renderer_mut() {
+        let _ = tree.compute_layout_with_text(w, h, text_renderer);
+    } else {
+        let _ = tree.compute_layout(w, h);
+    }
+}
+
+/// Lays out `tree` without text measurement.
+#[cfg(not(feature = "text"))]
+fn layout_tree(_renderer: &mut lumina::Renderer, tree: &mut ViewTree, w: f32, h: f32) {
+    let _ = tree.compute_layout(w, h);
+}
+
 /// Which tree has focus for event routing.
 #[derive(Clone, Copy)]
 enum ActiveTree {
@@ -293,8 +309,7 @@ impl App {
         self.main_open_modal = Some(id_modal);
 
         if let Ok(mut tree) = ViewTree::new(view) {
-            let text_renderer = renderer.compositor_mut().text_renderer_mut().unwrap();
-            let _ = tree.compute_layout_with_text(w, h, text_renderer);
+            layout_tree(renderer, &mut tree, w, h);
             self.main_tree = Some(tree);
         }
     }
@@ -314,8 +329,7 @@ impl App {
         self.modal_confirm = Some(confirm_id);
 
         if let Ok(mut tree) = ViewTree::new(view) {
-            let text_renderer = renderer.compositor_mut().text_renderer_mut().unwrap();
-            let _ = tree.compute_layout_with_text(w, h, text_renderer);
+            layout_tree(renderer, &mut tree, w, h);
             self.modal_tree = Some(tree);
         }
     }

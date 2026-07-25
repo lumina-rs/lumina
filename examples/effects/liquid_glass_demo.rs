@@ -585,46 +585,49 @@ impl App for LiquidGlassApp {
         };
 
         // Queue UI text with z=3.0 (on top of everything)
-        let lens_type = if self.is_convex { "convex" } else { "concave" };
-        let tint_str = if self.glass_tinted { "ON" } else { "off" };
-        frame
-            .renderer
-            .text(&format!(
-                "Liquid Glass Demo — {} variant",
-                self.glass_variant.name()
-            ))
-            .at(15.0, 15.0)
-            .size(18.0)
-            .color(Color::WHITE)
-            .z(3.0)
-            .queue();
+        #[cfg(feature = "text")]
+        {
+            let lens_type = if self.is_convex { "convex" } else { "concave" };
+            let tint_str = if self.glass_tinted { "ON" } else { "off" };
+            frame
+                .renderer
+                .text(&format!(
+                    "Liquid Glass Demo — {} variant",
+                    self.glass_variant.name()
+                ))
+                .at(15.0, 15.0)
+                .size(18.0)
+                .color(Color::WHITE)
+                .z(3.0)
+                .queue();
 
-        frame
-            .renderer
-            .text(&format!("{:.0} fps", self.current_fps))
-            .at(w - 70.0, 15.0)
-            .size(14.0)
-            .color(Color::WHITE.with_alpha(0.7))
-            .z(3.0)
-            .queue();
+            frame
+                .renderer
+                .text(&format!("{:.0} fps", self.current_fps))
+                .at(w - 70.0, 15.0)
+                .size(14.0)
+                .color(Color::WHITE.with_alpha(0.7))
+                .z(3.0)
+                .queue();
 
-        frame
-            .renderer
-            .text(&format!(
-                "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [←/→] {:.0}°",
-                self.glass_shape.name(),
-                self.glass_variant.name(),
-                tint_str,
-                lens_type,
-                self.lens_strength,
-                self.edge_strength,
-                self.rotation_degrees,
-            ))
-            .at(15.0, h - 24.0)
-            .size(13.0)
-            .color(Color::WHITE.with_alpha(0.9))
-            .z(3.0)
-            .queue();
+            frame
+                .renderer
+                .text(&format!(
+                    "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [←/→] {:.0}°",
+                    self.glass_shape.name(),
+                    self.glass_variant.name(),
+                    tint_str,
+                    lens_type,
+                    self.lens_strength,
+                    self.edge_strength,
+                    self.rotation_degrees,
+                ))
+                .at(15.0, h - 24.0)
+                .size(13.0)
+                .color(Color::WHITE.with_alpha(0.9))
+                .z(3.0)
+                .queue();
+        }
 
         // Accumulate the background tree first (includes text from ViewTree),
         // then add glass and UI quads on top.
