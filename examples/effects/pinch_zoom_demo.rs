@@ -392,27 +392,30 @@ impl App for PinchZoomApp {
         let time = frame.time;
         let quads = generate_quads(&self.zoom, w, h, time, self.fps.fps);
 
-        // Queue HUD text: zoom % and FPS
-        let zoom_pct = self.zoom.scale * 100.0;
-        let zoom_label = format!("{:.0}%", zoom_pct);
-        let fps_label = format!("{:.0} fps", self.fps.fps);
+        // HUD text: zoom % and FPS
+        #[cfg(feature = "text")]
+        {
+            let zoom_pct = self.zoom.scale * 100.0;
+            let zoom_label = format!("{:.0}%", zoom_pct);
+            let fps_label = format!("{:.0} fps", self.fps.fps);
 
-        let hud_x = w - 120.0 - 16.0;
-        frame
-            .renderer
-            .text(&zoom_label)
-            .at(hud_x + 8.0, 20.0)
-            .size(13.0)
-            .color(Color::WHITE)
-            .font_weight(700)
-            .queue();
-        frame
-            .renderer
-            .text(&fps_label)
-            .at(w - 60.0 - 16.0 + 4.0, 58.0)
-            .size(11.0)
-            .color(Color::WHITE.with_alpha(0.85))
-            .queue();
+            let hud_x = w - 120.0 - 16.0;
+            frame
+                .renderer
+                .text(&zoom_label)
+                .at(hud_x + 8.0, 20.0)
+                .size(13.0)
+                .color(Color::WHITE)
+                .font_weight(700)
+                .queue();
+            frame
+                .renderer
+                .text(&fps_label)
+                .at(w - 60.0 - 16.0 + 4.0, 58.0)
+                .size(11.0)
+                .color(Color::WHITE.with_alpha(0.85))
+                .queue();
+        }
 
         frame
             .renderer

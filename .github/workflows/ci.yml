@@ -93,6 +93,11 @@ jobs:
         env: { RUSTFLAGS: "-D warnings" }
       - run: cargo check --no-default-features --features testing
         env: { RUSTFLAGS: "-D warnings" }
+      # Every check above skips example targets: `cargo check` doesn't build
+      # them, and `cargo hack --no-dev-deps` strips them. Examples are the only
+      # no-text consumer of the public API.
+      - run: cargo check --examples --no-default-features
+        env: { RUSTFLAGS: "-D warnings" }
       # The no-text unit tests actually run (quad parity, fade composites,
       # scroll detection through the ungated ViewTree pipeline). The check
       # above only prevents compile rot; this prevents behavioral rot.

@@ -348,29 +348,39 @@ path = "examples/shapes/svg_demo.rs"
 required-features = ["svg"]
 
 # --- Text ---
+# Text is the subject of these demos, not chrome: without the `text` feature
+# there is nothing left to render, so they are skipped rather than gated.
 [[example]]
 name = "text_demo"
 path = "examples/text/text_demo.rs"
+required-features = ["text"]
 
 [[example]]
 name = "styled_text_demo"
 path = "examples/text/styled_text_demo.rs"
+required-features = ["text"]
 
 [[example]]
 name = "vibrant_text_demo"
 path = "examples/text/vibrant_text_demo.rs"
+required-features = ["text"]
 
+# `.scalable()` raster-thrashes into invisibility without `text-sdf`; the
+# feature implies `text`, so naming it alone is enough.
 [[example]]
 name = "scalable_text_demo"
 path = "examples/text/scalable_text_demo.rs"
+required-features = ["text-sdf"]
 
 [[example]]
 name = "ime_demo"
 path = "examples/text/ime_demo.rs"
+required-features = ["text"]
 
 [[example]]
 name = "rich_text_editor_demo"
 path = "examples/text/rich_text_editor_demo.rs"
+required-features = ["text"]
 
 # --- Materials ---
 [[example]]

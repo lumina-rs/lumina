@@ -479,8 +479,13 @@ fn build_hit_test_tree(renderer: &mut lumina::Renderer) -> Option<ViewTree> {
     let ui = build_ui(w, h);
     let mut tree = ViewTree::new(ui).ok()?;
 
-    let text_renderer = renderer.compositor_mut().text_renderer_mut()?;
-    tree.compute_layout_with_text(w, h, text_renderer).ok()?;
+    #[cfg(feature = "text")]
+    {
+        let text_renderer = renderer.compositor_mut().text_renderer_mut()?;
+        tree.compute_layout_with_text(w, h, text_renderer).ok()?;
+    }
+    #[cfg(not(feature = "text"))]
+    tree.compute_layout(w, h).ok()?;
 
     Some(tree)
 }
@@ -557,6 +562,7 @@ impl App for RippleApp {
             }
         };
 
+        #[cfg(feature = "text")]
         {
             let text_renderer = frame
                 .renderer
@@ -569,19 +575,26 @@ impl App for RippleApp {
                 return Ok(());
             }
         }
+        #[cfg(not(feature = "text"))]
+        if let Err(e) = tree.compute_layout(w, h) {
+            eprintln!("Layout error: {:?}", e);
+            return Ok(());
+        }
 
         // Update reveal highlight position based on current hover.
         self.update_reveal(&tree);
 
         // Generate animated quads (includes ripple/reveal overlays).
         let quads = tree.generate_animated_quads(&self.interaction);
-        let positioned_text = tree.generate_positioned_text(Some(&self.interaction));
 
-        // Queue text.
-        frame
-            .renderer
-            .compositor_mut()
-            .queue_positioned_text(positioned_text.to_vec());
+        #[cfg(feature = "text")]
+        {
+            let positioned_text = tree.generate_positioned_text(Some(&self.interaction));
+            frame
+                .renderer
+                .compositor_mut()
+                .queue_positioned_text(positioned_text.to_vec());
+        }
 
         // Render.
         let theme = Theme::dark();

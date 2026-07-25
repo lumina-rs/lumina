@@ -584,17 +584,19 @@ impl App {
         // =====================================================================
         // Layout with text measurement via compositor's TextRenderer
         // =====================================================================
-        let text_renderer = compositor
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
+        #[cfg(feature = "text")]
+        {
+            let text_renderer = compositor
+                .text_renderer_mut()
+                .expect("compositor should have text support");
+            tree.compute_layout_with_text(w, h, text_renderer)
+                .expect("layout computation failed");
+        }
+        #[cfg(not(feature = "text"))]
+        tree.compute_layout(w, h)
             .expect("layout computation failed");
 
-        // =====================================================================
-        // Generate quads AND positioned text from the view tree
-        // =====================================================================
         let quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text(None);
 
         // Build button hit areas from layout
         self.buttons.clear();
@@ -616,7 +618,8 @@ impl App {
         // =====================================================================
         // Queue positioned text - it will be rendered automatically
         // =====================================================================
-        compositor.queue_positioned_text(positioned_text.to_vec());
+        #[cfg(feature = "text")]
+        compositor.queue_positioned_text(tree.generate_positioned_text(None));
 
         // Render
         let output = match gpu.surface.get_current_texture() {

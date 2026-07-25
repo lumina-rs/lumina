@@ -1095,6 +1095,7 @@ impl ApplicationHandler for MaterialGalleryApp {
             WindowEvent::RedrawRequested => {
                 let frame_start = Instant::now();
 
+                #[cfg(feature = "text")]
                 let avg_fps = self.avg_fps();
                 let scroll_offset = self.scroll_offset;
                 let hovered_index = self.hovered_index;
@@ -1106,7 +1107,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                 let hover_border_id = self.hover_border_material_id.unwrap_or(0);
                 let selected_border_id = self.selected_border_material_id.unwrap_or(0);
 
-                // Compute card positions with skew adjustments for text alignment
+                // Card positions with skew adjustments for label alignment.
+                // Hoisted above the `&mut self` borrows below.
+                #[cfg(feature = "text")]
                 let card_positions: Vec<(f32, f32, f32, &str)> = self
                     .materials
                     .iter()
@@ -1143,39 +1146,43 @@ impl ApplicationHandler for MaterialGalleryApp {
                 );
                 quads.extend(cards);
 
-                // Queue text
-                compositor
-                    .text("Material Gallery")
-                    .at(GRID_MARGIN_X, 28.0)
-                    .size(32.0)
-                    .color(Color::WHITE)
-                    .queue();
-
-                compositor
-                    .text("Hover to highlight \u{2022} Click to select \u{2022} Arrow keys to navigate")
-                    .at(GRID_MARGIN_X, 58.0)
-                    .size(14.0)
-                    .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
-                    .queue();
-
-                let fps_text = format!("{:.0} FPS", avg_fps);
-                compositor
-                    .text(&fps_text)
-                    .at(width - 80.0, 28.0)
-                    .size(14.0)
-                    .color(Color::srgba(0.6, 0.8, 1.0, 0.8))
-                    .queue();
-
-                for (x, y, label_offset, name) in &card_positions {
-                    if *y + CARD_HEIGHT < 0.0 || *y > height {
-                        continue;
-                    }
+                #[cfg(feature = "text")]
+                {
                     compositor
-                        .text(name)
-                        .at(*x + 16.0 + *label_offset, *y + CARD_HEIGHT - 28.0)
-                        .size(13.0)
+                        .text("Material Gallery")
+                        .at(GRID_MARGIN_X, 28.0)
+                        .size(32.0)
                         .color(Color::WHITE)
                         .queue();
+
+                    compositor
+                        .text(
+                            "Hover to highlight \u{2022} Click to select \u{2022} Arrow keys to navigate",
+                        )
+                        .at(GRID_MARGIN_X, 58.0)
+                        .size(14.0)
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
+                        .queue();
+
+                    let fps_text = format!("{:.0} FPS", avg_fps);
+                    compositor
+                        .text(&fps_text)
+                        .at(width - 80.0, 28.0)
+                        .size(14.0)
+                        .color(Color::srgba(0.6, 0.8, 1.0, 0.8))
+                        .queue();
+
+                    for (x, y, label_offset, name) in &card_positions {
+                        if *y + CARD_HEIGHT < 0.0 || *y > height {
+                            continue;
+                        }
+                        compositor
+                            .text(name)
+                            .at(*x + 16.0 + *label_offset, *y + CARD_HEIGHT - 28.0)
+                            .size(13.0)
+                            .color(Color::WHITE)
+                            .queue();
+                    }
                 }
 
                 // Map the acquire outcome into a `Result` the pacer can read:
