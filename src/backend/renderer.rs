@@ -1041,15 +1041,6 @@ impl<'window> Renderer<'window> {
         true
     }
 
-    /// Updates the compositor's logical/physical size for layout without
-    /// reconfiguring the surface. Call this when a resize is pending but
-    /// the surface can't be reconfigured yet (SurfaceTexture may be alive).
-    pub fn set_compositor_size(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.compositor.set_physical_size(width, height);
-        }
-    }
-
     /// Resizes the rendering surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {

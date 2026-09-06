@@ -1796,16 +1796,6 @@ impl Compositor {
         self.clear_bind_group_caches();
     }
 
-    /// Updates the physical size used for scissor rect clamping without
-    /// recreating render targets.
-    ///
-    /// Called from `Frame::present()` to sync the compositor to the actual
-    /// surface texture dimensions, which may differ from the configured size
-    /// during macOS live resize.
-    pub fn set_physical_size(&mut self, width: u32, height: u32) {
-        self.state.physical_size = (width, height);
-    }
-
     /// Enables or disables backdrop blur effects.
     pub fn set_backdrop_enabled(&mut self, enabled: bool) {
         self.state.backdrop_enabled = enabled;

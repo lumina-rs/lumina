@@ -1,6 +1,9 @@
 # Resize Cache Invalidation Plan
 
-> **Status:** In progress.
+> **Status:** COMPLETE. `Compositor::resize` clears the content layer cache, and the
+> scene cache invalidates itself from `compute_layout` when the viewport changes, so no
+> caller has to clear it by hand. The unused `set_compositor_size` / `set_physical_size`
+> helpers named below were deleted when this plan was closed.
 >
 > **Goal:** Fix window resize stretching caused by stale scroll container RTT textures and scene cache fragments.
 

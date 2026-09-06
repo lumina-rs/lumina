@@ -1,6 +1,6 @@
 # Automatic Scene Caching & Granular Rebuild Plan
 
-> **Status:** Phases 1–3 complete. Phase 4 app-runner wiring landed with Phase 3; Phase 4d (OS shell benchmark) remaining. Phase 5a (`examples/component_clock.rs` smoke test) has shipped — it's the only `component()` callsite anywhere in lumina-ui. Phase 5b (devtools dogfood) was **rejected** on architectural grounds after auditing the panel implementations — see the §5b note below for the reasoning. lumina-builder's exporter still doesn't emit `component()` at all, so the remaining Phase 5 work is the cross-repo builder adoption (5c–5e).
+> **Status:** Phases 1–3 complete. Phase 4 complete, including the 4d OS shell benchmark (target met; see §4d findings). Phase 5a (`examples/component_clock.rs` smoke test) has shipped — it's the only `component()` callsite anywhere in lumina-ui. Phase 5b (devtools dogfood) was **rejected** on architectural grounds after auditing the panel implementations — see the §5b note below for the reasoning. lumina-builder's exporter still doesn't emit `component()` at all, so the remaining Phase 5 work is the cross-repo builder adoption (5c–5e).
 >
 > **Goal:** Make scene fragment caching automatic for all views (not just explicitly keyed ones), and introduce sub-tree rebuild granularity so that a signal change doesn't reconstruct the entire view tree.
 

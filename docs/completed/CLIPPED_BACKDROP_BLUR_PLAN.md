@@ -1,6 +1,8 @@
 # Clipped Path Backdrop Blur Plan
 
-**Status:** IN PROGRESS (Slices 1–11 complete, Slice 12 up next)
+**Status:** COMPLETE — Slices 1–11 merged to `main` (`d6acaa3`). Slice 12 was a
+manual visual check of the Glass theme in `widgets_demo`, not code; the SSIM
+parity test from Slice 11 is the standing regression gate.
 **Worktree:** `<workspace>/lumina-clipped-backdrop-blur` (branch `clipped-backdrop-blur`)
 
 ## Slices

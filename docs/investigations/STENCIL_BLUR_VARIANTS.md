@@ -141,7 +141,7 @@ masked filter actually lands.
 
 ## See Also
 
-- `docs/implementation_plans/CLIPPED_BACKDROP_BLUR_PLAN.md` — Architecture
+- `docs/completed/CLIPPED_BACKDROP_BLUR_PLAN.md` — Architecture
   decision #4 (the composite-stage stencil that superseded these), Slices 6–7.
 - `../completed/GPU_BUFFER_OWNERSHIP.md` /
   `../implementation_plans/BIND_GROUP_CACHE_IDENTITY.md` — sibling

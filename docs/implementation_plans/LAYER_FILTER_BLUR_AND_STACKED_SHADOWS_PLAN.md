@@ -851,8 +851,7 @@ voice; no as-built code or test backs them — treat each as unknown until verif
    golden exercises it.
 9. **`lumina-ui` consumer work.** Widgets gaining `box_shadow` + `filter` (header "Repos
    touched") — not started; nothing outside the engine's tests exercises the primitives yet.
-10. **Merge.** The branch is unpushed and unmerged; `main` was wholesale-rustfmt'd
-    (`13b9c0f`) since the branch's last merge-in, so expect formatting-only conflicts.
+10. **Merge — ✅ DONE.** The `filter-pipeline` branch merged to `main` at `8f9577a`.
 
 **Browser-parity gaps surfaced by the gel reassembly (engine-wide, beyond this plan's §5):**
 11. **Gamma-sRGB compositing/interpolation option — ✅ DONE (2026-07-13, `color-space`
