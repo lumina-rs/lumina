@@ -62,6 +62,7 @@ pub mod pipelines;
 pub mod polygon_buffer;
 pub mod readback;
 pub mod render_targets;
+pub mod screenshot;
 pub mod shaders;
 pub mod style_buffer;
 pub mod textures;
@@ -96,6 +97,7 @@ pub use render_targets::{
 pub use renderer::{
     Frame, PresentationMode, RenderError, Renderer, RendererConfig, SurfaceFailure,
 };
+pub use screenshot::{Screenshot, ScreenshotError};
 pub use style_buffer::{StyleBuffer, StyleError};
 #[cfg(feature = "svg")]
 pub use textures::rasterize_svg_to_straight_alpha;
