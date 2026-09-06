@@ -1,7 +1,7 @@
 # User Story API Audit
 
 **Date:** 2025-12-18
-**Last Updated:** 2026-03-12
+**Last Updated:** 2026-09-06
 **Purpose:** Systematic validation of Lumina's API against user story requirements to prevent implementation oversights.
 
 > **2026-03-12 Update:** Both critical gaps identified in this audit have been resolved:
@@ -187,11 +187,11 @@ For each user story, extract **concrete UI requirements** (not abstract goals) a
 
 | Requirement | Derived From | Status | API/Notes |
 |-------------|--------------|--------|-----------|
-| DRM/KMS framebuffer | "writing directly to framebuffer" | **Implemented** | `DrmDevice` |
-| Touch screen input | "capacitive touch screen" | **Implemented** | evdev, `TouchGesture` |
-| Swipe gesture physics | "scroll velocity" | **Implemented** | Spring physics + touch |
+| DRM/KMS framebuffer | "writing directly to framebuffer" | **Does not build** | `DrmDevice`; see `EMBEDDED_DRM_ROUTE_STATUS.md` |
+| Touch screen input | "capacitive touch screen" | **Does not build** | evdev, `TouchGesture`; see `EMBEDDED_DRM_ROUTE_STATUS.md` |
+| Swipe gesture physics | "scroll velocity" | **Partial** | Spring physics works under winit; evdev touch path does not build |
 | Resolution independence | "480p to 1080p" | **Implemented** | SDF, `DisplayConfig` |
-| 60fps scrolling | performance | **Implemented** | Damage tracking, batching |
+| 60fps scrolling | performance | **Partial** | Damage tracking, batching; renderer is not wired to a DRM display |
 | Minimal binary size | "constrained hardware" | **Implemented** | Feature flags |
 | **Recipe list (scrollable)** | app UI | **Implemented** | Overflow::Hidden + scroll |
 | **Play/stop buttons** | media controls | **Missing** | Triangle shape (planned) |
@@ -205,6 +205,7 @@ For each user story, extract **concrete UI requirements** (not abstract goals) a
 ### Gaps Identified
 
 1. **Shape primitives** (already planned) - Blocks: play/stop, navigation arrows, warning symbols, circular controls
+2. **DRM/KMS route is unusable** - `platform-drm` does not compile and no path presents renderer output on a DRM framebuffer. Details and the unblock plan: `EMBEDDED_DRM_ROUTE_STATUS.md`.
 
 ---
 
