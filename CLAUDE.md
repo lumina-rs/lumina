@@ -447,6 +447,14 @@ Add to your MCP configuration:
 
 This is not optional for visual work. If you're building an example or demo, use the MCP server to confirm it looks right rather than guessing.
 
+Input and window screenshots travel over the devtools protocol into the app
+itself: clicks are addressed in window-content coordinates and replayed
+through the app's real event path, and the window screenshot is the app's own
+swapchain read back (`Renderer::request_screenshot`). Nothing depends on the
+window's screen position or on OS input automation, so it behaves the same
+on Wayland, X11, and macOS. Only `full_screen: true` uses the OS — the XDG
+portal first on Linux, then desktop-specific tools.
+
 ### Screenshot Discipline
 
 **Screenshots consume significant context window space.** Each image is thousands of tokens. Follow these rules to avoid exhausting context:

@@ -71,6 +71,8 @@ use std::collections::HashMap;
 use crate::CursorPosition;
 use crate::api::Quad;
 use crate::api::{ForeignComposite, ForeignTextureEntry, ForeignTextureError, ForeignTextureId};
+use crate::backend::readback::TextureReadback;
+use crate::backend::screenshot::{Screenshot, ScreenshotError};
 use crate::backend::textures::TextureManager;
 #[cfg(feature = "text")]
 use crate::compositor::TextBuilder as CompositorTextBuilder;
@@ -430,6 +432,13 @@ pub struct Renderer<'window> {
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
 
+    // A screenshot was requested and the next presented frame should copy
+    // itself out of the swapchain (see `request_screenshot`).
+    screenshot_pending: bool,
+
+    // The result of the most recent capture, held until `take_screenshot`.
+    screenshot_result: Option<Result<Screenshot, ScreenshotError>>,
+
     // Edge detection for platform output application (cursor, IME state,
     // IME cursor area) so unchanged state doesn't spam window-system calls.
     platform_state: crate::platform::winit::WinitState,
@@ -714,8 +723,15 @@ impl<'window> Renderer<'window> {
         // Select the best available present mode
         let actual_present_mode = presentation_mode.select_best(&surface_caps);
 
+        // COPY_SRC lets `request_screenshot` read the presented frame back.
+        // It is free where offered (every desktop backend and WebGPU) and
+        // simply absent otherwise, in which case screenshots report
+        // `ScreenshotError::Unsupported` rather than failing configuration.
+        let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC);
+
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: surface_usage,
             format: surface_format,
             width,
             height,
@@ -814,6 +830,8 @@ impl<'window> Renderer<'window> {
             text_measurer: None,
             color_scheme: crate::platform::ColorScheme::detect(),
             window: None,
+            screenshot_pending: false,
+            screenshot_result: None,
             platform_state: crate::platform::winit::WinitState::new(),
             #[cfg(target_arch = "wasm32")]
             web_ime: None,
@@ -920,6 +938,85 @@ impl<'window> Renderer<'window> {
         let size = window.inner_size();
         let scale = window.scale_factor();
         Some((pos.x, pos.y, size.width, size.height, scale))
+    }
+
+    /// Asks the next presented frame to leave a CPU copy of itself.
+    ///
+    /// The copy is taken from the swapchain texture inside
+    /// [`Frame::present`], so it shows exactly what reached the screen and
+    /// needs no knowledge of where the window is — the reason this exists:
+    /// Wayland never exposes window positions, so no external screenshot
+    /// tool can crop to the window. Collect the result with
+    /// [`take_screenshot`](Self::take_screenshot); a redraw is requested so
+    /// an idle app produces the frame promptly.
+    pub fn request_screenshot(&mut self) {
+        self.screenshot_pending = true;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Returns the screenshot produced since the last call, if any.
+    ///
+    /// `Some(Err(..))` means a request was made but the frame could not be
+    /// read back — the surface has no `COPY_SRC` usage, its format is not
+    /// 8-bit RGBA/BGRA, or the GPU copy failed.
+    pub fn take_screenshot(&mut self) -> Option<Result<Screenshot, ScreenshotError>> {
+        self.screenshot_result.take()
+    }
+
+    /// Whether [`request_screenshot`](Self::request_screenshot) can succeed
+    /// on this surface.
+    pub fn screenshot_supported(&self) -> bool {
+        self.surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+            && crate::backend::screenshot::channel_order(self.surface_config.format).is_ok()
+    }
+
+    /// Records the swapchain copy for a pending screenshot into `encoder`.
+    ///
+    /// Must be recorded after every draw into the surface and before the
+    /// encoder is submitted; the buffer is read in
+    /// [`finish_screenshot`](Self::finish_screenshot) once that submission
+    /// has executed.
+    fn begin_screenshot(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        surface_texture: &wgpu::Texture,
+    ) -> Result<TextureReadback, ScreenshotError> {
+        if !self
+            .surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            return Err(ScreenshotError::Unsupported(
+                "surface was created without COPY_SRC usage".into(),
+            ));
+        }
+        crate::backend::screenshot::channel_order(self.surface_config.format)?;
+        let readback = TextureReadback::new(
+            &self.device,
+            self.surface_config.width,
+            self.surface_config.height,
+        );
+        readback.copy_texture_to_buffer(encoder, surface_texture);
+        Ok(readback)
+    }
+
+    /// Waits for the copy recorded by `begin_screenshot` and converts it to
+    /// straight RGBA. Blocks on the GPU — acceptable for a diagnostic
+    /// capture, never on a hot path.
+    fn finish_screenshot(&self, readback: TextureReadback) -> Result<Screenshot, ScreenshotError> {
+        let order = crate::backend::screenshot::channel_order(self.surface_config.format)?;
+        let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        let pixels = readback.read_pixels_blocking(&self.device)?;
+        let (width, height) = readback.dimensions();
+        Ok(Screenshot {
+            width,
+            height,
+            rgba: crate::backend::screenshot::normalize_pixels(pixels, order, opaque),
+        })
     }
 
     /// Requests a new window content size in logical pixels.
@@ -1484,6 +1581,46 @@ impl<'window> Renderer<'window> {
         }
     }
 
+    /// Dispatches a key or IME event that did not come through winit.
+    ///
+    /// This is the entry point for text input from sources winit cannot
+    /// carry: the web hidden-input driver, and tooling that replays input
+    /// into a running app (winit's own `KeyEvent` cannot be constructed
+    /// outside winit). The event takes the same path as a real keystroke —
+    /// tree dispatch, then platform output (cursor, IME state) applied to
+    /// the window — and returns whether the tree consumed it.
+    pub fn dispatch_text_input(
+        &mut self,
+        tree: &mut crate::layout::ViewTree,
+        event: crate::api::TextInputEvent,
+    ) -> bool {
+        let consumed = match event {
+            crate::api::TextInputEvent::Ime(e) => {
+                tree.handle_ime_event(&self.interaction_state, e);
+                false
+            }
+            crate::api::TextInputEvent::Key(e) => {
+                tree.handle_key_event(&mut self.interaction_state, e)
+            }
+        };
+
+        // Text edits move the caret and can change focus-derived state.
+        let mut output = tree.platform_output(&self.interaction_state);
+        self.attach_ime_caret(&mut output);
+        if let Some(window) = &self.window {
+            self.platform_state.apply(window, &output);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.apply_web_ime(&output);
+
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let Some(bridge) = &mut self.a11y_bridge {
+            bridge.mark_dirty();
+        }
+
+        consumed
+    }
+
     /// Drains the web text-input driver's queue into the tree.
     ///
     /// Runs at the top of [`dispatch_event`](Self::dispatch_event): the
@@ -1495,23 +1632,9 @@ impl<'window> Renderer<'window> {
             Some(ime) => ime.drain_events(),
             None => return,
         };
-        if events.is_empty() {
-            return;
-        }
         for event in events {
-            match event {
-                crate::api::TextInputEvent::Ime(e) => {
-                    tree.handle_ime_event(&self.interaction_state, e);
-                }
-                crate::api::TextInputEvent::Key(e) => {
-                    tree.handle_key_event(&mut self.interaction_state, e);
-                }
-            }
+            self.dispatch_text_input(tree, event);
         }
-        // Text edits move the caret and can change focus-derived state.
-        let mut output = tree.platform_output(&self.interaction_state);
-        self.attach_ime_caret(&mut output);
-        self.apply_web_ime(&output);
     }
 
     /// Applies IME-related platform output to the web text-input driver.
@@ -3841,12 +3964,29 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
 
+        // A pending screenshot copies the finished frame out of the
+        // swapchain in this same submission, after every draw above.
+        let screenshot = if self.renderer.screenshot_pending {
+            self.renderer.screenshot_pending = false;
+            Some(
+                self.renderer
+                    .begin_screenshot(&mut encoder, &self.output.texture),
+            )
+        } else {
+            None
+        };
+
         // Submit and present
         // Include foreign command buffers before Lumina's encoder so foreign
         // content is ready before compositing reads it.
         foreign_command_buffers.push(encoder.finish());
         self.renderer.queue.submit(foreign_command_buffers);
         self.output.present();
+
+        if let Some(begun) = screenshot {
+            self.renderer.screenshot_result =
+                Some(begun.and_then(|readback| self.renderer.finish_screenshot(readback)));
+        }
 
         #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
