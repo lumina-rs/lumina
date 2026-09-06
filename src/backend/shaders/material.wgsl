@@ -775,10 +775,12 @@ fn displacement_swirl(uv: vec2<f32>, strength: f32, falloff: f32, time: f32) -> 
         return uv;
     }
 
-    // Rotation amount decreases with distance from center
-    // Using power function for controllable falloff
-    let normalized_dist = dist * 2.0; // 0 at center, 1 at edge
-    let rotation_factor = pow(1.0 - normalized_dist, max(falloff, 0.5));
+    // Rotation amount decreases with distance from center, reaching zero
+    // at the inscribed circle. The base is clamped: past that circle (the
+    // rect's corners) it would go negative, and pow of a negative base is
+    // NaN, which turned the corners into a clamped edge texel on Vulkan.
+    let normalized_dist = dist * 2.0; // 0 at center, 1 at the inscribed circle
+    let rotation_factor = pow(max(1.0 - normalized_dist, 0.0), max(falloff, 0.5));
 
     // Apply rotation (with optional slow animation)
     let angle = strength * rotation_factor + time * 0.2;
