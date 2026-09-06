@@ -113,6 +113,13 @@ while the window is hidden — no `ControlFlow::Poll` + unconditional
 true` and advance their own clock by the paced `FrameCx::dt` (zero across
 hidden intervals, so animation freezes and resumes in place).
 
+Any `AppLoop` app can capture itself: `LUMINA_CAPTURE_PNG=<path>` writes the
+frame presented `LUMINA_CAPTURE_AFTER_MS` (default 1000) after startup and
+exits. `./scripts/capture_example.sh <example> [delay] [out]` wraps this —
+build, launch, capture, kill — and falls back to an OS screenshot for
+examples with hand-rolled loops. The capture is the app's own swapchain
+readback, so it is exact on Wayland, X11, and macOS alike.
+
 `AppLoop` is native-only. It does not fit apps that drive the `Compositor`
 directly (they own their loop and adopt `FramePacer` via
 `observe_window_event`/`observe_frame_result`/`decide`), and the web target
