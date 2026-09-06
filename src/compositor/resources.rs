@@ -1726,7 +1726,7 @@ mod tests {
 
     fn test_context() -> crate::backend::headless::HeadlessContext {
         use crate::backend::headless::{HeadlessConfig, HeadlessContext};
-        let config = HeadlessConfig::new(64, 64).force_software(true);
+        let config = HeadlessConfig::new(64, 64).software();
         pollster::block_on(HeadlessContext::new(config))
             .expect("acquire GPU device for InstanceBuffer growth tests")
     }

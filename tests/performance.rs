@@ -20,7 +20,7 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 fn blit_pipeline_bind_group_caching() {
     use lumina::backend::pipelines::BlitPipeline;
 
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(200, 200).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -40,7 +40,7 @@ fn blit_pipeline_bind_group_caching() {
 fn text_pipeline_bind_group_caching() {
     use lumina::TextPipeline;
 
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(200, 200).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -89,7 +89,7 @@ fn text_pipeline_bind_group_caching() {
 fn compositor_clears_pipeline_caches() {
     use lumina::compositor::Compositor;
 
-    let config = HeadlessConfig::new(400, 300).force_software(true);
+    let config = HeadlessConfig::new(400, 300).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -110,7 +110,7 @@ fn per_region_blur_pool_allocation() {
     use lumina::backend::pipelines::PipelineSet;
     use lumina::compositor::Compositor;
 
-    let config = HeadlessConfig::new(400, 300).force_software(true);
+    let config = HeadlessConfig::new(400, 300).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -133,7 +133,7 @@ fn no_memory_leaks_on_repeated_renders() {
     use lumina::api::{Quad, Style};
     use lumina::compositor::{Compositor, RenderRequest};
 
-    let config = HeadlessConfig::new(400, 300).force_software(true);
+    let config = HeadlessConfig::new(400, 300).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 

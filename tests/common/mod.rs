@@ -55,6 +55,13 @@ impl GradientTestHarness {
     pub async fn new(width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
         let config = HeadlessConfig::new(width, height);
         let context = HeadlessContext::new(config).await?;
+        // Captured by the test harness and shown only on failure, so a golden
+        // mismatch names the GPU that rendered it.
+        let gpu = context.adapter_info();
+        eprintln!(
+            "headless adapter: {} ({:?}, {:?}, {} {})",
+            gpu.name, gpu.backend, gpu.device_type, gpu.driver, gpu.driver_info
+        );
         let golden = GoldenTest::new("tests/golden")
             .with_tolerance(2)
             .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());

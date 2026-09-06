@@ -10,7 +10,7 @@ use lumina::{TextureError, TextureId, TextureManager, TextureOptions};
 #[test]
 #[ignore = "requires GPU backend"]
 fn create_texture_manager() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -22,7 +22,7 @@ fn create_texture_manager() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_rgba_returns_valid_id() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -41,7 +41,7 @@ fn load_rgba_returns_valid_id() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_rgba_increments_ids() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -63,7 +63,7 @@ fn load_rgba_increments_ids() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_png_invalid_data_returns_error() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -81,7 +81,7 @@ fn load_png_invalid_data_returns_error() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn create_procedural_texture() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -109,7 +109,7 @@ fn create_procedural_texture() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn dimensions_returns_correct_size() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -127,7 +127,7 @@ fn dimensions_returns_correct_size() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn dimensions_invalid_id_returns_none() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -140,7 +140,7 @@ fn dimensions_invalid_id_returns_none() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn bind_group_returns_valid_group() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -158,7 +158,7 @@ fn bind_group_returns_valid_group() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn bind_group_invalid_id_returns_none() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -172,7 +172,7 @@ fn bind_group_invalid_id_returns_none() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn update_valid_texture() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -193,7 +193,7 @@ fn update_valid_texture() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn update_invalid_id_returns_error() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -208,7 +208,7 @@ fn update_invalid_id_returns_error() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn update_wrong_size_returns_error() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -231,7 +231,7 @@ fn update_wrong_size_returns_error() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn remove_valid_texture() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -253,7 +253,7 @@ fn remove_valid_texture() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn remove_invalid_id_returns_error() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -268,7 +268,7 @@ fn remove_invalid_id_returns_error() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_image_decodes_png() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -296,7 +296,7 @@ fn load_image_decodes_png() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_image_invalid_data_returns_decode_error() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -312,7 +312,7 @@ fn load_image_invalid_data_returns_decode_error() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_image_with_mipmaps() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -339,7 +339,7 @@ fn load_image_with_mipmaps() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_image_from_file_bytes() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -368,7 +368,7 @@ fn load_image_from_file_bytes() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_image_empty_data_returns_error() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -405,7 +405,7 @@ fn create_test_png(width: u32, height: u32) -> Vec<u8> {
 #[test]
 #[ignore = "requires GPU backend"]
 fn load_with_mipmaps() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 

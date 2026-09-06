@@ -342,7 +342,7 @@ mod tests {
     /// via the headless backend so the Arc<ViewTreeTarget> is genuine.
     fn dummy_target() -> Arc<ViewTreeTarget> {
         use crate::backend::headless::{HeadlessConfig, HeadlessContext};
-        let config = HeadlessConfig::new(64, 64).force_software(true);
+        let config = HeadlessConfig::new(64, 64).software();
         let ctx = pollster::block_on(HeadlessContext::new(config))
             .expect("dummy GPU for content_layer tests");
         Arc::new(ViewTreeTarget::new(

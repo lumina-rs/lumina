@@ -1045,7 +1045,7 @@ fn vibrant_text_renders_inside_cached_container() {
     use lumina::compositor::VibrantTextConfig;
     use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
 
-    let config = HeadlessConfig::new(W, H).with_text().force_software(true);
+    let config = HeadlessConfig::new(W, H).with_text().software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
 
@@ -1271,7 +1271,7 @@ fn text_renders_inside_cached_container() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
 
-    let config = HeadlessConfig::new(W, H).with_text().force_software(true);
+    let config = HeadlessConfig::new(W, H).with_text().software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
 

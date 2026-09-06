@@ -10,7 +10,7 @@ use std::sync::Arc;
 use common::save_png;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+use lumina::backend::headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
 use lumina::math::calculate_gaussian_weights;
 
 /// Test that blur weights are computed correctly
@@ -34,7 +34,7 @@ fn blur_weights_conservation_of_energy() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn headless_context_creation() {
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
 
     let ctx = pollster::block_on(HeadlessContext::new(config));
     assert!(
@@ -51,7 +51,7 @@ fn headless_context_creation() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn render_simple_quad() {
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(200, 200).software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -82,7 +82,7 @@ fn render_simple_quad() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn render_rounded_rect() {
-    let config = HeadlessConfig::new(400, 300).force_software(true);
+    let config = HeadlessConfig::new(400, 300).software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -117,7 +117,7 @@ fn render_rounded_rect() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn render_multiple_quads() {
-    let config = HeadlessConfig::new(400, 300).force_software(true);
+    let config = HeadlessConfig::new(400, 300).software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -156,7 +156,7 @@ fn render_multiple_quads() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn save_animation_frames() {
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(200, 200).software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -245,7 +245,7 @@ fn debug_font_selection() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn foreign_texture_compositing() {
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(200, 200).software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -371,7 +371,7 @@ fn foreign_texture_compositing() {
 fn svg_cache_shares_textures_by_content_and_size() {
     use lumina::TextureManager;
 
-    let config = HeadlessConfig::new(64, 64).force_software(true);
+    let config = HeadlessConfig::new(64, 64).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -408,7 +408,7 @@ fn svg_cache_shares_textures_by_content_and_size() {
 fn svg_image_view_resolves_and_renders_tinted() {
     use lumina::{View, ViewTree};
 
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -463,7 +463,7 @@ fn svg_image_view_resolves_and_renders_tinted() {
 fn svg_cache_evicts_stale_lru_within_budget() {
     use lumina::TextureManager;
 
-    let config = HeadlessConfig::new(64, 64).force_software(true);
+    let config = HeadlessConfig::new(64, 64).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -573,4 +573,35 @@ fn repeated_gradient_conversion_interns_instead_of_growing() {
         "re-converting an unchanged style must reuse both gradient entries and \
          its material; got {counts:?}"
     );
+}
+
+/// The pin is deterministic: two contexts built the same way land on the
+/// same adapter, and the choice is reported.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn adapter_pin_is_deterministic_and_reported() {
+    let first =
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(8, 8))).expect("context");
+    let second =
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(8, 8))).expect("context");
+    assert!(!first.adapter_info().name.is_empty());
+    assert_eq!(first.adapter_info().name, second.adapter_info().name);
+    assert_eq!(first.adapter_info().backend, second.adapter_info().backend);
+}
+
+/// A name that matches nothing fails loudly and says what was there.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn named_adapter_that_does_not_exist_lists_the_candidates() {
+    let config = HeadlessConfig::new(8, 8).adapter(HeadlessAdapter::Named("no such gpu".into()));
+    match pollster::block_on(HeadlessContext::new(config)) {
+        Err(HeadlessError::AdapterNotFound {
+            requested,
+            available,
+        }) => {
+            assert_eq!(requested, "no such gpu");
+            assert!(!available.is_empty(), "candidates should be listed");
+        }
+        other => panic!("expected AdapterNotFound, got {:?}", other.map(|_| ())),
+    }
 }

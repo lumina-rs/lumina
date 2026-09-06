@@ -856,7 +856,7 @@ fn styles_clear_per_frame_on_direct_path() {
     use crate::api::{Color, Quad};
     use crate::backend::headless::{HeadlessConfig, HeadlessContext};
 
-    let config = HeadlessConfig::new(64, 64).force_software(true);
+    let config = HeadlessConfig::new(64, 64).software();
     let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
 
     const QUADS: usize = 8;
@@ -909,7 +909,7 @@ fn sdf_viewport_offset_is_crop_equivalent() {
     const VW: u32 = 96;
     const VH: u32 = 64;
 
-    let config = HeadlessConfig::new(WIN_W, WIN_H).force_software(true);
+    let config = HeadlessConfig::new(WIN_W, WIN_H).software();
     let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
 
     let instances = {

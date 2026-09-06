@@ -8,7 +8,7 @@
 use lumina::backend::buffers::QuadInstance;
 use lumina::{Color, Material, Rotation3D, Shadow};
 
-use crate::common::{pixel_at, GradientTestHarness};
+use crate::common::{GradientTestHarness, pixel_at};
 
 const RED: Color = Color::linear(1.0, 0.0, 0.0, 1.0);
 const W: u32 = 400;

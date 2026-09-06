@@ -82,7 +82,7 @@ pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
 };
-pub use headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+pub use headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
 pub use materials::{
     DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
     QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,

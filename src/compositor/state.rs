@@ -3173,10 +3173,8 @@ mod tests {
         use crate::backend::style_buffer::StyleBuffer;
         use crate::compositor::resources::InstanceBuffer;
 
-        let ctx = pollster::block_on(HeadlessContext::new(
-            HeadlessConfig::new(64, 64).force_software(true),
-        ))
-        .expect("acquire GPU device for scale_and_upload growth test");
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(64, 64).software()))
+            .expect("acquire GPU device for scale_and_upload growth test");
         let device = ctx.device();
         let queue = ctx.queue();
 

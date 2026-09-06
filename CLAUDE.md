@@ -333,7 +333,14 @@ cargo test --features testing                # Integration tests
 cargo test --features testing -- --ignored   # Golden tests
 UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Update baselines
 cargo test --test wgsl_web_validation -- --ignored           # WGSL, in a browser
+LUMINA_ADAPTER=RADV cargo test --features testing -- --ignored  # pin the headless GPU by name
 ```
+
+Headless rendering pins its GPU deterministically (`HeadlessAdapter`: the
+discrete GPU on a primary backend, like the windowed `Renderer`) and prints the
+choice on every golden failure. Baselines are only comparable on the adapter
+that rendered them; override with `LUMINA_ADAPTER=<name substring>` and say so
+when you regenerate.
 
 **Golden tests are mandatory for visual features.** A feature without golden tests is incomplete. Visually inspect generated PNGs—don't trust that "it runs."
 

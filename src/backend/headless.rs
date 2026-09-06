@@ -38,6 +38,52 @@ use crate::layout::InteractionContext;
 #[cfg(feature = "text")]
 use crate::layout::{Rect, ViewTree};
 
+/// Which GPU a [`HeadlessContext`] renders on.
+///
+/// Adapter choice is pinned so the same machine renders the same way on every
+/// run: the candidates are enumerated and ranked, never taken as "whatever the
+/// driver offered first". The choice is logged at `info` and available through
+/// [`HeadlessContext::adapter_info`], so a golden mismatch can always be tied
+/// to the GPU that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadlessAdapter {
+    /// The adapter the windowed [`Renderer`](crate::backend::Renderer) would
+    /// pick: a discrete GPU on a primary backend (Vulkan, Metal, DX12) first,
+    /// then integrated, virtual, and CPU adapters, with OpenGL as the last
+    /// resort. Ties break on the adapter name.
+    Primary,
+    /// A CPU/software adapter (lavapipe, SwiftShader) when one exists, else
+    /// the same ranking as [`Primary`](Self::Primary). For CI runners without
+    /// a GPU.
+    Software,
+    /// The adapter whose name contains this text, case-insensitively
+    /// (`"RADV"`, `"NVIDIA"`, `"Apple M2"`). Construction fails, naming the
+    /// adapters present, when nothing matches.
+    Named(String),
+}
+
+impl HeadlessAdapter {
+    /// Environment variable that overrides the default choice with a
+    /// [`Named`](Self::Named) match, e.g. `LUMINA_ADAPTER=RADV`.
+    pub const ENV: &'static str = "LUMINA_ADAPTER";
+
+    /// [`Named`](Self::Named) from [`ENV`](Self::ENV) when it is set and
+    /// non-empty, otherwise [`Primary`](Self::Primary).
+    pub fn from_env() -> Self {
+        Self::from_env_value(std::env::var(Self::ENV).ok().as_deref())
+    }
+
+    /// [`from_env`](Self::from_env) applied to an explicit value of
+    /// [`ENV`](Self::ENV): a non-blank value names the adapter, anything
+    /// else means [`Primary`](Self::Primary).
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(name) if !name.is_empty() => Self::Named(name.to_owned()),
+            _ => Self::Primary,
+        }
+    }
+}
+
 /// Configuration for headless rendering.
 #[derive(Debug, Clone)]
 pub struct HeadlessConfig {
@@ -45,8 +91,8 @@ pub struct HeadlessConfig {
     pub width: u32,
     /// Height in pixels
     pub height: u32,
-    /// Use software/fallback adapter (for CI without GPU)
-    pub force_software: bool,
+    /// Which GPU to render on. Defaults to [`HeadlessAdapter::from_env`].
+    pub adapter: HeadlessAdapter,
     /// Texture format (default: Rgba8UnormSrgb)
     pub format: wgpu::TextureFormat,
     /// Enable high-level text API
@@ -60,7 +106,7 @@ impl Default for HeadlessConfig {
         Self {
             width: 800,
             height: 600,
-            force_software: false,
+            adapter: HeadlessAdapter::from_env(),
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             with_text: false,
             with_vibrant_text: false,
@@ -78,10 +124,16 @@ impl HeadlessConfig {
         }
     }
 
-    /// Sets whether to force the software adapter.
-    pub fn force_software(mut self, force: bool) -> Self {
-        self.force_software = force;
+    /// Pins the GPU this context renders on.
+    pub fn adapter(mut self, adapter: HeadlessAdapter) -> Self {
+        self.adapter = adapter;
         self
+    }
+
+    /// Renders on a CPU/software adapter when one exists
+    /// ([`HeadlessAdapter::Software`]).
+    pub fn software(self) -> Self {
+        self.adapter(HeadlessAdapter::Software)
     }
 
     /// Sets the texture format.
@@ -115,9 +167,17 @@ impl HeadlessConfig {
 /// Errors that can occur during headless rendering.
 #[derive(Debug, thiserror::Error)]
 pub enum HeadlessError {
-    /// Failed to request a GPU adapter
-    #[error("failed to request GPU adapter")]
+    /// No GPU adapter is available at all
+    #[error("no GPU adapter is available")]
     AdapterRequest,
+    /// No adapter name contains the requested text
+    #[error("no GPU adapter named like {requested:?}; available: {available:?}")]
+    AdapterNotFound {
+        /// The [`HeadlessAdapter::Named`] text that matched nothing
+        requested: String,
+        /// Names of every adapter that was enumerated
+        available: Vec<String>,
+    },
     /// Failed to request a device
     #[error("failed to request device: {0}")]
     DeviceRequest(#[from] wgpu::RequestDeviceError),
@@ -133,6 +193,70 @@ pub enum HeadlessError {
     /// GPU readback error
     #[error("GPU readback error: {0}")]
     GpuError(String),
+}
+
+/// Picks the adapter for `pin` from everything the instance can enumerate.
+///
+/// Enumeration is what makes the choice deterministic: `request_adapter`
+/// answers a power-preference query with whichever adapter the driver lists
+/// first, and on a machine with two GPUs that has swapped between runs. With
+/// nothing enumerated (some browsers), the windowed renderer's own
+/// high-performance request is the fallback.
+async fn select_adapter(
+    instance: &wgpu::Instance,
+    pin: &HeadlessAdapter,
+) -> Result<wgpu::Adapter, HeadlessError> {
+    let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+    if adapters.is_empty() {
+        return instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|_| HeadlessError::AdapterRequest);
+    }
+
+    if let HeadlessAdapter::Named(wanted) = pin {
+        let needle = wanted.to_lowercase();
+        let available: Vec<String> = adapters.iter().map(|a| a.get_info().name).collect();
+        adapters.retain(|a| a.get_info().name.to_lowercase().contains(&needle));
+        if adapters.is_empty() {
+            return Err(HeadlessError::AdapterNotFound {
+                requested: wanted.clone(),
+                available,
+            });
+        }
+    }
+
+    let prefer_software = *pin == HeadlessAdapter::Software;
+    adapters.sort_by_cached_key(|a| adapter_rank(&a.get_info(), prefer_software));
+    adapters
+        .into_iter()
+        .next()
+        .ok_or(HeadlessError::AdapterRequest)
+}
+
+/// Sort key for adapter selection: lower is better. The backend comes first so
+/// an OpenGL view of a GPU never outranks its Vulkan/Metal/DX12 one, then the
+/// device class, then the name as a stable tie-break between equal GPUs.
+fn adapter_rank(info: &wgpu::AdapterInfo, prefer_software: bool) -> (u8, u8, String) {
+    use wgpu::{Backend, DeviceType};
+    let backend = match info.backend {
+        Backend::Vulkan | Backend::Metal | Backend::Dx12 | Backend::BrowserWebGpu => 0,
+        Backend::Gl => 1,
+        _ => 2,
+    };
+    let device = match (info.device_type, prefer_software) {
+        (DeviceType::Cpu, true) => 0,
+        (DeviceType::DiscreteGpu, _) => 1,
+        (DeviceType::IntegratedGpu, _) => 2,
+        (DeviceType::VirtualGpu, _) => 3,
+        (DeviceType::Cpu, false) => 4,
+        (DeviceType::Other, _) => 5,
+    };
+    (backend, device, info.name.clone())
 }
 
 /// Headless rendering context for GPU rendering without a window.
@@ -158,6 +282,7 @@ pub enum HeadlessError {
 /// let pixels = ctx.read_pixels();
 /// ```
 pub struct HeadlessContext {
+    adapter_info: wgpu::AdapterInfo,
     device: std::sync::Arc<wgpu::Device>,
     queue: std::sync::Arc<wgpu::Queue>,
     compositor: Compositor,
@@ -184,36 +309,17 @@ impl HeadlessContext {
         // Create instance - use all backends to maximize compatibility
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
-        // Request adapter
-        let adapter = if config.force_software {
-            match instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::LowPower,
-                    compatible_surface: None,
-                    force_fallback_adapter: true,
-                })
-                .await
-            {
-                Ok(adapter) => adapter,
-                Err(_) => instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::LowPower,
-                        compatible_surface: None,
-                        force_fallback_adapter: false,
-                    })
-                    .await
-                    .map_err(|_| HeadlessError::AdapterRequest)?,
-            }
-        } else {
-            instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::LowPower,
-                    compatible_surface: None,
-                    force_fallback_adapter: false,
-                })
-                .await
-                .map_err(|_| HeadlessError::AdapterRequest)?
-        };
+        let adapter = select_adapter(&instance, &config.adapter).await?;
+        let adapter_info = adapter.get_info();
+        tracing::info!(
+            name = %adapter_info.name,
+            backend = ?adapter_info.backend,
+            device_type = ?adapter_info.device_type,
+            driver = %adapter_info.driver,
+            driver_info = %adapter_info.driver_info,
+            pin = ?config.adapter,
+            "Headless adapter"
+        );
 
         // Request device
         let (device, queue) = adapter
@@ -261,6 +367,7 @@ impl HeadlessContext {
         );
 
         Ok(Self {
+            adapter_info,
             device,
             queue,
             compositor,
@@ -271,6 +378,13 @@ impl HeadlessContext {
             format: config.format,
             interaction_state: InteractionContext::new(),
         })
+    }
+
+    /// The GPU this context renders on, as pinned by
+    /// [`HeadlessConfig::adapter`].
+    #[inline]
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
     }
 
     /// Returns a mutable reference to the compositor.
@@ -1408,5 +1522,132 @@ impl HeadlessContext {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.read_pixels()
+    }
+}
+
+#[cfg(test)]
+mod adapter_pin_tests {
+    use super::*;
+    use wgpu::{Backend, DeviceType};
+
+    fn info(name: &str, backend: Backend, device_type: DeviceType) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_owned(),
+            vendor: 0,
+            device: 0,
+            device_type,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: false,
+        }
+    }
+
+    fn best<'a>(infos: &'a [wgpu::AdapterInfo], prefer_software: bool) -> &'a str {
+        infos
+            .iter()
+            .min_by_key(|i| adapter_rank(i, prefer_software))
+            .map(|i| i.name.as_str())
+            .expect("non-empty")
+    }
+
+    #[test]
+    fn primary_prefers_discrete_over_integrated_and_gl() {
+        let infos = [
+            info(
+                "NVIDIA GeForce RTX 5090/PCIe/SSE2",
+                Backend::Gl,
+                DeviceType::Other,
+            ),
+            info(
+                "AMD Ryzen 9 (RADV)",
+                Backend::Vulkan,
+                DeviceType::IntegratedGpu,
+            ),
+            info(
+                "NVIDIA GeForce RTX 5090",
+                Backend::Vulkan,
+                DeviceType::DiscreteGpu,
+            ),
+            info("llvmpipe", Backend::Vulkan, DeviceType::Cpu),
+        ];
+        assert_eq!(best(&infos, false), "NVIDIA GeForce RTX 5090");
+    }
+
+    #[test]
+    fn gl_only_wins_when_it_is_all_there_is() {
+        let infos = [info("Mesa Intel", Backend::Gl, DeviceType::Other)];
+        assert_eq!(best(&infos, false), "Mesa Intel");
+    }
+
+    #[test]
+    fn software_prefers_cpu_then_falls_back_to_primary_order() {
+        let with_cpu = [
+            info(
+                "NVIDIA GeForce RTX 5090",
+                Backend::Vulkan,
+                DeviceType::DiscreteGpu,
+            ),
+            info("llvmpipe", Backend::Vulkan, DeviceType::Cpu),
+        ];
+        assert_eq!(best(&with_cpu, true), "llvmpipe");
+
+        let without_cpu = [
+            info(
+                "AMD Ryzen 9 (RADV)",
+                Backend::Vulkan,
+                DeviceType::IntegratedGpu,
+            ),
+            info(
+                "NVIDIA GeForce RTX 5090",
+                Backend::Vulkan,
+                DeviceType::DiscreteGpu,
+            ),
+        ];
+        assert_eq!(best(&without_cpu, true), "NVIDIA GeForce RTX 5090");
+    }
+
+    #[test]
+    fn equal_gpus_tie_break_on_name_so_the_pick_is_stable() {
+        let a = info("GPU A", Backend::Vulkan, DeviceType::DiscreteGpu);
+        let b = info("GPU B", Backend::Vulkan, DeviceType::DiscreteGpu);
+        assert!(adapter_rank(&a, false) < adapter_rank(&b, false));
+    }
+
+    #[test]
+    fn env_value_names_the_adapter_after_trimming_and_ignores_blank() {
+        assert_eq!(
+            HeadlessAdapter::from_env_value(Some("  RADV ")),
+            HeadlessAdapter::Named("RADV".into())
+        );
+        assert_eq!(
+            HeadlessAdapter::from_env_value(Some("   ")),
+            HeadlessAdapter::Primary
+        );
+        assert_eq!(
+            HeadlessAdapter::from_env_value(None),
+            HeadlessAdapter::Primary
+        );
+    }
+
+    #[test]
+    fn config_defaults_to_the_environment_pin_and_software_overrides_it() {
+        assert_eq!(
+            HeadlessConfig::new(8, 8).adapter,
+            HeadlessAdapter::from_env()
+        );
+        assert_eq!(
+            HeadlessConfig::new(8, 8).software().adapter,
+            HeadlessAdapter::Software
+        );
+        assert_eq!(
+            HeadlessConfig::new(8, 8)
+                .adapter(HeadlessAdapter::Named("x".into()))
+                .adapter,
+            HeadlessAdapter::Named("x".into())
+        );
     }
 }

@@ -212,7 +212,7 @@ mod tests {
     /// genuine GPU textures (mirrors `content_layer`'s test helper).
     fn target(width: u32, height: u32) -> (Arc<ViewTreeTarget>, wgpu::Device) {
         use crate::backend::headless::{HeadlessConfig, HeadlessContext};
-        let config = HeadlessConfig::new(64, 64).force_software(true);
+        let config = HeadlessConfig::new(64, 64).software();
         let ctx = pollster::block_on(HeadlessContext::new(config))
             .expect("dummy GPU for layer_filter_cache tests");
         let device = ctx.device().clone();

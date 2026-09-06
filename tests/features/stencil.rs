@@ -61,7 +61,7 @@ fn kawase_stencil_pipeline_creation() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::backend::pipelines::KawasePipeline;
 
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -82,7 +82,7 @@ fn blur_stencil_pipeline_creation() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::backend::pipelines::BlurPipeline;
 
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -103,7 +103,7 @@ fn dual_filter_stencil_pipeline_creation() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::backend::pipelines::DualFilterPipeline;
 
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -128,7 +128,7 @@ fn depth_stencil_buffer_creation() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 
-    let config = HeadlessConfig::new(200, 200).force_software(true);
+    let config = HeadlessConfig::new(200, 200).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
@@ -171,7 +171,7 @@ fn depth_stencil_buffer_none_mode_fails() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 
-    let config = HeadlessConfig::new(100, 100).force_software(true);
+    let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 

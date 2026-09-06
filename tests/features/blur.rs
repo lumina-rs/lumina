@@ -101,7 +101,7 @@ fn headless_multiple_backdrop_regions() {
     use lumina::backend::buffers::QuadInstance;
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 
-    let config = HeadlessConfig::new(800, 600).force_software(true);
+    let config = HeadlessConfig::new(800, 600).software();
     let ctx = pollster::block_on(HeadlessContext::new(config));
     assert!(
         ctx.is_ok(),
