@@ -5097,24 +5097,12 @@ impl Compositor {
                                 .and_then(|k| scroll_rtt_geometry.get(k))
                                 .map(|(_, dims)| *dims)
                                 .unwrap_or((source_w, source_h));
-                            // For alpha-mask groups, compute the RTT coordinate
-                            // transform so the uniform's clip_rect is in
-                            // pool-texture pixel space (matching in.position.xy
-                            // in the composite shader).
-                            let rtt_transform = if gr.has_alpha_mask {
-                                gr.alpha_mask.as_ref().map(|mask| {
-                                    let mask_w = (mask.bounds[2] * scale).ceil() as u32;
-                                    let mask_h = (mask.bounds[3] * scale).ceil() as u32;
-                                    let tex_w = mask_w.next_power_of_two();
-                                    let tex_h = mask_h.next_power_of_two();
-                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform {
-                                        origin: (mask.bounds[0] * scale, mask.bounds[1] * scale),
-                                        pool_scale: (tex_w as f32 / mask_w as f32, tex_h as f32 / mask_h as f32),
-                                    }
-                                })
-                            } else {
-                                None
-                            };
+                            // Regions compositing into an alpha-mask pool
+                            // texture take its pixel space — the transform the
+                            // alpha-mask arm's sub-pass target carries.
+                            let rtt_transform = gr.alpha_mask.as_ref().map(|mask| {
+                                crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale)
+                            });
                             gr.strata.iter()
                                 .flat_map(|s| s.backdrop_regions.iter())
                                 .map(move |region| {
@@ -7555,12 +7543,12 @@ impl Compositor {
                 // Padded layer bounds in PHYSICAL px: the element box grown by the
                 // chain's spatial halo (≥3σ) so the blur fades to nothing well inside
                 // the RTT — nothing is clipped by the layer's own edge.
-                let [bx, by, bw, bh] = filter_region.bounds;
-                let [pad_l, pad_t, pad_r, pad_b] = chain.spatial_padding();
-                let origin_x = (bx - pad_l) * scale;
-                let origin_y = (by - pad_t) * scale;
-                let rtt_w = (((bw + pad_l + pad_r) * scale).ceil() as u32).max(1);
-                let rtt_h = (((bh + pad_t + pad_b) * scale).ceil() as u32).max(1);
+                let layer = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(
+                    &filter_region,
+                    scale,
+                );
+                let (origin_x, origin_y) = layer.origin;
+                let (rtt_w, rtt_h) = layer.target_dims;
 
                 if gr.has_backdrop() {
                     tracing::warn!(
@@ -8598,8 +8586,15 @@ impl Compositor {
                                         .clone();
                                     let (source_w, source_h) = self.state.physical_size;
 
-                                    let pool_scale_x = tex_w as f32 / coalesced.mask_w as f32;
-                                    let pool_scale_y = tex_h as f32 / coalesced.mask_h as f32;
+                                    let transform = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool_px(
+                                        (coalesced.mask_x, coalesced.mask_y),
+                                        (coalesced.mask_w, coalesced.mask_h),
+                                    );
+                                    debug_assert_eq!(
+                                        transform.target_dims,
+                                        (tex_w, tex_h),
+                                        "alpha-mask pool texture size must match the prepared uniforms"
+                                    );
 
                                     crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
                                         resources,
@@ -8610,11 +8605,9 @@ impl Compositor {
                                         &stratum.region_indices,
                                         &source_view,
                                         (source_w, source_h),
-                                        crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::AlphaMaskRtt {
+                                        crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Rtt {
                                             view: &rtt_view,
-                                            rtt_dims: (tex_w, tex_h),
-                                            rtt_origin: (coalesced.mask_x, coalesced.mask_y),
-                                            pool_scale: (pool_scale_x, pool_scale_y),
+                                            transform,
                                         },
                                         time,
                                         scale,

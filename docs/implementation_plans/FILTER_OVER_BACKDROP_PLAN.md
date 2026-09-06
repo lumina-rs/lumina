@@ -1,6 +1,7 @@
 # Filter Over Backdrop
 
-> **Status:** NOT STARTED
+> **Status:** IN PROGRESS — Slice 1 landed; Slice 2 next.
+> **Worktree:** `<workspace>/lumina-filter-over-backdrop` (branch `filter-over-backdrop`)
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only
 > **Promotes:** `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §7.3 item 1
@@ -117,11 +118,24 @@ sees the element).
 Each slice compiles clean, existing golden suite passes, one commit; slice
 N's completion hash lands in slice N+1's commit (house workflow).
 
-- [ ] **Slice 1 — `FilterRtt` target variant + transform, dead code.**
-  `BackdropCompositeTarget::FilterRtt` in `backdrop_subpass.rs` with 1:1
-  `RttCoordinateTransform` from a padded layer origin. Unit tests for the
-  coordinate math (screen region → filter-RTT space, including the
-  padding offset and HiDPI physical-pixel scale). No caller yet.
+- [x] **Slice 1 — offscreen target transform, filter-layer construction.**
+  Built as one variant, not two: `BackdropCompositeTarget::Rtt { view,
+  transform }` replaces `AlphaMaskRtt`, because the alpha-mask pool and the
+  filter RTT differ only in how their `RttCoordinateTransform` is built
+  (`alpha_mask_pool` / `alpha_mask_pool_px` vs `filter_layer`, the latter
+  1:1 from the padded layer origin). The transform now also carries
+  `target_dims` and re-anchors the composite's `source_rect` on the
+  target-space scissor — the effect-free copy pipeline samples through a
+  full-viewport UV map, so a screen-anchored rect read the wrong slice of
+  the blur inside any RTT (latent in the alpha-mask arm; only the
+  displacement path, which addresses through `clip_rect`, was correct).
+  Alpha-mask rounding is single-sourced through the pool
+  (`AlphaMaskTargetPool::texture_dims_for`; the prep had skipped the pool's
+  64 px floor). The filter arm already takes its layer frame from
+  `filter_layer`, so Slice 2's uniform transform cannot drift from it.
+  Unit tests cover the re-anchoring, both pool constructors agreeing, the
+  padded filter frame at HiDPI, and pixel-rect rounding. No sub-pass
+  caller for the filter variant yet. Goldens unchanged.
 - [ ] **Slice 2 — uniform prep + cache opt-out.** `prepare_region_uniforms`
   applies the filter-RTT transform for filtered groups' regions;
   `filter_cache_key = None` when `gr.has_backdrop()`. Behavioral test:

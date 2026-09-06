@@ -391,6 +391,14 @@ impl AlphaMaskTargetPool {
         }
     }
 
+    /// The texture size [`acquire`](Self::acquire) hands out for a mask of
+    /// `width × height` physical pixels. Callers that address the texture
+    /// before acquiring it — the upfront backdrop uniform prep — round through
+    /// here so they cannot disagree with the pool.
+    pub(crate) fn texture_dims_for(width: u32, height: u32) -> (u32, u32) {
+        (Self::next_power_of_2(width), Self::next_power_of_2(height))
+    }
+
     /// Acquires a target pair for the given dimensions.
     ///
     /// Returns the index into active targets, or `None` if the limit is reached.
@@ -403,8 +411,7 @@ impl AlphaMaskTargetPool {
             return None;
         }
 
-        let target_width = Self::next_power_of_2(width);
-        let target_height = Self::next_power_of_2(height);
+        let (target_width, target_height) = Self::texture_dims_for(width, height);
 
         let target = if let Some(idx) = self
             .available
