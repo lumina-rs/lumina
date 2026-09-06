@@ -185,3 +185,6 @@ mod shape_coverage;
 
 #[path = "visual/adaptive_clip_mask.rs"]
 mod adaptive_clip_mask;
+
+#[path = "visual/transform_origin.rs"]
+mod transform_origin;

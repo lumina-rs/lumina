@@ -422,12 +422,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let expanded_size = instance.quad_size + vec2<f32>(shadow_expand * 2.0);
     let expanded_pos = instance.quad_pos.xy - vec2<f32>(shadow_expand);
 
-    // Get transform origin from style (default 0.5, 0.5 = center)
+    // The pivot is a point on the quad's own rect (transform_origin is
+    // normalized over quad_size, default center). The shadow expansion only
+    // grows the geometry around that rect and must not move the pivot.
     let origin_2d = vec2<f32>(style.transform_origin_x, style.transform_origin_y);
+    let origin_world = instance.quad_pos.xy + origin_2d * instance.quad_size;
 
-    // Calculate vertex position relative to transform origin (before transform)
-    // Use expanded size for shadow rendering area
-    let local_vertex = (vertex.position - origin_2d) * expanded_size;
+    // Untransformed vertex on the expanded quad, relative to the pivot
+    let local_vertex = expanded_pos + vertex.position * expanded_size - origin_world;
 
     // Apply scale
     let scaled_vertex = local_vertex * instance.scale.xy;
@@ -446,9 +448,6 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // no camera is declared (orthographic projection).
     let z_view = rotated_3d.z + origin_z;
 
-    // Translate to world position (origin point in world space + transformed offset)
-    // Use expanded position so shadow area starts earlier
-    let origin_world = expanded_pos + origin_2d * expanded_size;
     let world_pos = origin_world + rotated_vertex;
 
     // Convert to NDC; z position is used for depth ordering
@@ -472,9 +471,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     }
     out.clip_position = clip;
 
-    // Pass local position (pre-transform) for SDF calculation
-    // Use expanded size so SDF math covers shadow area
-    out.local_pos = (vertex.position - origin_2d) * expanded_size;
+    // Pre-transform position centered on the quad (the fragment SDF works in
+    // -size/2..size/2); the expanded rect shares the quad's center, so the
+    // shadow margin falls outside that range and the pivot plays no part.
+    out.local_pos = (vertex.position - 0.5) * expanded_size;
     // Pass original size for SDF shape calculation (shadow is outside this)
     out.size = instance.quad_size;
     out.color = vec4<f32>(style.color_r, style.color_g, style.color_b, style.color_a);
