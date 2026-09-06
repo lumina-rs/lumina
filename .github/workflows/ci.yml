@@ -39,8 +39,8 @@ jobs:
         with:
           workspaces: lumina
       # The feature blanket enables `desktop`: tray-icon and muda link gtk3
-      # and libxdo on Linux.
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxdo-dev
+      # on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev
       # Everything except platform-drm/platform-gbm/platform-full: the Linux
       # DRM/KMS/evdev stack predates current drm/gbm/evdev crate APIs and
       # doesn't compile — it was never CI-covered before this workflow could
@@ -74,9 +74,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: lumina
-      # --all-features enables `desktop`: tray-icon and muda link gtk3 and
-      # libxdo on Linux.
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxdo-dev
+      # --all-features enables `desktop`: tray-icon and muda link gtk3 on
+      # Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev
       - run: cargo install cargo-hack --locked
       # Each feature on its own, plus --no-default-features and --all-features.
       # Excluded: the DRM stack and every alias whose transitive closure
