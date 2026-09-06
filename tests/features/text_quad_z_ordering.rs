@@ -17,16 +17,13 @@ use lumina::testing::GoldenTest;
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 300;
-const GOLDEN_DIR: &str = "tests/golden/text_quad_z";
+const GOLDEN_SUBDIR: &str = "text_quad_z";
 
-fn should_update_golden() -> bool {
-    std::env::var("UPDATE_GOLDEN").is_ok()
-}
-
-fn create_golden_test() -> GoldenTest {
-    GoldenTest::new(GOLDEN_DIR)
+fn create_golden_test(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(should_update_golden())
+        .with_adapter(ctx.adapter_info())
 }
 
 fn dummy_view_id() -> lumina::ViewId {
@@ -551,7 +548,7 @@ fn golden_text_occluded_by_quad() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("text_occluded_by_quad", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -635,7 +632,7 @@ fn golden_text_above_quad() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("text_above_quad", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -802,7 +799,7 @@ fn golden_modal_text_layering() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("modal_text_layering", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -876,7 +873,7 @@ fn golden_text_same_z_as_quad() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("text_same_z_as_quad", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -1056,7 +1053,7 @@ fn golden_complex_z_interleaving() {
         cyan
     );
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("complex_z_interleaving", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -1146,7 +1143,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("vibrant_text_interleaved", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -1274,7 +1271,7 @@ fn golden_vibrant_text_modal_layering() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("vibrant_text_modal_layering", &pixels, width, height)
         .expect("Golden comparison failed");

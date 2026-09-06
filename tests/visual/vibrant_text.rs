@@ -24,15 +24,20 @@ use crate::common::{pixel_at, pixel_luminance};
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 200;
-const GOLDEN_DIR: &str = "tests/golden/vibrant_text";
+const GOLDEN_SUBDIR: &str = "vibrant_text";
 
 /// Asserts the render matches the committed `<name>.png` within per-channel
 /// tolerance. Set `UPDATE_GOLDEN=1` to (re)write baselines; on a mismatch,
 /// `<name>_actual.png` and `<name>_diff.png` are written for inspection.
-fn compare_golden(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let result = GoldenTest::new(GOLDEN_DIR)
+fn golden(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+        .with_adapter(ctx.adapter_info())
+}
+
+fn compare_golden(ctx: &HeadlessContext, name: &str, pixels: &[u8], width: u32, height: u32) {
+    let result = golden(ctx)
         .compare(name, pixels, width, height)
         .expect("golden comparison failed");
     assert!(
@@ -169,7 +174,13 @@ fn golden_vibrant_text_adapts_to_background() {
         .read_pixels_blocking(ctx.device())
         .expect("readback failed");
 
-    compare_golden("adapts_to_background", &pixels, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(
+        &ctx,
+        "adapts_to_background",
+        &pixels,
+        TEST_WIDTH,
+        TEST_HEIGHT,
+    );
 }
 
 // =============================================================================
@@ -318,7 +329,7 @@ fn golden_vibrant_vs_normal_comparison() {
         vibrant_on_dark
     );
 
-    compare_golden("vibrant_vs_normal", &pixels, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(&ctx, "vibrant_vs_normal", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
 
 // =============================================================================
@@ -493,5 +504,5 @@ fn golden_vibrant_alignment() {
         "Alignment verified: left={left_avg:.3}, right={right_avg:.3}, contrast={contrast:.3}"
     );
 
-    compare_golden("alignment", &pixels, width, height);
+    compare_golden(&ctx, "alignment", &pixels, width, height);
 }

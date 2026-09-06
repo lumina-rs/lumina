@@ -20,11 +20,7 @@ use lumina::testing::GoldenTest;
 
 const W: u32 = 200;
 const H: u32 = 200;
-const GOLDEN_DIR: &str = "tests/golden/rtt_transform";
-
-fn should_update_golden() -> bool {
-    std::env::var("UPDATE_GOLDEN").is_ok()
-}
+const GOLDEN_SUBDIR: &str = "rtt_transform";
 
 #[test]
 #[ignore = "requires GPU backend"]
@@ -60,9 +56,10 @@ fn rtt_transform_scaled_view_renders_content() {
         )
         .expect("render_view_tree failed");
 
-    let golden = GoldenTest::new(GOLDEN_DIR)
+    let golden = GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(should_update_golden());
+        .with_adapter(ctx.adapter_info());
     let result = golden
         .compare("scaled_card", &pixels, W, H)
         .expect("Golden comparison failed");

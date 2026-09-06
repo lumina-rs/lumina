@@ -16,8 +16,9 @@ use lumina::testing::CompositorTestHarness;
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_single_blur_region() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness")
+        .with_blur_criterion();
 
     let background = create_backdrop_background();
     let regions =
@@ -53,8 +54,9 @@ fn golden_single_blur_region() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_multiple_blur_regions() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness")
+        .with_blur_criterion();
 
     let background = create_backdrop_background();
     let regions = [
@@ -385,8 +387,9 @@ fn golden_blur_radii_comparison() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_vibrant_dark() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness")
+        .with_blur_criterion();
 
     // Light colorful background
     let background = vec![
@@ -434,8 +437,9 @@ fn golden_vibrant_dark() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_blur_with_foreground() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300))
+        .expect("Failed to create harness")
+        .with_blur_criterion();
 
     let background = create_backdrop_background();
 

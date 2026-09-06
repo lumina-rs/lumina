@@ -11,16 +11,13 @@ use lumina::testing::GoldenTest;
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 300;
-const GOLDEN_DIR: &str = "tests/golden/rtt";
+const GOLDEN_SUBDIR: &str = "rtt";
 
-fn should_update_golden() -> bool {
-    std::env::var("UPDATE_GOLDEN").is_ok()
-}
-
-fn create_golden_test() -> GoldenTest {
-    GoldenTest::new(GOLDEN_DIR)
+fn create_golden_test(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(should_update_golden())
+        .with_adapter(ctx.adapter_info())
 }
 
 // =============================================================================
@@ -278,7 +275,7 @@ fn golden_rtt_scaled_button() {
     let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("scaled_button", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -375,7 +372,7 @@ fn golden_rtt_z_interleaving() {
         .unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("z_interleaving", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -473,7 +470,7 @@ fn golden_rtt_mixed_trees() {
         .unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("mixed_trees", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -646,7 +643,7 @@ fn golden_rtt_opacity_only() {
     let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("opacity_only", &pixels, width, height)
         .expect("Golden comparison failed");

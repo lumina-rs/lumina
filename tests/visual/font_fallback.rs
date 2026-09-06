@@ -19,16 +19,21 @@ use lumina::testing::GoldenTest;
 
 const TEST_WIDTH: u32 = 420;
 const TEST_HEIGHT: u32 = 160;
-const GOLDEN_DIR: &str = "tests/golden/font_fallback";
+const GOLDEN_SUBDIR: &str = "font_fallback";
 
 /// A real fonts.gstatic.com WOFF2 slice of Noto Sans SC covering U+56F9
 /// '囹' and U+5704 '圄' among ~140 Han codepoints.
 const NOTO_SC_SUBSET_WOFF2: &[u8] = include_bytes!("../fixtures/fonts/noto-sans-sc-subset.woff2");
 
-fn compare_golden(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let result = GoldenTest::new(GOLDEN_DIR)
+fn golden(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+        .with_adapter(ctx.adapter_info())
+}
+
+fn compare_golden(ctx: &HeadlessContext, name: &str, pixels: &[u8], width: u32, height: u32) {
+    let result = golden(ctx)
         .compare(name, pixels, width, height)
         .expect("golden comparison failed");
     assert!(
@@ -147,7 +152,7 @@ fn golden_fallback_swap_tofu_then_glyphs() {
     reduce_to_bundled_inter(&mut compositor);
 
     let before = render(&mut compositor, &ctx);
-    compare_golden("swap_before_tofu", &before, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(&ctx, "swap_before_tofu", &before, TEST_WIDTH, TEST_HEIGHT);
 
     let loaded = compositor
         .load_font(NOTO_SC_SUBSET_WOFF2)
@@ -155,7 +160,7 @@ fn golden_fallback_swap_tofu_then_glyphs() {
     assert!(loaded, "the WOFF2 fixture must decompress and load");
 
     let after = render(&mut compositor, &ctx);
-    compare_golden("swap_after_glyphs", &after, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(&ctx, "swap_after_glyphs", &after, TEST_WIDTH, TEST_HEIGHT);
 
     assert_ne!(
         before, after,

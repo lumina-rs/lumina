@@ -47,6 +47,6 @@ mod scene_builder;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
 pub use compositor_harness::{CompositorHarnessError, CompositorTestHarness};
-pub use golden::{ComparisonResult, GoldenTest, GoldenTestError, compute_ssim};
+pub use golden::{BaselineProvenance, ComparisonResult, GoldenTest, GoldenTestError, compute_ssim};
 pub use harness::{HarnessError, HeadlessTestHarness};
 pub use scene_builder::TestSceneBuilder;

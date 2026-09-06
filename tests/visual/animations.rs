@@ -692,9 +692,10 @@ fn compare_presence_frames(ctx: &mut HeadlessContext, tree: &mut ViewTree, name:
         let pixels = ctx
             .render_clipped_view_tree(tree, PRESENCE_CLEAR)
             .expect("Render failed");
-        let result = GoldenTest::new("tests/golden/animations")
+        let result = GoldenTest::from_env("tests/golden")
+            .with_subdir("animations")
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .with_adapter(ctx.adapter_info())
             .compare(
                 &format!("{name}_{frame:02}"),
                 &pixels,
@@ -898,9 +899,10 @@ fn compare_hero_frames(ctx: &mut HeadlessContext, tree: &mut ViewTree, name: &st
         let pixels = ctx
             .render_clipped_view_tree(tree, HERO_CLEAR)
             .expect("Render failed");
-        let result = GoldenTest::new("tests/golden/animations")
+        let result = GoldenTest::from_env("tests/golden")
+            .with_subdir("animations")
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .with_adapter(ctx.adapter_info())
             .compare(&format!("{name}_{frame:02}"), &pixels, HERO_W, HERO_H)
             .expect("Golden comparison failed");
         assert!(
@@ -1026,9 +1028,10 @@ fn compare_hero_frames_relayout(ctx: &mut HeadlessContext, tree: &mut ViewTree, 
         let pixels = ctx
             .render_clipped_view_tree(tree, HERO_CLEAR)
             .expect("Render failed");
-        let result = GoldenTest::new("tests/golden/animations")
+        let result = GoldenTest::from_env("tests/golden")
+            .with_subdir("animations")
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .with_adapter(ctx.adapter_info())
             .compare(&format!("{name}_{frame:02}"), &pixels, HERO_W, HERO_H)
             .expect("Golden comparison failed");
         assert!(
@@ -1241,9 +1244,10 @@ fn golden_shared_element_reversal() {
         let pixels = ctx
             .render_clipped_view_tree(tree, HERO_CLEAR)
             .expect("Render failed");
-        let result = GoldenTest::new("tests/golden/animations")
+        let result = GoldenTest::from_env("tests/golden")
+            .with_subdir("animations")
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .with_adapter(ctx.adapter_info())
             .compare(
                 &format!("shared_element_reversal_{frame:02}"),
                 &pixels,

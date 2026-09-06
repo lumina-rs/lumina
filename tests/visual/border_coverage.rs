@@ -400,9 +400,9 @@ fn settled_overlay_fractional_offset_border_saturates() {
 
     // Golden: pins the whole settled-overlay render (card corners, border,
     // dark surround) against regression.
-    let golden = lumina::testing::GoldenTest::new("tests/golden")
+    let golden = lumina::testing::GoldenTest::from_env("tests/golden")
         .with_tolerance(2)
-        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+        .with_adapter(ctx.adapter_info());
     let result = golden
         .compare("border_coverage/overlay_settled_offset", &px, W, H)
         .expect("golden compare");

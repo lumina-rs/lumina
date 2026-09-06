@@ -145,8 +145,9 @@ fn golden_alpha_mask_multiple_children() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_alpha_mask_high_feather() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200))
+        .expect("Failed to create harness")
+        .with_blur_criterion();
 
     let groups = vec![masked_group(
         Shape::RoundedRect,

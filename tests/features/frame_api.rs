@@ -13,16 +13,13 @@ use lumina::{TextOutline, TextShadow};
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 200;
-const GOLDEN_DIR: &str = "tests/golden/frame_api";
+const GOLDEN_SUBDIR: &str = "frame_api";
 
-fn should_update_golden() -> bool {
-    std::env::var("UPDATE_GOLDEN").is_ok()
-}
-
-fn create_golden_test() -> GoldenTest {
-    GoldenTest::new(GOLDEN_DIR)
+fn create_golden_test(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(should_update_golden())
+        .with_adapter(ctx.adapter_info())
 }
 
 /// Helper to create a dummy ViewId for testing.
@@ -184,7 +181,7 @@ fn golden_positioned_text_only() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("positioned_text_only", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -272,7 +269,7 @@ fn golden_quads_with_positioned_text() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("quads_with_positioned_text", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -378,7 +375,7 @@ fn golden_positioned_text_z_ordering() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("positioned_text_z_ordering", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -486,7 +483,7 @@ fn golden_positioned_text_styled() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("positioned_text_styled", &pixels, width, height)
         .expect("Golden comparison failed");

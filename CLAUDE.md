@@ -338,9 +338,23 @@ LUMINA_ADAPTER=RADV cargo test --features testing -- --ignored  # pin the headle
 
 Headless rendering pins its GPU deterministically (`HeadlessAdapter`: the
 discrete GPU on a primary backend, like the windowed `Renderer`) and prints the
-choice on every golden failure. Baselines are only comparable on the adapter
-that rendered them; override with `LUMINA_ADAPTER=<name substring>` and say so
-when you regenerate.
+choice on every golden failure. Override with `LUMINA_ADAPTER=<name substring>`.
+
+Baselines carry their provenance: `UPDATE_GOLDEN=1` writes
+`tests/golden/BASELINE.toml` naming the GPU that rendered them, and a comparison
+on any other GPU is refused before pixels are compared
+(`GoldenTestError::AdapterMismatch`, whose message says what to do). Two GPUs
+never agree bit-for-bit — edges, blur dither, and blend rounding drift by a few
+levels — so exact comparison only means something on the recorded GPU. To
+compare across rasterizers deliberately (CI on a software adapter against
+baselines from a workstation), set `GOLDEN_MAX_DIFF_PERCENT=1`: each golden then
+passes within that pixel budget, and blur-dominated goldens (marked with
+`with_blur_criterion()` / `with_mean_error_budget`) pass on mean channel error
+instead, since blur grain moves most pixels by a level while a real defect moves
+the mean. Build harnesses with `GoldenTest::from_env(root)` plus
+`.with_adapter(ctx.adapter_info())`; subdirectories are `with_subdir`, so one
+record covers the tree. When you regenerate on a different GPU, the record
+changes too — say so in the commit.
 
 **Golden tests are mandatory for visual features.** A feature without golden tests is incomplete. Visually inspect generated PNGs—don't trust that "it runs."
 
