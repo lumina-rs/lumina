@@ -108,6 +108,14 @@ fn px(pixels: &[u8], x: u32, y: u32) -> (u8, u8, u8) {
     (pixels[idx], pixels[idx + 1], pixels[idx + 2])
 }
 
+/// Two 8-bit pixels agree up to blend rounding: the plus-lighter sum of two
+/// half-alpha layers comes out one level apart across GPUs (231 on NVIDIA
+/// where Metal and RADV give 230), while the src-over sag the cross-fade
+/// tests guard against is tens of levels.
+fn same_pixel(a: (u8, u8, u8), b: (u8, u8, u8)) -> bool {
+    a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1 && a.2.abs_diff(b.2) <= 1
+}
+
 /// Counts pixels whose max channel difference exceeds `tolerance`.
 fn diff_count(a: &[u8], b: &[u8], tolerance: u8) -> usize {
     a.chunks_exact(4)
@@ -442,10 +450,10 @@ fn crossfade_midpoint_reproduces_identical_endpoints() {
     tree.set_shared_transition_progress(0.5);
     let mid = ctx.render_clipped_view_tree(&tree, BG).expect("render");
     for (x, y) in PROBE_SAMPLES {
-        assert_eq!(
-            px(&mid, x, y),
-            px(&reference, x, y),
-            "cross-fading a picture with itself must reproduce it at ({x},{y})"
+        let (got, want) = (px(&mid, x, y), px(&reference, x, y));
+        assert!(
+            same_pixel(got, want),
+            "cross-fading a picture with itself must reproduce it at ({x},{y}): got {got:?}, want {want:?}"
         );
     }
 
