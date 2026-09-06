@@ -95,7 +95,7 @@ impl WebContext {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Lumina Web Device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_limits: super::device_limits(&adapter),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,

@@ -145,6 +145,8 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 **Bind Groups:** 4 max. The feedback/material pipeline (`material.wgsl`) already uses all four: `@group(0)` uniforms, `@group(1)` source texture+sampler, `@group(2)` blue-noise+polygons, `@group(3)` previous-frame+adaptive. The primary SDF pipeline (`sdf.wgsl`) uses three: `@group(0)` texture atlas, `@group(1)` materials/gradients/polygons/styles/shadows, `@group(2)` frame uniforms + scene capture. A new **global** bind group is therefore not free — it collides in the material pipeline. Per-frame data (viewport, time, cursor) uses uniform buffers.
 
+**Device Limits:** Every backend requests `backend::device_limits(&adapter)`: the WebGPU defaults, with texture dimensions and buffer alignments taken from the adapter. Shaders validate against the defaults, so a pipeline that needs more than them fails on every machine; texture sizes are the exception and must stay within 4096 to run on Raspberry Pi.
+
 **WGSL Alignment:** Never use `vec2<f32>` or `vec3<f32>` in storage buffers—alignment differs from Rust. Use individual `f32` fields instead.
 
 ### WASM/WebGPU Compatibility
