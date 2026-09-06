@@ -1174,8 +1174,9 @@ fn filter_text_change_invalidates_cache() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_filter_blur_text() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(TW, TH))
+        .expect("harness")
+        .with_blur_criterion();
     let bounds = [12.0, 12.0, 116.0, 48.0];
     let chain = FilterChain::new(Filter::Blur(2.0));
     let region = FilterRegion {

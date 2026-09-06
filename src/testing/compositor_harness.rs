@@ -188,9 +188,9 @@ impl CompositorTestHarness {
         let _ = enable_text;
         let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
-        let golden = GoldenTest::new(golden_dir)
+        let golden = GoldenTest::from_env(golden_dir)
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+            .with_adapter(ctx.adapter_info());
 
         Ok(Self {
             ctx,
@@ -252,9 +252,18 @@ impl CompositorTestHarness {
 
     /// Sets the golden image tolerance (per-channel, 0-255).
     pub fn with_tolerance(mut self, tolerance: u8) -> Self {
-        self.golden = GoldenTest::new(self.golden.golden_path("").parent().unwrap())
-            .with_tolerance(tolerance)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+        self.golden = self.golden.clone().with_tolerance(tolerance);
+        self
+    }
+
+    /// Marks this harness's goldens as blur-dominated: in cross-rasterizer
+    /// mode they match on mean channel error
+    /// ([`GoldenTest::BLUR_MEAN_ERROR`]) instead of the pixel budget.
+    pub fn with_blur_criterion(mut self) -> Self {
+        self.golden = self
+            .golden
+            .clone()
+            .with_mean_error_budget(GoldenTest::BLUR_MEAN_ERROR);
         self
     }
 
@@ -853,9 +862,9 @@ impl CompositorTestHarness {
             .with_feedback()
             .build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
-        let golden = GoldenTest::new("tests/golden")
+        let golden = GoldenTest::from_env("tests/golden")
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+            .with_adapter(ctx.adapter_info());
 
         Ok(Self {
             ctx,

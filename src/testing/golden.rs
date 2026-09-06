@@ -5,6 +5,167 @@
 
 use std::path::{Path, PathBuf};
 
+/// The GPU that rendered a golden directory's baselines.
+///
+/// Stored beside them as [`BASELINE.toml`](Self::FILE_NAME) whenever
+/// baselines are written, so a later comparison can tell whether it is
+/// looking at the same rasterizer. Two GPUs anti-alias edges, dither blur,
+/// and round blends differently by a few levels on a few pixels: noise on a
+/// diff image, but a real mismatch. Recording the GPU turns "93 goldens
+/// failed by 0.01%" into one clear message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineProvenance {
+    /// `wgpu::AdapterInfo::name`, e.g. `NVIDIA GeForce RTX 5090`
+    pub adapter: String,
+    /// `wgpu::Backend`, e.g. `Vulkan` or `Metal`
+    pub backend: String,
+    /// `wgpu::AdapterInfo::driver`
+    pub driver: String,
+    /// `wgpu::AdapterInfo::driver_info`, typically the driver version
+    pub driver_info: String,
+}
+
+impl BaselineProvenance {
+    /// File written at the golden root.
+    pub const FILE_NAME: &'static str = "BASELINE.toml";
+
+    /// Provenance of the adapter a context renders on.
+    pub fn of(info: &wgpu::AdapterInfo) -> Self {
+        Self {
+            adapter: info.name.clone(),
+            backend: format!("{:?}", info.backend),
+            driver: info.driver.clone(),
+            driver_info: info.driver_info.clone(),
+        }
+    }
+
+    /// Whether two records name the same rasterizer. Driver versions are
+    /// deliberately not part of the identity: a driver update is the one
+    /// kind of drift the goldens should surface, not hide.
+    pub fn same_gpu(&self, other: &Self) -> bool {
+        self.adapter == other.adapter && self.backend == other.backend
+    }
+
+    /// Path of the record under `root`.
+    pub fn path(root: &Path) -> PathBuf {
+        root.join(Self::FILE_NAME)
+    }
+
+    /// Reads the record under `root`, `None` when the baselines carry no
+    /// provenance (written before records existed).
+    pub fn load(root: &Path) -> Result<Option<Self>, GoldenTestError> {
+        let path = Self::path(root);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path)?;
+        Self::parse(&text)
+            .map(Some)
+            .ok_or(GoldenTestError::InvalidProvenance(path))
+    }
+
+    /// Writes the record under `root`, creating the directory.
+    pub fn save(&self, root: &Path) -> Result<(), GoldenTestError> {
+        std::fs::create_dir_all(root)?;
+        std::fs::write(Self::path(root), self.to_toml())?;
+        Ok(())
+    }
+
+    /// The record as a flat TOML table of strings, written and read here
+    /// without a TOML dependency: four `key = "value"` lines.
+    fn to_toml(&self) -> String {
+        let mut out = String::from(
+            "# The GPU that rendered the baselines in this directory.\n\
+             # Written by UPDATE_GOLDEN=1; compared before any pixels are.\n",
+        );
+        for (key, value) in [
+            ("adapter", &self.adapter),
+            ("backend", &self.backend),
+            ("driver", &self.driver),
+            ("driver_info", &self.driver_info),
+        ] {
+            let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+            out.push_str(&format!("{key} = \"{escaped}\"\n"));
+        }
+        out
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = [None, None, None, None];
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = line.split_once('=')?;
+            let value = value.trim();
+            let value = value.strip_prefix('"')?.strip_suffix('"')?;
+            let unescaped = value.replace("\\\"", "\"").replace("\\\\", "\\");
+            let slot = match key.trim() {
+                "adapter" => 0,
+                "backend" => 1,
+                "driver" => 2,
+                "driver_info" => 3,
+                _ => continue,
+            };
+            fields[slot] = Some(unescaped);
+        }
+        let [adapter, backend, driver, driver_info] = fields;
+        Some(Self {
+            adapter: adapter?,
+            backend: backend?,
+            driver: driver?,
+            driver_info: driver_info?,
+        })
+    }
+}
+
+impl std::fmt::Display for BaselineProvenance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} ({}, {} {})",
+            self.adapter, self.backend, self.driver, self.driver_info
+        )
+    }
+}
+
+/// Baselines and the current run disagree on the GPU.
+///
+/// `Debug` prints the same guidance as `Display`, so an `expect` on a golden
+/// comparison tells the reader what to do instead of dumping fields.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdapterMismatch {
+    /// Golden root whose record disagrees
+    pub root: PathBuf,
+    /// What rendered the baselines
+    pub baseline: BaselineProvenance,
+    /// What is rendering now
+    pub current: BaselineProvenance,
+}
+
+impl std::fmt::Display for AdapterMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "baselines under {} were rendered on {}; this run renders on {}. \
+             Render on the recorded GPU (LUMINA_ADAPTER=\"{}\"), regenerate on \
+             this one (UPDATE_GOLDEN=1, and say so in the commit), or opt into \
+             cross-rasterizer comparison (GOLDEN_MAX_DIFF_PERCENT=1)",
+            self.root.display(),
+            self.baseline,
+            self.current,
+            self.baseline.adapter
+        )
+    }
+}
+
+impl std::fmt::Debug for AdapterMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
 /// Result of comparing two images.
 #[derive(Debug, Clone)]
 pub struct ComparisonResult {
@@ -51,6 +212,11 @@ pub enum GoldenTestError {
     Io(std::io::Error),
     /// Image decode/encode error
     ImageError(String),
+    /// The baselines were rendered on a different GPU than this run, and
+    /// cross-rasterizer comparison was not opted into
+    AdapterMismatch(Box<AdapterMismatch>),
+    /// The provenance record could not be parsed
+    InvalidProvenance(PathBuf),
 }
 
 impl std::fmt::Display for GoldenTestError {
@@ -69,6 +235,10 @@ impl std::fmt::Display for GoldenTestError {
             ),
             Self::Io(e) => write!(f, "I/O error: {}", e),
             Self::ImageError(e) => write!(f, "image error: {}", e),
+            Self::AdapterMismatch(m) => write!(f, "{m}"),
+            Self::InvalidProvenance(path) => {
+                write!(f, "unreadable baseline record: {}", path.display())
+            }
         }
     }
 }
@@ -84,30 +254,105 @@ impl From<std::io::Error> for GoldenTestError {
 /// Golden image test utility.
 ///
 /// Compares rendered output against expected reference images.
+///
+/// Comparison is exact (within the per-channel tolerance) on the GPU that
+/// rendered the baselines. On any other GPU it refuses with
+/// [`GoldenTestError::AdapterMismatch`] unless cross-rasterizer mode is opted
+/// into with a pixel budget ([`with_max_diff_fraction`](Self::with_max_diff_fraction),
+/// `GOLDEN_MAX_DIFF_PERCENT`), in which case each golden matches when its
+/// drift stays inside that budget — or, for blur-dominated baselines, inside a
+/// mean-error budget ([`with_mean_error_budget`](Self::with_mean_error_budget)).
+#[derive(Debug, Clone)]
 pub struct GoldenTest {
-    /// Directory containing golden images
-    golden_dir: PathBuf,
+    /// Root of the golden tree; the provenance record lives here
+    root: PathBuf,
+    /// Subdirectory under the root that names resolve in
+    subdir: PathBuf,
     /// Per-channel tolerance for pixel comparison (0-255)
     tolerance: u8,
     /// Fraction of pixels allowed to differ while still matching (see
     /// [`with_max_diff_fraction`](Self::with_max_diff_fraction)).
     max_diff_fraction: f64,
-    /// Whether to update golden images when they don't exist
+    /// Mean channel error allowed instead of the pixel budget in
+    /// cross-rasterizer mode (see [`with_mean_error_budget`](Self::with_mean_error_budget)).
+    mean_error_budget: Option<f64>,
+    /// Whether to (re)write golden images instead of comparing
     create_if_missing: bool,
+    /// The GPU this run renders on, when known
+    adapter: Option<BaselineProvenance>,
 }
 
 impl GoldenTest {
+    /// Mean channel error (0–255 levels) that blur drift stays under across
+    /// rasterizers. Measured Metal→Vulkan drift on the blur goldens averaged
+    /// 1.0–2.5 levels; the one real defect found in the same sweep (a NaN
+    /// painting a region's corners) averaged 5.7.
+    pub const BLUR_MEAN_ERROR: f64 = 3.0;
+
     /// Creates a new golden test instance.
     ///
     /// # Arguments
-    /// * `golden_dir` - Directory containing golden PNG files
-    pub fn new(golden_dir: impl AsRef<Path>) -> Self {
+    /// * `root` - Root directory of the golden PNG tree
+    pub fn new(root: impl AsRef<Path>) -> Self {
         Self {
-            golden_dir: golden_dir.as_ref().to_path_buf(),
+            root: root.as_ref().to_path_buf(),
+            subdir: PathBuf::new(),
             tolerance: 2,
             max_diff_fraction: 0.0,
+            mean_error_budget: None,
             create_if_missing: false,
+            adapter: None,
         }
+    }
+
+    /// [`new`](Self::new) configured from the environment the way every
+    /// harness in this repository does: `UPDATE_GOLDEN=1` rewrites baselines,
+    /// `GOLDEN_MAX_DIFF_PERCENT=<n>` opts into cross-rasterizer comparison
+    /// with an `n`% pixel budget.
+    pub fn from_env(root: impl AsRef<Path>) -> Self {
+        let budget = std::env::var("GOLDEN_MAX_DIFF_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(0.0);
+        Self::new(root)
+            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .with_max_diff_fraction(budget / 100.0)
+    }
+
+    /// Resolves names under `root/subdir` while keeping the provenance
+    /// record at the root, so one record covers the whole tree.
+    pub fn with_subdir(mut self, subdir: impl AsRef<Path>) -> Self {
+        self.subdir = subdir.as_ref().to_path_buf();
+        self
+    }
+
+    /// Records the GPU this run renders on, enabling the provenance check
+    /// and letting `UPDATE_GOLDEN` write the record.
+    pub fn with_adapter(mut self, info: &wgpu::AdapterInfo) -> Self {
+        self.adapter = Some(BaselineProvenance::of(info));
+        self
+    }
+
+    /// For blur-dominated baselines: in cross-rasterizer mode, match on mean
+    /// channel error at or under `levels` instead of the pixel budget.
+    ///
+    /// Blur dither differs by a level or two across most of a blurred
+    /// region, so a pixel budget loose enough to pass it would also pass a
+    /// real defect confined to a few percent of the image; the mean tells
+    /// the two apart. Exact comparison on the recorded GPU is unaffected.
+    pub fn with_mean_error_budget(mut self, levels: f64) -> Self {
+        self.mean_error_budget = Some(levels.max(0.0));
+        self
+    }
+
+    /// Whether comparison runs in cross-rasterizer mode.
+    pub fn cross_rasterizer(&self) -> bool {
+        self.max_diff_fraction > 0.0
+    }
+
+    /// Root of the golden tree.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Sets the per-channel tolerance for pixel comparison.
@@ -142,17 +387,61 @@ impl GoldenTest {
 
     /// Returns the path to a golden image file.
     pub fn golden_path(&self, name: &str) -> PathBuf {
-        self.golden_dir.join(format!("{}.png", name))
+        self.root.join(&self.subdir).join(format!("{}.png", name))
     }
 
     /// Returns the path for a diff image file.
     pub fn diff_path(&self, name: &str) -> PathBuf {
-        self.golden_dir.join(format!("{}_diff.png", name))
+        self.root
+            .join(&self.subdir)
+            .join(format!("{}_diff.png", name))
     }
 
     /// Returns the path for an actual (rendered) image file.
     pub fn actual_path(&self, name: &str) -> PathBuf {
-        self.golden_dir.join(format!("{}_actual.png", name))
+        self.root
+            .join(&self.subdir)
+            .join(format!("{}_actual.png", name))
+    }
+
+    /// Writes the golden and, when the GPU is known, the provenance record.
+    fn write_baseline(
+        &self,
+        golden_path: &Path,
+        rendered: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<ComparisonResult, GoldenTestError> {
+        self.save_image(golden_path, rendered, width, height)?;
+        if let Some(adapter) = &self.adapter {
+            adapter.save(&self.root)?;
+        }
+        Ok(ComparisonResult {
+            matches: true,
+            mean_error: 0.0,
+            max_error: 0,
+            differing_pixels: 0,
+            total_pixels: (width * height) as usize,
+        })
+    }
+
+    /// Refuses to compare against baselines from another GPU unless
+    /// cross-rasterizer mode is on. Baselines without a record predate
+    /// provenance and are compared as before.
+    fn check_provenance(&self) -> Result<(), GoldenTestError> {
+        let Some(current) = &self.adapter else {
+            return Ok(());
+        };
+        match BaselineProvenance::load(&self.root)? {
+            Some(baseline) if !baseline.same_gpu(current) && !self.cross_rasterizer() => Err(
+                GoldenTestError::AdapterMismatch(Box::new(AdapterMismatch {
+                    root: self.root.clone(),
+                    baseline,
+                    current: current.clone(),
+                })),
+            ),
+            _ => Ok(()),
+        }
     }
 
     /// Compares rendered pixels against the named golden image.
@@ -171,33 +460,14 @@ impl GoldenTest {
     ) -> Result<ComparisonResult, GoldenTestError> {
         let golden_path = self.golden_path(name);
 
-        // Check if golden exists
+        // UPDATE_GOLDEN mode writes (or creates) the baseline instead of comparing
+        if self.create_if_missing {
+            return self.write_baseline(&golden_path, rendered, width, height);
+        }
         if !golden_path.exists() {
-            if self.create_if_missing {
-                // Save as new golden
-                self.save_image(&golden_path, rendered, width, height)?;
-                return Ok(ComparisonResult {
-                    matches: true,
-                    mean_error: 0.0,
-                    max_error: 0,
-                    differing_pixels: 0,
-                    total_pixels: (width * height) as usize,
-                });
-            }
             return Err(GoldenTestError::GoldenNotFound(golden_path));
         }
-
-        // UPDATE_GOLDEN mode: overwrite existing golden with new render
-        if self.create_if_missing {
-            self.save_image(&golden_path, rendered, width, height)?;
-            return Ok(ComparisonResult {
-                matches: true,
-                mean_error: 0.0,
-                max_error: 0,
-                differing_pixels: 0,
-                total_pixels: (width * height) as usize,
-            });
-        }
+        self.check_provenance()?;
 
         // Load golden image
         let golden_img = image::open(&golden_path)
@@ -271,9 +541,18 @@ impl GoldenTest {
             0.0
         };
 
-        let allowed = (self.max_diff_fraction * total_pixels as f64).floor() as usize;
+        // Exact on the recorded GPU; in cross-rasterizer mode, the pixel
+        // budget or (for blur) the mean-error budget.
+        let matches = match (self.cross_rasterizer(), self.mean_error_budget) {
+            (false, _) => differing_pixels == 0,
+            (true, Some(budget)) => mean_error <= budget,
+            (true, None) => {
+                let allowed = (self.max_diff_fraction * total_pixels as f64).floor() as usize;
+                differing_pixels <= allowed
+            }
+        };
         ComparisonResult {
-            matches: differing_pixels <= allowed,
+            matches,
             mean_error,
             max_error,
             differing_pixels,
@@ -534,6 +813,193 @@ mod tests {
         assert!(!result.matches);
         assert_eq!(result.differing_pixels, 1);
         assert_eq!(result.max_error, 50);
+    }
+
+    fn info(name: &str, backend: wgpu::Backend) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_owned(),
+            vendor: 0,
+            device: 0,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            device_pci_bus_id: String::new(),
+            driver: "drv".to_owned(),
+            driver_info: "1.0".to_owned(),
+            backend,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: false,
+        }
+    }
+
+    /// A fresh, empty golden root for one test.
+    fn scratch_root(test: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("lumina-golden-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch root");
+        root
+    }
+
+    fn gray(level: u8) -> Vec<u8> {
+        vec![level; 4 * 4 * 4]
+    }
+
+    #[test]
+    fn provenance_round_trips_through_toml_with_escapes() {
+        let record = BaselineProvenance {
+            adapter: r#"Odd "GPU" \ name"#.to_owned(),
+            backend: "Vulkan".to_owned(),
+            driver: "radv".to_owned(),
+            driver_info: "Mesa 26.2.2".to_owned(),
+        };
+        let root = scratch_root("provenance_roundtrip");
+        record.save(&root).expect("save");
+        let text = std::fs::read_to_string(BaselineProvenance::path(&root)).expect("read");
+        assert!(
+            text.lines().take(2).all(|l| l.starts_with('#')),
+            "record carries its explanation:\n{text}"
+        );
+        assert_eq!(BaselineProvenance::load(&root).expect("load"), Some(record));
+    }
+
+    #[test]
+    fn missing_provenance_reads_as_none_and_garbage_is_an_error() {
+        let root = scratch_root("provenance_missing");
+        assert_eq!(BaselineProvenance::load(&root).expect("load"), None);
+        std::fs::write(BaselineProvenance::path(&root), "adapter = unquoted\n").expect("write");
+        assert!(matches!(
+            BaselineProvenance::load(&root),
+            Err(GoldenTestError::InvalidProvenance(_))
+        ));
+    }
+
+    #[test]
+    fn same_gpu_ignores_driver_version() {
+        let a = BaselineProvenance::of(&info("GPU", wgpu::Backend::Vulkan));
+        let mut b = a.clone();
+        b.driver_info = "2.0".to_owned();
+        assert!(a.same_gpu(&b));
+        b.backend = "Gl".to_owned();
+        assert!(!a.same_gpu(&b));
+    }
+
+    #[test]
+    fn update_writes_the_baseline_and_its_provenance() {
+        let root = scratch_root("update_writes_record");
+        let golden = GoldenTest::new(&root)
+            .with_create_if_missing(true)
+            .with_subdir("shapes")
+            .with_adapter(&info("GPU A", wgpu::Backend::Vulkan));
+        let result = golden.compare("box", &gray(100), 4, 4).expect("compare");
+        assert!(result.matches);
+        assert!(
+            root.join("shapes/box.png").exists(),
+            "golden lands under the subdir"
+        );
+        assert_eq!(
+            BaselineProvenance::load(&root).expect("load"),
+            Some(BaselineProvenance::of(&info(
+                "GPU A",
+                wgpu::Backend::Vulkan
+            ))),
+            "record lands at the root"
+        );
+    }
+
+    #[test]
+    fn another_gpu_is_refused_before_pixels_are_compared() {
+        let root = scratch_root("refuse_other_gpu");
+        GoldenTest::new(&root)
+            .with_create_if_missing(true)
+            .with_adapter(&info("GPU A", wgpu::Backend::Vulkan))
+            .compare("box", &gray(100), 4, 4)
+            .expect("write");
+
+        // Identical pixels, different GPU: still refused in strict mode.
+        let other = GoldenTest::new(&root).with_adapter(&info("GPU B", wgpu::Backend::Metal));
+        match other.compare("box", &gray(100), 4, 4) {
+            Err(GoldenTestError::AdapterMismatch(m)) => {
+                assert_eq!(m.baseline.adapter, "GPU A");
+                assert_eq!(m.current.adapter, "GPU B");
+                // What an `expect` on the comparison prints: the guidance.
+                let shown = format!("{m:?}");
+                assert!(shown.contains("LUMINA_ADAPTER=\"GPU A\""), "{shown}");
+                assert!(shown.contains("GOLDEN_MAX_DIFF_PERCENT"), "{shown}");
+            }
+            other => panic!("expected AdapterMismatch, got {other:?}"),
+        }
+        assert!(
+            !root.join("box_actual.png").exists(),
+            "no pixel comparison ran"
+        );
+
+        // The same GPU, and an unpinned run, compare normally.
+        let same = GoldenTest::new(&root).with_adapter(&info("GPU A", wgpu::Backend::Vulkan));
+        assert!(
+            same.compare("box", &gray(100), 4, 4)
+                .expect("compare")
+                .matches
+        );
+        assert!(
+            GoldenTest::new(&root)
+                .compare("box", &gray(100), 4, 4)
+                .expect("compare")
+                .matches
+        );
+    }
+
+    #[test]
+    fn cross_rasterizer_mode_compares_another_gpu_within_its_budget() {
+        let root = scratch_root("cross_rasterizer_budget");
+        GoldenTest::new(&root)
+            .with_create_if_missing(true)
+            .with_adapter(&info("GPU A", wgpu::Backend::Vulkan))
+            .compare("box", &gray(100), 4, 4)
+            .expect("write");
+        let mut drifted = gray(100);
+        drifted[0] = 110; // one pixel of 16 = 6.25%
+
+        let budgeted = GoldenTest::new(&root)
+            .with_adapter(&info("GPU B", wgpu::Backend::Metal))
+            .with_max_diff_fraction(0.10);
+        assert!(
+            budgeted
+                .compare("box", &drifted, 4, 4)
+                .expect("compare")
+                .matches
+        );
+
+        let tight = GoldenTest::new(&root)
+            .with_adapter(&info("GPU B", wgpu::Backend::Metal))
+            .with_max_diff_fraction(0.01);
+        assert!(
+            !tight
+                .compare("box", &drifted, 4, 4)
+                .expect("compare")
+                .matches
+        );
+    }
+
+    #[test]
+    fn mean_error_budget_applies_only_in_cross_rasterizer_mode() {
+        // Every pixel one level off: 100% over the pixel budget, mean 1.0.
+        let expected = gray(100);
+        let grain = gray(103);
+        let strict =
+            GoldenTest::new("/tmp/unused").with_mean_error_budget(GoldenTest::BLUR_MEAN_ERROR);
+        assert!(!strict.compare_pixels(&expected, &grain, 4, 4).matches);
+
+        let cross = strict.clone().with_max_diff_fraction(0.01);
+        assert!(cross.compare_pixels(&expected, &grain, 4, 4).matches);
+
+        // A defect: a quarter of the image off by 40 levels, mean 10.
+        let mut defect = gray(100);
+        for p in 0..4 {
+            for c in 0..4 {
+                defect[p * 4 + c] = 140;
+            }
+        }
+        assert!(!cross.compare_pixels(&expected, &defect, 4, 4).matches);
     }
 
     #[test]

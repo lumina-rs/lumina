@@ -163,8 +163,9 @@ fn golden_oversized_corner_radii() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_backdrop_at_edge() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(300, 200))
+        .expect("Failed to create harness")
+        .with_blur_criterion();
 
     let background = vec![
         QuadInstance::new()

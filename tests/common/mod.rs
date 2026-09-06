@@ -62,9 +62,9 @@ impl GradientTestHarness {
             "headless adapter: {} ({:?}, {:?}, {} {})",
             gpu.name, gpu.backend, gpu.device_type, gpu.driver, gpu.driver_info
         );
-        let golden = GoldenTest::new("tests/golden")
+        let golden = GoldenTest::from_env("tests/golden")
             .with_tolerance(2)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+            .with_adapter(context.adapter_info());
 
         Ok(Self { context, golden })
     }

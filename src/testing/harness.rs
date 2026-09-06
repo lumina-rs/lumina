@@ -79,22 +79,22 @@ impl HeadlessTestHarness {
         let config = HeadlessConfig::new(width, height);
         let context = HeadlessContext::new(config).await?;
 
-        let golden = GoldenTest::new(golden_dir).with_tolerance(2);
+        let golden = GoldenTest::from_env(golden_dir)
+            .with_tolerance(2)
+            .with_adapter(context.adapter_info());
 
         Ok(Self { context, golden })
     }
 
     /// Sets the tolerance for pixel comparison.
     pub fn with_tolerance(mut self, tolerance: u8) -> Self {
-        self.golden = GoldenTest::new(self.golden.golden_path("").parent().unwrap())
-            .with_tolerance(tolerance);
+        self.golden = self.golden.clone().with_tolerance(tolerance);
         self
     }
 
     /// Enables creating golden images when they don't exist.
     pub fn with_create_if_missing(mut self, create: bool) -> Self {
-        self.golden = GoldenTest::new(self.golden.golden_path("").parent().unwrap())
-            .with_create_if_missing(create);
+        self.golden = self.golden.clone().with_create_if_missing(create);
         self
     }
 

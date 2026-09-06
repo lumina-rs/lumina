@@ -536,9 +536,8 @@ fn premult_vs_straight_comparison_image() {
 
     // Content verified — now pin the pixels as a regular golden. On mismatch
     // this writes `_actual`/`_diff` images beside the baseline for inspection.
-    let golden = GoldenTest::new("tests/golden")
-        .with_tolerance(2)
-        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok());
+    // Composited on the CPU: no rasterizer to record.
+    let golden = GoldenTest::from_env("tests/golden").with_tolerance(2);
     let result = golden
         .compare("premultiplied_blur/premult_vs_straight", &img, total_w, DH)
         .expect("golden comparison should run");

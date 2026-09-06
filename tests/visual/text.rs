@@ -12,16 +12,13 @@ use lumina::testing::GoldenTest;
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 200;
-const GOLDEN_DIR: &str = "tests/golden/styled_text";
+const GOLDEN_SUBDIR: &str = "styled_text";
 
-fn should_update_golden() -> bool {
-    std::env::var("UPDATE_GOLDEN").is_ok()
-}
-
-fn create_golden_test() -> GoldenTest {
-    GoldenTest::new(GOLDEN_DIR)
+fn create_golden_test(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(should_update_golden())
+        .with_adapter(ctx.adapter_info())
 }
 
 // =============================================================================
@@ -58,7 +55,7 @@ fn golden_text_hard_shadow() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("hard_shadow", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -100,7 +97,7 @@ fn golden_text_blurred_shadow() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("blurred_shadow", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -142,7 +139,7 @@ fn golden_text_colored_shadow() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("colored_shadow", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -188,7 +185,7 @@ fn golden_text_thin_outline() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("thin_outline", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -230,7 +227,7 @@ fn golden_text_thick_outline() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("thick_outline", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -277,7 +274,7 @@ fn golden_text_shadow_and_outline() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("shadow_and_outline", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -319,7 +316,7 @@ fn golden_text_italic() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("italic", &pixels, width, height)
         .expect("Golden comparison failed");
@@ -381,7 +378,7 @@ fn golden_text_mixed_styles() {
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
 
-    let golden = create_golden_test();
+    let golden = create_golden_test(&ctx);
     let result = golden
         .compare("mixed_styles", &pixels, width, height)
         .expect("Golden comparison failed");

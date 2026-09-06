@@ -20,15 +20,20 @@ use crate::common::{pixel_at, pixel_luminance};
 
 const TEST_WIDTH: u32 = 500;
 const TEST_HEIGHT: u32 = 400;
-const GOLDEN_DIR: &str = "tests/golden/backdrop_text";
+const GOLDEN_SUBDIR: &str = "backdrop_text";
 
 /// Asserts the render matches the committed `<name>.png` within per-channel
 /// tolerance. Set `UPDATE_GOLDEN=1` to (re)write baselines; on a mismatch,
 /// `<name>_actual.png` and `<name>_diff.png` are written for inspection.
-fn compare_golden(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let result = GoldenTest::new(GOLDEN_DIR)
+fn golden(ctx: &HeadlessContext) -> GoldenTest {
+    GoldenTest::from_env("tests/golden")
+        .with_subdir(GOLDEN_SUBDIR)
         .with_tolerance(2)
-        .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+        .with_adapter(ctx.adapter_info())
+}
+
+fn compare_golden(ctx: &HeadlessContext, name: &str, pixels: &[u8], width: u32, height: u32) {
+    let result = golden(ctx)
         .compare(name, pixels, width, height)
         .expect("golden comparison failed");
     assert!(
@@ -191,7 +196,13 @@ fn golden_text_without_backdrop() {
     let row4 = count_text_in_row(195..220);
     assert!(row4 > 50, "Row 4 text not visible: {row4} text pixels");
 
-    compare_golden("text_without_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(
+        &ctx,
+        "text_without_backdrop",
+        &pixels,
+        TEST_WIDTH,
+        TEST_HEIGHT,
+    );
 }
 
 // =============================================================================
@@ -411,7 +422,7 @@ fn golden_text_with_backdrop() {
         "Foreground text (z=10) should be visible: {foreground_text} bright pixels"
     );
 
-    compare_golden("text_with_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
+    compare_golden(&ctx, "text_with_backdrop", &pixels, TEST_WIDTH, TEST_HEIGHT);
 }
 
 // =============================================================================
@@ -607,10 +618,22 @@ fn golden_text_with_explicit_backdrop() {
         "Text should be at least partially visible through glass: {through_glass} bright pixels"
     );
 
-    compare_golden(
-        "text_with_explicit_backdrop",
-        &pixels,
-        TEST_WIDTH,
-        TEST_HEIGHT,
+    // Blurred glass under text: blur-dominated, so cross-rasterizer runs
+    // judge it by mean error.
+    let result = golden(&ctx)
+        .with_mean_error_budget(GoldenTest::BLUR_MEAN_ERROR)
+        .compare(
+            "text_with_explicit_backdrop",
+            &pixels,
+            TEST_WIDTH,
+            TEST_HEIGHT,
+        )
+        .expect("golden comparison failed");
+    assert!(
+        result.matches,
+        "text_with_explicit_backdrop: visual regression — {} differing pixels ({:.2}%), mean error {:.2}",
+        result.differing_pixels,
+        result.diff_percentage(),
+        result.mean_error
     );
 }
