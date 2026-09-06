@@ -188,3 +188,6 @@ mod adaptive_clip_mask;
 
 #[path = "visual/transform_origin.rs"]
 mod transform_origin;
+
+#[path = "visual/filter_over_backdrop.rs"]
+mod filter_over_backdrop;

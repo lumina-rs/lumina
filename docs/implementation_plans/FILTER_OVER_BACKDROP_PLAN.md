@@ -1,6 +1,6 @@
 # Filter Over Backdrop
 
-> **Status:** IN PROGRESS — Slice 1 landed; Slice 2 next.
+> **Status:** IN PROGRESS — Slices 1–2 landed; Slice 3 next.
 > **Worktree:** `<workspace>/lumina-filter-over-backdrop` (branch `filter-over-backdrop`)
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only
@@ -135,12 +135,16 @@ N's completion hash lands in slice N+1's commit (house workflow).
   `filter_layer`, so Slice 2's uniform transform cannot drift from it.
   Unit tests cover the re-anchoring, both pool constructors agreeing, the
   padded filter frame at HiDPI, and pixel-rect rounding. No sub-pass
-  caller for the filter variant yet. Goldens unchanged.
-- [ ] **Slice 2 — uniform prep + cache opt-out.** `prepare_region_uniforms`
-  applies the filter-RTT transform for filtered groups' regions;
-  `filter_cache_key = None` when `gr.has_backdrop()`. Behavioral test:
-  a filtered+backdrop group never produces a cache entry; a plain filtered
-  group still hits its cache (existing tests keep passing).
+  caller for the filter variant yet. Goldens unchanged. → **`af3e6f6`**
+- [x] **Slice 2 — uniform prep + cache opt-out.** The upfront prep picks
+  the filter-layer transform for a filtered group's regions ahead of any
+  inherited alpha mask (the filter arm applies that clip at the composite,
+  after the chain); groups inside a scroll or screen subtree keep their
+  pre-shifted subtree space until slice 5. `filter_cache_key` is dropped at
+  group conversion when the strata carry any backdrop region.
+  `tests/visual/filter_over_backdrop.rs`: a filtered glass card records
+  neither a hit nor a miss on two frames, while the same card without a
+  backdrop misses then hits.
 - [ ] **Slice 3 — per-stratum filter Pass 1, warn removed.** The stratum
   loop in the filter arm; single-stratum groups verified byte-identical
   (existing filter goldens unchanged — the structural-no-op proof).

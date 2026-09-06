@@ -4745,6 +4745,13 @@ impl Compositor {
                 }
             };
 
+            // A layer that blurs what lies behind it depends on the scene as
+            // well as its own content, which the cache key fingerprints alone;
+            // a hit would replay a stale backdrop. Such layers re-render every
+            // frame, like every other backdrop surface.
+            let has_backdrop = strata.iter().any(|s| !s.backdrop_regions.is_empty());
+            let filter_cache_key = if has_backdrop { None } else { filter_cache_key };
+
             group_ranges.push(ClippedGroupRange {
                 clip_rect,
                 has_stencil,
@@ -5097,12 +5104,29 @@ impl Compositor {
                                 .and_then(|k| scroll_rtt_geometry.get(k))
                                 .map(|(_, dims)| *dims)
                                 .unwrap_or((source_w, source_h));
-                            // Regions compositing into an alpha-mask pool
-                            // texture take its pixel space — the transform the
-                            // alpha-mask arm's sub-pass target carries.
-                            let rtt_transform = gr.alpha_mask.as_ref().map(|mask| {
-                                crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale)
-                            });
+                            // Regions compositing into an offscreen layer take
+                            // its pixel space — the transform that layer's
+                            // sub-pass target carries. A filtered group's
+                            // regions composite into its layer RTT even when an
+                            // ancestor alpha mask is inherited: the filter arm
+                            // applies that clip at the composite, after the
+                            // chain. Groups inside a scroll or screen subtree
+                            // were shifted into that subtree's space above and
+                            // keep it (their filter arm is not wired for
+                            // backdrops yet — see FILTER_OVER_BACKDROP_PLAN.md,
+                            // slice 5).
+                            let in_window_space =
+                                gr.scroll_container_key.is_none() && gr.screen_layer.is_none();
+                            let rtt_transform = match (&gr.filter, &gr.alpha_mask) {
+                                (Some(filter), _) if in_window_space => Some(
+                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(filter, scale),
+                                ),
+                                (Some(_), _) => None,
+                                (None, Some(mask)) => Some(
+                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale),
+                                ),
+                                (None, None) => None,
+                            };
                             gr.strata.iter()
                                 .flat_map(|s| s.backdrop_regions.iter())
                                 .map(move |region| {
