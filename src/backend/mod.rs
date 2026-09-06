@@ -51,6 +51,21 @@ impl SyncResult {
     }
 }
 
+/// Device limits to request from `adapter`.
+///
+/// The WebGPU defaults are the baseline, so shaders keep validating against a
+/// portable envelope on every machine. Texture dimensions and buffer alignments
+/// come from the adapter instead, because the defaults exceed what some
+/// conformant drivers report: V3DV on Raspberry Pi caps 2D textures at 4096
+/// where the default asks for 8192, and a device request that asks for more
+/// than the adapter offers fails outright.
+pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let adapter_limits = adapter.limits();
+    wgpu::Limits::default()
+        .using_resolution(adapter_limits.clone())
+        .using_alignment(adapter_limits)
+}
+
 pub mod blend_space;
 pub mod blue_noise;
 pub mod buffers;

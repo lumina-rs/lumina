@@ -326,7 +326,7 @@ impl HeadlessContext {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Headless Device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_limits: super::device_limits(&adapter),
                 memory_hints: wgpu::MemoryHints::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
