@@ -1031,6 +1031,144 @@ fn alpha_mask_content_matches_uncached_render() {
     );
 }
 
+/// Cached-vs-uncached equivalence for backdrop blur inside an alpha-masked
+/// group inside a cached scroll container: a frosted chip inside a rounded
+/// card inside a cached list must keep its blur. The blur must visibly
+/// change pixels, so the chip sits over striped in-container content — a
+/// flat background blurs to itself and proves nothing.
+///
+/// Blur inside a cached container is container-local: its source is the
+/// container's own RTT, not the window scene. The stripes are in-container
+/// content rendered before the card, so both paths blur the same pixels.
+#[test]
+#[ignore = "requires GPU backend"]
+fn backdrop_blur_inside_alpha_mask_matches_uncached_render() {
+    fn tree_with(cache: bool) -> ViewTree {
+        // Vertical stripes filling the whole scrollable content.
+        let mut stripes = View::new().with_style(|s| s.width(150.0).height(160.0).row());
+        for i in 0..10 {
+            let color = if i % 2 == 0 {
+                Color::srgb(0.95, 0.85, 0.2)
+            } else {
+                Color::srgb(0.1, 0.2, 0.7)
+            };
+            stripes = stripes.child(
+                View::new().with_style(move |s| s.width(15.0).height(160.0).background(color)),
+            );
+        }
+        // A rounded card (auto-promoted alpha mask) laid over the stripes,
+        // holding a backdrop-blur chip inset from the card's edges.
+        let chip = View::new().key("chip").with_style(|s| {
+            s.absolute()
+                .top(12.0)
+                .left(20.0)
+                .width(80.0)
+                .height(36.0)
+                .corner_radius(8.0)
+                .background(Color::srgba(1.0, 1.0, 1.0, 0.15))
+                .backdrop(6.0)
+        });
+        let card = View::new()
+            .key("card")
+            .with_style(|s| {
+                s.absolute()
+                    .top(80.0)
+                    .left(15.0)
+                    .width(120.0)
+                    .height(60.0)
+                    .corner_radius(24.0)
+                    .overflow(lumina::api::Overflow::Hidden)
+            })
+            .child(chip);
+        let content = View::new()
+            .with_style(|s| s.width(150.0).height(160.0))
+            .child(stripes)
+            .child(card);
+        let scroller = View::new()
+            .key("scroller")
+            .with_style(move |s| {
+                s.width(150.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(cache)
+            })
+            .child(content);
+        let root = View::new()
+            .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+            .child(scroller);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree
+    }
+
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    let render = |cache: bool| -> Vec<u8> {
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+        let mut tree = tree_with(cache);
+        tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness
+            .compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
+        harness
+            .render_clipped_groups_cached(
+                &scene.quad_groups,
+                CLEAR,
+                1,
+                &scene.scroll_containers,
+                true,
+            )
+            .expect("render")
+    };
+
+    let cached = render(true);
+    let uncached = render(false);
+
+    // The blur must actually do something in the uncached reference: a
+    // stripe edge inside the chip must be softened relative to the same
+    // edge outside the card. Stripe columns are 15 wide; sample the pixel
+    // pair straddling the x=30 boundary at the chip's vertical center
+    // (window y = 80 - 60 + 12 + 18 = 50) and at a row above the card.
+    let px = |img: &[u8], x: usize, y: usize| -> [i32; 3] {
+        let o = (y * W as usize + x) * 4;
+        [img[o] as i32, img[o + 1] as i32, img[o + 2] as i32]
+    };
+    let contrast = |img: &[u8], y: usize| -> i32 {
+        let a = px(img, 44, y);
+        let b = px(img, 45, y);
+        (0..3).map(|c| (a[c] - b[c]).abs()).sum()
+    };
+    let sharp = contrast(&uncached, 5);
+    let blurred = contrast(&uncached, 50);
+    assert!(
+        blurred * 2 < sharp,
+        "the reference render must blur the stripes under the chip \
+         (edge contrast {blurred} under the chip vs {sharp} outside)"
+    );
+
+    // Same tolerance structure as the alpha-mask equivalence: exact
+    // everywhere except ±1 fringe quantization through the RTT roundtrip and
+    // a handful of mask-edge pixels where half-ulp NDC differences shift the
+    // SDF threshold.
+    let edge_flips = cached
+        .iter()
+        .zip(uncached.iter())
+        .enumerate()
+        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
+        .map(|(i, _)| i / 4)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        edge_flips.len() <= 16,
+        "backdrop blur inside an alpha-masked group inside a cached container diverges \
+         from the uncached render beyond fringe quantization: {} pixels differ by more \
+         than 1",
+        edge_flips.len()
+    );
+}
+
 /// Vibrant text inside a cached scroll container must render into the RTT
 /// (slice 4.3) — previously it was accumulated and then dropped
 /// (`let _ = vg;`), disappearing entirely. The vibrant pass samples a copy

@@ -5095,14 +5095,23 @@ impl Compositor {
 
                 let uniforms: Vec<_> = group_ranges.iter()
                         .flat_map(|gr| {
-                            // Scroll-container regions were shifted into their
-                            // RTT's space above; their source is that RTT, so
-                            // UV/scissor math must use its dimensions.
-                            let group_source_dims = gr
+                            // Regions inside a scroll or screen subtree were
+                            // shifted into that subtree's target space above;
+                            // their source is that target, so UV/scissor math
+                            // must use its dimensions, and anything compositing
+                            // into a further offscreen layer must be placed
+                            // relative to its origin.
+                            let layer_geometry = gr
                                 .scroll_container_key
                                 .as_deref()
                                 .and_then(|k| scroll_rtt_geometry.get(k))
-                                .map(|(_, dims)| *dims)
+                                .or_else(|| {
+                                    gr.screen_layer
+                                        .and_then(|layer| screen_rtt_geometry.get(&layer))
+                                })
+                                .copied();
+                            let group_source_dims = layer_geometry
+                                .map(|(_, dims)| dims)
                                 .unwrap_or((source_w, source_h));
                             // Regions compositing into an offscreen layer take
                             // its pixel space — the transform that layer's
@@ -5110,22 +5119,24 @@ impl Compositor {
                             // regions composite into its layer RTT even when an
                             // ancestor alpha mask is inherited: the filter arm
                             // applies that clip at the composite, after the
-                            // chain. Groups inside a scroll or screen subtree
-                            // were shifted into that subtree's space above and
-                            // keep it (their filter arm is not wired for
-                            // backdrops yet — see FILTER_OVER_BACKDROP_PLAN.md,
-                            // slice 5).
-                            let in_window_space =
-                                gr.scroll_container_key.is_none() && gr.screen_layer.is_none();
-                            let rtt_transform = match (&gr.filter, &gr.alpha_mask) {
-                                (Some(filter), _) if in_window_space => Some(
+                            // chain. Inside a scroll or screen subtree the
+                            // filter arm drops backdrops (it has no blur
+                            // sub-pass yet), while an alpha mask's pool
+                            // texture is placed in the subtree's space,
+                            // exactly as its masked blit is.
+                            let rtt_transform = match (&gr.filter, &gr.alpha_mask, layer_geometry) {
+                                (Some(filter), _, None) => Some(
                                     crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(filter, scale),
                                 ),
-                                (Some(_), _) => None,
-                                (None, Some(mask)) => Some(
+                                (Some(_), _, Some(_)) => None,
+                                (None, Some(mask), None) => Some(
                                     crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale),
                                 ),
-                                (None, None) => None,
+                                (None, Some(mask), Some((layer_origin, _))) => Some(
+                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale)
+                                        .in_layer_space(layer_origin),
+                                ),
+                                (None, None, _) => None,
                             };
                             gr.strata.iter()
                                 .flat_map(|s| s.backdrop_regions.iter())
@@ -5430,7 +5441,6 @@ impl Compositor {
                     self.render_groups_to_layer_target(
                         encoder,
                         target,
-                        &key_ref,
                         |gr| {
                             gr.scroll_container_key.as_deref() == Some(key_ref.as_str())
                                 && gr.z_band == band_marker
@@ -5852,7 +5862,6 @@ impl Compositor {
                     self.render_groups_to_layer_target(
                         encoder,
                         target,
-                        "screen",
                         |gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker,
                         !cleared,
                         &group_ranges,
@@ -11452,8 +11461,6 @@ impl Compositor {
     /// subtree, at full fidelity, in a texture — which is also what makes the
     /// subtree an isolated layer, since a backdrop stratum inside it can only
     /// sample what this target already holds.
-    ///
-    /// `label` names the subtree in traces.
     // unused_assignments: the final `ensure_cleared!` invocation's
     // Clear → Load flip is intentionally dead; earlier invocations read it.
     #[allow(clippy::too_many_arguments, unused_assignments)]
@@ -11461,7 +11468,6 @@ impl Compositor {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &std::sync::Arc<crate::compositor::resources::ViewTreeTarget>,
-        label: &str,
         matches: impl Fn(&ClippedGroupRange) -> bool,
         clear_rtt: bool,
         group_ranges: &[ClippedGroupRange],
@@ -11704,22 +11710,14 @@ impl Compositor {
                 && gr.content_count() > 0
             {
                 // Alpha-masked group: the full SDF mask path the main target
-                // uses — content into a pool RTT in mask-local space, the
-                // mask shape into the pool's mask texture, then a masked
-                // blit into the layer target. Rounded clips inside cached
-                // containers render rounded, not square. Rendered standalone
-                // (no coalescing): re-renders into a layer target are rare, so
-                // the batching optimization isn't worth a second copy of that
-                // machinery here.
-                if gr.has_backdrop() {
-                    // Backdrop blur inside an alpha-masked group inside a
-                    // layer target isn't composed yet; content renders
-                    // unblurred rather than not at all.
-                    tracing::warn!(
-                        layer = label,
-                        "backdrop blur inside an alpha-masked group of an offscreen layer                          renders unblurred; for a scroll container, disable                          cache_scroll_content on it if the blur matters"
-                    );
-                }
+                // uses — content into a pool RTT in mask-local space, with
+                // backdrop composites between strata, the mask shape into
+                // the pool's mask texture, then a masked blit into the layer
+                // target. Rounded clips inside cached containers render
+                // rounded, not square, and a frosted chip inside them keeps
+                // its blur. Rendered standalone (no coalescing): re-renders
+                // into a layer target are rare, so the batching optimization
+                // isn't worth a second copy of that machinery here.
                 ensure_cleared!();
 
                 // Guarded by the `alpha_mask.is_some()` arm above.
@@ -11854,7 +11852,10 @@ impl Compositor {
                     )
                 };
 
-                // Pass 1: content into the pool RTT, in mask-local space.
+                // Pass 1: content into the pool RTT, in mask-local space,
+                // one pass per stratum with the backdrop sub-pass between
+                // strata. A backdrop-free group is a single stratum, so this
+                // is also the plain single-pass render.
                 let mut mask_local_uniforms =
                     SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
                         .with_blend_space(self.blend_space())
@@ -11870,13 +11871,150 @@ impl Compositor {
                         .sdf_pipeline
                         .write_frame_uniforms(&queue, &mask_local_uniforms)
                 };
-                {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Scroll RTT Alpha Mask Content Pass"),
+                // Group clip as a scissor in pool-texture space (the pool
+                // texture may be power-of-2 larger than the mask). `None`
+                // means the clip lies entirely outside the texture: nothing
+                // to draw, exactly as the main target's mask arm skips it.
+                let content_scissor = match gr.clip_rect {
+                    Some([x, y, w, h]) => {
+                        let scale_x = tex_w as f32 / mask_w as f32;
+                        let scale_y = tex_h as f32 / mask_h as f32;
+                        let sx = (((x * scale) - mask_x as f32) * scale_x).max(0.0) as u32;
+                        let sy = (((y * scale) - mask_y as f32) * scale_y).max(0.0) as u32;
+                        let sw = ((w * scale) * scale_x).ceil() as u32;
+                        let sh = ((h * scale) * scale_y).ceil() as u32;
+                        super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
+                    }
+                    None => Some((0, 0, tex_w, tex_h)),
+                };
+                // The composite runs in the pool's pixels; this group's
+                // regions were shifted into the layer target's space up
+                // front, so the mask origin is re-based the same way — the
+                // uniform prep built the identical transform.
+                let composite_transform =
+                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool_px(
+                        (mask_x, mask_y),
+                        (mask_w, mask_h),
+                    )
+                    .in_layer_space(origin);
+                debug_assert_eq!(
+                    composite_transform.target_dims,
+                    (tex_w, tex_h),
+                    "alpha-mask pool texture size must match the prepared uniforms"
+                );
+
+                let mut rtt_cleared = false;
+                for stratum in &gr.strata {
+                    if stratum.count > 0
+                        && let Some((cx, cy, cw, ch)) = content_scissor
+                    {
+                        let load = if rtt_cleared {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        };
+                        rtt_cleared = true;
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Scroll RTT Alpha Mask Content Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &rtt_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                        rtt_pass.set_bind_group(
+                            2,
+                            resources.sdf_pipeline.frame_uniforms_bind_group(),
+                            &[mask_local_offset],
+                        );
+                        rtt_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                        rtt_pass.set_scissor_rect(cx, cy, cw, ch);
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut rtt_pass,
+                            &self.state.scaled_quad_buffer,
+                            stratum.start,
+                            stratum.count,
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        );
+                    }
+
+                    if !stratum.backdrop_regions.is_empty() {
+                        // A composite before any content pass (a backdrop
+                        // quad first in the group) must not land on an
+                        // uninitialized texture — and the next stratum's
+                        // pass loads rather than clears, so the composite
+                        // survives it.
+                        if !rtt_cleared {
+                            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Scroll RTT Alpha Mask Clear (pre-backdrop)"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &rtt_view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            rtt_cleared = true;
+                        }
+                        // The blur source is the layer target itself — the
+                        // strata rendered so far, in document order. Like the
+                        // main target's mask arm, it doesn't see this group's
+                        // own earlier strata (they are still in the pool).
+                        let resources = self
+                            .resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let source_view = target.view.clone();
+                        crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
+                            resources,
+                            &device,
+                            &queue,
+                            encoder,
+                            &stratum.backdrop_regions,
+                            &stratum.region_indices,
+                            &source_view,
+                            (target.width, target.height),
+                            crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Rtt {
+                                view: &rtt_view,
+                                transform: composite_transform,
+                            },
+                            time,
+                            scale,
+                        )?;
+                    }
+                }
+                // A group whose every stratum was skipped still blits the
+                // pool texture below; it must hold transparent, not stale
+                // content.
+                if !rtt_cleared {
+                    let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Scroll RTT Alpha Mask Clear"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &rtt_view,
                             resolve_target: None,
@@ -11891,40 +12029,6 @@ impl Compositor {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    rtt_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[mask_local_offset],
-                    );
-                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    // Group clip as a scissor in pool-texture space (the pool
-                    // texture may be power-of-2 larger than the mask).
-                    if let Some([x, y, w, h]) = gr.clip_rect {
-                        let scale_x = tex_w as f32 / mask_w as f32;
-                        let scale_y = tex_h as f32 / mask_h as f32;
-                        let sx = (((x * scale) - mask_x as f32) * scale_x).max(0.0) as u32;
-                        let sy = (((y * scale) - mask_y as f32) * scale_y).max(0.0) as u32;
-                        let sw = ((w * scale) * scale_x).ceil() as u32;
-                        let sh = ((h * scale) * scale_y).ceil() as u32;
-                        if let Some((cx, cy, cw, ch)) =
-                            super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
-                        {
-                            rtt_pass.set_scissor_rect(cx, cy, cw, ch);
-                        }
-                    }
-                    crate::compositor::texture_batching::draw_textured_instances(
-                        &mut rtt_pass,
-                        &self.state.scaled_quad_buffer,
-                        gr.content_start(),
-                        gr.content_count(),
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
                 }
 
                 // Pass 2: the mask shape into the pool's mask texture.

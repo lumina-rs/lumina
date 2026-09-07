@@ -1,6 +1,6 @@
 # Scroll Cache Follow-ups: Masked Backdrop Composition + Vibrant Text API
 
-**Status:** NOT STARTED (design of record)
+**Status:** IN PROGRESS — Part A (slice A.1) landed on `scroll-cache-followups`; Part B not started
 **Worktree:** create as `<workspace>/lumina-scroll-cache-followups` (sibling of `lumina` — relative
 `path = "../lumina"` deps require it)
 **Prerequisite state:** the scroll content-layer cache plan is complete and merged
@@ -107,9 +107,16 @@ something this plan introduces or can fix from inside the RTT.
   pre-existing family-wide behavior; changing it means re-rendering on outer-scene changes and
   belongs to a future "cache validity vs. backdrop provenance" discussion, not here.
 
-### Slice A.1 (one commit)
+### Slice A.1 (one commit) — DONE
 
-Both changes plus the equivalence test; full suite + ignored goldens green.
+Both changes plus the equivalence test; full suite + ignored goldens green. Landed as
+`backdrop_blur_inside_alpha_mask_matches_uncached_render`: zero pixels beyond the ±1 fringe
+band, falsified first (389 divergent pixels on pre-fix code). The transform is re-based through
+`RttCoordinateTransform::in_layer_space`, applied identically by the uniform prep and the mask
+arm; the origin is *not* saturated at zero — a mask starting above the coverage window yields a
+negative origin, which the f32 composite math handles and which matches the masked blit's
+negative `dest_rect`. The same re-basing covers transition-screen subtrees, whose uniform prep
+previously used window dimensions as the blur source size.
 
 **Test** (in `tests/features/content_layer_cache.rs`, following the slice 4.1/4.2 pattern): a
 rounded (`overflow: hidden` + corner radius → auto-promoted alpha mask) box inside a cached

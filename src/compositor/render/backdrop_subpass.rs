@@ -107,6 +107,24 @@ impl RttCoordinateTransform {
         }
     }
 
+    /// This transform re-based on a subtree that renders into its own
+    /// target (a cached scroll container or a transition screen), whose
+    /// backdrop regions were shifted from window space into that target's
+    /// space up front. `layer_origin` is the target's window position in
+    /// physical pixels; the result subtracts it from the mask origin, so the
+    /// composite lands exactly where the masked blit later places the pool
+    /// texture in the target. The origin may go negative — a mask can start
+    /// above the target's coverage window — and the f32 math handles that.
+    pub fn in_layer_space(self, layer_origin: [f32; 2]) -> Self {
+        Self {
+            origin: (
+                self.origin.0 - layer_origin[0],
+                self.origin.1 - layer_origin[1],
+            ),
+            ..self
+        }
+    }
+
     /// A filter layer's exact-size RTT: the element box grown by the chain's
     /// spatial padding, at 1:1 with the screen. The filter arm renders the
     /// subtree with this origin as its `viewport_offset`, so a backdrop
