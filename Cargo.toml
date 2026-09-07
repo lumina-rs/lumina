@@ -368,6 +368,11 @@ name = "vibrant_text_demo"
 path = "examples/text/vibrant_text_demo.rs"
 required-features = ["text"]
 
+[[example]]
+name = "vibrant_view_demo"
+path = "examples/text/vibrant_view_demo.rs"
+required-features = ["text"]
+
 # `.scalable()` raster-thrashes into invisibility without `text-sdf`; the
 # feature implies `text`, so naming it alone is enough.
 [[example]]

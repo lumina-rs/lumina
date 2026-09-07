@@ -1287,6 +1287,142 @@ fn vibrant_text_renders_inside_cached_container() {
     );
 }
 
+/// Cached-vs-uncached equivalence for vibrant text in a scroll container
+/// (slice B.3). Uncached, the vibrant pass samples the blitted scene;
+/// cached, it samples a copy of the container's own content. Over an
+/// opaque in-container fill both see the same pixels, so the adapted
+/// glyphs must match.
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_matches_uncached_render() {
+    fn tree_with(cache: bool) -> ViewTree {
+        let dark = View::new().with_style(|s| {
+            s.width(150.0)
+                .height(60.0)
+                .background(Color::srgb(0.08, 0.08, 0.12))
+        });
+        let light = View::new().with_style(|s| {
+            s.width(150.0)
+                .height(60.0)
+                .background(Color::srgb(0.92, 0.92, 0.88))
+        });
+        let label = View::new()
+            .with_style(|s| s.absolute().left(10.0).top(40.0).width(130.0).height(40.0))
+            .text("ADAPT")
+            .font_size(24.0)
+            .text_vibrant_auto();
+        let content = View::new()
+            .with_style(|s| s.width(150.0).height(120.0).column())
+            .child(dark)
+            .child(light)
+            .child(label);
+        let scroller = View::new()
+            .key("scroller")
+            .with_style(move |s| {
+                s.width(150.0)
+                    .height(100.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(cache)
+            })
+            .child(content);
+        let root = View::new()
+            .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+            .child(scroller);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree
+    }
+
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+    let render = |cache: bool| -> Vec<u8> {
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+        let mut tree = tree_with(cache);
+        tree.set_scroll_offset_by_key("scroller", 0.0, -20.0);
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+        harness
+            .compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
+        harness
+            .render_clipped_groups_cached(
+                &scene.quad_groups,
+                CLEAR,
+                1,
+                &scene.scroll_containers,
+                true,
+            )
+            .expect("render")
+    };
+
+    let cached = render(true);
+    let uncached = render(false);
+    // The reference must actually adapt: light glyph pixels over the dark
+    // band (window rows 0..40 after the scroll) and dark ones over the light
+    // band (rows 40..100), inside the label's box. "Dark" is the default
+    // secondary color, 0.1 linear, which encodes to 89 in sRGB.
+    let luma = |img: &[u8], x: usize, y: usize| -> u32 {
+        let o = (y * W as usize + x) * 4;
+        (img[o] as u32 + img[o + 1] as u32 + img[o + 2] as u32) / 3
+    };
+    let (mut light_on_dark, mut dark_on_light) = (0, 0);
+    for y in 20..60 {
+        for x in 10..140 {
+            let l = luma(&uncached, x, y);
+            if y < 40 && l > 180 {
+                light_on_dark += 1;
+            }
+            if y >= 40 && l < 128 {
+                dark_on_light += 1;
+            }
+        }
+    }
+    assert!(
+        light_on_dark > 20 && dark_on_light > 20,
+        "the reference render must adapt the label across the bands \
+         ({light_on_dark} light-over-dark, {dark_on_light} dark-over-light pixels)"
+    );
+
+    // Beyond the ±1 fringe quantization, the only divergence sits on the
+    // band boundary row: the vibrant shader's backdrop sample is bilinear,
+    // and the container copy and the blitted scene copy place that edge at
+    // slightly different sub-texel positions, so glyph pixels straddling it
+    // adapt a few levels apart. Bounded in magnitude and confined to that
+    // row — a real defect (a missing pipeline, a wrong source) moves whole
+    // glyphs by far more.
+    let mut max_diff = 0;
+    let mut bbox = [usize::MAX, usize::MAX, 0, 0];
+    let edge_flips = cached
+        .iter()
+        .zip(uncached.iter())
+        .enumerate()
+        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
+        .map(|(i, (a, b))| {
+            max_diff = max_diff.max((*a as i32 - *b as i32).unsigned_abs());
+            let (x, y) = ((i / 4) % W as usize, (i / 4) / W as usize);
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(x),
+                bbox[3].max(y),
+            ];
+            i / 4
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        edge_flips.len() <= 48 && max_diff <= 4,
+        "vibrant text inside a cached container diverges from the uncached render \
+         beyond fringe quantization: {} pixels differ by more than 1 (max {max_diff}, \
+         within x {}..={} y {}..={})",
+        edge_flips.len(),
+        bbox[0],
+        bbox[2],
+        bbox[1],
+        bbox[3]
+    );
+}
+
 /// Regression: many cached containers re-rendering in ONE frame (the
 /// inspector-populates-then-rebuild pattern in lumina-builder) used to
 /// exhaust the SDF pipeline's 16 frame-uniform slots. The slot counter

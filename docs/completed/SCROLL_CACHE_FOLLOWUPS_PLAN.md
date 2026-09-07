@@ -1,6 +1,6 @@
 # Scroll Cache Follow-ups: Masked Backdrop Composition + Vibrant Text API
 
-**Status:** IN PROGRESS — slices A.1, B.1 and B.2 landed on `scroll-cache-followups`; B.3 open
+**Status:** COMPLETE on `scroll-cache-followups` (2026-09-07) — all slices landed
 **Worktree:** create as `<workspace>/lumina-scroll-cache-followups` (sibling of `lumina` — relative
 `path = "../lumina"` deps require it)
 **Prerequisite state:** the scroll content-layer cache plan is complete and merged
@@ -193,7 +193,18 @@ gone from the source).
   paths; delete `enable_vibrant_text()` and the plain-text fallback; migrate the existing
   vibrant tests off the prewarm boilerplate (including
   `vibrant_text_renders_inside_cached_container`, which currently prewarms by hand).
-- [ ] **Slice B.3** — Goldens + equivalence + example. New golden: vibrant text straddling a
+- [x] **Slice B.3** — Goldens + equivalence + example. (Landed.
+  `golden_view_api_text_straddles_boundary` pins a `text_vibrant_auto` label across a dark/light
+  split through the View API; `vibrant_text_matches_uncached_render` holds cached-vs-uncached
+  equivalence with one bounded divergence — the bilinear backdrop sample on the band-boundary
+  row lands a few levels apart between the container copy and the scene copy. Both tests
+  falsified first and turned up two real bugs the hand-built-`PositionedText` tests had hidden:
+  the vibrant shader multiplied its adapted color by the instance color, so a View's default
+  black text color blacked out every glyph (fixed — only instance alpha applies now), and the
+  slotted uniform buffers of all four text pipelines used `max(alignment, size)` as their slot
+  stride, which misaligns every slot after the first once the struct outgrows the alignment
+  (fixed for text, styled text, SDF text, and vibrant text). `vibrant_view_demo` demonstrates the
+  View API; verified from its own swapchain capture.) New golden: vibrant text straddling a
   dark/light backdrop boundary adapts across it (this is the feature's actual value — pin it
   visually). Cached-vs-uncached equivalence for vibrant text in a scroll container with an
   opaque fill (uncached samples the blitted scene, cached samples the container copy — equal

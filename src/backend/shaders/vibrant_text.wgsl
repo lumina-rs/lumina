@@ -207,8 +207,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Primary is for dark backgrounds, secondary for light backgrounds
     var text_color = mix(uniforms.primary_color, uniforms.secondary_color, transition);
 
-    // Apply instance color modulation
-    text_color = text_color * in.color;
+    // Vibrancy replaces the text's own color, so only the instance alpha
+    // applies — opacity fades and presence animations still compose. A View
+    // defaults its text color to black, which would otherwise zero every
+    // adapted glyph.
+    text_color.a = text_color.a * in.color.a;
 
     // Apply contrast boost
     // When contrast boost is high, increase alpha for better readability

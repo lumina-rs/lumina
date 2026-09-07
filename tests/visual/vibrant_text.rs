@@ -500,3 +500,93 @@ fn golden_vibrant_alignment() {
 
     compare_golden(&ctx, "alignment", &pixels, width, height);
 }
+
+/// The View-level API end to end: a label straddling a dark/light boundary
+/// must come out light over the dark half and dark over the light half.
+/// This is the feature's whole value, pinned through `text_vibrant_auto`
+/// rather than a hand-built `PositionedText`.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_view_api_text_straddles_boundary() {
+    use lumina::api::{Style, View};
+    use lumina::layout::{InteractionContext, ViewTree};
+    use lumina::testing::CompositorTestHarness;
+
+    const W: u32 = 240;
+    const H: u32 = 80;
+    let root = View::new()
+        .style(Style::new().width(W as f32).height(H as f32).row())
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(120.0)
+                    .height(H as f32)
+                    .background(Color::srgb(0.08, 0.08, 0.12)),
+            ),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(120.0)
+                    .height(H as f32)
+                    .background(Color::srgb(0.92, 0.92, 0.88)),
+            ),
+        )
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .absolute()
+                        .left(40.0)
+                        .top(24.0)
+                        .width(160.0)
+                        .height(32.0),
+                )
+                .text("ADAPTIVE")
+                .font_size(26.0)
+                .text_vibrant_auto(),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let state = InteractionContext::new();
+    let scene = tree.generate_clipped_scene(&state, 0.0);
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+        .expect("render");
+
+    // Behavioral check before the pixel comparison: glyph pixels on the dark
+    // half are light, glyph pixels on the light half are dark (the default
+    // secondary color, 0.1 linear, encodes to 89 in sRGB).
+    let luma = |x: usize, y: usize| -> u32 {
+        let o = (y * W as usize + x) * 4;
+        (pixels[o] as u32 + pixels[o + 1] as u32 + pixels[o + 2] as u32) / 3
+    };
+    let (mut light_on_dark, mut dark_on_light) = (0, 0);
+    for y in 24..56 {
+        for x in 40..200 {
+            let l = luma(x, y);
+            if x < 120 && l > 180 {
+                light_on_dark += 1;
+            }
+            if x >= 120 && l < 128 {
+                dark_on_light += 1;
+            }
+        }
+    }
+    assert!(
+        light_on_dark > 40 && dark_on_light > 40,
+        "vibrant text must adapt across the boundary: {light_on_dark} light pixels over the \
+         dark half, {dark_on_light} dark pixels over the light half"
+    );
+
+    let result = harness
+        .compare_golden("vibrant_text/view_api_straddles_boundary", &pixels)
+        .expect("compare");
+    assert!(result.matches, "golden mismatch: {result:?}");
+}
