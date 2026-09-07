@@ -332,7 +332,7 @@ pub(super) fn generate_scoped_fragment(
 /// mis-routed — the quad output then matches the legacy clipped-quad walk,
 /// which left those keys `None`. Text scroll keys are left intact — the
 /// standalone text walk set them identically.
-pub(super) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
+pub(crate) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
     if scene
         .quad_groups
         .iter()
@@ -342,6 +342,17 @@ pub(super) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
             group.scroll_container_key = None;
         }
         scene.quad_groups = merge_clip_groups(std::mem::take(&mut scene.quad_groups));
+    }
+}
+
+/// Strips scroll-container keys from quads *and* text, for a renderer with no
+/// content-layer cache at all: the headless path. Keyed text is drawn only
+/// inside its container's content layer, so without this a
+/// `cache_scroll_content` container's text would never reach the pixels.
+pub(crate) fn strip_all_scroll_keys(scene: &mut SceneOutput) {
+    strip_scroll_container_keys(scene);
+    for text in &mut scene.text {
+        text.scroll_container_key = None;
     }
 }
 

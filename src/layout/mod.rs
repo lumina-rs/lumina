@@ -92,6 +92,7 @@ pub use types::{
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::{ForeignViewport, SvgImageRequest};
+pub(crate) use view_tree_scene::strip_all_scroll_keys;
 pub use view_tree_winit::{EventResponse, FocusedIme};
 
 #[cfg(test)]

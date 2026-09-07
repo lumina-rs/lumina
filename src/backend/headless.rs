@@ -1250,7 +1250,12 @@ impl HeadlessContext {
             });
 
         // 1. Generate the main tree's clipped quad groups + text in one walk.
-        let scene = tree.generate_clipped_scene_uncached(&self.interaction_state, 0.0);
+        //    Headless has no scroll content-layer cache, so a
+        //    `cache_scroll_content` container's quads render inline like any
+        //    other clipped group rather than waiting for a blit that never
+        //    comes — the same routing overlay trees get.
+        let mut scene = tree.generate_clipped_scene_uncached(&self.interaction_state, 0.0);
+        crate::layout::strip_all_scroll_keys(&mut scene);
         let mut groups = scene.quad_groups;
         self.compositor.queue_positioned_text(scene.text);
         let mut fade_layers: Vec<(crate::layout::FadeLayer, Option<usize>)> =
@@ -1347,9 +1352,10 @@ impl HeadlessContext {
             }
 
             // 3b. Generate the overlay tree's clipped quads + text in one walk.
-            let scene = overlay
+            let mut scene = overlay
                 .tree
                 .generate_clipped_scene_uncached(&self.interaction_state, 1.0);
+            crate::layout::strip_all_scroll_keys(&mut scene);
             let content_groups = scene.quad_groups;
             let content_text = scene.text;
 
