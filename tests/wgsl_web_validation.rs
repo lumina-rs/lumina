@@ -154,6 +154,8 @@ fn validate(shaders: Vec<(String, String)>) -> String {
             "--no-sandbox",
             "--disable-gpu-sandbox",
             "--enable-unsafe-swiftshader",
+            "--enable-unsafe-webgpu",
+            "--enable-features=Vulkan",
             "--disable-dev-shm-usage",
             "--no-first-run",
             "--no-default-browser-check",
