@@ -4630,10 +4630,9 @@ impl Compositor {
             }
 
             let stencil_start = self.state.scaled_quad_buffer.len() as u32;
-            let stencil_count;
             let has_stencil = !clip_shapes.is_empty();
 
-            if has_stencil {
+            let stencil_count = if has_stencil {
                 // Add clip shape instances for stencil write
                 for _ in clip_shapes {
                     if clip_shape_offset < clip_shape_instances.len() {
@@ -4644,10 +4643,10 @@ impl Compositor {
                         clip_shape_offset += 1;
                     }
                 }
-                stencil_count = self.state.scaled_quad_buffer.len() as u32 - stencil_start;
+                self.state.scaled_quad_buffer.len() as u32 - stencil_start
             } else {
-                stencil_count = 0;
-            }
+                0
+            };
 
             // Walk instances (already z-sorted by view_tree_scene.rs) and build
             // strata, splitting at backdrop-quad z-boundaries. Each backdrop

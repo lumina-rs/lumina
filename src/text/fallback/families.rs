@@ -103,6 +103,9 @@ const HAN_AND_HANGUL: &[RangeInclusive<u32>] = &[
 ///   matches no tags, and table order makes SC the Han default.
 /// - Kana blocks exist only under JP and Hangul only under KR, so Japanese
 ///   or Korean text fetches those families regardless of locale.
+// A script covered by a single block is still a list of blocks; the lint
+// reads a one-element range array as a mistaken `Vec` of the range's values.
+#[allow(clippy::single_range_in_vec_init)]
 pub const DEFAULT_FAMILIES: &[FallbackFamily] = &[
     FallbackFamily {
         name: "Noto Sans SC",

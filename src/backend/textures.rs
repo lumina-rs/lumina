@@ -1316,13 +1316,12 @@ pub fn rasterize_svg_to_straight_alpha(
     let mut pixels = rasterize_svg(svg_data, width, height, scale_factor)?;
 
     // resvg outputs premultiplied RGBA. Un-premultiply for GPU texture upload.
-    for chunk in pixels.chunks_exact_mut(4) {
-        let a = chunk[3];
-        if a > 0 && a < 255 {
-            let a_f = a as f32 / 255.0;
-            chunk[0] = (chunk[0] as f32 / a_f).min(255.0) as u8;
-            chunk[1] = (chunk[1] as f32 / a_f).min(255.0) as u8;
-            chunk[2] = (chunk[2] as f32 / a_f).min(255.0) as u8;
+    for [r, g, b, a] in pixels.as_chunks_mut::<4>().0 {
+        if *a > 0 && *a < 255 {
+            let a_f = *a as f32 / 255.0;
+            *r = (*r as f32 / a_f).min(255.0) as u8;
+            *g = (*g as f32 / a_f).min(255.0) as u8;
+            *b = (*b as f32 / a_f).min(255.0) as u8;
         }
     }
 

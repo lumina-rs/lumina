@@ -138,6 +138,9 @@ jobs:
             lumina
             lumina/examples/web_demo
       - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
+      # The browser gate is a native test binary built with the default
+      # features, whose desktop stack links GTK.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev
       # Google Chrome is preinstalled on the ubuntu runner images. The runners
       # have no GPU, so the test passes --enable-unsafe-swiftshader; SwiftShader
       # still compiles WGSL through Tint, so validation is unaffected.
