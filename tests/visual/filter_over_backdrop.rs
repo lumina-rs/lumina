@@ -288,3 +288,173 @@ fn golden_filtered_light_frost_card() {
         result.diff_percentage()
     );
 }
+
+/// `(r, g, b)` at `(x, y)` of an `Rgba8` readback `width` pixels wide.
+fn rgb(buf: &[u8], width: u32, x: u32, y: u32) -> (u8, u8, u8) {
+    let i = ((y * width + x) * 4) as usize;
+    (buf[i], buf[i + 1], buf[i + 2])
+}
+
+/// Mean `(r, g, b)` over `[x0, x1)` of row `y`.
+fn mean_rgb(buf: &[u8], width: u32, x0: u32, x1: u32, y: u32) -> (f32, f32, f32) {
+    let n = (x1 - x0) as f32;
+    let (r, g, b) = (x0..x1).fold((0.0, 0.0, 0.0), |acc, x| {
+        let (r, g, b) = rgb(buf, width, x, y);
+        (acc.0 + r as f32, acc.1 + g as f32, acc.2 + b as f32)
+    });
+    (r / n, g / n, b / n)
+}
+
+/// One filtered layer holding three strata: a red quad beneath a frosted
+/// card, the card, and a blue quad above it — each reaching past the card so
+/// its untouched colour is on screen beside the covered part. The strata
+/// must interleave around the backdrop composite: red renders, the frost
+/// composites over it, the card's own SDF draws, then blue draws crisp on
+/// top; and the chain runs once over all of it.
+///
+/// What a backdrop inside a layer sees is the scene *behind the layer* (the
+/// same source the alpha-mask and scroll arms use), not the layer's own
+/// lower strata — so the red beneath the card is covered at the frost's
+/// opacity, not blurred into it. Pinned as it is; see the plan's
+/// out-of-scope list for the primitive that would change it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_filtered_layer_strata_interleave() {
+    const LAYER: [f32; 4] = [20.0, 20.0, 160.0, 110.0];
+    let frost = Material::new()
+        .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
+        .border(1.0, Color::WHITE.with_alpha(0.7));
+    let red = Color::srgb(1.0, 0.05, 0.05);
+    let blue = Color::srgb(0.05, 0.2, 1.0);
+    let [cx, cy, cw, ch] = CARD;
+    let layer = ClippedQuadGroup {
+        filter: Some(FilterRegion {
+            chain: FilterChain::new(Filter::Blur(3.0)),
+            bounds: LAYER,
+        }),
+        quads: vec![
+            Quad::new()
+                .at(25.0, 60.0)
+                .z(0.5)
+                .size(60.0, 30.0)
+                .color(red),
+            Quad::new()
+                .at(cx, cy)
+                .z(1.0)
+                .size(cw, ch)
+                .corner_radius(16.0)
+                .with_material(frost),
+            Quad::new()
+                .at(115.0, 90.0)
+                .z(2.0)
+                .size(60.0, 30.0)
+                .color(blue),
+        ],
+        ..Default::default()
+    };
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let pixels = harness
+        .render_clipped_groups(&[checkerboard(), layer], wgpu::Color::BLACK)
+        .expect("render");
+    let result = harness
+        .compare_golden("filter_over_backdrop/layer_strata_interleave", &pixels)
+        .expect("compare golden");
+
+    // Row 75 crosses the red quad: bare from x 25 to 50, under the card beyond.
+    let red_bare = mean_rgb(&pixels, W, 30, 45, 75);
+    let red_covered = mean_rgb(&pixels, W, 60, 80, 75);
+    assert!(
+        red_bare.0 > 200.0 && red_bare.1 < 60.0,
+        "the red quad must survive the chain where nothing covers it: {red_bare:?}"
+    );
+    assert!(
+        red_covered.0 < red_bare.0 - 60.0 && red_covered.2 > red_covered.1 - 10.0,
+        "under the card the red must sit beneath the frost composite: {red_covered:?} vs bare {red_bare:?}"
+    );
+
+    // Row 105 crosses the blue quad: over the card from x 115 to 150, bare beyond.
+    let blue_over = mean_rgb(&pixels, W, 120, 145, 105);
+    let blue_bare = mean_rgb(&pixels, W, 155, 170, 105);
+    assert!(
+        blue_bare.2 > 200.0 && blue_bare.0 < 60.0,
+        "the blue quad must survive the chain where it clears the card: {blue_bare:?}"
+    );
+    assert!(
+        (blue_over.2 - blue_bare.2).abs() < 12.0 && (blue_over.0 - blue_bare.0).abs() < 12.0,
+        "above the card the blue must draw on top of the composite, unattenuated: \
+         {blue_over:?} over vs {blue_bare:?} bare"
+    );
+
+    assert!(
+        result.matches,
+        "layer strata interleave regressed: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// A filtered backdrop layer composites at its group's paint-order position
+/// across text bands: text below the card's z is painted first and the
+/// (opaque) frost covers it, text above the card's z paints crisp on top.
+/// Swapping which label is below proves the band logic, not the text.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filtered_backdrop_layer_keeps_its_place_between_text_bands() {
+    let [cx, cy, cw, ch] = CARD;
+    let inside = |pixels: &[u8], pick: fn((u8, u8, u8)) -> bool| {
+        (cy as u32 + 8..(cy + ch) as u32 - 8)
+            .flat_map(|y| (cx as u32 + 8..(cx + cw) as u32 - 8).map(move |x| (x, y)))
+            .filter(|&(x, y)| pick(rgb(pixels, W, x, y)))
+            .count()
+    };
+    let yellow = |(r, g, b): (u8, u8, u8)| r > 180 && g > 150 && b < 90;
+    let cyan = |(r, g, b): (u8, u8, u8)| r < 100 && g > 150 && b > 150;
+
+    let render = |harness: &mut CompositorTestHarness, yellow_z: f32, cyan_z: f32| {
+        harness
+            .compositor_mut()
+            .text("under")
+            .at(cx + 12.0, cy + 26.0)
+            .size(26.0)
+            .color(Color::srgb(1.0, 0.85, 0.2))
+            .z(yellow_z)
+            .queue();
+        harness
+            .compositor_mut()
+            .text("over")
+            .at(cx + 18.0, cy + 26.0)
+            .size(26.0)
+            .color(Color::srgb(0.1, 0.9, 0.9))
+            .z(cyan_z)
+            .queue();
+        harness
+            .render_clipped_groups(
+                &[
+                    checkerboard(),
+                    card_at(CARD, Some(blur()), Some(Material::glass_regular_dark())),
+                ],
+                wgpu::Color::BLACK,
+            )
+            .expect("render")
+    };
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+    let pixels = render(&mut harness, 0.5, 2.0);
+    let (hidden, shown) = (inside(&pixels, yellow), inside(&pixels, cyan));
+    assert!(
+        hidden < 10,
+        "text below the card's z must be covered by the frost: {hidden} yellow pixels"
+    );
+    assert!(
+        shown > 40,
+        "text above the card's z must paint on top of the filtered layer: {shown} cyan pixels"
+    );
+
+    let pixels = render(&mut harness, 2.0, 0.5);
+    let (shown, hidden) = (inside(&pixels, yellow), inside(&pixels, cyan));
+    assert!(
+        shown > 40 && hidden < 10,
+        "swapped: {shown} yellow (now above) and {hidden} cyan (now below) pixels"
+    );
+}

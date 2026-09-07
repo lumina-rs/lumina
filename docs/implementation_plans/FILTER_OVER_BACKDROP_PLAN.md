@@ -1,6 +1,6 @@
 # Filter Over Backdrop
 
-> **Status:** IN PROGRESS — Slices 1–3 landed (the capability works); Slice 4 next.
+> **Status:** IN PROGRESS — Slices 1–4 landed (the capability works and is pinned); Slice 5 next.
 > **Worktree:** `<workspace>/lumina-filter-over-backdrop` (branch `filter-over-backdrop`)
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only
@@ -167,13 +167,18 @@ N's completion hash lands in slice N+1's commit (house workflow).
   `enable_all_blur_algorithms`), but the filter arm creates it lazily, so
   the first filtered group in a process flips every later Gaussian
   backdrop from Kawase to true Gaussian. Frame-order-dependent output;
-  see Out of scope.
-- [ ] **Slice 4 — ordering + z-band pins.** Golden with two strata (glass
-  card stacked over content inside the same filtered group) proving
-  content→backdrop→content interleave inside the RTT; behavioral test that
-  the composite stays at the group's paint-order position across z-bands
-  (a lifted filter layer still occludes lower text bands — `z_band`
-  contract, `:5222–5238`).
+  see Out of scope. → **`dffa02d`**
+- [x] **Slice 4 — ordering + z-band pins.** Golden
+  `layer_strata_interleave`: one filtered layer holding a red quad beneath a
+  frosted card and a blue quad above it, each reaching past the card. The
+  red survives the chain where bare and sits under the frost composite
+  where covered; the blue draws on top of the composite unattenuated. A
+  behavioral test with text pins the z-band contract: a label below the
+  card's z is covered by the (opaque) frost, a label above paints crisp on
+  top, and swapping the two swaps the outcome. *Semantics pinned, not
+  extended:* a backdrop inside the layer samples the scene behind the
+  layer, so the red beneath the card is covered at the frost's opacity
+  rather than blurred into it — see Out of scope.
 - [ ] **Slice 5 — scroll-subtree filtered glass.** Scroll-internal backdrop
   regions are pre-shifted into RTT space (`:5399–5434`) and their sub-pass
   source is the scroll RTT, not the scene. Wire source selection to follow
@@ -216,6 +221,16 @@ N's completion hash lands in slice N+1's commit (house workflow).
 - **Backdrop-dependent filter caching** — decision 4's follow-up; needs a
   scene-region fingerprint or damage signal. Named here so it survives as
   more than a session memory.
+- **A backdrop inside an offscreen layer does not see its own layer's
+  lower strata.** The sub-pass source is `clipped_scene_target` for the
+  filter arm — and already for the alpha-mask pool and scroll-RTT arms — so
+  a glass card over a sibling in the same layer covers the sibling at the
+  frost's opacity instead of blurring it, while the same pair in a plain
+  scene-target group blurs correctly (the sibling is in the scene by then).
+  The missing primitive is a sub-pass source of *scene ⊕ layer-so-far*: blit
+  the scene sub-rect into the blur slot, premult-composite the layer RTT's
+  matching sub-rect over it, then blur — one extra pass per region, shared
+  by all three RTT arms. Pinned as-is by `layer_strata_interleave`.
 - **Gaussian backdrops degrade to Kawase until a blur pipeline exists.**
   Both the auto executor and `run_backdrop_sub_pass` fall back to Kawase
   when `resources.blur_pipeline` is `None`, without logging. The default
