@@ -31,18 +31,39 @@ use super::view_tree::ViewTree;
 /// unrotated layout positions, which is where they paint. 3D rotation and
 /// perspective stay paint-only and fall back to the flat layout rect.
 pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
-    // Inverse-transform the test point if we have a render transform
-    let (test_x, test_y) = if let Some(transform) = tree.render_transform() {
-        let bounds = tree
-            .cached_root_bounds()
-            .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0));
-        transform.inverse_transform(x, y, &bounds)?
-    } else {
-        (x, y)
-    };
+    let (test_x, test_y) = window_to_tree(tree, x, y)?;
 
     // Root is always clipped to the viewport (no overflow above root)
     node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y, 1.0, true)
+}
+
+/// Maps a window-space point into the tree's layout space by undoing the
+/// tree-level render transform — the offset an overlay layer paints at, or a
+/// screen transition's slide. Layout and rendered bounds are tree-local, so
+/// anything comparing a pointer position against them (hit testing, a
+/// handler's local coordinates) goes through here first.
+///
+/// Returns `None` when the transform's scale is zero: nothing is painted, so
+/// no point maps in.
+pub(super) fn window_to_tree(tree: &ViewTree, x: f32, y: f32) -> Option<(f32, f32)> {
+    match tree.render_transform() {
+        Some(transform) => transform.inverse_transform(x, y, &transform_pivot_bounds(tree)),
+        None => Some((x, y)),
+    }
+}
+
+/// The inverse of [`window_to_tree`]: where a tree-local point is painted.
+pub(super) fn tree_to_window(tree: &ViewTree, x: f32, y: f32) -> (f32, f32) {
+    match tree.render_transform() {
+        Some(transform) => transform.apply_scale(x, y, &transform_pivot_bounds(tree)),
+        None => (x, y),
+    }
+}
+
+/// The bounds the tree transform scales about when it names no pivot.
+fn transform_pivot_bounds(tree: &ViewTree) -> Rect {
+    tree.cached_root_bounds()
+        .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0))
 }
 
 fn node_at_recursive(

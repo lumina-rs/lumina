@@ -2791,6 +2791,18 @@ impl ViewTree {
         view_tree_hit_test::get_rendered_bounds(self, view_id)
     }
 
+    /// Maps a window-space point into this tree's layout space (see
+    /// [`view_tree_hit_test::window_to_tree`]).
+    pub(crate) fn window_to_tree(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        view_tree_hit_test::window_to_tree(self, x, y)
+    }
+
+    /// Where a tree-local point is painted, in window space (see
+    /// [`view_tree_hit_test::tree_to_window`]).
+    pub(crate) fn tree_to_window(&self, x: f32, y: f32) -> (f32, f32) {
+        view_tree_hit_test::tree_to_window(self, x, y)
+    }
+
     /// Gets the padding values for a view by its ID.
     pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
         self.get_style(view_id).map(|style| style.padding)

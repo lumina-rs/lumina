@@ -71,10 +71,10 @@ impl ViewTree {
     /// Returns true if the click handler consumed the event.
     pub fn dispatch_click(&mut self, view_id: ViewId) -> bool {
         // Get view position for the event coordinates (rendered bounds, so
-        // the synthesized screen position matches where the view is painted)
+        // the synthesized window position matches where the view is painted)
         let (x, y) = self
             .get_rendered_bounds(view_id)
-            .map(|r| (r.x, r.y))
+            .map(|r| self.tree_to_window(r.x, r.y))
             .unwrap_or((0.0, 0.0));
 
         let bounds = self.get_rendered_bounds(view_id);
@@ -211,19 +211,25 @@ impl ViewTree {
         let handlers = view.handlers.as_ref()?;
 
         // Compute local coordinates, view dimensions, and parent dimensions.
-        // Rendered bounds, not layout bounds: event.x/y are screen-space, so
-        // the box they're made local to must be the painted one — a view on
-        // a `subtree_scale`d canvas or mid NodeTransform slide reports local
-        // coordinates that line up with the cursor.
+        // Rendered bounds, not layout bounds: the box the point is made local
+        // to must be the painted one — a view on a `subtree_scale`d canvas or
+        // mid NodeTransform slide reports local coordinates that line up with
+        // the cursor. Those bounds are tree-local while event.x/y are
+        // window-space, so the point first sheds the tree transform — the
+        // offset an overlay layer (a popover) paints at — or every control
+        // inside that layer would read the press as far outside itself.
         let event = if let Some(bounds) = self.get_rendered_bounds(view_id) {
+            let (tree_x, tree_y) = self
+                .window_to_tree(event.x, event.y)
+                .unwrap_or((event.x, event.y));
             let (pw, ph) = self
                 .find_parent(view_id)
                 .and_then(|pid| self.get_rendered_bounds(pid))
                 .map(|pb| (pb.width, pb.height))
                 .unwrap_or((0.0, 0.0));
             PointerEvent {
-                local_x: event.x - bounds.x,
-                local_y: event.y - bounds.y,
+                local_x: tree_x - bounds.x,
+                local_y: tree_y - bounds.y,
                 view_width: bounds.width,
                 view_height: bounds.height,
                 parent_width: pw,
@@ -1168,9 +1174,13 @@ impl ViewTree {
             let parent_bounds = self
                 .find_parent(focused_id)
                 .and_then(|pid| self.get_rendered_bounds(pid));
+            let (x, y) = self.tree_to_window(
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            );
             let pointer_event = PointerEvent {
-                x: bounds.x + bounds.width / 2.0,
-                y: bounds.y + bounds.height / 2.0,
+                x,
+                y,
                 local_x: bounds.width / 2.0,
                 local_y: bounds.height / 2.0,
                 button: 0,
@@ -2174,7 +2184,7 @@ mod tests {
     };
     use crate::api::shortcuts::Key;
     use crate::api::{Style, View};
-    use crate::layout::InteractionContext;
+    use crate::layout::{InteractionContext, RenderTransform};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::Duration;
@@ -3852,6 +3862,44 @@ mod tests {
         let (lx, ly) = *local.lock().unwrap();
         assert!((lx - 30.0).abs() < 0.1, "local_x should be ~30.0, got {lx}");
         assert!((ly - 15.0).abs() < 0.1, "local_y should be ~15.0, got {ly}");
+    }
+
+    #[test]
+    fn handler_local_coordinates_undo_tree_render_transform() {
+        let seen = Arc::new(std::sync::Mutex::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
+        let seen_clone = seen.clone();
+
+        // An overlay layer (a popover) is a tree painted at an offset. Its
+        // handlers receive window-space pointer positions but tree-local
+        // bounds; local coordinates must reconcile the two, or a control
+        // inside the popover reads every press as far outside itself.
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_pointer_down(move |e: &PointerEvent| {
+                *seen_clone.lock().unwrap() = (e.x, e.y, e.local_x, e.local_y);
+                EventResult::Consume
+            });
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0).padding(20.0))
+            .child(btn);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 100.0).unwrap();
+        tree.set_transform(RenderTransform::with_offset(300.0, 200.0));
+        let mut state = InteractionContext::new();
+
+        // The button paints at (320, 220); press 30×15 inside it.
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(350.0, 235.0),
+            PointerEventKind::Down,
+        );
+
+        let (x, y, lx, ly) = *seen.lock().unwrap();
+        assert_eq!((x, y), (350.0, 235.0), "x/y stay window-space");
+        assert!((lx - 30.0).abs() < 0.1, "local_x should be 30, got {lx}");
+        assert!((ly - 15.0).abs() < 0.1, "local_y should be 15, got {ly}");
     }
 
     #[test]
