@@ -487,6 +487,16 @@ impl AxisState {
     }
 
     /// Physics tick for this axis.
+    fn is_at_rest(&self, max_scroll: f32, mode: OverscrollMode) -> bool {
+        let overscrolled = mode == OverscrollMode::Bounce
+            && (self.raw_offset < 0.0 || self.raw_offset > max_scroll);
+        self.velocity == 0.0
+            && self.scroll_target.is_none()
+            && self.glow_start == 0.0
+            && self.glow_end == 0.0
+            && !overscrolled
+    }
+
     fn tick(
         &mut self,
         now: f32,
@@ -1026,6 +1036,19 @@ impl Scroller {
             .tick(now, dt, self.content_height, self.viewport_height, dr, mode);
     }
 
+    /// Whether a tick would change nothing: no velocity, no animated target,
+    /// no glow decaying, and — under [`OverscrollMode::Bounce`] — nothing held
+    /// past an edge that the spring still has to return. A loop that wakes
+    /// only for work can sleep while this holds.
+    pub fn is_at_rest(&self) -> bool {
+        let mode = self.overscroll_mode;
+        self.vertical
+            .is_at_rest((self.content_height - self.viewport_height).max(0.0), mode)
+            && self
+                .horizontal
+                .is_at_rest((self.content_width - self.viewport_width).max(0.0), mode)
+    }
+
     /// Returns the vertical glow intensities (top, bottom) for [`OverscrollMode::Glow`].
     ///
     /// Both values range from 0.0 (no glow) to 1.0 (maximum glow).
@@ -1277,6 +1300,28 @@ mod reveal_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_rest_reports_pending_motion() {
+        let mut s = Scroller::new();
+        s.set_bounds(0.0, 0.0, 1000.0, 300.0);
+        assert!(s.is_at_rest(), "fresh scroller");
+
+        s.scroll_to(200.0, true);
+        assert!(!s.is_at_rest(), "an animated target is pending");
+        s.scroll_to(200.0, false);
+        assert!(s.is_at_rest(), "an instant jump settles at once");
+
+        s.set_velocity(50.0);
+        assert!(!s.is_at_rest(), "momentum is pending");
+        s.set_velocity(0.0);
+
+        s.set_overscroll_mode(OverscrollMode::Bounce);
+        s.set_offset(750.0);
+        assert!(!s.is_at_rest(), "held past the edge, the bounce is pending");
+        s.set_overscroll_mode(OverscrollMode::Clamp);
+        assert!(s.is_at_rest(), "clamp mode has no bounce to run");
+    }
 
     // =========================================================================
     // Apply / momentum / overscroll modes
