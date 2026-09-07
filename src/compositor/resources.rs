@@ -1364,6 +1364,25 @@ pub struct CompositorResources {
 }
 
 impl CompositorResources {
+    /// The vibrant text pipeline, created on first use.
+    ///
+    /// Vibrant text is a per-text style, not a renderer mode, so nothing
+    /// opts in ahead of time: the first vibrant instance accumulated in a
+    /// frame builds the pipeline. Prewarming via
+    /// [`Pipeline::VibrantText`](crate::backend::pipelines::Pipeline::VibrantText)
+    /// remains available to avoid a first-use hitch.
+    pub fn ensure_vibrant_text_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> &VibrantTextPipeline {
+        self.vibrant_text_pipeline.get_or_insert_with(|| {
+            let pipeline = VibrantTextPipeline::new(device, self.sdf_pipeline.surface_format());
+            pipeline.init_vertex_buffer(queue);
+            pipeline
+        })
+    }
+
     /// Backdrop regions this frame can actually blur and composite.
     ///
     /// A region needs both a blur workspace in the pool *and* a uniform slot in

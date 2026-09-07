@@ -1,6 +1,6 @@
 # Scroll Cache Follow-ups: Masked Backdrop Composition + Vibrant Text API
 
-**Status:** IN PROGRESS — slices A.1 and B.1 landed on `scroll-cache-followups`; B.2/B.3 open
+**Status:** IN PROGRESS — slices A.1, B.1 and B.2 landed on `scroll-cache-followups`; B.3 open
 **Worktree:** create as `<workspace>/lumina-scroll-cache-followups` (sibling of `lumina` — relative
 `path = "../lumina"` deps require it)
 **Prerequisite state:** the scroll content-layer cache plan is complete and merged
@@ -185,7 +185,11 @@ gone from the source).
   (compositor re-export), `TextContent.vibrant` + builders + `View` passthrough, the five
   construction sites threaded. Unit tests: config survives `TextContent` → scene generation →
   `PositionedText` (including the scroll-keyed and ghost paths); no GPU needed.
-- [ ] **Slice B.2** — Lazy pipeline + path symmetry. Auto-init on first vibrant text in both
+- [x] **Slice B.2** — Lazy pipeline + path symmetry. (Landed. One choke point:
+  `accumulate_vibrant_text_instances` is where every path's vibrant instances enter, so
+  `CompositorResources::ensure_vibrant_text_pipeline` runs there and in prewarm.
+  `enable_vibrant_text()` / `has_vibrant_text_support()` deleted; no sibling repo called them.
+  `VibrantTextPipelineNotInitialized` stays as the render passes' invariant check.) Auto-init on first vibrant text in both
   paths; delete `enable_vibrant_text()` and the plain-text fallback; migrate the existing
   vibrant tests off the prewarm boilerplate (including
   `vibrant_text_renders_inside_cached_container`, which currently prewarms by hand).

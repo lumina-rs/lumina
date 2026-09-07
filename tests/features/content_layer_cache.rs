@@ -1187,21 +1187,6 @@ fn vibrant_text_renders_inside_cached_container() {
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
 
-    // Vibrant text is opt-in (apps call enable_vibrant_text); prewarm the
-    // pipeline the way the renderer would.
-    {
-        let device = ctx.device().clone();
-        let queue = ctx.queue().clone();
-        ctx.compositor_mut()
-            .prewarm_pipelines(
-                &device,
-                &queue,
-                lumina::backend::pipelines::PipelineSet::empty()
-                    .with(lumina::backend::pipelines::Pipeline::VibrantText),
-            )
-            .expect("prewarm vibrant pipeline");
-    }
-
     // Vibrant text routed to the cached container.
     let text = PositionedText {
         view_id: View::new().id(),

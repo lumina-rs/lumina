@@ -910,11 +910,7 @@ impl Compositor {
                     }
                 }
                 Pipeline::VibrantText => {
-                    if resources.vibrant_text_pipeline.is_none() {
-                        let pipeline = VibrantTextPipeline::new(device, format);
-                        pipeline.init_vertex_buffer(queue);
-                        resources.vibrant_text_pipeline = Some(pipeline);
-                    }
+                    resources.ensure_vibrant_text_pipeline(device, queue);
                 }
                 Pipeline::Feedback => {
                     if resources.feedback_pipeline.is_none() {

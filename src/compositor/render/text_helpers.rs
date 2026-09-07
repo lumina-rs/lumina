@@ -176,6 +176,10 @@ pub(crate) fn accumulate_text_instances(
 ///
 /// Vibrant text is rendered with a special shader that samples the background
 /// for vibrancy effects. Uses the same text instance cache as plain text.
+///
+/// Every vibrant instance of every path (main, feedback, clipped, layer
+/// targets) passes through here, so this is where the vibrant pipeline is
+/// created on first use — the render passes that follow can rely on it.
 #[cfg(feature = "text")]
 pub(crate) fn accumulate_vibrant_text_instances(
     state: &mut CompositorState,
@@ -184,6 +188,11 @@ pub(crate) fn accumulate_vibrant_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
+    let device = state
+        .stored_device
+        .clone()
+        .ok_or(CompositorError::NotInitialized)?;
+    resources.ensure_vibrant_text_pipeline(&device, queue);
     let text_renderer = resources
         .text_renderer
         .as_mut()

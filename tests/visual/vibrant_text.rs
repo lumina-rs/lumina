@@ -8,13 +8,11 @@
 //! - Text on light backgrounds renders dark (secondary color)
 //! - Smooth transitions at luminance boundaries
 //!
-//! NOTE: VibrantText pipeline is NOT included in PipelineSet::standard().
-//! Users must explicitly enable it via:
-//!   .prewarm(PipelineSet::standard().with(Pipeline::VibrantText))
+//! The vibrant pipeline is not prewarmed here: it is created on first use,
+//! and these renders are also the check that first use works.
 
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-use lumina::backend::pipelines::{Pipeline, PipelineSet};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Quad, VibrantTextConfig};
 
@@ -77,11 +75,9 @@ fn golden_vibrant_text_adapts_to_background() {
     let ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create headless context");
 
-    // Create compositor with VibrantText pipeline explicitly enabled
     let mut compositor = Compositor::builder()
         .size(TEST_WIDTH, TEST_HEIGHT)
         .scale(1.0)
-        .prewarm(PipelineSet::standard().with(Pipeline::VibrantText))
         .with_text()
         .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
@@ -199,7 +195,6 @@ fn golden_vibrant_vs_normal_comparison() {
     let mut compositor = Compositor::builder()
         .size(TEST_WIDTH, TEST_HEIGHT)
         .scale(1.0)
-        .prewarm(PipelineSet::standard().with(Pipeline::VibrantText))
         .with_text()
         .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
@@ -350,7 +345,6 @@ fn golden_vibrant_alignment() {
     let mut compositor = Compositor::builder()
         .size(width, height)
         .scale(1.0)
-        .prewarm(PipelineSet::standard().with(Pipeline::VibrantText))
         .with_text()
         .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");

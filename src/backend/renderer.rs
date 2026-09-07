@@ -2488,58 +2488,6 @@ impl<'window> Renderer<'window> {
         self.compositor.clear_feedback()
     }
 
-    // ========================================================================
-    // Vibrant Text API
-    // ========================================================================
-
-    /// Enables vibrant (backdrop-adaptive) text support.
-    ///
-    /// Vibrant text automatically adapts its color based on the luminance of
-    /// the background behind it - rendering dark text on light backgrounds and
-    /// light text on dark backgrounds. This creates Apple-style vibrancy effects
-    /// for text that needs to remain readable over varying backgrounds.
-    ///
-    /// This compiles the VibrantText pipeline, which has some overhead:
-    /// - Extra GPU memory for the pipeline
-    /// - Scene texture rendering pass when vibrant text is queued
-    ///
-    /// After calling this, use `.vibrant_auto()` or `.vibrant(config)` on text:
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Enable vibrant text support (call once, typically at startup)
-    /// renderer.enable_vibrant_text()?;
-    ///
-    /// // Now vibrant text will work
-    /// renderer.text("Adaptive Text")
-    ///     .at(100.0, 100.0)
-    ///     .vibrant_auto()  // Auto-adapts to background
-    ///     .queue();
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if pipeline compilation fails.
-    pub fn enable_vibrant_text(&mut self) -> Result<(), RenderError> {
-        use crate::backend::pipelines::{Pipeline, PipelineSet};
-        self.compositor
-            .prewarm_pipelines(
-                &self.device,
-                &self.queue,
-                PipelineSet::empty().with(Pipeline::VibrantText),
-            )
-            .map_err(RenderError::from)
-    }
-
-    /// Returns true if vibrant text support is enabled.
-    pub fn has_vibrant_text_support(&self) -> bool {
-        self.compositor
-            .resources
-            .as_ref()
-            .is_some_and(|r| r.vibrant_text_pipeline.is_some())
-    }
-
     /// Enables all blur algorithm pipelines (Gaussian, Kawase, DualFilter).
     ///
     /// By default, only Kawase blur is enabled. Call this method if you need

@@ -20,10 +20,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 struct VibrantTextApp;
 
 impl App for VibrantTextApp {
-    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
-        // Enable vibrant text support (compiles the VibrantText pipeline)
-        renderer.enable_vibrant_text()?;
-
+    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Vibrant Text Demo");
         println!("Press Q or Escape to quit");
         Ok(())

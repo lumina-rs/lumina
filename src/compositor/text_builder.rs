@@ -265,9 +265,8 @@ impl<'c> TextBuilder<'c> {
     ///     .queue();
     /// ```
     ///
-    /// # Requirements
-    ///
-    /// Vibrant text requires the backdrop blur system to be enabled.
+    /// The vibrant pipeline is created the first time vibrant text renders;
+    /// nothing needs enabling ahead of time.
     #[inline]
     #[must_use]
     pub fn vibrant(mut self, config: VibrantTextConfig) -> Self {
