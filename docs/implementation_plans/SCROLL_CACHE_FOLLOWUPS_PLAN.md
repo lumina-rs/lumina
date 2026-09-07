@@ -52,10 +52,10 @@ already splits exactly along that line, and the existing pieces slot together:
   dimensions (`group_source_dims` = the container texture size). Sampling the scroll RTT with
   these regions is therefore *already correct* — it's what the plain backdrop-in-scroll arm
   does today.
-- **Composite side.** `BackdropCompositeTarget::AlphaMaskRtt { rtt_origin, pool_scale }`
+- **Composite side.** `BackdropCompositeTarget::Rtt { transform }` (an `RttCoordinateTransform`)
   translates composite geometry from "region space" into pool-texture space by subtracting an
-  origin and scaling by the pool ratio. Normally region space is window space and `rtt_origin`
-  is the window-space mask origin. With regions in scroll space, the *same mechanism* works
+  origin and scaling by the pool ratio. Normally region space is window space and the
+  transform's `origin` is the window-space mask origin. With regions in scroll space, the *same mechanism* works
   with `rtt_origin = mask_origin_px − scroll_texture_origin_px` — the mask origin expressed in
   scroll-RTT space. No new composite-target variant, no new shader work.
 
@@ -92,9 +92,9 @@ something this plan introduces or can fix from inside the RTT.
      partially composed in document order — same "blur doesn't see this group's own earlier
      strata" approximation the main path has, since its source `clipped_scene_target` also
      lacks them), `source_dims = (target.width, target.height)`, and composite target
-     `AlphaMaskRtt { view: pool rtt_view, rtt_dims: (tex_w, tex_h), rtt_origin: mask origin in
-     scroll space (saturating at 0 — a mask can start inside the overscan margin),
-     pool_scale }`;
+     `Rtt { view: pool rtt_view, transform }` with the transform's origin the mask origin in
+     scroll space (saturating at 0 — a mask can start inside the overscan margin) and the
+     usual pool scale / texture dims;
    - after strata → mask write + masked blit exactly as today.
 
 3. **Delete the warn.** Nothing about this combination is a caveat anymore.
@@ -202,9 +202,10 @@ gone from the source).
   is not an option — the uniform buffer is already written and indices distributed.
 - **Fractional mask origins (Part A).** The scroll texture origin is floored to whole physical
   pixels; the mask origin is not. The composite-side `rtt_origin` therefore may be fractional
-  in scroll space; `RttCoordinateTransform.origin` is f32 and handles it, but the
-  `AlphaMaskRtt.rtt_origin` field is `(u32, u32)` — check whether the u32 truncation there
-  matters at fractional-DPI before assuming it's fine (it was fine for window-space masks
+  in scroll space; `RttCoordinateTransform.origin` is f32 and handles it — the composite
+  target now carries that same transform, so there is no separate u32 origin to drift. Build it
+  through a constructor beside `alpha_mask_pool_px` so the origin the content pass shifts by
+  and the one the composite subtracts stay identical (window-space masks are fine
   because window-space mask origins were already `as u32`-truncated consistently on both
   sides). If it bites, widen the field to f32 — trivially safe, it feeds f32 math immediately.
 - **`layer_transform.rs` / ghost paths (Part B).** Frozen exit-ghost text and layer-transform

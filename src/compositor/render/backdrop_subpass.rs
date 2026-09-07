@@ -9,9 +9,10 @@
 //! This module provides [`run_backdrop_sub_pass`], a self-contained primitive
 //! that the clipped path can call between strata to encode the
 //! blit→blur→composite cycle for one stratum's worth of backdrop regions.
-//! It targets either the main scene texture or one of the RTT contexts the
-//! clipped path uses (alpha-mask RTT, scroll RTT), with the geometry
-//! translated into the target's local coordinate space at the call site.
+//! It targets either the main scene texture or one of the offscreen targets
+//! the clipped path renders into (an alpha-mask pool texture, a filter
+//! layer's RTT, a scroll RTT), re-expressing the geometry in that target's
+//! pixel space via [`RttCoordinateTransform`].
 //!
 //! # Calling contract
 //!
@@ -42,10 +43,133 @@ use crate::compositor::BlurAlgorithm;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
-use crate::compositor::resources::CompositorResources;
+use crate::compositor::resources::{AlphaMaskTargetPool, CompositorResources};
+use crate::layout::FilterRegion;
 
 use super::composite::{composite_region_standard, composite_region_standard_stencil};
 use super::params::CompositeGeometry;
+
+/// Coordinate transform from screen space into an offscreen composite target.
+///
+/// The material composite shader reads `in.position.xy` — pixels of whatever
+/// attachment it draws into — against uniforms that [`build_material_uniforms`]
+/// derives in screen physical pixels: `clip_rect` (the SDF mask and the
+/// displacement's local frame), `corner_radii`, and `source_rect` (the
+/// full-viewport UV map the effect-free copy pipeline samples through). When
+/// the composite lands in an RTT rather than the scene, each must be
+/// re-expressed in that RTT's pixels: a screen-space mask lands off position,
+/// and a screen-anchored `source_rect` makes the copy path read the wrong
+/// slice of the blur.
+///
+/// `target_pixel = (screen_pixel - origin) * pool_scale`, drawn over a
+/// viewport of `target_dims`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RttCoordinateTransform {
+    /// Screen position of the target's pixel `(0, 0)`, in physical pixels.
+    pub origin: (f32, f32),
+    /// Target pixels per screen pixel on each axis: `(1, 1)` for an
+    /// exact-size target, above 1 where a power-of-two pool texture is
+    /// stretched over a smaller box.
+    pub pool_scale: (f32, f32),
+    /// The target attachment's size — the composite pass's viewport.
+    pub target_dims: (u32, u32),
+}
+
+impl RttCoordinateTransform {
+    /// The alpha-mask pool texture for a mask box, in the pool's own
+    /// rounding: content renders stretched over the whole power-of-two
+    /// texture, its origin truncated to a whole pixel exactly as the
+    /// alpha-mask arm's `viewport_offset` is.
+    ///
+    /// `mask_bounds` is the mask's `[x, y, w, h]` in logical pixels. The
+    /// upfront uniform prep builds its transform here and the alpha-mask arm
+    /// builds the same one from its pixel geometry
+    /// ([`alpha_mask_pool_px`](Self::alpha_mask_pool_px)), so the uniforms
+    /// and the composite geometry cannot disagree about where the texture's
+    /// pixels sit.
+    pub fn alpha_mask_pool(mask_bounds: [f32; 4], scale: f32) -> Self {
+        let [x, y, w, h] = mask_bounds;
+        Self::alpha_mask_pool_px(
+            ((x * scale) as u32, (y * scale) as u32),
+            ((w * scale).ceil() as u32, (h * scale).ceil() as u32),
+        )
+    }
+
+    /// [`alpha_mask_pool`](Self::alpha_mask_pool) from the mask's whole-pixel
+    /// origin and size — the values the alpha-mask arm already holds.
+    pub fn alpha_mask_pool_px(mask_origin: (u32, u32), mask_dims: (u32, u32)) -> Self {
+        let (mask_w, mask_h) = (mask_dims.0.max(1), mask_dims.1.max(1));
+        let (tex_w, tex_h) = AlphaMaskTargetPool::texture_dims_for(mask_w, mask_h);
+        Self {
+            origin: (mask_origin.0 as f32, mask_origin.1 as f32),
+            pool_scale: (tex_w as f32 / mask_w as f32, tex_h as f32 / mask_h as f32),
+            target_dims: (tex_w, tex_h),
+        }
+    }
+
+    /// A filter layer's exact-size RTT: the element box grown by the chain's
+    /// spatial padding, at 1:1 with the screen. The filter arm renders the
+    /// subtree with this origin as its `viewport_offset`, so a backdrop
+    /// composited through this transform lands under the layer's own quads.
+    pub fn filter_layer(filter: &FilterRegion, scale: f32) -> Self {
+        let [bx, by, bw, bh] = filter.bounds;
+        let [pad_l, pad_t, pad_r, pad_b] = filter.chain.spatial_padding();
+        Self {
+            origin: ((bx - pad_l) * scale, (by - pad_t) * scale),
+            pool_scale: (1.0, 1.0),
+            target_dims: (
+                (((bw + pad_l + pad_r) * scale).ceil() as u32).max(1),
+                (((bh + pad_t + pad_b) * scale).ceil() as u32).max(1),
+            ),
+        }
+    }
+
+    /// Maps a screen-space `[x, y, w, h]` into target pixels.
+    pub fn rect_to_target(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let (ox, oy) = self.origin;
+        let (sx, sy) = self.pool_scale;
+        [(x - ox) * sx, (y - oy) * sy, w * sx, h * sy]
+    }
+
+    /// Maps a whole-pixel screen rect into target pixels, truncating the
+    /// origin and rounding the extent up — the rounding the alpha-mask arm
+    /// applies to its content scissors, so a composite and the quads it sits
+    /// under cover the same pixels.
+    pub fn pixel_rect_to_target(&self, rect: [u32; 4]) -> [u32; 4] {
+        let (ox, oy) = self.origin;
+        let (sx, sy) = self.pool_scale;
+        [
+            ((rect[0] as f32 - ox) * sx).max(0.0) as u32,
+            ((rect[1] as f32 - oy) * sy).max(0.0) as u32,
+            (rect[2] as f32 * sx).ceil() as u32,
+            (rect[3] as f32 * sy).ceil() as u32,
+        ]
+    }
+
+    /// Radius scale: the geometric mean of the two axes. The pool's
+    /// non-square stretch is slight, and this matches how the SDF content
+    /// itself stretches in the same texture.
+    pub fn radius_scale(&self) -> f32 {
+        let (sx, sy) = self.pool_scale;
+        (sx * sy).sqrt()
+    }
+
+    /// Re-expresses screen-space composite geometry in target pixels. The draw
+    /// rects move and scale, the radii scale, and `source_rect` is re-anchored
+    /// on the target-space scissor over the target viewport so the copy path's
+    /// full-viewport UV map still lands the region on its slice of the blur.
+    fn apply(&self, geometry: CompositeGeometry, expanded: &ExpandedRect) -> CompositeGeometry {
+        let (tw, th) = self.target_dims;
+        let anchor = self.rect_to_target(geometry.scissor_rect.map(|v| v as f32));
+        let rs = self.radius_scale();
+        CompositeGeometry {
+            source_rect: expanded.adjusted_source_rect_for_scissor(anchor, (tw as f32, th as f32)),
+            scissor_rect: self.pixel_rect_to_target(geometry.scissor_rect),
+            physical_rect: self.pixel_rect_to_target(geometry.physical_rect),
+            corner_radii: geometry.corner_radii.map(|r| r * rs),
+        }
+    }
+}
 
 /// Builds a [`MaterialUniforms`] for one backdrop region.
 ///
@@ -57,24 +181,10 @@ use super::params::CompositeGeometry;
 /// Called once per region during the upfront preparation step. The returned
 /// uniforms are collected into a `Vec` and passed to
 /// [`MaterialPipeline::prepare_region_uniforms`] exactly once per frame.
-/// Coordinate transform for regions compositing into an alpha-mask RTT.
 ///
-/// The material composite shader uses `in.position.xy` (pool-texture pixels)
-/// against `clip_rect` (normally screen pixels). When the composite targets
-/// an alpha-mask RTT, the clip_rect must be translated and scaled to match
-/// the pool-texture coordinate space so the shader's SDF masking and
-/// displacement compute correct local UVs.
-///
-/// The transform is: `pool_pixel = (screen_pixel - origin) * scale`
-/// where `origin` is `(mask_x, mask_y)` in physical pixels and `scale`
-/// is `(tex_w / mask_w, tex_h / mask_h)`.
-pub(crate) struct RttCoordinateTransform {
-    /// Alpha-mask origin in physical pixels: `(mask_x, mask_y)`.
-    pub origin: (f32, f32),
-    /// Pool-texture / mask-dimension ratio: `(tex_w/mask_w, tex_h/mask_h)`.
-    pub pool_scale: (f32, f32),
-}
-
+/// `rtt_transform` re-expresses every coordinate-dependent field in an
+/// offscreen target's pixels when the region composites into one; it must be
+/// the transform the sub-pass's [`BackdropCompositeTarget::Rtt`] carries.
 pub(crate) fn build_material_uniforms(
     region: &BackdropRegion,
     scale: f32,
@@ -84,66 +194,28 @@ pub(crate) fn build_material_uniforms(
 ) -> MaterialUniforms {
     let config = &region.config;
     let (source_w, source_h) = source_dims_physical;
-    let logical_width = source_w as f32 / scale;
-    let logical_height = source_h as f32 / scale;
+    let logical_size = (source_w as f32 / scale, source_h as f32 / scale);
 
-    // Use the AABB of the rotated rect so the blit covers the full rotated shape
-    // and the physical/scissor rects contain all fragments that need compositing.
+    // The AABB of the rotated rect: the blit covers the full rotated shape and
+    // the physical/scissor rects contain every fragment to composite.
     let aabb = region.aabb();
-    let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
     let expanded = ExpandedRect::new(
-        aabb_rect,
+        [aabb.0, aabb.1, aabb.2, aabb.3],
         config.blur_radius,
-        (logical_width, logical_height),
+        logical_size,
     );
+    let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, &expanded);
 
-    let (rx, ry, rw, rh) = aabb;
-    let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
-    let physical_rect = [
-        physical_rect_f[0] as u32,
-        physical_rect_f[1] as u32,
-        physical_rect_f[2].ceil() as u32,
-        physical_rect_f[3].ceil() as u32,
-    ];
+    // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
+    // centered at the region center. The shader counter-rotates frag_pos
+    // by -rotation before SDF evaluation.
+    let (urx, ury, urw, urh) = region.bounds();
+    let mut clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
 
-    // Displacement-expanded scissor for the composite pass.
-    let scissor_rect = if config.displacement_strength > 0.001 {
-        let effective_strength = config
-            .displacement_strength
-            .max(config.displacement_edge_strength);
-        let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
-        let region_size = rw.max(rh);
-        let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
-        let padding = displacement_padding * scale;
-        let sx = (physical_rect_f[0] - padding).max(0.0);
-        let sy = (physical_rect_f[1] - padding).max(0.0);
-        let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(source_w as f32);
-        let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(source_h as f32);
-        [
-            sx as u32,
-            sy as u32,
-            (sr - sx).ceil() as u32,
-            (sb - sy).ceil() as u32,
-        ]
-    } else {
-        physical_rect
-    };
-
-    let scissor_rect_f = [
-        scissor_rect[0] as f32,
-        scissor_rect[1] as f32,
-        scissor_rect[2] as f32,
-        scissor_rect[3] as f32,
-    ];
-    let adjusted_source_rect = expanded
-        .adjusted_source_rect_for_scissor(scissor_rect_f, (source_w as f32, source_h as f32));
-
-    let physical_corner_radii = [
-        region.corner_radii[0] * scale,
-        region.corner_radii[1] * scale,
-        region.corner_radii[2] * scale,
-        region.corner_radii[3] * scale,
-    ];
+    if let Some(xform) = rtt_transform {
+        geometry = xform.apply(geometry, &expanded);
+        clip_rect = xform.rect_to_target(clip_rect);
+    }
 
     let composite_uv = expanded.composite_uv_rect();
 
@@ -157,13 +229,9 @@ pub(crate) fn build_material_uniforms(
         config.blue_noise,
         time,
     );
-    uniform.source_rect = adjusted_source_rect;
-    // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
-    // centered at the region center. The shader counter-rotates frag_pos
-    // by -rotation before SDF evaluation.
-    let (urx, ury, urw, urh) = region.bounds();
-    uniform.clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
-    uniform.corner_radii = physical_corner_radii;
+    uniform.source_rect = geometry.source_rect;
+    uniform.clip_rect = clip_rect;
+    uniform.corner_radii = geometry.corner_radii;
     uniform.corner_smoothing = [
         config.corner_smoothing,
         config.displacement_edge_strength,
@@ -189,32 +257,6 @@ pub(crate) fn build_material_uniforms(
     uniform.rotation = region.rotation;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.glass_tint_color = config.glass_tint_color.into();
-
-    // For alpha-mask RTT targets, transform clip_rect and corner_radii from
-    // screen-space physical pixels to pool-texture pixel coordinates. The
-    // material shader's in.position.xy is in pool-texture space, so all
-    // coordinate-dependent uniform fields must match that space.
-    if let Some(xform) = rtt_transform {
-        let (ox, oy) = xform.origin;
-        let (sx, sy) = xform.pool_scale;
-        uniform.clip_rect = [
-            (uniform.clip_rect[0] - ox) * sx,
-            (uniform.clip_rect[1] - oy) * sy,
-            uniform.clip_rect[2] * sx,
-            uniform.clip_rect[3] * sy,
-        ];
-        // Scale corner_radii to match the pool-texture coordinate space.
-        // Use the geometric mean of the two axes; the visual difference
-        // from non-square pool scaling is negligible and matches the SDF
-        // content's own stretching in the same pool texture.
-        let rs = (sx * sy).sqrt();
-        uniform.corner_radii = [
-            uniform.corner_radii[0] * rs,
-            uniform.corner_radii[1] * rs,
-            uniform.corner_radii[2] * rs,
-            uniform.corner_radii[3] * rs,
-        ];
-    }
 
     uniform
 }
@@ -242,20 +284,14 @@ pub(crate) enum BackdropCompositeTarget<'a> {
         clip_rect: Option<[u32; 4]>,
         stencil_test: Option<StencilTestParams<'a>>,
     },
-    /// Composite into an alpha-mask group's RTT. Coordinates are translated
-    /// from screen-space to pool-texture pixel space: first subtract
-    /// `rtt_origin` (mask_x, mask_y), then scale by `pool_scale`
-    /// (tex_w/mask_w, tex_h/mask_h). The pool texture may be larger than
-    /// the mask dimensions due to power-of-2 rounding.
-    ///
-    /// `rtt_dims` must be the pool texture dimensions `(tex_w, tex_h)`,
-    /// not the mask dimensions, so the composite viewport matches the
-    /// actual attachment size.
-    AlphaMaskRtt {
+    /// Composite into an offscreen layer addressed through `transform`: an
+    /// alpha-mask group's pool texture, or a filter layer's exact-size RTT.
+    /// Screen-space geometry and uniforms are re-expressed in the layer's
+    /// pixels (see [`RttCoordinateTransform`]); the attachment must be
+    /// `transform.target_dims` in size.
+    Rtt {
         view: &'a wgpu::TextureView,
-        rtt_dims: (u32, u32),
-        rtt_origin: (u32, u32),
-        pool_scale: (f32, f32),
+        transform: RttCoordinateTransform,
     },
     /// Composite into a scroll container's RTT. The caller pre-translates
     /// backdrop regions into the RTT's own coordinate space (see the region
@@ -523,7 +559,7 @@ fn encode_one_region(
         source_h_phys,
         &expanded,
     );
-    let (target_view, target_dims, geometry) = translate_for_target(target, geometry);
+    let (target_view, target_dims, geometry) = translate_for_target(target, geometry, &expanded);
 
     // Dispatch to stencil or standard composite based on target variant.
     if let BackdropCompositeTarget::Scene {
@@ -736,23 +772,19 @@ fn compute_composite_geometry(
     }
 }
 
-/// Translates a screen-space [`CompositeGeometry`] into the target's local
-/// coordinate space. Returns the texture view, the target's dimensions
-/// (in physical pixels), and the translated geometry.
+/// Resolves the target's view and viewport, and re-expresses screen-space
+/// [`CompositeGeometry`] in the target's pixels.
 ///
-/// For [`BackdropCompositeTarget::Scene`] and
-/// [`BackdropCompositeTarget::ScrollRtt`], no translation is needed — both
-/// targets use screen-space addressing. For
-/// [`BackdropCompositeTarget::AlphaMaskRtt`], `physical_rect.xy` and
-/// `scissor_rect.xy` are subtracted by `rtt_origin` so the composite lands
-/// at the right pixel within the smaller mask RTT.
-///
-/// The Scene case also intersects the displacement-expanded scissor with
-/// the group's `clip_rect` (if any), so a backdrop quad inside a
-/// scissor-clipped group doesn't bleed past its parent's clip.
+/// [`BackdropCompositeTarget::Scene`] and [`BackdropCompositeTarget::ScrollRtt`]
+/// are screen-addressed, so the geometry passes through — the Scene case only
+/// intersects the displacement-expanded scissor with the group's `clip_rect`
+/// (if any), so a backdrop quad inside a scissor-clipped group doesn't bleed
+/// past its parent's clip. [`BackdropCompositeTarget::Rtt`] applies its
+/// [`RttCoordinateTransform`].
 fn translate_for_target<'a>(
     target: &BackdropCompositeTarget<'a>,
     geometry: CompositeGeometry,
+    expanded: &ExpandedRect,
 ) -> (&'a wgpu::TextureView, (u32, u32), CompositeGeometry) {
     match target {
         BackdropCompositeTarget::Scene {
@@ -772,40 +804,17 @@ fn translate_for_target<'a>(
             };
             (view, *physical_dims, translated)
         }
-        BackdropCompositeTarget::AlphaMaskRtt {
+        BackdropCompositeTarget::Rtt { view, transform } => (
             view,
-            rtt_dims,
-            rtt_origin,
-            pool_scale,
-        } => {
-            let (ox, oy) = *rtt_origin;
-            let (sx, sy) = *pool_scale;
-            let translated = CompositeGeometry {
-                physical_rect: translate_and_scale(geometry.physical_rect, (ox, oy), (sx, sy)),
-                scissor_rect: translate_and_scale(geometry.scissor_rect, (ox, oy), (sx, sy)),
-                ..geometry
-            };
-            (view, *rtt_dims, translated)
-        }
+            transform.target_dims,
+            transform.apply(geometry, expanded),
+        ),
         BackdropCompositeTarget::ScrollRtt {
             view,
             physical_dims,
             stencil_test: _,
         } => (view, *physical_dims, geometry),
     }
-}
-
-/// Translates a rect by subtracting `origin`, then scales by `pool_scale`.
-/// Used for alpha-mask RTT targets where pool textures are power-of-2 rounded
-/// and larger than the mask dimensions.
-fn translate_and_scale(rect: [u32; 4], origin: (u32, u32), pool_scale: (f32, f32)) -> [u32; 4] {
-    let (ox, oy) = origin;
-    let (sx, sy) = pool_scale;
-    let x = (rect[0].saturating_sub(ox) as f32 * sx) as u32;
-    let y = (rect[1].saturating_sub(oy) as f32 * sy) as u32;
-    let w = (rect[2] as f32 * sx).ceil() as u32;
-    let h = (rect[3] as f32 * sy).ceil() as u32;
-    [x, y, w, h]
 }
 
 /// Returns the intersection of two `[x, y, w, h]` rects in physical pixels.
@@ -867,6 +876,167 @@ mod tests {
         assert!(
             result[2] == 0 || result[3] == 0,
             "expected empty rect, got {result:?}"
+        );
+    }
+
+    use crate::api::{Filter, FilterChain};
+    use crate::compositor::config::BackdropConfig;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    /// Where the copy pipeline samples for the fragment at `(px, py)` of a
+    /// `viewport`-sized pass: `source_rect.xy + base_uv * source_rect.zw`,
+    /// the vertex stage's mapping.
+    fn sample_uv(g: &CompositeGeometry, px: f32, py: f32, viewport: (f32, f32)) -> [f32; 2] {
+        [
+            g.source_rect[0] + (px / viewport.0) * g.source_rect[2],
+            g.source_rect[1] + (py / viewport.1) * g.source_rect[3],
+        ]
+    }
+
+    fn screen_geometry(
+        region: &BackdropRegion,
+        source: (u32, u32),
+    ) -> (CompositeGeometry, ExpandedRect) {
+        let aabb = region.aabb();
+        let expanded = ExpandedRect::new(
+            [aabb.0, aabb.1, aabb.2, aabb.3],
+            region.config.blur_radius,
+            (source.0 as f32, source.1 as f32),
+        );
+        (
+            compute_composite_geometry(region, 1.0, source.0, source.1, &expanded),
+            expanded,
+        )
+    }
+
+    /// A 1:1 target shifts the draw rects by its origin, leaves the radii
+    /// alone, and re-anchors `source_rect` so the target-space scissor edges
+    /// sample the same blur texels the screen-space ones did — the region's
+    /// own slice, not a viewport-relative slice of it.
+    #[test]
+    fn exact_transform_shifts_geometry_and_reanchors_source_rect() {
+        let region = BackdropRegion::new_rounded(
+            100.0,
+            80.0,
+            50.0,
+            40.0,
+            [6.0; 4],
+            BackdropConfig::default(),
+        );
+        let (screen, expanded) = screen_geometry(&region, (400, 300));
+        let xform = RttCoordinateTransform {
+            origin: (60.0, 50.0),
+            pool_scale: (1.0, 1.0),
+            target_dims: (160, 128),
+        };
+        let target = xform.apply(screen, &expanded);
+
+        let [sx, sy, sw, sh] = screen.scissor_rect;
+        assert_eq!(target.scissor_rect, [sx - 60, sy - 50, sw, sh]);
+        let [px, py, pw, ph] = screen.physical_rect;
+        assert_eq!(target.physical_rect, [px - 60, py - 50, pw, ph]);
+        assert_eq!(target.corner_radii, screen.corner_radii);
+
+        let corners = [
+            (0.0, 0.0),
+            (sw as f32, 0.0),
+            (0.0, sh as f32),
+            (sw as f32, sh as f32),
+        ];
+        for (dx, dy) in corners {
+            let on_screen = sample_uv(&screen, sx as f32 + dx, sy as f32 + dy, (400.0, 300.0));
+            let in_target = sample_uv(
+                &target,
+                (sx - 60) as f32 + dx,
+                (sy - 50) as f32 + dy,
+                (160.0, 128.0),
+            );
+            assert!(
+                close(on_screen[0], in_target[0]) && close(on_screen[1], in_target[1]),
+                "corner ({dx}, {dy}): screen samples {on_screen:?}, target samples {in_target:?}"
+            );
+        }
+        let top_left = sample_uv(&target, (sx - 60) as f32, (sy - 50) as f32, (160.0, 128.0));
+        assert!(
+            close(top_left[0], expanded.uv_offset[0]) && close(top_left[1], expanded.uv_offset[1]),
+            "scissor origin must sample the region's own slice of the blur: {top_left:?} vs {:?}",
+            expanded.uv_offset
+        );
+    }
+
+    /// The screen-anchored `source_rect` is *not* reusable in a target of a
+    /// different size — the very drift the transform exists to remove.
+    #[test]
+    fn screen_source_rect_misplaces_in_a_smaller_target() {
+        let region = BackdropRegion::new(100.0, 80.0, 50.0, 40.0, BackdropConfig::default());
+        let (screen, _) = screen_geometry(&region, (400, 300));
+        let [sx, sy, ..] = screen.scissor_rect;
+        let anchored = sample_uv(&screen, sx as f32, sy as f32, (400.0, 300.0));
+        let reused = sample_uv(&screen, (sx - 60) as f32, (sy - 50) as f32, (160.0, 128.0));
+        assert!(
+            !close(anchored[0], reused[0]) || !close(anchored[1], reused[1]),
+            "a screen-space source rect happened to coincide; pick a target size where it can't"
+        );
+    }
+
+    /// Pool targets stretch: a mask box maps onto the whole power-of-two
+    /// texture, with the pool's 64 px floor and a whole-pixel origin.
+    #[test]
+    fn alpha_mask_pool_transform_matches_the_pool_rounding() {
+        let xform = RttCoordinateTransform::alpha_mask_pool([10.5, 20.0, 40.0, 30.0], 1.0);
+        assert_eq!(xform.origin, (10.0, 20.0));
+        assert_eq!(xform.target_dims, (64, 64));
+        assert!(close(xform.pool_scale.0, 1.6) && close(xform.pool_scale.1, 64.0 / 30.0));
+
+        let [x, y, w, h] = xform.rect_to_target([10.0, 20.0, 40.0, 30.0]);
+        assert!(close(x, 0.0) && close(y, 0.0) && close(w, 64.0) && close(h, 64.0));
+
+        let hidpi = RttCoordinateTransform::alpha_mask_pool([10.0, 20.0, 40.0, 30.0], 2.0);
+        assert_eq!(hidpi.origin, (20.0, 40.0));
+        assert_eq!(hidpi.target_dims, (128, 64));
+        assert_eq!(
+            hidpi,
+            RttCoordinateTransform::alpha_mask_pool_px((20, 40), (80, 60)),
+            "the arm's pixel-geometry constructor must agree with the prep's"
+        );
+    }
+
+    /// A filter layer's target is the padded element box at 1:1, at the
+    /// origin the filter arm shifts its subtree by.
+    #[test]
+    fn filter_layer_transform_is_the_padded_box() {
+        let filter = FilterRegion {
+            chain: FilterChain::new(Filter::Blur(4.0)),
+            bounds: [24.0, 24.0, 32.0, 32.0],
+        };
+        let xform = RttCoordinateTransform::filter_layer(&filter, 2.0);
+        assert_eq!(xform.pool_scale, (1.0, 1.0));
+        assert_eq!(
+            xform.origin,
+            (24.0, 24.0),
+            "3σ = 12 logical px of padding at 2×"
+        );
+        assert_eq!(xform.target_dims, (112, 112));
+        assert_eq!(xform.radius_scale(), 1.0);
+    }
+
+    /// Pixel rects truncate their origin and round their extent up, so a
+    /// composite covers at least the pixels its content stratum drew.
+    #[test]
+    fn pixel_rect_to_target_truncates_origin_and_rounds_extent_up() {
+        let xform = RttCoordinateTransform {
+            origin: (10.0, 10.0),
+            pool_scale: (1.5, 1.5),
+            target_dims: (64, 64),
+        };
+        assert_eq!(xform.pixel_rect_to_target([13, 13, 10, 10]), [4, 4, 15, 15]);
+        assert_eq!(
+            xform.pixel_rect_to_target([2, 2, 10, 10]),
+            [0, 0, 15, 15],
+            "a rect starting left of the target clamps to its edge"
         );
     }
 
