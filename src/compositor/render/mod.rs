@@ -871,7 +871,7 @@ impl Compositor {
                 usize,
                 u32,
                 u32,
-                crate::compositor::state::VibrantTextConfig,
+                crate::api::text_content::VibrantTextConfig,
             )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
@@ -1361,7 +1361,7 @@ impl Compositor {
                 usize,
                 u32,
                 u32,
-                crate::compositor::state::VibrantTextConfig,
+                crate::api::text_content::VibrantTextConfig,
             )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
@@ -1765,7 +1765,7 @@ impl Compositor {
                 usize,
                 u32,
                 u32,
-                crate::compositor::state::VibrantTextConfig,
+                crate::api::text_content::VibrantTextConfig,
             )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
@@ -2350,7 +2350,7 @@ impl Compositor {
                 usize,
                 u32,
                 u32,
-                crate::compositor::state::VibrantTextConfig,
+                crate::api::text_content::VibrantTextConfig,
             )> = Vec::new();
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {

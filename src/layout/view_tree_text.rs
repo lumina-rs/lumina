@@ -316,7 +316,7 @@ fn generate_text_recursive(
             clip_bounds,
             shadow: tc.shadow,
             outline: tc.outline,
-            vibrant: None,
+            vibrant: tc.vibrant,
             font_family: tc.font_family.clone(),
             letter_spacing: tc.letter_spacing,
             font_weight: tc.weight.map(|w| w.to_value()),
@@ -679,7 +679,7 @@ fn generate_clipped_text_recursive(
             clip_bounds,
             shadow: tc.shadow,
             outline: tc.outline,
-            vibrant: None,
+            vibrant: tc.vibrant,
             font_family: tc.font_family.clone(),
             letter_spacing: tc.letter_spacing,
             font_weight: tc.weight.map(|w| w.to_value()),
@@ -779,6 +779,7 @@ fn generate_clipped_text_recursive(
 mod tests {
     use super::*;
     use crate::api::StyleOverride;
+    use crate::api::text_content::VibrantTextConfig;
     use crate::api::{Style, View};
     use crate::layout::TextMeasurer;
     use crate::layout::view_tree::ViewTree;
@@ -817,6 +818,33 @@ mod tests {
         let tree = make_tree_with_text(root, 100.0, 100.0);
         let items = generate_positioned_text(&tree, None, true);
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn vibrant_config_reaches_positioned_text() {
+        let config = VibrantTextConfig::with_colors([0.9, 0.95, 1.0, 1.0], [0.05, 0.1, 0.15, 1.0]);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Adaptive")
+            .text_vibrant(config);
+        let tree = make_tree_with_text(root, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].vibrant, Some(config));
+
+        let plain = View::new()
+            .style(Style::new().width(200.0).height(50.0))
+            .text("Plain");
+        let tree = make_tree_with_text(plain, 200.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items[0].vibrant, None);
+    }
+
+    #[test]
+    fn text_vibrant_auto_creates_text_content() {
+        let view = View::new().text_vibrant_auto();
+        let tc = view.text_content.as_ref().expect("text content created");
+        assert_eq!(tc.vibrant, Some(VibrantTextConfig::default()));
     }
 
     #[test]

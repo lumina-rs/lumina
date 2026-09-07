@@ -868,76 +868,8 @@ impl SortedRenderData {
     }
 }
 
-/// Configuration for vibrant (backdrop-adaptive) text rendering.
-///
-/// Vibrant text automatically adjusts its color based on the luminance
-/// of the backdrop behind it, similar to Apple's vibrancy text effects.
-///
-/// # Example
-///
-/// ```ignore
-/// compositor.text("Menu Item")
-///     .at(100.0, 50.0)
-///     .vibrant(VibrantTextConfig::default())
-///     .queue();
-/// ```
-///
-/// Always available — this is a plain POD config type with no cosmic-text
-/// dependency. It's referenced from `PositionedText` in `layout::types`,
-/// which is built unconditionally, so gating the struct would cascade
-/// across the whole layout module for no benefit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VibrantTextConfig {
-    /// Primary color used for dark backgrounds (usually white/light).
-    pub primary_color: [f32; 4],
-    /// Secondary color used for light backgrounds (usually dark).
-    pub secondary_color: [f32; 4],
-    /// Minimum luminance threshold (below this, use primary color).
-    /// Default: 0.3
-    pub lum_min: f32,
-    /// Maximum luminance threshold (above this, use secondary color).
-    /// Default: 0.7
-    pub lum_max: f32,
-    /// Contrast boost factor (0.0-1.0) for improved readability.
-    /// Default: 0.2
-    pub contrast_boost: f32,
-}
-
-impl Default for VibrantTextConfig {
-    fn default() -> Self {
-        Self {
-            primary_color: [1.0, 1.0, 1.0, 1.0], // White for dark backgrounds
-            secondary_color: [0.1, 0.1, 0.1, 1.0], // Dark for light backgrounds
-            lum_min: 0.3,
-            lum_max: 0.7,
-            contrast_boost: 0.2,
-        }
-    }
-}
-
-impl VibrantTextConfig {
-    /// Creates a new VibrantTextConfig with custom colors.
-    pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {
-        Self {
-            primary_color: primary,
-            secondary_color: secondary,
-            ..Default::default()
-        }
-    }
-
-    /// Sets the luminance thresholds.
-    pub fn with_thresholds(mut self, min: f32, max: f32) -> Self {
-        self.lum_min = min;
-        self.lum_max = max;
-        self
-    }
-
-    /// Sets the contrast boost factor.
-    pub fn with_contrast_boost(mut self, boost: f32) -> Self {
-        self.contrast_boost = boost;
-        self
-    }
-}
+#[cfg(feature = "text")]
+use crate::api::text_content::VibrantTextConfig;
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
 use crate::compositor::config::BackdropConfig;

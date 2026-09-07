@@ -8695,6 +8695,62 @@ fn scene_cache_multiple_scroll_containers_invalidate_independently() {
     );
 }
 
+/// A vibrant config set on a `View` must reach the `PositionedText` the
+/// clipped scene emits — through the plain path and the scroll-keyed path
+/// alike, since the compositor routes vibrant text by that field.
+#[test]
+fn vibrant_text_config_survives_clipped_scene_generation() {
+    use crate::api::text_content::VibrantTextConfig;
+
+    let config = VibrantTextConfig::with_colors([0.9, 0.95, 1.0, 1.0], [0.05, 0.1, 0.15, 1.0])
+        .with_contrast_boost(0.35);
+    let scroller = View::new()
+        .key("scroller")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new()
+                .style(Style::new().width(200.0).height(40.0))
+                .text("Scrolled")
+                .text_vibrant(config),
+        );
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(
+            View::new()
+                .style(Style::new().width(200.0).height(40.0))
+                .text("Static")
+                .text_vibrant_auto(),
+        )
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+    let state = InteractionContext::new();
+    let scene =
+        tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
+
+    let by_text = |needle: &str| {
+        scene
+            .text
+            .iter()
+            .find(|t| t.text == needle)
+            .unwrap_or_else(|| panic!("{needle:?} text emitted"))
+    };
+    let static_text = by_text("Static");
+    assert_eq!(static_text.vibrant, Some(VibrantTextConfig::default()));
+    assert_eq!(static_text.scroll_container_key, None);
+
+    let scrolled = by_text("Scrolled");
+    assert_eq!(scrolled.vibrant, Some(config));
+    assert_eq!(scrolled.scroll_container_key.as_deref(), Some("scroller"));
+}
+
 /// Builds a 200×100 cached scroll container holding a 200×600 column and
 /// returns `(tree, container_key)`. Vertical-only scrollable content.
 fn overscan_tree() -> ViewTree {

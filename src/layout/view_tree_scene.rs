@@ -1107,7 +1107,7 @@ fn generate_clipped_scene_recursive(
             clip_bounds,
             shadow: tc.shadow,
             outline: tc.outline,
-            vibrant: None,
+            vibrant: tc.vibrant,
             font_family: tc.font_family.clone(),
             letter_spacing: tc.letter_spacing,
             font_weight: tc.weight.map(|w| w.to_value()),

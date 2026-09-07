@@ -687,7 +687,7 @@ pub(crate) fn generate_edit_decoration_quads(
 #[cfg(feature = "text")]
 pub(crate) fn convert_batch_ranges(
     text_batch_ranges: &[(usize, u32, u32, u32, u32)],
-    vibrant_batch_ranges: &[(usize, u32, u32, crate::compositor::state::VibrantTextConfig)],
+    vibrant_batch_ranges: &[(usize, u32, u32, crate::api::text_content::VibrantTextConfig)],
 ) -> HashMap<usize, TextBatchRange> {
     let mut result: HashMap<usize, TextBatchRange> = HashMap::new();
 

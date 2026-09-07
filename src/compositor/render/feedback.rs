@@ -9,11 +9,11 @@
 use std::sync::Arc;
 
 #[cfg(feature = "text")]
+use crate::api::text_content::VibrantTextConfig;
+#[cfg(feature = "text")]
 use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
-#[cfg(feature = "text")]
-use crate::compositor::state::VibrantTextConfig;
 
 use super::FeedbackTarget;
 #[cfg(feature = "text")]

@@ -2675,7 +2675,7 @@ impl Compositor {
                 usize,
                 u32,
                 u32,
-                crate::compositor::state::VibrantTextConfig,
+                crate::api::text_content::VibrantTextConfig,
             )> = Vec::new();
             self.state.scaled_text_buffer.clear();
             self.state.scaled_styled_text_buffer.clear();
@@ -3955,7 +3955,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         start: u32,
         count: u32,
-        config: &crate::compositor::state::VibrantTextConfig,
+        config: &crate::api::text_content::VibrantTextConfig,
         is_first: bool,
         width: u32,
         height: u32,
@@ -9195,7 +9195,7 @@ impl Compositor {
         _plain_groups: &[(Option<[f32; 4]>, u32, u32)],
         _styled_groups: &[(Option<[f32; 4]>, u32, u32)],
         _sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
-        _vibrant_groups: &[(u32, u32, crate::compositor::state::VibrantTextConfig)],
+        _vibrant_groups: &[(u32, u32, crate::api::text_content::VibrantTextConfig)],
         _width: u32,
         _height: u32,
     ) -> Result<(), CompositorError> {
@@ -9216,7 +9216,7 @@ impl Compositor {
         plain_groups: &[(Option<[f32; 4]>, u32, u32)],
         styled_groups: &[(Option<[f32; 4]>, u32, u32)],
         sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
-        vibrant_groups: &[(u32, u32, crate::compositor::state::VibrantTextConfig)],
+        vibrant_groups: &[(u32, u32, crate::api::text_content::VibrantTextConfig)],
         width: u32,
         height: u32,
     ) -> Result<(), CompositorError> {

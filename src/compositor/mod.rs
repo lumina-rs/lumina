@@ -68,6 +68,7 @@ pub(crate) mod texture_batching;
 mod z_band;
 
 // Re-export all public types
+pub use crate::api::text_content::VibrantTextConfig;
 pub use backdrop::{
     BackdropRegion, ClipShape, PartitionedQuads, partition_quads, regions_from_quads,
 };
@@ -97,9 +98,9 @@ pub use request::{
     AutoBackdropRequest, BackdropRequest, FadeComposite, InstanceBackdropRequest,
     InstanceRenderRequest, RenderRequest, RttComposite, ScreenComposite,
 };
+pub use state::DeltaUploadStats;
 #[cfg(feature = "text")]
 pub use state::TextHitCache;
-pub use state::{DeltaUploadStats, VibrantTextConfig};
 #[cfg(feature = "text")]
 pub use text_builder::TextBuilder;
 

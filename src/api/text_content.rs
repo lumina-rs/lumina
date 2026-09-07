@@ -263,6 +263,79 @@ impl TextOutline {
     }
 }
 
+/// Configuration for vibrant (backdrop-adaptive) text rendering.
+///
+/// Vibrant text picks its color per pixel from the luminance of whatever is
+/// behind it — light on dark, dark on light — so one label stays readable
+/// across a photo, a gradient, or a glass panel, like Apple's vibrancy
+/// effects. The adaptation happens on the GPU every frame from the live
+/// backdrop; nothing needs re-layout when the content behind the text
+/// moves.
+///
+/// # Example
+///
+/// ```ignore
+/// View::new()
+///     .text("Menu Item")
+///     .text_vibrant_auto()
+/// ```
+///
+/// Always available, like [`TextShadow`] and [`TextOutline`]: a plain POD
+/// config with no text-engine dependency, referenced from `PositionedText`
+/// unconditionally.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VibrantTextConfig {
+    /// Primary color used for dark backgrounds (usually white/light).
+    pub primary_color: [f32; 4],
+    /// Secondary color used for light backgrounds (usually dark).
+    pub secondary_color: [f32; 4],
+    /// Minimum luminance threshold (below this, use primary color).
+    /// Default: 0.3
+    pub lum_min: f32,
+    /// Maximum luminance threshold (above this, use secondary color).
+    /// Default: 0.7
+    pub lum_max: f32,
+    /// Contrast boost factor (0.0-1.0) for improved readability.
+    /// Default: 0.2
+    pub contrast_boost: f32,
+}
+
+impl Default for VibrantTextConfig {
+    fn default() -> Self {
+        Self {
+            primary_color: [1.0, 1.0, 1.0, 1.0], // White for dark backgrounds
+            secondary_color: [0.1, 0.1, 0.1, 1.0], // Dark for light backgrounds
+            lum_min: 0.3,
+            lum_max: 0.7,
+            contrast_boost: 0.2,
+        }
+    }
+}
+
+impl VibrantTextConfig {
+    /// Creates a new VibrantTextConfig with custom colors.
+    pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {
+        Self {
+            primary_color: primary,
+            secondary_color: secondary,
+            ..Default::default()
+        }
+    }
+
+    /// Sets the luminance thresholds.
+    pub fn with_thresholds(mut self, min: f32, max: f32) -> Self {
+        self.lum_min = min;
+        self.lum_max = max;
+        self
+    }
+
+    /// Sets the contrast boost factor.
+    pub fn with_contrast_boost(mut self, boost: f32) -> Self {
+        self.contrast_boost = boost;
+        self
+    }
+}
+
 // =============================================================================
 // Rich Text Support
 // =============================================================================
@@ -843,6 +916,8 @@ pub struct TextContent {
     pub shadow: Option<TextShadow>,
     /// Optional outline/stroke effect.
     pub outline: Option<TextOutline>,
+    /// Optional backdrop-adaptive coloring; overrides `color` per pixel.
+    pub vibrant: Option<VibrantTextConfig>,
     /// Font family name (e.g. "SF Pro", "Segoe UI", "Inter").
     ///
     /// When `None`, the system default font is used. The font name is passed
@@ -952,6 +1027,7 @@ impl Default for TextContent {
             overflow: TextOverflow::default(),
             shadow: None,
             outline: None,
+            vibrant: None,
             font_family: None,
             letter_spacing: 0.0,
             weight: None,
@@ -1108,6 +1184,39 @@ impl TextContent {
     pub fn outline(mut self, color: Color, width: f32) -> Self {
         self.outline = Some(TextOutline::new(color, width));
         self
+    }
+
+    /// Makes the text backdrop-adaptive with a custom [`VibrantTextConfig`].
+    ///
+    /// The text's `color` is replaced per pixel by the config's primary or
+    /// secondary color according to the luminance behind it.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let content = TextContent::new("Overlay")
+    ///     .vibrant(VibrantTextConfig::with_colors(
+    ///         [0.9, 0.95, 1.0, 1.0],
+    ///         [0.05, 0.1, 0.15, 1.0],
+    ///     ));
+    /// ```
+    #[inline]
+    pub fn vibrant(mut self, config: VibrantTextConfig) -> Self {
+        self.vibrant = Some(config);
+        self
+    }
+
+    /// Makes the text backdrop-adaptive with the default palette: white over
+    /// dark backdrops, near-black over light ones.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let content = TextContent::new("Menu Item").vibrant_auto();
+    /// ```
+    #[inline]
+    pub fn vibrant_auto(self) -> Self {
+        self.vibrant(VibrantTextConfig::default())
     }
 
     /// Sets the font family name.
@@ -1380,6 +1489,21 @@ mod tests {
         let outline = content.outline.unwrap();
         assert_eq!(outline.color, Color::BLACK);
         assert!((outline.width - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn text_content_vibrant() {
+        let config = VibrantTextConfig::with_colors([0.9, 0.95, 1.0, 1.0], [0.05, 0.1, 0.15, 1.0])
+            .with_thresholds(0.4, 0.6);
+        let content = TextContent::new("Test").vibrant(config);
+        assert_eq!(content.vibrant, Some(config));
+        assert_eq!(TextContent::new("Test").vibrant, None);
+    }
+
+    #[test]
+    fn text_content_vibrant_auto_is_the_default_palette() {
+        let content = TextContent::new("Test").vibrant_auto();
+        assert_eq!(content.vibrant, Some(VibrantTextConfig::default()));
     }
 
     #[test]

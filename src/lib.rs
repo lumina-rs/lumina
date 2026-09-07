@@ -212,6 +212,7 @@ pub use api::{
     Transition,
     TransitionContent,
     TriangleDirection,
+    VibrantTextConfig,
     View,
     ViewId,
     ViewPool,
@@ -298,7 +299,7 @@ pub use compositor::{
 #[cfg(feature = "gpu-profiler")]
 pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
 #[cfg(feature = "text")]
-pub use compositor::{TextBuilder, TextHitCache, VibrantTextConfig};
+pub use compositor::{TextBuilder, TextHitCache};
 
 // Pipeline pre-warming (always available)
 pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};

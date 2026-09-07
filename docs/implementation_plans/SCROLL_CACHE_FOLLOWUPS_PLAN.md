@@ -1,6 +1,6 @@
 # Scroll Cache Follow-ups: Masked Backdrop Composition + Vibrant Text API
 
-**Status:** IN PROGRESS — Part A (slice A.1) landed on `scroll-cache-followups`; Part B not started
+**Status:** IN PROGRESS — slices A.1 and B.1 landed on `scroll-cache-followups`; B.2/B.3 open
 **Worktree:** create as `<workspace>/lumina-scroll-cache-followups` (sibling of `lumina` — relative
 `path = "../lumina"` deps require it)
 **Prerequisite state:** the scroll content-layer cache plan is complete and merged
@@ -175,7 +175,13 @@ gone from the source).
 
 ### Slices
 
-- [ ] **Slice B.1** — Type move + API + threading. `VibrantTextConfig` to `api::text_content`
+- [x] **Slice B.1** — Type move + API + threading. (Landed. Name kept as `VibrantTextConfig`:
+  it is the crate-root export the `TextBuilder` API already teaches; `View::text_vibrant` /
+  `text_vibrant_auto` follow the `text_shadow` / `text_outline` naming. Only three construction
+  sites were real — the `layer_transform.rs` and `types.rs` ones are test fixtures — and exit
+  ghosts clone `PositionedText`, so they carry the config without a site of their own. The
+  simple-path "warn and fall back" the problem statement describes no longer exists: both paths
+  hard-error, so B.2 is lazy init alone.) `VibrantTextConfig` to `api::text_content`
   (compositor re-export), `TextContent.vibrant` + builders + `View` passthrough, the five
   construction sites threaded. Unit tests: config survives `TextContent` → scene generation →
   `PositionedText` (including the scroll-keyed and ghost paths); no GPU needed.

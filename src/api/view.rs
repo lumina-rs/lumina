@@ -11,7 +11,7 @@ use crate::api::ime::ImeEvent;
 use crate::api::style::StyleOverride;
 use crate::api::text_content::{
     DEFAULT_LINE_HEIGHT_RATIO, FontFeatures, FontStyle, FontWeight, TextAlign, TextContent,
-    TextOutline, TextOverflow, TextShadow, TextValign,
+    TextOutline, TextOverflow, TextShadow, TextValign, VibrantTextConfig,
 };
 use crate::api::transition::Transition;
 use crate::api::{
@@ -1728,6 +1728,45 @@ impl View {
         let tc = self.text_content.get_or_insert_with(TextContent::default);
         tc.outline = Some(TextOutline::new(color, width));
         self
+    }
+
+    /// Makes the text backdrop-adaptive with a custom [`VibrantTextConfig`]:
+    /// its color is chosen per pixel from the luminance behind it.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Overlay")
+    ///     .text_vibrant(VibrantTextConfig::with_colors(
+    ///         [0.9, 0.95, 1.0, 1.0],
+    ///         [0.05, 0.1, 0.15, 1.0],
+    ///     ))
+    /// ```
+    #[inline]
+    pub fn text_vibrant(mut self, config: VibrantTextConfig) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.vibrant = Some(config);
+        self
+    }
+
+    /// Makes the text backdrop-adaptive with the default palette: white over
+    /// dark backdrops, near-black over light ones.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Menu Item")
+    ///     .text_vibrant_auto()
+    /// ```
+    #[inline]
+    pub fn text_vibrant_auto(self) -> Self {
+        self.text_vibrant(VibrantTextConfig::default())
     }
 
     // === Accessibility Methods ===

@@ -11,9 +11,9 @@
 
 use taffy::NodeId;
 
+use crate::api::text_content::VibrantTextConfig;
 use crate::api::text_content::{TextOutline, TextOverflow, TextShadow};
 use crate::api::{Color, FilterChain, Quad, Shape, ViewId};
-use crate::compositor::VibrantTextConfig;
 
 /// A positioned clip shape for stencil-based clipping.
 ///

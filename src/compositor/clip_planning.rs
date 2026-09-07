@@ -438,7 +438,7 @@ impl PhaseCuts {
 pub(super) type ClipGroups = Vec<(Option<[f32; 4]>, u32, u32)>;
 /// Vibrant text draw ranges: (first instance, instance count, config) into
 /// the shared vibrant text instance buffer.
-pub(super) type VibrantGroups = Vec<(u32, u32, crate::compositor::state::VibrantTextConfig)>;
+pub(super) type VibrantGroups = Vec<(u32, u32, crate::api::text_content::VibrantTextConfig)>;
 
 /// The frame's pre-accumulated text draw plan for the clipped path: instance
 /// ranges into the shared text buffers, grouped per phase and per z-band
