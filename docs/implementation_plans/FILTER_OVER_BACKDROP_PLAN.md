@@ -1,6 +1,8 @@
 # Filter Over Backdrop
 
-> **Status:** IN PROGRESS — Slices 1–4 landed (the capability works and is pinned); Slice 5 next.
+> **Status:** Slices 1–4 landed — a filtered layer over a backdrop renders correctly in the main
+> tree, overlays, and screens, and is pinned by goldens. **Slice 5 is stopped at its decision
+> gate** (evidence below); the branch is ready to merge as-is or to continue once decided.
 > **Worktree:** `<workspace>/lumina-filter-over-backdrop` (branch `filter-over-backdrop`)
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only
@@ -178,7 +180,7 @@ N's completion hash lands in slice N+1's commit (house workflow).
   top, and swapping the two swaps the outcome. *Semantics pinned, not
   extended:* a backdrop inside the layer samples the scene behind the
   layer, so the red beneath the card is covered at the frost's opacity
-  rather than blurred into it — see Out of scope.
+  rather than blurred into it — see Out of scope. → **`b03f77f`**
 - [ ] **Slice 5 — scroll-subtree filtered glass.** Scroll-internal backdrop
   regions are pre-shifted into RTT space (`:5399–5434`) and their sub-pass
   source is the scroll RTT, not the scene. Wire source selection to follow
@@ -187,6 +189,40 @@ N's completion hash lands in slice N+1's commit (house workflow).
   than the transform threading above, stop, present the evidence, and
   decide promotion-vs-logged-deferral explicitly — do not absorb a
   half-built third coordinate space silently.
+
+  **Gate reached — stopped.** The premise ("wire the source to follow the
+  content") assumed the scroll phase renders filtered groups through the
+  same arm as the main phase. It does not. Phase 0b renders each cached
+  container through `render_groups_to_layer_target`, whose arm chain is
+  stencil / alpha-mask (which explicitly excludes `filter.is_some()`) /
+  backdrop / plain — there is no filter arm, so a filtered group inside a
+  scroll container falls into the plain arm and **renders with its filter
+  dropped**, with no warn. Measured (a 100×80 opaque red card under
+  `filter: blur(6)`, edge ramp = pixels between 15 % and 85 % across the
+  left edge on a white cell): 14 px in the main tree, **0 px inside a
+  scroll container**, interior `(255, 26, 26)`. This predates this plan and
+  has nothing to do with backdrops; it is not recorded in
+  `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §7.3 or either scroll
+  cache plan.
+
+  So "scroll-subtree filtered glass" needs, in order: (1) a filter arm in
+  the layer-target renderer — the main arm's ~500 lines, or a refactor that
+  lets one arm target either the scene or a container texture, taking the
+  target's origin into account at the final composite (the main arm
+  composites at window coordinates, correct only because its target is the
+  window); (2) the backdrop threading this slice was scoped for, which on
+  top of (1) is small: the sub-pass source becomes the container texture
+  and the layer transform's origin is taken relative to the container's.
+  Options:
+  - **Promote:** a plan of its own — "filters inside cached scroll
+    containers" — with (1) as its substance and this slice's (2) as its
+    last step. The right fix; not a slice of this plan.
+  - **Log and close:** merge slices 1–4 now, record the dropped filter as
+    an open gap (a `tracing::warn` at the plain-arm fallback would make it
+    visible), and leave (2) attached to whichever plan does (1).
+  Recommendation: log and close this plan; open the follow-up. The
+  capability this plan set out to build is complete and pinned in every
+  phase that has a filter arm.
 
 ## Hard constraints (from the pipeline survey — violate none)
 

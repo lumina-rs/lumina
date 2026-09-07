@@ -158,7 +158,7 @@ fn lum(buf: &[u8], width: u32, x: u32, y: u32) -> f32 {
 
 /// What the untouched checkerboard shows at `(x, y)`.
 fn checker_lum(x: u32, y: u32) -> f32 {
-    if ((x as f32 / CELL) as u32 + (y as f32 / CELL) as u32) % 2 == 0 {
+    if ((x as f32 / CELL) as u32 + (y as f32 / CELL) as u32).is_multiple_of(2) {
         0.0
     } else {
         255.0
@@ -251,7 +251,7 @@ fn assert_frosted_and_filtered(pixels: &[u8], frost_limit: f32) {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_filtered_dark_glass_card() {
-    let (mut harness, pixels) = render_two_cards(&Material::glass_regular_dark());
+    let (harness, pixels) = render_two_cards(&Material::glass_regular_dark());
     let result = harness
         .compare_golden("filter_over_backdrop/filtered_dark_glass_card", &pixels)
         .expect("compare golden");
@@ -277,7 +277,7 @@ fn golden_filtered_light_frost_card() {
     let frost = Material::new()
         .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
         .border(1.0, Color::WHITE.with_alpha(0.7));
-    let (mut harness, pixels) = render_two_cards(&frost);
+    let (harness, pixels) = render_two_cards(&frost);
     let result = harness
         .compare_golden("filter_over_backdrop/filtered_light_frost_card", &pixels)
         .expect("compare golden");
