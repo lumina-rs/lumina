@@ -221,10 +221,8 @@ impl TextPipeline {
         );
 
         // Create the slotted uniform buffer: one aligned slot per pass.
-        let uniform_alignment = device
-            .limits()
-            .min_uniform_buffer_offset_alignment
-            .max(std::mem::size_of::<TextUniforms>() as u32);
+        let uniform_alignment =
+            super::uniform_slot_stride(device, std::mem::size_of::<TextUniforms>());
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Text Uniform Buffer"),
             size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,
@@ -577,10 +575,8 @@ impl StyledTextPipeline {
         );
 
         // Create the slotted uniform buffer: one aligned slot per pass.
-        let uniform_alignment = device
-            .limits()
-            .min_uniform_buffer_offset_alignment
-            .max(std::mem::size_of::<TextUniforms>() as u32);
+        let uniform_alignment =
+            super::uniform_slot_stride(device, std::mem::size_of::<TextUniforms>());
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Styled Text Uniform Buffer"),
             size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,

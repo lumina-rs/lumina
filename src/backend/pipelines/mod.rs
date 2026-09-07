@@ -78,3 +78,58 @@ pub use tonemap::{TonemapParams, TonemapPipeline, TonemapUniforms};
 
 #[cfg(feature = "text-sdf")]
 pub use sdf_text::{SdfTextPipeline, SdfTextUniforms};
+
+/// Byte stride between dynamic-offset uniform slots holding a `size`-byte
+/// struct on this device.
+///
+/// A dynamic offset must be a multiple of the device's
+/// `min_uniform_buffer_offset_alignment`, and a slot must hold the whole
+/// struct, so the stride is the size rounded *up to a multiple of* the
+/// alignment — not the larger of the two, which leaves every slot after the
+/// first misaligned whenever the struct outgrows the alignment (an 80-byte
+/// struct on a 64-byte device puts slot 1 at 80).
+pub(crate) fn uniform_slot_stride(device: &wgpu::Device, size: usize) -> u32 {
+    slot_stride(
+        size as u32,
+        device.limits().min_uniform_buffer_offset_alignment,
+    )
+}
+
+fn slot_stride(size: u32, alignment: u32) -> u32 {
+    size.max(1).next_multiple_of(alignment.max(1))
+}
+
+#[cfg(test)]
+mod uniform_slot_tests {
+    use super::slot_stride;
+
+    #[test]
+    fn stride_is_the_size_rounded_up_to_the_alignment() {
+        assert_eq!(slot_stride(80, 64), 128);
+        assert_eq!(slot_stride(64, 64), 64);
+        assert_eq!(slot_stride(48, 32), 64);
+        assert_eq!(slot_stride(48, 256), 256);
+        assert_eq!(slot_stride(160, 256), 256);
+    }
+
+    #[test]
+    fn every_slot_offset_respects_the_alignment() {
+        for (size, align) in [(80, 64), (48, 32), (200, 256), (300, 256)] {
+            let stride = slot_stride(size, align);
+            for slot in 0..8 {
+                assert_eq!(
+                    (slot * stride) % align,
+                    0,
+                    "size {size} align {align} slot {slot}"
+                );
+                assert!(stride >= size);
+            }
+        }
+    }
+
+    #[test]
+    fn degenerate_inputs_never_yield_zero() {
+        assert_eq!(slot_stride(0, 0), 1);
+        assert_eq!(slot_stride(0, 64), 64);
+    }
+}

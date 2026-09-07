@@ -231,10 +231,8 @@ impl SdfTextPipeline {
         // one frame (main scene, scroll RTTs, filter RTTs); buffer writes
         // are immediate while passes are deferred, so each pass must own a
         // slot or the last viewport written would win for all of them.
-        let uniform_alignment = device
-            .limits()
-            .min_uniform_buffer_offset_alignment
-            .max(std::mem::size_of::<SdfTextUniforms>() as u32);
+        let uniform_alignment =
+            super::uniform_slot_stride(device, std::mem::size_of::<SdfTextUniforms>());
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Text Uniform Buffer"),
             size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,
