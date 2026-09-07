@@ -1,6 +1,6 @@
 # Filter Over Backdrop
 
-> **Status:** IN PROGRESS — Slices 1–2 landed; Slice 3 next.
+> **Status:** IN PROGRESS — Slices 1–3 landed (the capability works); Slice 4 next.
 > **Worktree:** `<workspace>/lumina-filter-over-backdrop` (branch `filter-over-backdrop`)
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only
@@ -144,14 +144,30 @@ N's completion hash lands in slice N+1's commit (house workflow).
   group conversion when the strata carry any backdrop region.
   `tests/visual/filter_over_backdrop.rs`: a filtered glass card records
   neither a hit nor a miss on two frames, while the same card without a
-  backdrop misses then hits.
-- [ ] **Slice 3 — per-stratum filter Pass 1, warn removed.** The stratum
-  loop in the filter arm; single-stratum groups verified byte-identical
-  (existing filter goldens unchanged — the structural-no-op proof).
-  Golden: checkerboard scene → one group carrying `glass_clear()` backdrop
-  **and** `filter: blur(4px)` — frost visibly present *and* blurred; a
-  control group with backdrop only beside it for comparison. Include text
-  beneath the glass (render fixtures carry text — fixture rule).
+  backdrop misses then hits. → **`3db345f`**
+- [x] **Slice 3 — per-stratum filter Pass 1, warn removed.** The filter
+  arm's Pass 1 walks the strata: content, then `run_backdrop_sub_pass` into
+  the layer through `BackdropCompositeTarget::Rtt`, then the next stratum;
+  an empty first stratum (a glass card is usually its group's first quad)
+  clears the layer before the composite, and a text-only layer still gets
+  its clear. Single-stratum groups take exactly the old single pass — every
+  existing layer-filter, gel, clipped-backdrop and parity golden unchanged.
+  Two goldens, each a control card beside the same card under
+  `filter: blur(4)`, with text beneath and labels above:
+  `filtered_dark_glass_card` (`glass_regular_dark()`, the material
+  composite path) and `filtered_light_frost_card` (a plain 20 px Kawase
+  frost, the effect-free copy path whose UV re-anchoring slice 1 fixed —
+  the checkerboard under the filtered card lines up with the grid around
+  it). Relationship assertions: both cards frost the checkerboard; the
+  filtered card's smear into the 2–12 px band beyond its edge deviates from
+  the known checkerboard by more than twice the control's.
+  *Found on the way, not fixed here:* a Gaussian backdrop region silently
+  runs as Kawase until something creates `blur_pipeline` — the harness's
+  rich set and the Renderer's default set omit it (it is opt-in via
+  `enable_all_blur_algorithms`), but the filter arm creates it lazily, so
+  the first filtered group in a process flips every later Gaussian
+  backdrop from Kawase to true Gaussian. Frame-order-dependent output;
+  see Out of scope.
 - [ ] **Slice 4 — ordering + z-band pins.** Golden with two strata (glass
   card stacked over content inside the same filtered group) proving
   content→backdrop→content interleave inside the RTT; behavioral test that
@@ -200,3 +216,16 @@ N's completion hash lands in slice N+1's commit (house workflow).
 - **Backdrop-dependent filter caching** — decision 4's follow-up; needs a
   scene-region fingerprint or damage signal. Named here so it survives as
   more than a session memory.
+- **Gaussian backdrops degrade to Kawase until a blur pipeline exists.**
+  Both the auto executor and `run_backdrop_sub_pass` fall back to Kawase
+  when `resources.blur_pipeline` is `None`, without logging. The default
+  `Renderer` set and the harness's `PipelineSet::rich()` do not create it;
+  the layer-filter arm does, lazily, on first use. A frame that renders a
+  Gaussian backdrop before its first filtered group gets Kawase, the next
+  frame gets Gaussian, and the two differ visibly at small radii (two
+  Kawase iterations barely soften an edge where σ = 12 px would flatten a
+  20 px checkerboard). Proper fix: derive the frame's required pipelines
+  from its regions (`BackdropConfig::required_pipelines`) and ensure them
+  before the first sub-pass, or log the degrade. Surfaced while building
+  slice 3's light-frost golden; that golden uses Kawase so it cannot
+  depend on warm-up order.

@@ -9,6 +9,7 @@
 
 use lumina::api::{Color, Filter, FilterChain, Quad};
 use lumina::backend::materials::Material;
+use lumina::compositor::BackdropConfig;
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
 use lumina::testing::CompositorTestHarness;
 
@@ -21,14 +22,18 @@ const CARD: [f32; 4] = [50.0, 35.0, 100.0, 80.0];
 /// A black-and-white checkerboard: displacement warps its grid lines and any
 /// tint or blur shows unambiguously against pure black and white.
 fn checkerboard() -> ClippedQuadGroup {
+    checkerboard_sized(W, H)
+}
+
+fn checkerboard_sized(w: u32, h: u32) -> ClippedQuadGroup {
     let mut quads = vec![
         Quad::new()
             .at(0.0, 0.0)
             .z(0.0)
-            .size(W as f32, H as f32)
+            .size(w as f32, h as f32)
             .color(Color::WHITE),
     ];
-    let (cols, rows) = ((W as f32 / CELL) as u32, (H as f32 / CELL) as u32);
+    let (cols, rows) = ((w as f32 / CELL) as u32, (h as f32 / CELL) as u32);
     for r in 0..rows {
         for c in 0..cols {
             if (r + c) % 2 == 0 {
@@ -51,21 +56,47 @@ fn checkerboard() -> ClippedQuadGroup {
 /// The card as one isolation group: a glass (backdrop-blur) quad, or an
 /// opaque control with no backdrop, optionally under a filter chain.
 fn card(chain: Option<FilterChain>, glass: bool) -> ClippedQuadGroup {
-    let [x, y, w, h] = CARD;
+    let glass = glass.then(Material::glass_clear);
+    card_at(CARD, chain, glass)
+}
+
+fn card_at(
+    bounds: [f32; 4],
+    chain: Option<FilterChain>,
+    glass: Option<Material>,
+) -> ClippedQuadGroup {
+    let [x, y, w, h] = bounds;
     let quad = Quad::new().at(x, y).z(1.0).size(w, h).corner_radius(16.0);
-    let quad = if glass {
-        quad.with_material(Material::glass_clear())
-    } else {
-        quad.color(Color::srgb(0.85, 0.88, 0.95))
+    let quad = match glass {
+        Some(material) => quad.with_material(material),
+        None => quad.color(Color::srgb(0.85, 0.88, 0.95)),
     };
     ClippedQuadGroup {
-        filter: chain.map(|chain| FilterRegion {
-            chain,
-            bounds: CARD,
-        }),
+        filter: chain.map(|chain| FilterRegion { chain, bounds }),
         quads: vec![quad],
         ..Default::default()
     }
+}
+
+/// Mean absolute luminance deviation over `[x0, x1) × [y0, y1)` of an
+/// `Rgba8` readback `width` pixels wide — a checkerboard scores high, a
+/// blurred one low.
+fn contrast(buf: &[u8], width: u32, x0: u32, x1: u32, y0: u32, y1: u32) -> f32 {
+    let lum = |x: u32, y: u32| {
+        let i = ((y * width + x) * 4) as usize;
+        (0.2126 * buf[i] as f32 + 0.7152 * buf[i + 1] as f32 + 0.0722 * buf[i + 2] as f32) / 255.0
+    };
+    let n = ((x1 - x0) * (y1 - y0)) as f32;
+    let mean = (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+        .map(|(x, y)| lum(x, y))
+        .sum::<f32>()
+        / n;
+    (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+        .map(|(x, y)| (lum(x, y) - mean).abs())
+        .sum::<f32>()
+        / n
 }
 
 fn blur() -> FilterChain {
@@ -116,5 +147,144 @@ fn filtered_backdrop_layer_never_enters_the_layer_cache() {
         harness.compositor_mut().take_layer_filter_cache_stats(),
         (1, 0),
         "…and hits on the unchanged next frame"
+    );
+}
+
+/// Luminance of an `Rgba8` readback pixel, 0–255.
+fn lum(buf: &[u8], width: u32, x: u32, y: u32) -> f32 {
+    let i = ((y * width + x) * 4) as usize;
+    0.2126 * buf[i] as f32 + 0.7152 * buf[i + 1] as f32 + 0.0722 * buf[i + 2] as f32
+}
+
+/// What the untouched checkerboard shows at `(x, y)`.
+fn checker_lum(x: u32, y: u32) -> f32 {
+    if ((x as f32 / CELL) as u32 + (y as f32 / CELL) as u32) % 2 == 0 {
+        0.0
+    } else {
+        255.0
+    }
+}
+
+const WIDE: u32 = 320;
+const CONTROL: [f32; 4] = [30.0, 35.0, 100.0, 80.0];
+const FILTERED: [f32; 4] = [190.0, 35.0, 100.0, 80.0];
+
+/// Two cards of `material` over the checkerboard, each with text beneath it
+/// and a label above it: the left a plain backdrop group (the control), the
+/// right the same card under `filter: blur(4)`.
+fn render_two_cards(material: &Material) -> (CompositorTestHarness, Vec<u8>) {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(WIDE, H)).expect("create harness");
+    for (label, [x, ..]) in [("plain", CONTROL), ("filtered", FILTERED)] {
+        harness
+            .compositor_mut()
+            .text("frost")
+            .at(x + 22.0, 60.0)
+            .size(28.0)
+            .color(Color::srgb(1.0, 0.85, 0.2))
+            .z(0.5)
+            .queue();
+        harness
+            .compositor_mut()
+            .text(label)
+            .at(x + 4.0, 122.0)
+            .size(14.0)
+            .color(Color::srgb(0.2, 0.6, 1.0))
+            .z(2.0)
+            .queue();
+    }
+    let groups = [
+        checkerboard_sized(WIDE, H),
+        card_at(CONTROL, None, Some(material.clone())),
+        card_at(FILTERED, Some(blur()), Some(material.clone())),
+    ];
+    let pixels = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("render");
+    (harness, pixels)
+}
+
+/// The relationships every two-card render must show. `frost_limit` is the
+/// interior contrast allowed as a fraction of the raw checkerboard's.
+///
+/// - **Frost:** both cards smooth the checkerboard behind them.
+/// - **Layer blur:** the σ = 4 px chain smears the filtered card outward
+///   into the 2–12 px band beyond its left edge, where the control card
+///   leaves the checkerboard intact; the band's deviation from the known
+///   checkerboard separates the two, whatever the material's own shadow
+///   adds equally to both.
+fn assert_frosted_and_filtered(pixels: &[u8], frost_limit: f32) {
+    let raw = contrast(pixels, WIDE, 140, 180, 45, 105);
+    let control = contrast(pixels, WIDE, 50, 110, 45, 105);
+    let filtered = contrast(pixels, WIDE, 210, 270, 45, 105);
+    assert!(
+        control < raw * frost_limit,
+        "the control card must frost the checkerboard: contrast {control:.3} vs raw {raw:.3}"
+    );
+    assert!(
+        filtered < raw * frost_limit,
+        "the filtered card must keep its frost: contrast {filtered:.3} vs raw {raw:.3}"
+    );
+
+    let halo = |edge: u32| {
+        let band: Vec<(u32, u32)> = (45..105u32)
+            .flat_map(|y| (edge - 12..edge - 2).map(move |x| (x, y)))
+            .collect();
+        band.iter()
+            .map(|&(x, y)| (lum(pixels, WIDE, x, y) - checker_lum(x, y)).abs())
+            .sum::<f32>()
+            / band.len() as f32
+    };
+    // A ratio, not a margin: the smear is invisible over cells of the
+    // card's own tone, so half the band contributes nothing for either card.
+    let (control_halo, filtered_halo) = (halo(30), halo(190));
+    assert!(
+        filtered_halo > 2.0 * control_halo + 5.0,
+        "the filter must smear the card beyond its edge: halo deviation {filtered_halo:.1} \
+         (filtered) vs {control_halo:.1} (control)"
+    );
+}
+
+/// Heavy dark glass: the backdrop composites through the material pipeline
+/// (brightness and lens displacement), and the text beneath vanishes into a
+/// 48 px frost — correct, and why the labels above the cards exist.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_filtered_dark_glass_card() {
+    let (mut harness, pixels) = render_two_cards(&Material::glass_regular_dark());
+    let result = harness
+        .compare_golden("filter_over_backdrop/filtered_dark_glass_card", &pixels)
+        .expect("compare golden");
+    assert_frosted_and_filtered(&pixels, 0.25);
+    assert!(
+        result.matches,
+        "filtered dark glass card regressed: {:.2}% different",
+        result.diff_percentage()
+    );
+}
+
+/// Light frost with no material effects: the backdrop composites through the
+/// effect-free *copy* pipeline, whose full-viewport UV map is the path that
+/// needed re-anchoring inside an RTT — a mis-anchored source rect shows as
+/// the wrong patch of checkerboard under the card. The checkerboard and the
+/// text beneath stay legible through the frost (four Kawase iterations —
+/// the default algorithm, so the look does not depend on which blur
+/// pipelines a frame has warmed), blurred once by the frost on both cards
+/// and again by the chain on the right.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_filtered_light_frost_card() {
+    let frost = Material::new()
+        .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
+        .border(1.0, Color::WHITE.with_alpha(0.7));
+    let (mut harness, pixels) = render_two_cards(&frost);
+    let result = harness
+        .compare_golden("filter_over_backdrop/filtered_light_frost_card", &pixels)
+        .expect("compare golden");
+    assert_frosted_and_filtered(&pixels, 0.75);
+    assert!(
+        result.matches,
+        "filtered light frost card regressed: {:.2}% different",
+        result.diff_percentage()
     );
 }

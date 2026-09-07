@@ -7574,13 +7574,6 @@ impl Compositor {
                 let (origin_x, origin_y) = layer.origin;
                 let (rtt_w, rtt_h) = layer.target_dims;
 
-                if gr.has_backdrop() {
-                    tracing::warn!(
-                        "layer filter over a backdrop region is not supported yet \
-                         (§5.5); rendering the filtered content without its backdrop"
-                    );
-                }
-
                 // The pool, blur, and composite all work at the compositor render
                 // format — the format the SDF pipeline renders to, so the subtree pass
                 // validates and the premult composite reads the RTT back correctly.
@@ -7684,10 +7677,18 @@ impl Compositor {
                         )
                     };
 
-                    // --- Pass 1: render the subtree content into the RTT ---
+                    // --- Pass 1: render the subtree content into the RTT, stratum by stratum ---
                     // viewport_offset shifts screen coords into RTT-local space (the
                     // alpha-mask arm's mechanism); the content range's per-instance clip is
                     // the no-op sentinel, so the subtree renders unclipped and full-bleed.
+                    //
+                    // A backdrop quad splits the group into strata (see
+                    // `ClippedGroupRange::strata`): the content beneath it draws, its
+                    // backdrop composites into this RTT from the scene behind the
+                    // layer, then the quad's own SDF draws on top — so the chain in
+                    // Pass 2 runs over a layer whose frost has already resolved (CSS
+                    // resolves `backdrop-filter` before an ancestor `filter` sees the
+                    // element). A backdrop-free group is one stratum and one pass.
                     let mut rtt_uniforms =
                         SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
                             .with_blend_space(self.blend_space())
@@ -7703,47 +7704,104 @@ impl Compositor {
                             .sdf_pipeline
                             .write_frame_uniforms(&queue, &rtt_uniforms)
                     };
-                    {
-                        let resources = self
-                            .resources
-                            .as_ref()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Layer Filter RTT Pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &rtt_view,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                    store: wgpu::StoreOp::Store,
+                    let mut rtt_cleared = false;
+                    for stratum in &gr.strata {
+                        if stratum.count > 0 {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let mut rtt_pass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("Layer Filter RTT Pass"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: &rtt_view,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: if rtt_cleared {
+                                                wgpu::LoadOp::Load
+                                            } else {
+                                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                                            },
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes: None,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                });
+                            rtt_cleared = true;
+                            rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                            rtt_pass.set_bind_group(
+                                1,
+                                &resources.materials_gradients_bind_group,
+                                &[],
+                            );
+                            rtt_pass.set_bind_group(
+                                2,
+                                resources.sdf_pipeline.frame_uniforms_bind_group(),
+                                &[rtt_uniforms_offset],
+                            );
+                            rtt_pass.set_vertex_buffer(
+                                0,
+                                resources.sdf_pipeline.vertex_buffer().slice(..),
+                            );
+                            rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
+                            crate::compositor::texture_batching::draw_textured_instances(
+                                &mut rtt_pass,
+                                &self.state.scaled_quad_buffer,
+                                stratum.start,
+                                stratum.count,
+                                &resources.materials,
+                                textures,
+                                None,
+                                resources.sdf_pipeline.dummy_texture_bind_group(),
+                            );
+                        }
+
+                        if !stratum.backdrop_regions.is_empty() {
+                            // A glass card is usually its group's first quad, so the
+                            // first stratum is empty: the composite must still land
+                            // on a cleared layer, and the next content pass must load
+                            // over it rather than wipe it.
+                            if !rtt_cleared {
+                                clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
+                                rtt_cleared = true;
+                            }
+                            let resources = self
+                                .resources
+                                .as_mut()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let source_view = resources
+                                .clipped_scene_target
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?
+                                .view
+                                .clone();
+                            crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass(
+                                resources,
+                                &device,
+                                &queue,
+                                encoder,
+                                &stratum.backdrop_regions,
+                                &stratum.region_indices,
+                                &source_view,
+                                self.state.physical_size,
+                                crate::compositor::render::backdrop_subpass::BackdropCompositeTarget::Rtt {
+                                    view: &rtt_view,
+                                    transform: layer,
                                 },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                        rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                        rtt_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[rtt_uniforms_offset],
-                        );
-                        rtt_pass
-                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                        crate::compositor::texture_batching::draw_textured_instances(
-                            &mut rtt_pass,
-                            &self.state.scaled_quad_buffer,
-                            gr.content_start(),
-                            gr.content_count(),
-                            &resources.materials,
-                            textures,
-                            None,
-                            resources.sdf_pipeline.dummy_texture_bind_group(),
-                        );
+                                time,
+                                scale,
+                            )?;
+                        }
+                    }
+                    // A layer holding only text (a standalone blurred label) drew
+                    // nothing above; its text pass loads over a cleared layer.
+                    if !rtt_cleared {
+                        clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
                     }
 
                     // --- Pass 1.5: render the subtree's text into the RTT ---
@@ -12359,6 +12417,32 @@ fn render_text_groups_to_target(
 /// association and mask-clip semantics differ.
 #[cfg(feature = "text")]
 #[allow(clippy::too_many_arguments)]
+/// Encodes a pass that clears `view` to transparent black and draws nothing —
+/// how an offscreen layer is initialised when its first content pass is not
+/// the first thing written into it.
+fn clear_to_transparent(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    label: &'static str,
+) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
 fn render_text_ranges_to_rtt(
     resources: &CompositorResources,
     device: &wgpu::Device,
