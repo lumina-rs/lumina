@@ -33,7 +33,7 @@ use super::view_tree::ViewTree;
 pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let (test_x, test_y) = window_to_tree(tree, x, y)?;
 
-    // Root is always clipped to the viewport (no overflow above root)
+    // The viewport clips the root the way Overflow::Hidden clips a subtree.
     node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y, 1.0, true)
 }
 
@@ -74,7 +74,7 @@ fn node_at_recursive(
     target_x: f32,
     target_y: f32,
     accumulated_scale: f32,
-    parent_clips: bool,
+    is_root: bool,
 ) -> Option<ViewId> {
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
@@ -118,14 +118,16 @@ fn node_at_recursive(
         None => bounds.contains(target_x, target_y),
     };
 
-    // When the parent clips (Overflow::Hidden/Scroll), children outside
-    // the parent's bounds are not interactive — early-exit.
-    // When the parent does NOT clip (Overflow::Visible), children can
-    // overflow and should still be checked even if outside this view's bounds.
-    // This view's subtree paints inside the union of its rotated quad and
-    // its unrotated box (where its children live), so the exit needs the
-    // point outside both; without rotation the two tests coincide.
-    if parent_clips && !inside_bounds && !bounds.contains(target_x, target_y) {
+    // A clipping view — Overflow::Hidden/Scroll, or the root under the
+    // viewport — hides everything painted outside its box, its own quad and
+    // every descendant alike. Any other view may be overflowed by its
+    // children (absolute positions, a `subtree_scale`d canvas larger than
+    // the box it scales from), so a point outside a non-clipping view still
+    // has to be tested against them. The subtree paints inside the union of
+    // the rotated quad and the unrotated box (where children live), so the
+    // exit needs the point outside both; without rotation the tests coincide.
+    let clips = is_root || view.style.overflow.clips();
+    if clips && !inside_bounds && !bounds.contains(target_x, target_y) {
         return None;
     }
 
@@ -151,9 +153,6 @@ fn node_at_recursive(
             (x, y)
         };
 
-    // Whether this view clips its children's hit regions
-    let clips_children = view.style.overflow.clips();
-
     // Check children in reverse order (last child = topmost in paint order, checked first).
     // This matches CSS/browser behavior where later siblings are "on top".
     for child in view.children.iter().rev() {
@@ -165,7 +164,7 @@ fn node_at_recursive(
             target_x,
             target_y,
             child_scale,
-            clips_children,
+            false,
         ) {
             return Some(child_id);
         }
@@ -1410,6 +1409,68 @@ mod tests {
 
         assert_eq!(node_at(&tree, 102.0, 102.0), Some(view_id));
         assert_eq!(node_at(&tree, 150.0, 90.0), Some(root_id));
+    }
+
+    #[test]
+    fn scaled_subtree_under_clipping_parent_is_hittable_past_its_layout_box() {
+        // The root clips. Its 100×100 child scales its subtree 2×, so the
+        // 100×100 grandchild paints as 200×200 — past the child's own box
+        // but inside the root's clip, where it must still take the hit.
+        // Past the root's edge nothing does, however far the paint extends.
+        let grandchild = View::new().style(Style::new().absolute().width(100.0).height(100.0));
+        let grandchild_id = grandchild.id();
+        let child = View::new()
+            .style(
+                Style::new()
+                    .absolute()
+                    .width(100.0)
+                    .height(100.0)
+                    .subtree_scale(2.0),
+            )
+            .child(grandchild);
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(150.0)
+                    .height(300.0)
+                    .overflow(crate::api::Overflow::Hidden),
+            )
+            .child(child);
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(150.0, 300.0).unwrap();
+
+        assert_eq!(node_at(&tree, 50.0, 150.0), Some(grandchild_id));
+        assert_eq!(node_at(&tree, 50.0, 250.0), Some(root_id));
+        assert_eq!(node_at(&tree, 170.0, 50.0), None);
+    }
+
+    #[test]
+    fn clipping_view_hides_a_child_overflowing_its_box() {
+        // A 100×100 clipping child of a non-clipping root holds a grandchild
+        // that overflows it to the right. The overflow is painted away, so a
+        // point there falls through to the root.
+        let grandchild =
+            View::new().style(Style::new().absolute().left(50.0).width(100.0).height(50.0));
+        let grandchild_id = grandchild.id();
+        let child = View::new()
+            .style(
+                Style::new()
+                    .absolute()
+                    .width(100.0)
+                    .height(100.0)
+                    .overflow(crate::api::Overflow::Hidden),
+            )
+            .child(grandchild);
+        let root = View::new()
+            .style(Style::new().width(300.0).height(300.0))
+            .child(child);
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(300.0, 300.0).unwrap();
+
+        assert_eq!(node_at(&tree, 75.0, 25.0), Some(grandchild_id));
+        assert_eq!(node_at(&tree, 125.0, 25.0), Some(root_id));
     }
 
     #[test]
