@@ -12476,25 +12476,6 @@ fn render_text_groups_to_target(
     Ok(())
 }
 
-/// Renders pre-accumulated glyph runs into an offscreen RTT in RTT-local space.
-///
-/// The text-into-a-subtree-RTT primitive: `plain_groups`/`styled_groups` are
-/// `(clip, start, count)` ranges into the shared text instance buffers whose
-/// positions were already shifted into the target's local space, and
-/// `(width, height)` is the RTT's size, used as the projection viewport. Draws
-/// with `LoadOp::Load`, so it composites over content already in the target (the
-/// layer's quad pass).
-///
-/// Each pass writes its own dynamic-offset uniform slot (`write_uniforms`):
-/// an RTT viewport differs from the main pass's, and buffer writes are
-/// immediate while passes are deferred, so sharing one write would let the
-/// last pass's viewport win for both.
-///
-/// The layer-filter arm is the first caller; the alpha-mask arm (whose RTT text
-/// is the analogous follow-up) can adopt it unchanged — only its CPU-side text
-/// association and mask-clip semantics differ.
-#[cfg(feature = "text")]
-#[allow(clippy::too_many_arguments)]
 /// Encodes a pass that clears `view` to transparent black and draws nothing —
 /// how an offscreen layer is initialised when its first content pass is not
 /// the first thing written into it.
@@ -12521,6 +12502,25 @@ fn clear_to_transparent(
     });
 }
 
+/// Renders pre-accumulated glyph runs into an offscreen RTT in RTT-local space.
+///
+/// The text-into-a-subtree-RTT primitive: `plain_groups`/`styled_groups` are
+/// `(clip, start, count)` ranges into the shared text instance buffers whose
+/// positions were already shifted into the target's local space, and
+/// `(width, height)` is the RTT's size, used as the projection viewport. Draws
+/// with `LoadOp::Load`, so it composites over content already in the target (the
+/// layer's quad pass).
+///
+/// Each pass writes its own dynamic-offset uniform slot (`write_uniforms`):
+/// an RTT viewport differs from the main pass's, and buffer writes are
+/// immediate while passes are deferred, so sharing one write would let the
+/// last pass's viewport win for both.
+///
+/// The layer-filter arm is the first caller; the alpha-mask arm (whose RTT text
+/// is the analogous follow-up) can adopt it unchanged — only its CPU-side text
+/// association and mask-clip semantics differ.
+#[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
 fn render_text_ranges_to_rtt(
     resources: &CompositorResources,
     device: &wgpu::Device,
