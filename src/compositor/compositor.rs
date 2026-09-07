@@ -11964,22 +11964,11 @@ impl Compositor {
                         // pass loads rather than clears, so the composite
                         // survives it.
                         if !rtt_cleared {
-                            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("Scroll RTT Alpha Mask Clear (pre-backdrop)"),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: &rtt_view,
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                    depth_slice: None,
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
+                            clear_to_transparent(
+                                encoder,
+                                &rtt_view,
+                                "Scroll RTT Alpha Mask Clear (pre-backdrop)",
+                            );
                             rtt_cleared = true;
                         }
                         // The blur source is the layer target itself — the
@@ -12013,22 +12002,7 @@ impl Compositor {
                 // pool texture below; it must hold transparent, not stale
                 // content.
                 if !rtt_cleared {
-                    let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Scroll RTT Alpha Mask Clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &rtt_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
+                    clear_to_transparent(encoder, &rtt_view, "Scroll RTT Alpha Mask Clear");
                 }
 
                 // Pass 2: the mask shape into the pool's mask texture.
