@@ -48,6 +48,45 @@ pub enum Modifier {
     Cmd,
 }
 
+impl Modifier {
+    /// The platform-conventional label for this modifier: a symbol on macOS
+    /// (`⌘`, `⇧`, `⌥`, `⌃`), a word elsewhere (`Ctrl`, `Shift`, `Alt`).
+    pub fn display(self) -> &'static str {
+        let mac = crate::platform::mac_keyboard_conventions();
+        match self {
+            Modifier::Primary => {
+                if mac {
+                    "⌘"
+                } else {
+                    "Ctrl"
+                }
+            }
+            Modifier::Shift => {
+                if mac {
+                    "⇧"
+                } else {
+                    "Shift"
+                }
+            }
+            Modifier::Alt => {
+                if mac {
+                    "⌥"
+                } else {
+                    "Alt"
+                }
+            }
+            Modifier::Ctrl => {
+                if mac {
+                    "⌃"
+                } else {
+                    "Ctrl"
+                }
+            }
+            Modifier::Cmd => "⌘",
+        }
+    }
+}
+
 /// A physical keyboard key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -514,45 +553,12 @@ impl Shortcut {
     /// - macOS: Uses symbols (⌘, ⇧, ⌥, ⌃)
     /// - Other platforms: Uses text (Ctrl, Shift, Alt)
     pub fn display(&self) -> String {
-        let mut parts = Vec::new();
-
-        for modifier in &self.modifiers {
-            let s = match modifier {
-                Modifier::Primary => {
-                    if crate::platform::mac_keyboard_conventions() {
-                        "⌘"
-                    } else {
-                        "Ctrl"
-                    }
-                }
-                Modifier::Shift => {
-                    if crate::platform::mac_keyboard_conventions() {
-                        "⇧"
-                    } else {
-                        "Shift"
-                    }
-                }
-                Modifier::Alt => {
-                    if crate::platform::mac_keyboard_conventions() {
-                        "⌥"
-                    } else {
-                        "Alt"
-                    }
-                }
-                Modifier::Ctrl => {
-                    if crate::platform::mac_keyboard_conventions() {
-                        "⌃"
-                    } else {
-                        "Ctrl"
-                    }
-                }
-                Modifier::Cmd => "⌘",
-            };
-            parts.push(s.to_string());
-        }
-
-        let key_str = self.key_display();
-        parts.push(key_str);
+        let mut parts: Vec<String> = self
+            .modifiers
+            .iter()
+            .map(|modifier| modifier.display().to_string())
+            .collect();
+        parts.push(self.key_display());
 
         if crate::platform::mac_keyboard_conventions() {
             parts.join("")
