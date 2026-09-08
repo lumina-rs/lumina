@@ -16,6 +16,8 @@ use super::LayoutError;
 use super::lis::longest_increasing_subsequence;
 use super::style_convert::convert_style_to_taffy;
 use super::taffy_layout::{Layout, NodeContext};
+use super::text_measurer::TextMeasurer;
+use super::view_tree::CachedTextMeasurement;
 
 // =============================================================================
 // Persistent Node State (for incremental layout)
@@ -43,7 +45,7 @@ pub struct PersistentNode {
 ///
 /// Used for tracing instrumentation to summarize what happened during
 /// a tree rebuild.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffStats {
     /// Nodes created fresh (no previous key match).
     pub nodes_created: usize,
@@ -57,125 +59,119 @@ pub struct DiffStats {
     pub fully_reused: usize,
 }
 
-/// One wrapping text run, collected for the post-layout measurement refresh
-/// (see `ViewTree::refresh_wrapped_text_measurements`).
-pub struct WrappingTextInfo {
-    /// View carrying the text.
-    pub view_id: ViewId,
-    /// The text content.
-    pub text: String,
-    /// Font size in logical pixels.
-    pub font_size: f32,
-    /// Line height in logical pixels.
-    pub line_height: f32,
-    /// Extra advance per character boundary.
-    pub letter_spacing: f32,
-    /// Font weight, when set.
-    pub font_weight: Option<u16>,
-    /// Font family, when set.
-    pub font_family: Option<String>,
-}
-
-/// Collects every non-empty text run whose overflow mode wraps — the set
-/// whose stored measurement must be refreshed once final widths are known.
-pub fn collect_wrapping_text_info(view: &View) -> Vec<WrappingTextInfo> {
-    let mut result = Vec::new();
-    collect_wrapping_text_inner(view, &mut result);
-    result
-}
-
-fn collect_wrapping_text_inner(view: &View, result: &mut Vec<WrappingTextInfo>) {
-    if let Some(tc) = &view.text_content
-        && !tc.text.is_empty()
-        && matches!(tc.overflow, TextOverflow::Wrap { .. })
-    {
-        result.push(WrappingTextInfo {
-            view_id: view.id(),
-            text: tc.text.clone(),
-            font_size: tc.font_size,
-            line_height: tc.line_height,
-            letter_spacing: tc.letter_spacing,
-            font_weight: tc.weight.map(|w| w.to_value()),
-            font_family: tc.font_family.clone(),
-        });
-    }
-    for child in &view.children {
-        collect_wrapping_text_inner(child, result);
-    }
-}
-
-/// Text measurement info with key: (ViewId, key, text, font_size, line_height, max_width, letter_spacing, font_weight, font_family).
-pub type TextMeasureInfoWithKey = (
-    ViewId,
-    Option<Cow<'static, str>>,
-    String,
-    f32,
-    f32,
-    Option<f32>,
-    f32,
-    Option<u16>,
-    Option<String>,
-);
-
-/// Collects text measurement info from the view tree, including the view's key.
-///
-/// This variant returns the view's stable key alongside the measurement info,
-/// enabling the text measurement cache to look up cached results by key.
-pub fn collect_text_info_with_keys_recursive(view: &View) -> Vec<TextMeasureInfoWithKey> {
-    let mut result = Vec::new();
-    let mut path = String::with_capacity(32);
-    collect_text_info_with_keys_inner(view, &mut result, &mut path);
-    result
-}
-
-fn collect_text_info_with_keys_inner(
+/// The sizing pre-pass over one tree: every non-empty text run is measured
+/// unbounded — the intrinsic size flex sizing wants — and recorded by view
+/// in `measurements`. A run whose key, text, and font match a `stale` entry
+/// moves that entry into `live` unmeasured; what remains in `stale`
+/// afterwards belongs to runs the tree no longer has. Runs without a key
+/// (never the case for a built tree, which auto-keys every view) are
+/// measured uncached.
+pub(super) fn measure_text_runs<M: TextMeasurer>(
     view: &View,
-    result: &mut Vec<TextMeasureInfoWithKey>,
-    path: &mut String,
+    measurer: &mut M,
+    stale: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
+    live: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
+    measurements: &mut HashMap<ViewId, (f32, f32)>,
 ) {
     if let Some(tc) = &view.text_content
         && !tc.text.is_empty()
     {
-        let max_width = match tc.overflow {
-            TextOverflow::Wrap { .. } => None,
-            _ => None,
-        };
-
-        // Use the view's explicit key if it has one, otherwise generate
-        // a stable path-based key so text measurements can be cached
-        // across frames even for non-interactive views.
-        let key = if let Some(k) = view.get_key() {
-            Cow::Owned(k.to_string())
-        } else {
-            Cow::Owned(format!("__t{path}"))
-        };
-
         let font_weight = tc.weight.map(|w| w.to_value());
-        let font_family = tc.font_family.clone();
-        result.push((
-            view.id(),
-            Some(key),
-            tc.text.clone(),
-            tc.font_size,
-            tc.line_height,
-            max_width,
-            tc.letter_spacing,
-            font_weight,
-            font_family,
-        ));
+        let cached = view.key.as_ref().and_then(|key| {
+            let (key, entry) = stale.remove_entry(key)?;
+            let hit = entry.matches(
+                &tc.text,
+                tc.font_size,
+                tc.line_height,
+                tc.letter_spacing,
+                font_weight,
+                tc.font_family.as_deref(),
+            );
+            hit.then(|| {
+                let size = entry.size;
+                live.insert(key, entry);
+                size
+            })
+        });
+        let size = cached.unwrap_or_else(|| {
+            let (w, h) = measurer.measure_text(
+                &tc.text,
+                tc.font_size,
+                tc.line_height,
+                None,
+                font_weight,
+                tc.font_family.as_deref(),
+            );
+            let size = (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h);
+            if let Some(key) = &view.key {
+                live.insert(
+                    key.clone(),
+                    CachedTextMeasurement {
+                        text: tc.text.clone(),
+                        font_size: tc.font_size,
+                        line_height: tc.line_height,
+                        letter_spacing: tc.letter_spacing,
+                        font_weight,
+                        font_family: tc.font_family.clone(),
+                        size,
+                    },
+                );
+            }
+            size
+        });
+        measurements.insert(view.id(), size);
     }
+    for child in &view.children {
+        measure_text_runs(child, measurer, stale, live, measurements);
+    }
+}
 
-    let path_len = path.len();
-    for (i, child) in view.children.iter().enumerate() {
-        path.truncate(path_len);
-        if path_len > 0 {
-            path.push('/');
+/// Re-measures every wrapping run that overflows its laid-out content width
+/// at that width, recording the wrapped extent in `wrapped` (see
+/// `ViewTree::refresh_wrapped_text_measurements`). Runs that fit on the line
+/// their `intrinsic` measurement describes are skipped.
+pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
+    view: &View,
+    measurer: &mut M,
+    layout: &Layout,
+    view_to_node: &HashMap<ViewId, NodeId>,
+    intrinsic: &HashMap<ViewId, (f32, f32)>,
+    wrapped: &mut HashMap<ViewId, (f32, f32)>,
+) {
+    if let Some(tc) = &view.text_content
+        && !tc.text.is_empty()
+        && matches!(tc.overflow, TextOverflow::Wrap { .. })
+        && let Some(&node) = view_to_node.get(&view.id())
+        && let Ok(laid_out) = layout.get_layout(node)
+        && let Some(&(intrinsic_width, _)) = intrinsic.get(&view.id())
+    {
+        let content_width = laid_out.size.width - laid_out.padding.left - laid_out.padding.right;
+        // Half a pixel of slack: a run measured at exactly its box width
+        // hasn't wrapped.
+        if content_width > 0.0 && intrinsic_width > content_width + 0.5 {
+            let (w, h) = measurer.measure_text(
+                &tc.text,
+                tc.font_size,
+                tc.line_height,
+                Some(content_width),
+                tc.weight.map(|w| w.to_value()),
+                tc.font_family.as_deref(),
+            );
+            wrapped.insert(
+                view.id(),
+                (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h),
+            );
         }
-        use std::fmt::Write;
-        let _ = write!(path, "{i}");
-        collect_text_info_with_keys_inner(child, result, path);
     }
-    path.truncate(path_len);
+    for child in &view.children {
+        measure_wrapped_runs(child, measurer, layout, view_to_node, intrinsic, wrapped);
+    }
+}
+
+/// Width the renderer adds to a run by spacing its characters: one
+/// `letter_spacing` per character boundary.
+fn letter_spacing_extra(text: &str, letter_spacing: f32) -> f32 {
+    text.chars().count().saturating_sub(1) as f32 * letter_spacing
 }
 
 // =============================================================================
