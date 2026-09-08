@@ -35,8 +35,13 @@ jobs:
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
       - uses: dtolnay/rust-toolchain@stable
+      # cache-on-failure: the save step is otherwise skipped when the job
+      # fails, so a run that fails on a lint after a cold build throws the
+      # whole build away and the next push starts cold again (Sep 2026: eight
+      # 23–26-minute runs in a row for exactly this reason).
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: lumina
       # The feature blanket enables `desktop`: tray-icon and muda link gtk3
       # on Linux.
@@ -47,8 +52,10 @@ jobs:
       # run. Tracked in the "Linux DRM platform code has drifted" issue;
       # fold back into a plain --all-features when it's ported.
       - run: cargo check --no-default-features --features "$NON_DRM_FEATURES"
-      - run: cargo test --features testing --lib
+      # Clippy before the test build: a lint failure then aborts after the
+      # cheap metadata pass instead of after the ~19-minute cold test build.
       - run: cargo clippy --no-default-features --features "$NON_DRM_FEATURES" -- -D warnings
+      - run: cargo test --features testing --lib
 
   # Compile configurations the default build never sees. `text` is a default
   # feature, so `cargo check --all-features` (and plain `cargo check`) leave all
@@ -73,6 +80,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: lumina
       # --all-features enables `desktop`: tray-icon and muda link gtk3 on
       # Linux.
@@ -134,6 +142,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             lumina
             lumina/examples/web_demo
@@ -171,6 +180,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: lumina
       - run: cargo install cargo-deny --locked
       - run: cargo deny check
