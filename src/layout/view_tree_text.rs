@@ -45,7 +45,11 @@ fn resolve_text_color(
         return color;
     }
     // 3. Inherited from ancestor, or 4. BLACK fallback
-    inherited.unwrap_or(Color::BLACK)
+    inherited.unwrap_or_else(|| {
+        #[cfg(debug_assertions)]
+        tree.warn_black_text_fallback(view);
+        Color::BLACK
+    })
 }
 
 /// Resolves the text color that this view contributes to its descendants.

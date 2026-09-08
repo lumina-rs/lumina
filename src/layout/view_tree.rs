@@ -187,6 +187,14 @@ pub struct ViewTree {
     /// root view is stored as `id → vec![]`. Maintained by `build_layout_tree`
     /// (full repopulation) and `patch_subtree` (targeted descendant update).
     pub(super) view_paths: HashMap<ViewId, Vec<usize>>,
+    /// Layout findings already warned about, keyed by node path, so each
+    /// collapse is reported once for the life of the tree (debug builds).
+    #[cfg(debug_assertions)]
+    pub(super) reported_layout_findings: HashSet<(Vec<usize>, super::layout_lint::Finding)>,
+    /// Text views already warned about for falling back to black, keyed by
+    /// node path; the text walks run on `&self`, hence the cell.
+    #[cfg(debug_assertions)]
+    pub(super) reported_black_text: std::cell::RefCell<HashSet<Vec<usize>>>,
     /// Root node ID
     pub(super) root_node: Option<NodeId>,
     /// Intrinsic (unbounded-width) size of every non-empty text run, by
@@ -436,6 +444,10 @@ impl ViewTree {
             view_to_node: HashMap::new(),
             key_to_id: HashMap::new(),
             view_paths: HashMap::new(),
+            #[cfg(debug_assertions)]
+            reported_layout_findings: HashSet::new(),
+            #[cfg(debug_assertions)]
+            reported_black_text: std::cell::RefCell::new(HashSet::new()),
             root_node: None,
             text_measurements: HashMap::new(),
             wrapped_text_measurements: HashMap::new(),
@@ -1316,6 +1328,8 @@ impl ViewTree {
             )?;
         }
         self.update_cached_bounds();
+        #[cfg(debug_assertions)]
+        self.lint_layout();
 
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist (text-free layout path).
@@ -1532,6 +1546,8 @@ impl ViewTree {
         self.refresh_wrapped_text_measurements(text_measurer);
 
         self.update_cached_bounds();
+        #[cfg(debug_assertions)]
+        self.lint_layout();
 
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist.

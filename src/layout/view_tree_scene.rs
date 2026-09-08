@@ -1096,7 +1096,11 @@ fn generate_clipped_scene_recursive(
         let resolved_color = effective_text_color
             .or(tc.color)
             .or(inherited_text_color)
-            .unwrap_or(Color::BLACK);
+            .unwrap_or_else(|| {
+                #[cfg(debug_assertions)]
+                tree.warn_black_text_fallback(view);
+                Color::BLACK
+            });
         let color = [
             resolved_color.r,
             resolved_color.g,
