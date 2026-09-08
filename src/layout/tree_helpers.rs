@@ -146,22 +146,23 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
         && let Some(&(intrinsic_width, _)) = intrinsic.get(&view.id())
     {
         let content_width = laid_out.size.width - laid_out.padding.left - laid_out.padding.right;
-        // Half a pixel of slack: a run measured at exactly its box width
-        // hasn't wrapped.
-        if content_width > 0.0 && intrinsic_width > content_width + 0.5 {
+        if content_width > 0.0
+            && let Some(width) =
+                super::view_tree_text::breaking_width(tc, intrinsic_width, content_width)
+        {
             let (w, h) = measurer.measure_text(
                 &tc.text,
                 tc.font_size,
                 tc.line_height,
-                Some(content_width),
+                Some(width),
                 tc.weight.map(|w| w.to_value()),
                 tc.font_family.as_deref(),
             );
             let h = super::taffy_layout::cap_lines(h, tc.line_height, tc.overflow.max_lines());
-            wrapped.insert(
-                view.id(),
-                (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h),
-            );
+            // The widest line never reads wider than the box it wrapped in;
+            // the shaping slack is not a drawn width.
+            let w = (w + letter_spacing_extra(&tc.text, tc.letter_spacing)).min(content_width);
+            wrapped.insert(view.id(), (w, h));
         }
     }
     for child in &view.children {

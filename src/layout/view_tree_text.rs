@@ -12,36 +12,47 @@ use super::types::{PositionedText, Rect, TraversalContext, TraversalPosition};
 use super::view_tree::ViewTree;
 use super::view_tree_render;
 
-/// A shaping width no run reaches: the constraint handed to cosmic-text
-/// for a run that layout already found to fit on one line, so the shaper
-/// cannot second-guess that decision by a rounding hair and wrap or
-/// ellipsize it. Finite so the SDF path can scale it.
-const UNCONSTRAINED_WIDTH: f32 = 1.0e9;
-
 /// The width a run is shaped against.
 ///
 /// Layout decided whether the run fits its box; shaping follows that
-/// decision. A run whose unbounded single-line width fits the content box
-/// (within the pixel layout rounding can take off a box) is shaped
-/// unconstrained. One that does not is shaped at the content width
-/// with its letter spacing taken out (cosmic-text shapes without tracking;
-/// the renderer spaces glyphs after) and half a pixel of slack, so the
-/// modes that break or truncate do so at the box. Clip shapes at the text's
-/// own width — nothing breaks, the overflow is clipped at render time.
+/// decision rather than re-deciding it by a rounding hair. cosmic-text
+/// shapes without tracking (the renderer spaces glyphs after), so the
+/// run's letter spacing comes out of every width handed to it. A run whose
+/// single-line width fits the content box — within the pixel layout
+/// rounding can take off a box — is shaped a pixel wider than it needs, so
+/// it neither wraps nor ellipsizes. One that does not is shaped at the
+/// content width with half a pixel of slack — a line that fills the box
+/// exactly must not break by rounding — so the modes that break or
+/// truncate do so at the box. Clip shapes at the text's own width — nothing
+/// breaks, the overflow is clipped at render time.
 pub(super) fn shaping_width(tc: &TextContent, intrinsic_width: f32, content_width: f32) -> f32 {
     match tc.overflow {
         TextOverflow::Clip => intrinsic_width,
         TextOverflow::Wrap { .. } | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-            if intrinsic_width <= content_width + 1.0 {
-                UNCONSTRAINED_WIDTH
-            } else {
-                (content_width
-                    - super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing)
-                    + 0.5)
-                    .max(0.0)
+            let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing);
+            match breaking_width(tc, intrinsic_width, content_width) {
+                Some(width) => width,
+                None => intrinsic_width.max(content_width) - spacing + 1.0,
             }
         }
     }
+}
+
+/// The width a run that overflows its content box breaks or truncates at,
+/// letter spacing taken out; `None` for a run that fits on one line within
+/// the pixel layout rounding can take off a box. The one fit decision the
+/// shaping width and the wrapped re-measurement both follow, so a run is
+/// never measured as wrapped and drawn as one line, or the reverse.
+pub(super) fn breaking_width(
+    tc: &TextContent,
+    intrinsic_width: f32,
+    content_width: f32,
+) -> Option<f32> {
+    if intrinsic_width <= content_width + 1.0 {
+        return None;
+    }
+    let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing);
+    Some((content_width - spacing + 0.5).max(0.0))
 }
 
 /// Resolves the effective text color for a view with inheritance.
