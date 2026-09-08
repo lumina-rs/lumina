@@ -40,7 +40,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::ViewId;
-use crate::layout::ViewTree;
+use crate::layout::{Rect, ViewTree};
 
 /// A serializable snapshot of a single widget and its children.
 ///
@@ -206,6 +206,24 @@ impl ViewTree {
         Some(self.snapshot_view(view))
     }
 
+    /// Maps tree-local bounds through this tree's render transform, so an
+    /// overlay laid out in its own box (a centered modal, an edge drawer)
+    /// reports where it is on screen. The pivot is the root's bounds, the same
+    /// context pointer routing uses when it decides whether an overlay was hit.
+    fn tree_transform_to_window(&self, bounds: Rect) -> Rect {
+        let Some(transform) = self.transform() else {
+            return bounds;
+        };
+        let root = self.cached_bounds().unwrap_or(bounds);
+        let (x, y) = transform.apply_scale(bounds.x, bounds.y, &root);
+        Rect::new(
+            x,
+            y,
+            bounds.width * transform.scale,
+            bounds.height * transform.scale,
+        )
+    }
+
     fn snapshot_view(&self, view: &crate::api::View) -> WidgetSnapshot {
         let view_id = view.id();
         let id = view_id.0;
@@ -215,7 +233,8 @@ impl ViewTree {
             .unwrap_or_else(|| format!("View({})", id));
 
         let bounds = self
-            .get_bounds(view_id)
+            .get_rendered_bounds(view_id)
+            .map(|r| self.tree_transform_to_window(r))
             .map(|r| [r.x, r.y, r.width, r.height])
             .unwrap_or([0.0; 4]);
 
@@ -275,6 +294,7 @@ impl ViewTree {
 mod tests {
     use super::*;
     use crate::api::{Color, View};
+    use crate::layout::RenderTransform;
 
     fn create_test_tree() -> ViewTree {
         let grandchild = View::new().with_style(|mut s| {
@@ -378,6 +398,19 @@ mod tests {
         collect_ids(&snapshot, &mut ids);
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(ids.len(), unique.len(), "IDs must be unique");
+    }
+
+    #[test]
+    fn snapshot_reports_transformed_tree_in_window_space() {
+        let mut tree = create_test_tree();
+        tree.set_transform(RenderTransform::with_offset(300.0, 240.0));
+        let snapshot = tree.snapshot();
+
+        assert_eq!(snapshot.bounds, [300.0, 240.0, 200.0, 200.0]);
+        // Root padding 10 + child margin 2, then the tree's offset.
+        let child = &snapshot.children[0];
+        assert_eq!(child.bounds[0], 312.0);
+        assert_eq!(child.bounds[1], 252.0);
     }
 
     #[test]

@@ -1662,6 +1662,7 @@ mod tests {
             grid_column: GridPlacement::Auto,
             grid_row: GridPlacement::Auto,
             borders: [None; 4],
+            border_gradient: false,
             shadow_softness: None,
             shadow_color: None,
             shadow_offset: None,
