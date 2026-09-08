@@ -1,6 +1,6 @@
 # Emissive Text Implementation Plan
 
-> **Status:** NOT STARTED — HDR rendering has since landed (`hdr` feature: `Rgba16Float` intermediate + tonemap, `src/api/hdr.rs`). The remaining blocker, bloom, is now planned: `HDR_BLOOM_PLAN.md` (2026-07-21).
+> **Status:** NOT STARTED — HDR rendering has since landed (`hdr` feature: `Rgba16Float` intermediate + tonemap, `src/api/hdr.rs`). Bloom has landed too (`Renderer::set_bloom_config`, `docs/completed/HDR_BLOOM_PLAN.md`, 2026-09-08); nothing blocks this plan now.
 
 This document outlines the implementation of emissive (glowing) text for Lumina, designed to be HDR-ready from the start even though HDR/bloom is a future enhancement.
 

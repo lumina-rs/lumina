@@ -5,8 +5,8 @@
 > **Repos touched:** `lumina` only
 > **Deliverable:** `examples/applications/tidepool.rs` + two engine
 > primitives it forces (Phase A below)
-> **Depends on:** nothing to start; `HDR_BLOOM_PLAN.md` for the final
-> light-quality slice (B6) only
+> **Depends on:** nothing — bloom (`docs/completed/HDR_BLOOM_PLAN.md`)
+> has shipped, so B6 is unblocked too
 > **Related:** `PATH_GENERALITY.md` (demand-signal row recorded 2026-07-21 —
 > this demo's art direction is *constrained* by the curved-fill gap, by
 > design, not worked around)
@@ -157,10 +157,10 @@ session:
    the no-regression proof); sine heightfield over a checkerboard +
    text fixture showing displaced refraction.
 
-### A3 — Bloom (external dependency, not built here)
+### A3 — Bloom (shipped)
 
-`HDR_BLOOM_PLAN.md`, already written. Tidepool B6 is blocked on it; B1–B5
-are not.
+`Renderer::set_bloom_config(BloomConfig)` under the `hdr` feature
+(`docs/completed/HDR_BLOOM_PLAN.md`). B6 is unblocked.
 
 ## Phase B — the demo
 
@@ -181,8 +181,7 @@ screenshot; 2–3 screenshots per slice, not per tweak).
 - [ ] **B5 — Light lane.** God-rays + bubbles on the additive lane (A1).
 - [ ] **B6 — HDR/bloom variant.** `#[cfg(feature = "hdr")]`: >1.0
   emitters + `BloomConfig`; verify with `capture_example.sh` under
-  `--features hdr`. *Blocked on `HDR_BLOOM_PLAN.md`; ship B1–B5 without
-  waiting.*
+  `--features hdr`.
 - [ ] **B7 — Polish pass.** Timing/palette tuning against the aesthetics
   bar ("roughly right is felt as wrong"), README entry, doc comment
   header with controls, final MCP verification sweep.

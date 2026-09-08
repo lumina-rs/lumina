@@ -1,6 +1,31 @@
 # HDR Threshold Bloom
 
-> **Status:** NOT STARTED
+> **Status:** COMPLETE — landed on `main` 2026-09-08 (branch `hdr-bloom`).
+> Built as planned except for three as-built decisions, recorded here because
+> the plan below is the historical record and is otherwise unchanged:
+>
+> 1. **The composite happens in the tonemap pass, not in place.** The plan
+>    had the last upsample add bloom back into `hdr_intermediate`. As built,
+>    the chain's mip 0 *is* the bloom texture and `tonemap.wgsl` samples it
+>    (`bloom_intensity` uniform, binding 3, a 1x1 black texture when bloom is
+>    off). Reason: the headless harness renders to the scene target from many
+>    call sites and reads it back on demand; an in-place composite would
+>    double-bloom every second readback, whereas a resolve-time add is
+>    idempotent. It is also cheaper (no full-resolution additive pass) and
+>    what UE/Unity do.
+> 2. **Brightness is the largest channel, not luminance.** A saturated 3x red
+>    has luminance 0.64 and would never bloom at the default threshold, which
+>    contradicts "only > 1.0 energy blooms" for any coloured emitter. The knee
+>    curve is exactly the one specified.
+> 3. **One `HdrResolve` stage drives both the `Renderer` and a new headless
+>    HDR mode** (`HeadlessConfig::hdr()`): the scene composes to
+>    `Rgba16Float` and `read_pixels` resolves it — bloom then tone mapping —
+>    to sRGB. Goldens therefore exercise the exact present path; the tonemap
+>    pass gained its first GPU coverage in the process.
+>
+> Slices 1–5 all landed; see `tests/visual/bloom.rs`, `tests/golden/bloom/`,
+> and `hdr_demo` (**B** toggles bloom).
+>
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only
 > **Feature gate:** `hdr` (bloom is meaningless without the `Rgba16Float`
