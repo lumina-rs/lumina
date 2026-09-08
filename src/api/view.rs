@@ -1820,6 +1820,18 @@ impl View {
         self
     }
 
+    /// Reports whether this view's controlled section is currently shown
+    /// (maps to AccessKit's expanded property and `aria-expanded` on web).
+    ///
+    /// Use on disclosure triangles, collapsible group headers, and menu
+    /// triggers so assistive technologies announce "expanded" or
+    /// "collapsed" alongside the label.
+    #[inline]
+    pub fn a11y_expanded(mut self, expanded: bool) -> Self {
+        self.a11y.expanded = Some(expanded);
+        self
+    }
+
     /// Sets live-region behavior, so assistive technologies announce changes
     /// to this view's content (maps to AccessKit's live property and
     /// `aria-live` on web).

@@ -50,6 +50,7 @@ pub fn convert_role(role: Role) -> AkRole {
         Role::Tree => AkRole::Tree,
         Role::TreeItem => AkRole::TreeItem,
         Role::ColorWell => AkRole::ColorWell,
+        Role::DisclosureTriangle => AkRole::DisclosureTriangle,
     }
 }
 
@@ -358,6 +359,23 @@ mod tests {
             AkRole::GenericContainer
         );
         assert_eq!(convert_role(Role::Slider), AkRole::Slider);
+        assert_eq!(
+            convert_role(Role::DisclosureTriangle),
+            AkRole::DisclosureTriangle
+        );
+    }
+
+    #[test]
+    fn node_builder_expanded_state() {
+        let attrs = AccessibilityAttrs::new()
+            .label("Advanced")
+            .role(Role::DisclosureTriangle)
+            .expanded(false);
+
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.role(), AkRole::DisclosureTriangle);
+        assert_eq!(node.is_expanded(), Some(false));
     }
 
     #[test]

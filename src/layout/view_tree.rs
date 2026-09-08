@@ -2860,6 +2860,7 @@ impl ViewTree {
             crate::a11y::Role::Tree => "Tree",
             crate::a11y::Role::TreeItem => "TreeItem",
             crate::a11y::Role::ColorWell => "ColorWell",
+            crate::a11y::Role::DisclosureTriangle => "DisclosureTriangle",
         }
         .to_string()
     }
@@ -2903,6 +2904,7 @@ impl ViewTree {
             crate::a11y::Role::Tree => Some("Tree"),
             crate::a11y::Role::TreeItem => Some("TreeItem"),
             crate::a11y::Role::ColorWell => Some("ColorWell"),
+            crate::a11y::Role::DisclosureTriangle => Some("DisclosureTriangle"),
         };
 
         if let Some(role) = role_name {

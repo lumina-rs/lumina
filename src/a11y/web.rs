@@ -108,6 +108,8 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         // ARIA has no color-well role; the closest interactive semantic
         // (a control activated to open a picker) is a button.
         Role::ColorWell => "button",
+        // The ARIA disclosure pattern is a button carrying aria-expanded.
+        Role::DisclosureTriangle => "button",
     }
 }
 
@@ -491,6 +493,7 @@ impl WebAccessibilityBridge {
                 | Role::MenuItem
                 | Role::TreeItem
                 | Role::ColorWell
+                | Role::DisclosureTriangle
         )
     }
 }
@@ -572,6 +575,7 @@ mod tests {
             Role::Tree,
             Role::TreeItem,
             Role::ColorWell,
+            Role::DisclosureTriangle,
         ];
 
         for role in roles {

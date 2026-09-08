@@ -68,6 +68,9 @@ pub enum Role {
     TreeItem,
     /// Color well (swatch that opens a color picker)
     ColorWell,
+    /// Disclosure triangle: a control that shows or hides a section
+    /// (collapsible group headers). Pair with `expanded`.
+    DisclosureTriangle,
 }
 
 /// Live region behavior for dynamic content announcements.
