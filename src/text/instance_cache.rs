@@ -276,6 +276,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
 
     letter_spacing.to_bits().hash(&mut hasher);
     std::mem::discriminant(overflow).hash(&mut hasher);
+    overflow.max_lines().hash(&mut hasher);
 
     // Styled text parameters
     if let Some(s) = style {

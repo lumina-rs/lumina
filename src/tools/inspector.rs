@@ -1598,7 +1598,7 @@ fn info_row(
         .text(format!("{}: {}", label, value))
         .font_size(font_size)
         .text_color(label_color)
-        .text_wrap(None)
+        .wrap()
 }
 
 #[cfg(test)]

@@ -1641,26 +1641,48 @@ impl View {
         self
     }
 
-    /// Enables text wrapping with an optional line limit.
+    /// Wraps the text onto as many lines as its width needs. A raw text view
+    /// is one truncated line until told to wrap.
     ///
-    /// Shorthand for `.text_overflow(TextOverflow::Wrap { max_lines })`.
     /// If no text content exists, creates one with an empty string.
+    #[inline]
+    pub fn wrap(mut self) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.overflow = TextOverflow::Wrap { max_lines: None };
+        self
+    }
+
+    /// Wraps the text onto at most `lines` lines, truncating the last with
+    /// an ellipsis.
     ///
-    /// # Arguments
-    ///
-    /// * `max_lines` - Maximum number of lines, or `None` for unlimited.
+    /// If no text content exists, creates one with an empty string.
     ///
     /// # Example
     ///
     /// ```ignore
     /// View::new()
     ///     .text("This is a long paragraph that will wrap to multiple lines...")
-    ///     .text_wrap(Some(3))  // Max 3 lines, truncate with ellipsis
+    ///     .max_lines(3)
     /// ```
     #[inline]
-    pub fn text_wrap(mut self, max_lines: Option<u32>) -> Self {
+    pub fn max_lines(mut self, lines: u32) -> Self {
         let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.overflow = TextOverflow::Wrap { max_lines };
+        tc.overflow = TextOverflow::Wrap {
+            max_lines: Some(lines),
+        };
+        self
+    }
+
+    /// Keeps the text on one line, truncated with an ellipsis where it
+    /// overflows its width — the default, restated after a
+    /// [`wrap`](Self::wrap). Shorthand for
+    /// `.text_overflow(TextOverflow::Ellipsis)`.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    #[inline]
+    pub fn truncate(mut self) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.overflow = TextOverflow::Ellipsis;
         self
     }
 
@@ -3113,17 +3135,27 @@ mod tests {
     }
 
     #[test]
-    fn view_text_wrap_with_limit() {
-        let view = View::new().text("Test").text_wrap(Some(3));
+    fn view_text_truncates_by_default() {
+        let view = View::new().text("Test");
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.overflow, TextOverflow::Ellipsis);
+    }
+
+    #[test]
+    fn view_max_lines_caps_a_wrapped_run() {
+        let view = View::new().text("Test").max_lines(3);
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.overflow, TextOverflow::Wrap { max_lines: Some(3) });
     }
 
     #[test]
-    fn view_text_wrap_unlimited() {
-        let view = View::new().text("Test").text_wrap(None);
+    fn view_wrap_then_truncate_round_trips() {
+        let view = View::new().text("Test").wrap();
         let tc = view.text_content().expect("should have text content");
         assert_eq!(tc.overflow, TextOverflow::Wrap { max_lines: None });
+        let view = view.truncate();
+        let tc = view.text_content().expect("should have text content");
+        assert_eq!(tc.overflow, TextOverflow::Ellipsis);
     }
 
     // === Event Handler Tests ===

@@ -25,6 +25,14 @@ pub enum NodeContext {
         line_height: f32,
         /// Whether text should wrap.
         wrap: bool,
+        /// The line cap of a wrapped run; its measured height stops there.
+        max_lines: Option<u32>,
+        /// The run's unbounded single-line size from the pre-pass: the
+        /// answer to any probe whose width it fits.
+        intrinsic: (f32, f32),
+        /// The run's size at zero width (its longest word), measured at
+        /// most once per layout tree.
+        min_content: Option<(f32, f32)>,
         /// Font weight (100–900), or `None` for default (400).
         font_weight: Option<u16>,
         /// Font family name, or `None` for system default.
@@ -51,6 +59,15 @@ pub struct Layout {
     /// this set stays in lockstep with `taffy` (nothing mutates the tree
     /// through `taffy_mut`).
     live: HashSet<NodeId>,
+}
+
+/// Caps a measured text height at `max_lines` lines: the renderer truncates
+/// the last line, so the box must stop where the drawing does.
+pub(crate) fn cap_lines(height: f32, line_height: f32, max_lines: Option<u32>) -> f32 {
+    match max_lines {
+        Some(lines) => height.min(lines as f32 * line_height),
+        None => height,
+    }
 }
 
 impl Layout {
@@ -184,6 +201,9 @@ impl Layout {
                             font_size,
                             line_height,
                             wrap,
+                            max_lines,
+                            intrinsic,
+                            min_content,
                             font_weight,
                             font_family,
                         }) = node_context
@@ -195,14 +215,16 @@ impl Layout {
                             };
                         };
 
-                        // Determine max width for text measurement
+                        // The width a wrapping run breaks at: the width taffy
+                        // has already settled on when it has one (a stretched
+                        // or flexed box asking for its height), else the space
+                        // on offer.
                         let max_width = if *wrap {
-                            // For wrapping text, use available width
-                            match available_space.width {
+                            known_dimensions.width.or(match available_space.width {
                                 AvailableSpace::Definite(w) => Some(w),
                                 AvailableSpace::MinContent => Some(0.0),
                                 AvailableSpace::MaxContent => None,
-                            }
+                            })
                         } else {
                             None
                         };
@@ -210,15 +232,23 @@ impl Layout {
                         let fw = *font_weight;
                         let ff = font_family.as_deref();
 
-                        // Use known dimensions if already computed
-                        let width = known_dimensions.width.unwrap_or_else(|| {
-                            let (w, _) = measure(text, *font_size, *line_height, max_width, fw, ff);
-                            w
-                        });
-                        let height = known_dimensions.height.unwrap_or_else(|| {
-                            let (_, h) = measure(text, *font_size, *line_height, max_width, fw, ff);
-                            h
-                        });
+                        // A run only re-measures where it truly wraps: a
+                        // width it fits on one line is answered by the
+                        // pre-pass, and its longest word is measured once.
+                        // Taffy probes each leaf several times per layout,
+                        // so this is what keeps hugging text at one measure.
+                        let (w, h) = match max_width {
+                            None => *intrinsic,
+                            Some(w) if w + 0.5 >= intrinsic.0 => *intrinsic,
+                            Some(w) if w <= 0.0 => *min_content.get_or_insert_with(|| {
+                                measure(text, *font_size, *line_height, Some(0.0), fw, ff)
+                            }),
+                            Some(w) => measure(text, *font_size, *line_height, Some(w), fw, ff),
+                        };
+                        let width = known_dimensions.width.unwrap_or(w);
+                        let height = known_dimensions
+                            .height
+                            .unwrap_or_else(|| cap_lines(h, *line_height, *max_lines));
 
                         Size { width, height }
                     },

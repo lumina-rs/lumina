@@ -1084,12 +1084,8 @@ fn generate_clipped_scene_recursive(
             }
         };
 
-        let effective_width_base = match tc.overflow {
-            TextOverflow::Wrap { .. } => text_width_base.min(content_width_base),
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                text_width_base
-            }
-        };
+        let effective_width_base =
+            super::view_tree_text::shaping_width(tc, text_width_base, content_width_base);
 
         // Resolve text color from already-computed effective_style (no extra compute_effective_style)
         // Priority: effective_style.text_color > tc.color > inherited > BLACK

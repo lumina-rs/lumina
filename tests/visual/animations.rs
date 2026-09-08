@@ -977,7 +977,7 @@ fn hero_relayout_card_route() -> View {
                 .child(
                     View::new()
                         .text(HERO_PARA)
-                        .text_wrap(None)
+                        .wrap()
                         .font_size(15.0)
                         .line_height(20.0)
                         .text_color(Color::WHITE),
@@ -1008,7 +1008,7 @@ fn hero_relayout_detail_route() -> View {
                 .child(
                     View::new()
                         .text(HERO_PARA)
-                        .text_wrap(None)
+                        .wrap()
                         .font_size(15.0)
                         .line_height(20.0)
                         .text_color(Color::WHITE),

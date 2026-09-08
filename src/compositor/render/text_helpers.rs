@@ -386,10 +386,13 @@ pub(crate) fn create_buffer_for_overflow(
     font_style: Option<crate::api::FontStyle>,
     font_features: Option<&crate::api::FontFeatures>,
 ) -> cosmic_text::Buffer {
-    let needs_ellipsize = matches!(
-        overflow,
-        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis
-    );
+    // A capped wrap ellipsizes too, but only once a width bounds it — with
+    // no width there is nothing to wrap against and the run is one line.
+    let needs_ellipsize = match overflow {
+        crate::api::TextOverflow::Ellipsis | crate::api::TextOverflow::MiddleEllipsis => true,
+        crate::api::TextOverflow::Wrap { max_lines } => max_lines.is_some() && max_width.is_some(),
+        crate::api::TextOverflow::Clip => false,
+    };
 
     if needs_ellipsize {
         text_renderer.create_buffer_ellipsized(

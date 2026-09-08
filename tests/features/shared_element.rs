@@ -602,7 +602,7 @@ fn para_route(hero_width: f32, content: TransitionContent) -> View {
                 .child(
                     View::new()
                         .text(PARAGRAPH)
-                        .text_wrap(None)
+                        .wrap()
                         .font_size(15.0)
                         .line_height(20.0)
                         .text_color(Color::WHITE),

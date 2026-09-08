@@ -855,12 +855,18 @@ pub enum TextValign {
 }
 
 /// How text overflow is handled when content exceeds View bounds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+///
+/// A raw text view is a single line truncated with an ellipsis by default
+/// ([`Ellipsis`](Self::Ellipsis)); [`View::wrap`](crate::View::wrap) turns
+/// it into a paragraph. Nothing defaults to clipping, which drops text with
+/// no visual indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextOverflow {
-    /// Text is clipped at View bounds with no visual indicator.
-    #[default]
+    /// Text is clipped at View bounds with no visual indicator. An editor
+    /// that scrolls its own text wants this; a label never does.
     Clip,
-    /// Text is truncated with "..." at the end when it overflows.
+    /// Text is truncated with "..." at the end when it overflows (the
+    /// default).
     Ellipsis,
     /// Text is truncated with "..." in the middle, preserving both start and end.
     ///
@@ -872,9 +878,27 @@ pub enum TextOverflow {
     MiddleEllipsis,
     /// Text wraps to multiple lines.
     Wrap {
-        /// Maximum number of lines. `None` means unlimited.
+        /// Maximum number of lines; the last one is truncated with an
+        /// ellipsis. `None` means unlimited.
         max_lines: Option<u32>,
     },
+}
+
+impl Default for TextOverflow {
+    fn default() -> Self {
+        Self::Ellipsis
+    }
+}
+
+impl TextOverflow {
+    /// The line cap a wrapped run carries; `None` for unlimited or
+    /// single-line modes.
+    pub fn max_lines(self) -> Option<u32> {
+        match self {
+            Self::Wrap { max_lines } => max_lines,
+            _ => None,
+        }
+    }
 }
 
 /// Text content associated with a View.
@@ -1320,7 +1344,7 @@ mod tests {
         assert_eq!(content.color, None);
         assert_eq!(content.align, TextAlign::Start);
         assert_eq!(content.valign, TextValign::Center);
-        assert_eq!(content.overflow, TextOverflow::Clip);
+        assert_eq!(content.overflow, TextOverflow::Ellipsis);
     }
 
     #[test]
@@ -1416,7 +1440,7 @@ mod tests {
 
     #[test]
     fn text_overflow_default() {
-        assert_eq!(TextOverflow::default(), TextOverflow::Clip);
+        assert_eq!(TextOverflow::default(), TextOverflow::Ellipsis);
     }
 
     // === TextShadow Tests ===

@@ -72,7 +72,10 @@ fn fixture_tree() -> ViewTree {
         )
         .child(content);
 
-    let label = View::new().text("Hello").font_size(16.0);
+    let label = View::new()
+        .text("Hello")
+        .text_overflow(crate::api::TextOverflow::Clip)
+        .font_size(16.0);
 
     let root = View::new()
         .style(Style::new().width(400.0).height(300.0).column())

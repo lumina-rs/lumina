@@ -1211,6 +1211,7 @@ fn view_tree_text_positioned_width_matches_content_area() {
                 .background(Color::WHITE),
         )
         .text("Secondary")
+        .text_overflow(crate::api::TextOverflow::Clip)
         .font_size(14.0);
 
     let button_id = button.id();
@@ -12905,6 +12906,88 @@ mod wrapped_text_measurement_refresh {
         }
     }
 
+    /// A wrapped 258 px sentence in a 200 px column takes two lines; the raw
+    /// default and `truncate` keep one; a line cap holds it to one; and an
+    /// unconstrained wrapped run (a hugging row) stays one line with no
+    /// width to wrap against.
+    #[test]
+    fn wrap_breaks_lines_and_truncate_keeps_one() {
+        // 43 chars * 10px * 0.6 = 258 px intrinsic → two lines in 200 px.
+        let sentence = "the quick brown fox jumps over the lazy dog";
+        let layout_height = |view: View, container: Style| {
+            let id = view.id();
+            let root = View::new().style(container).child(view);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout_with_text(800.0, 600.0, &mut WrappingMeasurer)
+                .expect("layout");
+            tree.get_bounds(id).expect("bounds").height
+        };
+        let bounded = || Style::new().column().width(200.0).height(600.0);
+        let wrapped = View::new()
+            .text(sentence)
+            .font_size(10.0)
+            .line_height(15.0)
+            .wrap();
+        assert_eq!(layout_height(wrapped, bounded()), 30.0, "two lines");
+
+        let raw = View::new().text(sentence).font_size(10.0).line_height(15.0);
+        assert_eq!(layout_height(raw, bounded()), 15.0, "raw text is one line");
+
+        let truncated = View::new()
+            .text(sentence)
+            .font_size(10.0)
+            .line_height(15.0)
+            .truncate();
+        assert_eq!(layout_height(truncated, bounded()), 15.0, "one line");
+
+        let capped = View::new()
+            .text(sentence)
+            .font_size(10.0)
+            .line_height(15.0)
+            .max_lines(1);
+        assert_eq!(layout_height(capped, bounded()), 15.0, "capped to one line");
+
+        let hugging = View::new()
+            .text(sentence)
+            .font_size(10.0)
+            .line_height(15.0)
+            .wrap();
+        let row = Style::new()
+            .row()
+            .height(600.0)
+            .align(crate::api::AlignItems::Start);
+        assert_eq!(layout_height(hugging, row), 15.0, "no bound, one line");
+    }
+
+    /// A wrapped run that flex shrinks inside a row is measured for height
+    /// at the width it ended up with, so its box grows with its lines
+    /// instead of painting a second line over the row below.
+    #[test]
+    fn a_shrunk_wrapped_run_in_a_row_grows_with_its_lines() {
+        let sentence = "the quick brown fox jumps over the lazy dog"; // 258 px
+        let text = View::new()
+            .text(sentence)
+            .font_size(10.0)
+            .line_height(15.0)
+            .wrap();
+        let text_id = text.id();
+        let row = View::new()
+            .style(
+                Style::new()
+                    .row()
+                    .width(300.0)
+                    .align(crate::api::AlignItems::Start),
+            )
+            .child(View::new().style(Style::new().width(150.0).flex_shrink(0.0)))
+            .child(text);
+        let mut tree = ViewTree::new(row).expect("tree");
+        tree.compute_layout_with_text(800.0, 600.0, &mut WrappingMeasurer)
+            .expect("layout");
+        let bounds = tree.get_bounds(text_id).expect("bounds");
+        assert_eq!(bounds.width, 150.0, "shrunk to the leftover width");
+        assert_eq!(bounds.height, 30.0, "two lines at that width");
+    }
+
     #[test]
     fn stored_measurement_reflects_the_wrapped_size() {
         // 40 chars * 10px * 0.6 = 240 intrinsic, wrapped into a 100px box →
@@ -12916,7 +12999,7 @@ mod wrapped_text_measurement_refresh {
             .text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
             .font_size(10.0)
             .line_height(15.0)
-            .text_wrap(None);
+            .wrap();
         let root = View::new()
             .style(Style::new().column().width(100.0).height(300.0))
             .child(text);
@@ -12946,7 +13029,7 @@ mod wrapped_text_measurement_refresh {
             .text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
             .font_size(10.0)
             .line_height(15.0)
-            .text_wrap(None);
+            .wrap();
         let root = View::new()
             .style(Style::new().column().width_percent(100.0).height(300.0))
             .child(text);
@@ -12979,7 +13062,7 @@ mod wrapped_text_measurement_refresh {
             .text("hi")
             .font_size(10.0)
             .line_height(15.0)
-            .text_wrap(None);
+            .wrap();
         let root = View::new()
             .style(Style::new().column().width(100.0).height(300.0))
             .child(text);

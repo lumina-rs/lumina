@@ -6,7 +6,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight};
+use cosmic_text::{
+    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, Wrap,
+};
 
 /// Maximum number of cached text buffers before LRU eviction kicks in.
 const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
@@ -61,10 +63,62 @@ struct BufferCacheKey {
     font_weight: u16,
     /// Font style (0 = Normal, 1 = Italic, 2 = Oblique).
     font_style: u8,
-    /// Ellipsize mode (0 = none, 1 = end, 2 = middle, 3 = start).
-    ellipsize: u8,
+    /// How the run is ellipsized.
+    ellipsize: Ellipsize,
     /// Hash of OpenType font features (0 = no features).
     font_features_hash: u64,
+}
+
+/// How a run truncates, as the buffer cache keys it: which end takes the
+/// ellipsis, and after how many wrapped lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct Ellipsize {
+    mode: EllipsizeMode,
+    /// Lines shown before the ellipsis; the mode ignores it when `None`.
+    lines: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum EllipsizeMode {
+    #[default]
+    None,
+    End,
+    Middle,
+}
+
+impl Ellipsize {
+    const NONE: Self = Self {
+        mode: EllipsizeMode::None,
+        lines: 1,
+    };
+
+    /// The ellipsizing an overflow mode asks for: single-line modes truncate
+    /// their one line, a capped wrap truncates its last permitted line, and
+    /// clip or unlimited wrap truncate nothing.
+    pub(crate) fn for_overflow(overflow: crate::api::TextOverflow) -> Self {
+        use crate::api::TextOverflow;
+        match overflow {
+            TextOverflow::Ellipsis => Self {
+                mode: EllipsizeMode::End,
+                lines: 1,
+            },
+            TextOverflow::MiddleEllipsis => Self {
+                mode: EllipsizeMode::Middle,
+                lines: 1,
+            },
+            TextOverflow::Wrap {
+                max_lines: Some(lines),
+            } => Self {
+                mode: EllipsizeMode::End,
+                lines: lines.max(1),
+            },
+            TextOverflow::Clip | TextOverflow::Wrap { max_lines: None } => Self::NONE,
+        }
+    }
+
+    fn is_none(self) -> bool {
+        self.mode == EllipsizeMode::None
+    }
 }
 
 impl BufferCacheKey {
@@ -78,7 +132,7 @@ impl BufferCacheKey {
             None,
             None,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         )
     }
@@ -91,7 +145,7 @@ impl BufferCacheKey {
         font_family: Option<&str>,
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
-        ellipsize: u8,
+        ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
     ) -> Self {
         // Use a fast hash for the content
@@ -225,8 +279,7 @@ struct RunSpec<'a> {
     font_family: Option<&'a str>,
     font_weight: Option<u16>,
     font_style: Option<crate::api::FontStyle>,
-    /// 0 = none, 1 = end, 2 = middle, 3 = start.
-    ellipsize: u8,
+    ellipsize: Ellipsize,
     font_features: Option<&'a crate::api::FontFeatures>,
 }
 
@@ -737,7 +790,7 @@ impl TextRenderer {
             None,
             None,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         )
     }
@@ -755,7 +808,7 @@ impl TextRenderer {
         font_family: Option<&str>,
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
-        ellipsize: u8,
+        ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
         let run = RunSpec {
@@ -813,6 +866,10 @@ impl TextRenderer {
         let scale = self.scale_factor;
         let metrics = Metrics::new(run.font_size * scale, run.line_height * scale);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        // Words never break inside (CSS `overflow-wrap: normal`): a run's
+        // min-content width is its longest word, so a shrinkable label
+        // measures as words, not as a one-glyph-wide column.
+        buffer.set_wrap(Wrap::Word);
         buffer.set_size(width.map(f32::from_bits), None);
 
         let mut attrs = if let Some(family) = run.font_family {
@@ -852,15 +909,14 @@ impl TextRenderer {
 
         buffer.set_text(run.text, &attrs, Shaping::Advanced, None);
 
-        if run.ellipsize > 0 {
-            use cosmic_text::{Ellipsize, EllipsizeHeightLimit};
-            let mode = match run.ellipsize {
-                1 => Ellipsize::End(EllipsizeHeightLimit::Lines(1)),
-                2 => Ellipsize::Middle(EllipsizeHeightLimit::Lines(1)),
-                3 => Ellipsize::Start(EllipsizeHeightLimit::Lines(1)),
-                _ => Ellipsize::None,
-            };
-            buffer.set_ellipsize(mode);
+        if !run.ellipsize.is_none() {
+            use cosmic_text::EllipsizeHeightLimit::Lines;
+            let lines = run.ellipsize.lines.max(1) as usize;
+            buffer.set_ellipsize(match run.ellipsize.mode {
+                EllipsizeMode::End => cosmic_text::Ellipsize::End(Lines(lines)),
+                EllipsizeMode::Middle => cosmic_text::Ellipsize::Middle(Lines(lines)),
+                EllipsizeMode::None => cosmic_text::Ellipsize::None,
+            });
         }
 
         buffer.shape_until_scroll(&mut self.font_system, false);
@@ -974,7 +1030,7 @@ impl TextRenderer {
             font_family,
             None,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         )
     }
@@ -999,7 +1055,7 @@ impl TextRenderer {
             font_family,
             font_weight,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         )
     }
@@ -1027,7 +1083,7 @@ impl TextRenderer {
             font_family,
             font_weight,
             font_style,
-            0,
+            Ellipsize::NONE,
             font_features,
         )
     }
@@ -1049,7 +1105,7 @@ impl TextRenderer {
             font_family,
             None,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         )
     }
@@ -1072,7 +1128,7 @@ impl TextRenderer {
             font_family,
             font_weight,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         )
     }
@@ -1097,7 +1153,7 @@ impl TextRenderer {
             font_family,
             font_weight,
             font_style,
-            0,
+            Ellipsize::NONE,
             font_features,
         )
     }
@@ -1105,10 +1161,10 @@ impl TextRenderer {
     /// Creates an ellipsized text buffer with the full set of font options.
     ///
     /// Uses cosmic-text's native ellipsizing which correctly handles shaping,
-    /// ligatures, and complex scripts. The `ellipsize` parameter maps
-    /// [`TextOverflow`](crate::api::TextOverflow) to cosmic-text's `Ellipsize` mode:
+    /// ligatures, and complex scripts. `overflow` selects the mode:
     /// - `Ellipsis` → end ellipsizing ("Hello wo…")
     /// - `MiddleEllipsis` → middle ellipsizing ("He…rld")
+    /// - `Wrap { max_lines: Some(n) }` → wraps `n` lines and end-ellipsizes the last
     ///
     /// A `width` constraint is required for ellipsizing to take effect.
     pub fn create_buffer_ellipsized(
@@ -1123,11 +1179,7 @@ impl TextRenderer {
         overflow: crate::api::TextOverflow,
         font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
-        let ellipsize = match overflow {
-            crate::api::TextOverflow::Ellipsis => 1,
-            crate::api::TextOverflow::MiddleEllipsis => 2,
-            _ => 0,
-        };
+        let ellipsize = Ellipsize::for_overflow(overflow);
         self.get_or_create_buffer_with_family(
             text,
             font_size,
@@ -1257,7 +1309,7 @@ impl TextRenderer {
             None,
             None,
             None,
-            2,
+            Ellipsize::for_overflow(crate::api::TextOverflow::MiddleEllipsis),
             None,
         );
         // Return the original text — the buffer handles visual truncation via layout
@@ -2520,7 +2572,7 @@ impl TextMeasurer for TextRenderer {
             font_family,
             font_weight,
             font_style: None,
-            ellipsize: 0,
+            ellipsize: Ellipsize::NONE,
             font_features: None,
         };
         let scale = self.scale_factor;
@@ -3464,6 +3516,41 @@ mod tests {
         );
     }
 
+    /// A capped wrap shows its permitted lines and ends the last with an
+    /// ellipsis rather than dropping the rest silently.
+    #[test]
+    fn max_lines_wraps_then_ellipsizes_the_last_line() {
+        let mut renderer = TextRenderer::new();
+        let text = "one two three four five six seven eight nine ten eleven twelve";
+        let capped = renderer.create_buffer_ellipsized(
+            text,
+            16.0,
+            20.0,
+            120.0,
+            None,
+            None,
+            None,
+            crate::api::TextOverflow::Wrap { max_lines: Some(2) },
+            None,
+        );
+        let runs: Vec<Vec<(usize, usize)>> = capped
+            .layout_runs()
+            .map(|run| run.glyphs.iter().map(|g| (g.start, g.end)).collect())
+            .collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        // cosmic-text's ellipsis is a synthetic glyph with no source bytes,
+        // and the elided tail never reaches the end of the text.
+        let last = runs[1].last().copied().expect("the last line has glyphs");
+        assert_eq!(last.0, last.1, "ends with an ellipsis glyph: {runs:?}");
+        assert!(last.1 < text.len(), "the tail is elided: {runs:?}");
+
+        let free = renderer.create_buffer_with_width(text, 16.0, 20.0, 120.0);
+        assert!(
+            free.layout_runs().count() > 2,
+            "the uncapped run wraps further"
+        );
+    }
+
     #[test]
     fn ellipsize_modes_do_not_share_an_entry() {
         let mut renderer = TextRenderer::new();
@@ -3586,7 +3673,7 @@ mod tests {
             Some("Inter"),
             None,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         );
         let key_b = BufferCacheKey::with_family(
@@ -3597,7 +3684,7 @@ mod tests {
             Some("SF Pro"),
             None,
             None,
-            0,
+            Ellipsize::NONE,
             None,
         );
         assert_ne!(key_a, key_b);
@@ -3606,25 +3693,61 @@ mod tests {
     #[test]
     fn buffer_cache_key_none_family_matches_default() {
         let key_new = BufferCacheKey::new("Hello", 16.0, 20.0, 1.0);
-        let key_with_none =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
+        let key_with_none = BufferCacheKey::with_family(
+            "Hello",
+            16.0,
+            20.0,
+            1.0,
+            None,
+            None,
+            None,
+            Ellipsize::NONE,
+            None,
+        );
         assert_eq!(key_new, key_with_none);
     }
 
     #[test]
     fn buffer_cache_key_differs_with_font_weight() {
-        let key_normal =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
-        let key_bold =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, Some(700), None, 0, None);
+        let key_normal = BufferCacheKey::with_family(
+            "Hello",
+            16.0,
+            20.0,
+            1.0,
+            None,
+            None,
+            None,
+            Ellipsize::NONE,
+            None,
+        );
+        let key_bold = BufferCacheKey::with_family(
+            "Hello",
+            16.0,
+            20.0,
+            1.0,
+            None,
+            Some(700),
+            None,
+            Ellipsize::NONE,
+            None,
+        );
         assert_ne!(key_normal, key_bold);
     }
 
     #[test]
     fn buffer_cache_key_differs_with_font_style() {
         use crate::api::FontStyle;
-        let key_normal =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
+        let key_normal = BufferCacheKey::with_family(
+            "Hello",
+            16.0,
+            20.0,
+            1.0,
+            None,
+            None,
+            None,
+            Ellipsize::NONE,
+            None,
+        );
         let key_italic = BufferCacheKey::with_family(
             "Hello",
             16.0,
@@ -3633,7 +3756,7 @@ mod tests {
             None,
             None,
             Some(FontStyle::Italic),
-            0,
+            Ellipsize::NONE,
             None,
         );
         assert_ne!(key_normal, key_italic);
@@ -3650,7 +3773,7 @@ mod tests {
             None,
             None,
             Some(FontStyle::Italic),
-            0,
+            Ellipsize::NONE,
             None,
         );
         let key_oblique = BufferCacheKey::with_family(
@@ -3661,7 +3784,7 @@ mod tests {
             None,
             None,
             Some(FontStyle::Oblique),
-            0,
+            Ellipsize::NONE,
             None,
         );
         assert_ne!(key_italic, key_oblique);
@@ -3670,8 +3793,17 @@ mod tests {
     #[test]
     fn buffer_cache_key_none_style_matches_normal() {
         use crate::api::FontStyle;
-        let key_none =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
+        let key_none = BufferCacheKey::with_family(
+            "Hello",
+            16.0,
+            20.0,
+            1.0,
+            None,
+            None,
+            None,
+            Ellipsize::NONE,
+            None,
+        );
         let key_normal = BufferCacheKey::with_family(
             "Hello",
             16.0,
@@ -3680,7 +3812,7 @@ mod tests {
             None,
             None,
             Some(FontStyle::Normal),
-            0,
+            Ellipsize::NONE,
             None,
         );
         assert_eq!(key_none, key_normal);

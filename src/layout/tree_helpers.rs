@@ -157,6 +157,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
                 tc.weight.map(|w| w.to_value()),
                 tc.font_family.as_deref(),
             );
+            let h = super::taffy_layout::cap_lines(h, tc.line_height, tc.overflow.max_lines());
             wrapped.insert(
                 view.id(),
                 (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h),
@@ -170,7 +171,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
 
 /// Width the renderer adds to a run by spacing its characters: one
 /// `letter_spacing` per character boundary.
-fn letter_spacing_extra(text: &str, letter_spacing: f32) -> f32 {
+pub(super) fn letter_spacing_extra(text: &str, letter_spacing: f32) -> f32 {
     text.chars().count().saturating_sub(1) as f32 * letter_spacing
 }
 
@@ -437,6 +438,12 @@ pub fn build_node_with_text_recursive_with_reuse(
                 font_size: tc.font_size,
                 line_height: tc.line_height,
                 wrap: true,
+                max_lines: tc.overflow.max_lines(),
+                intrinsic: text_measurements
+                    .get(&view.id())
+                    .copied()
+                    .unwrap_or((f32::MAX, tc.line_height)),
+                min_content: None,
                 font_weight: tc.weight.map(|w| w.to_value()),
                 font_family: tc.font_family.clone(),
             };
@@ -483,6 +490,12 @@ pub fn build_node_with_text_recursive_with_reuse(
                 font_size: tc.font_size,
                 line_height: tc.line_height,
                 wrap: true,
+                max_lines: tc.overflow.max_lines(),
+                intrinsic: text_measurements
+                    .get(&view.id())
+                    .copied()
+                    .unwrap_or((f32::MAX, tc.line_height)),
+                min_content: None,
                 font_weight: tc.weight.map(|w| w.to_value()),
                 font_family: tc.font_family.clone(),
             };

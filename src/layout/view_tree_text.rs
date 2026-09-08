@@ -12,6 +12,23 @@ use super::types::{PositionedText, Rect, TraversalContext, TraversalPosition};
 use super::view_tree::ViewTree;
 use super::view_tree_render;
 
+/// The width a run is shaped against: for the modes that break or truncate
+/// at the box, the content width with the run's letter spacing taken out
+/// (cosmic-text shapes without tracking; the renderer spaces glyphs after)
+/// and half a pixel of slack so a run that fits exactly is not wrapped or
+/// ellipsized by rounding. Clip shapes at the text's own width — nothing
+/// breaks, the overflow is clipped at render time.
+pub(super) fn shaping_width(tc: &TextContent, text_width: f32, content_width: f32) -> f32 {
+    match tc.overflow {
+        TextOverflow::Wrap { .. } | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
+            (content_width - super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing)
+                + 0.5)
+                .max(0.0)
+        }
+        TextOverflow::Clip => text_width,
+    }
+}
+
 /// Resolves the effective text color for a view with inheritance.
 ///
 /// Priority order:
@@ -243,12 +260,7 @@ fn generate_text_recursive(
         };
 
         // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
-        let effective_width_base = match tc.overflow {
-            TextOverflow::Wrap { .. } => text_width_base.min(content_width_base),
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                text_width_base
-            }
-        };
+        let effective_width_base = shaping_width(tc, text_width_base, content_width_base);
 
         // Only set clip_bounds for text that actually needs clipping
         let needs_clipping = matches!(
@@ -651,12 +663,7 @@ fn generate_clipped_text_recursive(
         };
 
         // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
-        let effective_width_base = match tc.overflow {
-            TextOverflow::Wrap { .. } => text_width_base.min(content_width_base),
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-                text_width_base
-            }
-        };
+        let effective_width_base = shaping_width(tc, text_width_base, content_width_base);
 
         // Resolve text color with inheritance from ancestors
         let resolved_color = resolve_text_color(tree, view, tc, state, inherited_text_color);

@@ -3428,7 +3428,7 @@ mod tests {
                             .text(PARA)
                             .font_size(12.0)
                             .line_height(LINE_H)
-                            .text_wrap(None),
+                            .wrap(),
                     ),
             )
     }
