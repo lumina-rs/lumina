@@ -953,8 +953,9 @@ impl<'window> Renderer<'window> {
     /// Returns the screenshot produced since the last call, if any.
     ///
     /// `Some(Err(..))` means a request was made but the frame could not be
-    /// read back — the surface has no `COPY_SRC` usage, its format is not
-    /// 8-bit RGBA/BGRA, or the GPU copy failed.
+    /// read back — the surface has no `COPY_SRC` usage, its format is one
+    /// readback does not understand, or the GPU copy failed. HDR surfaces
+    /// are read back clamped to SDR; see [`Screenshot`].
     pub fn take_screenshot(&mut self) -> Option<Result<Screenshot, ScreenshotError>> {
         self.screenshot_result.take()
     }
@@ -965,7 +966,7 @@ impl<'window> Renderer<'window> {
         self.surface_config
             .usage
             .contains(wgpu::TextureUsages::COPY_SRC)
-            && crate::backend::screenshot::channel_order(self.surface_config.format).is_ok()
+            && crate::backend::screenshot::SurfaceEncoding::of(self.surface_config.format).is_ok()
     }
 
     /// Records the swapchain copy for a pending screenshot into `encoder`.
@@ -988,28 +989,29 @@ impl<'window> Renderer<'window> {
                 "surface was created without COPY_SRC usage".into(),
             ));
         }
-        crate::backend::screenshot::channel_order(self.surface_config.format)?;
-        let readback = TextureReadback::new(
+        let encoding = crate::backend::screenshot::SurfaceEncoding::of(self.surface_config.format)?;
+        let readback = TextureReadback::with_bytes_per_pixel(
             &self.device,
             self.surface_config.width,
             self.surface_config.height,
+            encoding.bytes_per_pixel(),
         );
         readback.copy_texture_to_buffer(encoder, surface_texture);
         Ok(readback)
     }
 
     /// Waits for the copy recorded by `begin_screenshot` and converts it to
-    /// straight RGBA. Blocks on the GPU — acceptable for a diagnostic
+    /// straight RGBA8. Blocks on the GPU — acceptable for a diagnostic
     /// capture, never on a hot path.
     fn finish_screenshot(&self, readback: TextureReadback) -> Result<Screenshot, ScreenshotError> {
-        let order = crate::backend::screenshot::channel_order(self.surface_config.format)?;
+        let encoding = crate::backend::screenshot::SurfaceEncoding::of(self.surface_config.format)?;
         let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
         let pixels = readback.read_pixels_blocking(&self.device)?;
         let (width, height) = readback.dimensions();
         Ok(Screenshot {
             width,
             height,
-            rgba: crate::backend::screenshot::normalize_pixels(pixels, order, opaque),
+            rgba: crate::backend::screenshot::to_rgba8(&pixels, encoding, opaque),
         })
     }
 

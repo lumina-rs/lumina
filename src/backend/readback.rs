@@ -29,16 +29,28 @@ pub struct TextureReadback {
     staging_buffer: wgpu::Buffer,
     width: u32,
     height: u32,
+    bytes_per_pixel: u32,
     bytes_per_row: u32,
     padded_bytes_per_row: u32,
 }
 
 impl TextureReadback {
-    /// Creates a new readback buffer for the given dimensions.
-    ///
-    /// Assumes RGBA8 format (4 bytes per pixel).
+    /// Creates a readback buffer for an 8-bit four-channel texture (RGBA8 or
+    /// BGRA8, 4 bytes per pixel).
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let bytes_per_pixel = 4u32; // RGBA8
+        Self::with_bytes_per_pixel(device, width, height, 4)
+    }
+
+    /// Creates a readback buffer for a texture whose texels are
+    /// `bytes_per_pixel` wide — 8 for `Rgba16Float`, 4 for the 8-bit and
+    /// `Rgb10a2Unorm` formats. The bytes come back exactly as the texture
+    /// stores them; decoding is the caller's.
+    pub fn with_bytes_per_pixel(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        bytes_per_pixel: u32,
+    ) -> Self {
         let bytes_per_row = width * bytes_per_pixel;
 
         // wgpu requires rows to be aligned to 256 bytes
@@ -58,6 +70,7 @@ impl TextureReadback {
             staging_buffer,
             width,
             height,
+            bytes_per_pixel,
             bytes_per_row,
             padded_bytes_per_row,
         }
@@ -94,7 +107,8 @@ impl TextureReadback {
         );
     }
 
-    /// Maps the staging buffer and returns pixel data as RGBA bytes.
+    /// Maps the staging buffer and returns the texture's bytes, row padding
+    /// removed, in the texture's own format.
     ///
     /// This is a blocking operation that waits for the GPU to complete.
     /// Call this after submitting the command buffer with `copy_texture_to_buffer`.
@@ -124,7 +138,8 @@ impl TextureReadback {
         let data = buffer_slice.get_mapped_range();
 
         // Remove row padding if present
-        let mut pixels = Vec::with_capacity((self.width * self.height * 4) as usize);
+        let mut pixels =
+            Vec::with_capacity((self.width * self.height * self.bytes_per_pixel) as usize);
         for row in 0..self.height {
             let start = (row * self.padded_bytes_per_row) as usize;
             let end = start + self.bytes_per_row as usize;
