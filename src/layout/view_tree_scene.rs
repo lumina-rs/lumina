@@ -349,6 +349,7 @@ pub(crate) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
 /// content-layer cache at all: the headless path. Keyed text is drawn only
 /// inside its container's content layer, so without this a
 /// `cache_scroll_content` container's text would never reach the pixels.
+#[cfg(feature = "text")]
 pub(crate) fn strip_all_scroll_keys(scene: &mut SceneOutput) {
     strip_scroll_container_keys(scene);
     for text in &mut scene.text {
