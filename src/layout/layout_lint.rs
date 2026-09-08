@@ -166,9 +166,13 @@ fn is_statically_definite(node: &Style, parent: Option<&Style>, axis: Axis) -> b
 }
 
 /// A view with nothing of its own to show: a spacer, a stretch strut, a
-/// slot waiting for content. Laying out to zero loses nothing.
+/// slot waiting for content. Laying out to zero loses nothing. A leaf that
+/// paints — a divider's line, a bordered box — is content.
 fn is_empty_leaf(view: &View) -> bool {
-    view.children.is_empty() && view.text_content.is_none()
+    view.children.is_empty()
+        && view.text_content.is_none()
+        && view.style.background.a <= 0.0
+        && !view.style.has_visible_border()
 }
 
 fn describe_view(view: &View, path: &[usize]) -> String {
@@ -593,6 +597,25 @@ mod tests {
             .child(row);
         let warnings = warnings_for(window(hugging));
         assert!(warnings.is_empty(), "{warnings:#?}");
+    }
+
+    /// A divider is a leaf too, but it paints a line: losing it is a loss.
+    #[test]
+    fn painted_leaves_still_warn() {
+        let divider = View::new().key("divider").style(
+            Style::new()
+                .width_percent(100.0)
+                .height(1.0)
+                .background(crate::api::Color::WHITE),
+        );
+        // A content-sized root: a golden scene rendering a bare screen.
+        let hugging = View::new()
+            .style(Style::new().column())
+            .child(View::new().style(Style::new().width(108.0).height(40.0)))
+            .child(divider);
+        let warnings = warnings_for(hugging);
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("'divider'"), "{}", warnings[0]);
     }
 
     #[test]
