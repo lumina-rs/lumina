@@ -3150,15 +3150,24 @@ fn hash_shadow(s: &Shadow, hasher: &mut impl std::hash::Hasher) {
     s.inset.hash(hasher);
 }
 
-/// Interpolates two box-shadow lists. Element-wise (smooth) when the counts
-/// match; a discrete swap at the midpoint when they differ, since there is no
-/// meaningful interpolation between a different number of shadows.
+/// Interpolates two box-shadow lists element-wise by position. When the
+/// counts differ, the shorter list is padded with transparent copies of the
+/// longer list's extra entries (same geometry, alpha 0), so a shadow that
+/// exists on one side only fades in or out rather than popping at the
+/// midpoint — a focus halo added on selection, say.
 pub(crate) fn lerp_shadows(from: &[Shadow], to: &[Shadow], t: f32) -> Vec<Shadow> {
-    if from.len() != to.len() {
-        return if t < 0.5 { from.to_vec() } else { to.to_vec() };
-    }
-    from.iter()
-        .zip(to)
+    let transparent = |s: &Shadow| Shadow {
+        color: s.color.with_alpha(0.0),
+        ..*s
+    };
+    let pair = |i: usize| match (from.get(i), to.get(i)) {
+        (Some(a), Some(b)) => (*a, *b),
+        (Some(a), None) => (*a, transparent(a)),
+        (None, Some(b)) => (transparent(b), *b),
+        (None, None) => unreachable!("index below both lengths"),
+    };
+    (0..from.len().max(to.len()))
+        .map(pair)
         .map(|(a, b)| Shadow {
             offset: lerp_array(a.offset, b.offset, t),
             blur: lerp_f32(a.blur, b.blur, t),

@@ -2022,3 +2022,55 @@ mod grid {
         );
     }
 }
+
+mod lerp_shadows {
+    use crate::api::Color;
+    use crate::api::style::style::lerp_shadows;
+    use crate::backend::materials::Shadow;
+
+    fn shadow(blur: f32, alpha: f32) -> Shadow {
+        Shadow {
+            offset: [0.0, 4.0],
+            blur,
+            spread: 0.0,
+            color: Color::BLACK.with_alpha(alpha),
+            inset: false,
+        }
+    }
+
+    /// A shadow present on one side only fades by alpha instead of popping
+    /// in at the midpoint: the pairing is positional, and the missing entry
+    /// is a transparent copy of its counterpart.
+    #[test]
+    fn differing_counts_fade_the_extra_shadow() {
+        let resting = [shadow(4.0, 0.3)];
+        let focused = [shadow(4.0, 0.3), shadow(12.0, 0.8)];
+
+        let mid = lerp_shadows(&resting, &focused, 0.5);
+        assert_eq!(mid.len(), 2);
+        assert_eq!(mid[0], resting[0]);
+        assert_eq!(mid[1].blur, 12.0, "geometry comes from the only real entry");
+        assert!((mid[1].color.a - 0.4).abs() < 1e-6, "alpha halfway to 0.8");
+
+        let quarter = lerp_shadows(&focused, &resting, 0.25);
+        assert!(
+            (quarter[1].color.a - 0.6).abs() < 1e-6,
+            "fades out the other way"
+        );
+    }
+
+    #[test]
+    fn endpoints_reproduce_the_inputs() {
+        let from = [shadow(4.0, 0.3)];
+        let to = [shadow(4.0, 0.3), shadow(12.0, 0.8)];
+        let at_start = lerp_shadows(&from, &to, 0.0);
+        assert_eq!(at_start[0], from[0]);
+        assert_eq!(
+            at_start[1].color.a, 0.0,
+            "the extra shadow starts invisible"
+        );
+        assert_eq!(lerp_shadows(&from, &to, 1.0), to.to_vec());
+        assert_eq!(lerp_shadows(&to, &from, 1.0)[0], from[0]);
+        assert_eq!(lerp_shadows(&to, &from, 1.0)[1].color.a, 0.0);
+    }
+}
