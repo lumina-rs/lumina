@@ -1,0 +1,160 @@
+//! The HDR resolve stage: bloom, then tone mapping, from the linear
+//! `Rgba16Float` scene to the display target.
+//!
+//! One type drives both the windowed [`Renderer`](crate::Renderer)'s present
+//! and the headless context's HDR readback, so golden tests exercise exactly
+//! the path a window sees. It owns the tonemap pipeline and the bloom
+//! pipeline and mip chain; the scene intermediate stays with its host, which
+//! also decides when it is resized — the chain simply rebuilds itself the
+//! first time it sees a scene of a new size.
+
+use crate::api::{BloomConfig, HdrConfig};
+use crate::backend::pipelines::{
+    BloomChain, BloomParams, BloomPipeline, TonemapParams, TonemapPipeline, TonemapUniforms,
+    chain_depth,
+};
+use crate::backend::render_targets::RenderTarget;
+
+/// Bloom and tone mapping from an HDR scene to a display target.
+pub struct HdrResolve {
+    tonemap: TonemapPipeline,
+    config: HdrConfig,
+    bloom_config: Option<BloomConfig>,
+    /// Compiled on the first bloomed frame; kept across
+    /// [`clear_bloom_config`](Self::clear_bloom_config) so toggling bloom
+    /// never recompiles shaders.
+    bloom_pipeline: Option<BloomPipeline>,
+    /// Sized to the last scene encoded; dropped when bloom is cleared.
+    bloom_chain: Option<BloomChain>,
+}
+
+impl HdrResolve {
+    /// Creates the stage for display targets of `target_format`, with no bloom.
+    pub fn new(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        config: HdrConfig,
+    ) -> Self {
+        Self {
+            tonemap: TonemapPipeline::new(device, target_format),
+            config,
+            bloom_config: None,
+            bloom_pipeline: None,
+            bloom_chain: None,
+        }
+    }
+
+    /// The tone mapping configuration.
+    #[inline]
+    pub fn config(&self) -> &HdrConfig {
+        &self.config
+    }
+
+    /// Replaces the tone mapping configuration; takes effect on the next encode.
+    pub fn set_config(&mut self, config: HdrConfig) {
+        self.config = config;
+    }
+
+    /// The bloom configuration, if bloom is on.
+    #[inline]
+    pub fn bloom_config(&self) -> Option<&BloomConfig> {
+        self.bloom_config.as_ref()
+    }
+
+    /// Turns bloom on (or retunes it); takes effect on the next encode.
+    pub fn set_bloom_config(&mut self, config: BloomConfig) {
+        self.bloom_config = Some(config);
+    }
+
+    /// Turns bloom off and releases its mip chain.
+    pub fn clear_bloom_config(&mut self) {
+        self.bloom_config = None;
+        self.bloom_chain = None;
+    }
+
+    /// Depth of the mip chain the last encode bloomed through: zero when bloom
+    /// is off or the scene was too small to bloom.
+    pub fn bloom_chain_depth(&self) -> u32 {
+        self.bloom_chain.as_ref().map_or(0, BloomChain::depth)
+    }
+
+    /// Encodes the resolve of `scene` into `target`: bloom (when configured)
+    /// and then the tonemap pass, which adds the bloom and writes every pixel
+    /// of `target`.
+    ///
+    /// Bloom runs every frame it is on. It reads the whole scene, so it sits
+    /// outside any damage tracking: if damage ever gates the final present,
+    /// a bloomed frame must count as fully damaged.
+    pub fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        scene: &RenderTarget,
+        target: &wgpu::TextureView,
+    ) {
+        let bloom_intensity = self.encode_bloom(encoder, device, scene);
+        let bloom = bloom_intensity
+            .and(self.bloom_chain.as_ref())
+            .and_then(BloomChain::output);
+        let bloom_intensity = bloom_intensity.unwrap_or(0.0);
+        self.tonemap.encode(
+            encoder,
+            device,
+            &TonemapParams {
+                source: &scene.view,
+                target,
+                bloom,
+                uniforms: TonemapUniforms {
+                    exposure: self.config.exposure_ev,
+                    tone_op: self.config.operator.to_u32(),
+                    max_nits: self.config.max_nits,
+                    output_color_space: 0, // sRGB
+                    bloom_intensity,
+                    _padding: [0.0; 3],
+                },
+            },
+        );
+    }
+
+    /// Runs the bloom chain over `scene`, leaving its output in the chain's
+    /// mip 0, and returns the strength to add it with — or `None` when there
+    /// is nothing to add.
+    fn encode_bloom(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        scene: &RenderTarget,
+    ) -> Option<f32> {
+        let config = self.bloom_config?;
+        let depth = chain_depth(scene.width, scene.height, config.max_mip_levels);
+        if depth == 0 {
+            self.bloom_chain = None;
+            return None;
+        }
+        let chain_fits = self
+            .bloom_chain
+            .as_ref()
+            .is_some_and(|chain| chain.fits(scene.width, scene.height, depth));
+        if !chain_fits {
+            self.bloom_chain = Some(BloomChain::new(device, scene.width, scene.height, depth));
+        }
+        let chain = self.bloom_chain.as_ref()?;
+        let pipeline = self
+            .bloom_pipeline
+            .get_or_insert_with(|| BloomPipeline::new(device));
+
+        let threshold = config.threshold.max(0.0);
+        pipeline.encode(
+            encoder,
+            device,
+            chain,
+            &BloomParams {
+                scene: &scene.view,
+                threshold,
+                knee: config.knee.max(0.0) * threshold,
+                exposure_ev: self.config.exposure_ev,
+            },
+        );
+        Some(config.intensity)
+    }
+}

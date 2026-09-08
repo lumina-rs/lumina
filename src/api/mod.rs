@@ -46,6 +46,8 @@ mod view_pool;
 mod view_transition;
 
 #[cfg(feature = "hdr")]
+mod bloom;
+#[cfg(feature = "hdr")]
 mod hdr;
 
 pub(crate) use child_animation::ViewPresence;
@@ -104,5 +106,7 @@ pub use view::{
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 pub use view_transition::ViewTransition;
 
+#[cfg(feature = "hdr")]
+pub use bloom::BloomConfig;
 #[cfg(feature = "hdr")]
 pub use hdr::{HdrConfig, ToneMapOperator};

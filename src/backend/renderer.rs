@@ -474,14 +474,10 @@ pub struct Renderer<'window> {
     #[cfg(feature = "hdr")]
     hdr_intermediate: crate::backend::render_targets::RenderTarget,
 
-    /// Tone mapping pipeline for HDR → display conversion.
-    /// Replaces the plain blit with exposure + tone mapping.
+    /// Bloom and tone mapping from the intermediate to the swapchain, with
+    /// the HDR and bloom configuration that drives them.
     #[cfg(feature = "hdr")]
-    hdr_tonemap: crate::backend::pipelines::TonemapPipeline,
-
-    /// HDR rendering configuration (exposure, operator, peak luminance).
-    #[cfg(feature = "hdr")]
-    hdr_config: crate::api::HdrConfig,
+    hdr_resolve: crate::backend::HdrResolve,
 
     // === Foreign Texture Compositing ===
     /// Registered foreign textures keyed by their unique ID.
@@ -796,8 +792,6 @@ impl<'window> Renderer<'window> {
             Some("Lumina HDR Intermediate"),
         );
         #[cfg(feature = "hdr")]
-        let hdr_tonemap = crate::backend::pipelines::TonemapPipeline::new(&device, render_format);
-        #[cfg(feature = "hdr")]
         let hdr_config = if hdr_surface {
             // HDR swapchain detected — default to Passthrough so HDR values
             // reach the display. The user can switch to ACES/Reinhard if desired.
@@ -808,6 +802,8 @@ impl<'window> Renderer<'window> {
         } else {
             crate::api::HdrConfig::default()
         };
+        #[cfg(feature = "hdr")]
+        let hdr_resolve = crate::backend::HdrResolve::new(&device, render_format, hdr_config);
 
         Ok(Self {
             instance,
@@ -846,9 +842,7 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "hdr")]
             hdr_intermediate,
             #[cfg(feature = "hdr")]
-            hdr_tonemap,
-            #[cfg(feature = "hdr")]
-            hdr_config,
+            hdr_resolve,
             foreign_textures: HashMap::new(),
             next_foreign_id: 1,
             pre_render_callbacks: Vec::new(),
@@ -1088,14 +1082,57 @@ impl<'window> Renderer<'window> {
             max_nits = config.max_nits,
             "HDR config updated"
         );
-        self.hdr_config = config;
+        self.hdr_resolve.set_config(config);
     }
 
     /// Returns the current HDR rendering configuration.
     #[cfg(feature = "hdr")]
     #[inline]
     pub fn hdr_config(&self) -> &crate::api::HdrConfig {
-        &self.hdr_config
+        self.hdr_resolve.config()
+    }
+
+    /// Turns on bloom — the glow bright HDR content spills onto its
+    /// surroundings — or retunes it. Takes effect on the next frame.
+    ///
+    /// Bloom extracts everything brighter than
+    /// [`BloomConfig::threshold`](crate::BloomConfig::threshold) (after
+    /// exposure), blurs it, and adds it back before tone mapping. Off by
+    /// default and free when off.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::BloomConfig;
+    ///
+    /// renderer.set_bloom_config(BloomConfig {
+    ///     intensity: 0.3,
+    ///     ..Default::default()
+    /// });
+    /// ```
+    #[cfg(feature = "hdr")]
+    pub fn set_bloom_config(&mut self, config: crate::api::BloomConfig) {
+        tracing::debug!(
+            threshold = config.threshold,
+            knee = config.knee,
+            intensity = config.intensity,
+            max_mip_levels = config.max_mip_levels,
+            "Bloom config updated"
+        );
+        self.hdr_resolve.set_bloom_config(config);
+    }
+
+    /// Turns bloom off and releases its GPU textures.
+    #[cfg(feature = "hdr")]
+    pub fn clear_bloom_config(&mut self) {
+        self.hdr_resolve.clear_bloom_config();
+    }
+
+    /// Returns the bloom configuration, or `None` when bloom is off.
+    #[cfg(feature = "hdr")]
+    #[inline]
+    pub fn bloom_config(&self) -> Option<&crate::api::BloomConfig> {
+        self.hdr_resolve.bloom_config()
     }
 
     /// Returns true if the current surface supports HDR output.
@@ -3871,28 +3908,15 @@ impl<'r, 'window> Frame<'r, 'window> {
             )?;
         }
 
-        // HDR: tone-map the Rgba16Float intermediate to the sRGB swapchain surface.
-        // Applies exposure adjustment and tone mapping operator (ACES/Reinhard/Passthrough).
-        // The hardware then applies linear→sRGB gamma automatically.
+        // HDR: bloom, then tone-map the Rgba16Float intermediate to the
+        // swapchain surface. The hardware applies linear→sRGB gamma after.
         #[cfg(feature = "hdr")]
-        {
-            use crate::backend::pipelines::{TonemapParams, TonemapUniforms};
-            let config = &self.renderer.hdr_config;
-            self.renderer.hdr_tonemap.encode(
-                &mut encoder,
-                &self.renderer.device,
-                &TonemapParams {
-                    source: &self.renderer.hdr_intermediate.view,
-                    target: &self.view,
-                    uniforms: TonemapUniforms {
-                        exposure: config.exposure_ev,
-                        tone_op: config.operator.to_u32(),
-                        max_nits: config.max_nits,
-                        output_color_space: 0, // sRGB
-                    },
-                },
-            );
-        }
+        self.renderer.hdr_resolve.encode(
+            &mut encoder,
+            &self.renderer.device,
+            &self.renderer.hdr_intermediate,
+            &self.view,
+        );
 
         // Record render phase (compositor render calls)
         #[cfg(feature = "profiler")]

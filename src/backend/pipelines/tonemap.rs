@@ -1,7 +1,8 @@
 //! Tone mapping pipeline for HDR → display conversion.
 //!
-//! Full-screen post-process that applies exposure adjustment and tone mapping
-//! to the Rgba16Float compositor intermediate before presenting to the swapchain.
+//! Full-screen post-process that adds bloom, then applies exposure adjustment
+//! and tone mapping to the Rgba16Float compositor intermediate before
+//! presenting to the swapchain.
 //!
 //! Supports three operators:
 //! - **ACES Filmic** — cinematic highlight rolloff (default)
@@ -23,6 +24,11 @@ pub struct TonemapUniforms {
     pub max_nits: f32,
     /// Output color space: 0 = sRGB. Reserved for future wide-gamut support.
     pub output_color_space: u32,
+    /// Strength of the bloom texture added to the scene before exposure.
+    /// Zero when no bloom is bound.
+    pub bloom_intensity: f32,
+    /// Pads the struct to the 16-byte multiple uniform buffers require.
+    pub _padding: [f32; 3],
 }
 
 impl Default for TonemapUniforms {
@@ -32,6 +38,8 @@ impl Default for TonemapUniforms {
             tone_op: 0, // ACES Filmic
             max_nits: 80.0,
             output_color_space: 0, // sRGB
+            bloom_intensity: 0.0,
+            _padding: [0.0; 3],
         }
     }
 }
@@ -42,6 +50,9 @@ pub struct TonemapParams<'a> {
     pub source: &'a wgpu::TextureView,
     /// Target texture view (sRGB swapchain surface).
     pub target: &'a wgpu::TextureView,
+    /// The bloom texture to add to the scene, if bloom is on. Its strength is
+    /// `uniforms.bloom_intensity`.
+    pub bloom: Option<&'a wgpu::TextureView>,
     /// Tone mapping uniforms (exposure, operator, etc.).
     pub uniforms: TonemapUniforms,
 }
@@ -49,11 +60,15 @@ pub struct TonemapParams<'a> {
 /// Pipeline for full-screen HDR tone mapping.
 ///
 /// Reads from the Rgba16Float compositor intermediate and writes to the
-/// sRGB swapchain surface, applying exposure and tone mapping.
+/// sRGB swapchain surface, adding bloom and applying exposure and tone mapping.
 pub struct TonemapPipeline {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Bound in the bloom slot when no bloom texture is supplied: the shader
+    /// samples it unconditionally (uniform control flow), and black adds
+    /// nothing.
+    no_bloom: wgpu::TextureView,
 }
 
 impl TonemapPipeline {
@@ -99,6 +114,17 @@ impl TonemapPipeline {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                // binding 3: bloom texture
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -155,17 +181,36 @@ impl TonemapPipeline {
             ..Default::default()
         });
 
+        let no_bloom = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Tonemap No-Bloom Texture"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
         Self {
             pipeline,
             bind_group_layout,
             sampler,
+            no_bloom,
         }
     }
 
     /// Encodes a tone mapping pass.
     ///
-    /// Reads from the HDR intermediate, applies exposure and tone mapping,
-    /// and writes to the swapchain surface. The target is cleared before writing.
+    /// Reads from the HDR intermediate, adds bloom, applies exposure and tone
+    /// mapping, and writes to the swapchain surface. The target is cleared
+    /// before writing.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -177,6 +222,7 @@ impl TonemapPipeline {
             exposure = params.uniforms.exposure,
             tone_op = params.uniforms.tone_op,
             max_nits = params.uniforms.max_nits,
+            bloom = params.bloom.is_some(),
         )
         .entered();
         // Create isolated uniform buffer for this frame
@@ -202,6 +248,12 @@ impl TonemapPipeline {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        params.bloom.unwrap_or(&self.no_bloom),
+                    ),
                 },
             ],
         });
@@ -240,12 +292,13 @@ mod tests {
         assert_eq!(uniforms.tone_op, 0); // ACES
         assert_eq!(uniforms.max_nits, 80.0); // SDR
         assert_eq!(uniforms.output_color_space, 0); // sRGB
+        assert_eq!(uniforms.bloom_intensity, 0.0);
     }
 
     #[test]
     fn tonemap_uniforms_size() {
-        // 4 fields × 4 bytes each = 16 bytes
-        assert_eq!(std::mem::size_of::<TonemapUniforms>(), 16);
+        // 5 fields × 4 bytes, padded to the next multiple of 16
+        assert_eq!(std::mem::size_of::<TonemapUniforms>(), 32);
     }
 
     #[test]
@@ -255,6 +308,7 @@ mod tests {
         assert_eq!(zeroed.tone_op, 0);
         assert_eq!(zeroed.max_nits, 0.0);
         assert_eq!(zeroed.output_color_space, 0);
+        assert_eq!(zeroed.bloom_intensity, 0.0);
     }
 
     #[test]
@@ -264,6 +318,8 @@ mod tests {
             tone_op: 1, // Reinhard
             max_nits: 400.0,
             output_color_space: 0,
+            bloom_intensity: 0.2,
+            _padding: [0.0; 3],
         };
         assert!((uniforms.exposure - 1.5).abs() < f32::EPSILON);
         assert_eq!(uniforms.tone_op, 1);

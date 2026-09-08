@@ -2,6 +2,8 @@
 //
 // Full-screen post-process that maps linear HDR [0,inf) to display output.
 // Runs between the Rgba16Float compositor intermediate and the sRGB swapchain.
+// Bloom (bloom.wgsl's mip 0) is added to the scene first, scaled by
+// `bloom_intensity`, so both are exposed and tone-mapped together.
 //
 // Operators:
 //   0 = ACES Filmic — cinematic highlight rolloff, industry standard
@@ -17,6 +19,11 @@ struct TonemapUniforms {
     max_nits: f32,
     // Output color space: 0 = sRGB (default), 1 = Display-P3, 2 = Rec.2020 (reserved)
     output_color_space: u32,
+    // Strength of the bloom texture added to the scene; 0 when no bloom is bound.
+    bloom_intensity: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 }
 
 @group(0) @binding(0)
@@ -27,6 +34,11 @@ var source_sampler: sampler;
 
 @group(0) @binding(2)
 var<uniform> uniforms: TonemapUniforms;
+
+// Bloom at half the scene's resolution (or a 1x1 black texture when bloom is
+// off); bilinear upsampling here is the chain's last, cheapest step.
+@group(0) @binding(3)
+var bloom: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -64,12 +76,13 @@ fn reinhard_extended(x: vec3<f32>, max_white: f32) -> vec3<f32> {
 
 @fragment
 fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Sample the HDR intermediate — unconditional for WebGPU uniform control flow
+    // Both samples unconditional for WebGPU uniform control flow
     let hdr_color = textureSample(source, source_sampler, in.uv);
+    let glow = textureSample(bloom, source_sampler, in.uv).rgb;
 
     // Apply exposure: multiply by 2^exposure_ev
     let exposure_scale = pow(2.0, uniforms.exposure);
-    let exposed = hdr_color.rgb * exposure_scale;
+    let exposed = (hdr_color.rgb + glow * uniforms.bloom_intensity) * exposure_scale;
 
     // Apply tone mapping tone_op
     var mapped: vec3<f32>;

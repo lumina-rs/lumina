@@ -71,6 +71,8 @@ pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
 pub mod gradients;
+#[cfg(feature = "hdr")]
+pub mod hdr_resolve;
 pub mod headless;
 pub mod materials;
 pub mod pipelines;
@@ -98,6 +100,8 @@ pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
     GradientType, MAX_GRADIENT_STOPS,
 };
+#[cfg(feature = "hdr")]
+pub use hdr_resolve::HdrResolve;
 pub use headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
 pub use materials::{
     DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,

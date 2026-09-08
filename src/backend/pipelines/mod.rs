@@ -11,6 +11,8 @@
 //! - `styled_text`: Text rendering with outlines and shadows
 //! - `vibrant_text`: Backdrop-aware text rendering
 //! - `sdf_text`: Resolution-independent SDF text rendering (feature: `text-sdf`)
+//! - `tonemap`: HDR intermediate → display, adding bloom first (feature: `hdr`)
+//! - `bloom`: HDR threshold bloom mip chain (feature: `hdr`)
 //!
 //! # Pipeline Pre-warming
 //!
@@ -43,6 +45,8 @@ mod text;
 mod vibrant_text;
 
 #[cfg(feature = "hdr")]
+mod bloom;
+#[cfg(feature = "hdr")]
 mod tonemap;
 
 #[cfg(feature = "text-sdf")]
@@ -73,6 +77,8 @@ pub use sdf::{
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 
+#[cfg(feature = "hdr")]
+pub use bloom::{BloomChain, BloomParams, BloomPipeline, BloomUniforms, chain_depth};
 #[cfg(feature = "hdr")]
 pub use tonemap::{TonemapParams, TonemapPipeline, TonemapUniforms};
 

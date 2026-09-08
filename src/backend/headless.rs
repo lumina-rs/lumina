@@ -99,6 +99,10 @@ pub struct HeadlessConfig {
     pub with_text: bool,
     /// Enable vibrant (backdrop-adaptive) text pipeline
     pub with_vibrant_text: bool,
+    /// Compose into an `Rgba16Float` scene and resolve it (bloom, tone
+    /// mapping) to sRGB on readback, the way the windowed renderer presents.
+    #[cfg(feature = "hdr")]
+    pub hdr: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -110,6 +114,8 @@ impl Default for HeadlessConfig {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             with_text: false,
             with_vibrant_text: false,
+            #[cfg(feature = "hdr")]
+            hdr: false,
         }
     }
 }
@@ -134,6 +140,19 @@ impl HeadlessConfig {
     /// ([`HeadlessAdapter::Software`]).
     pub fn software(self) -> Self {
         self.adapter(HeadlessAdapter::Software)
+    }
+
+    /// Renders the way the windowed [`Renderer`](crate::Renderer) does under
+    /// the `hdr` feature: the scene composes into an `Rgba16Float`
+    /// intermediate, and [`read_pixels`](HeadlessContext::read_pixels)
+    /// resolves it — bloom, then tone mapping — to an sRGB display target.
+    /// Configure both through
+    /// [`hdr_resolve_mut`](HeadlessContext::hdr_resolve_mut).
+    #[cfg(feature = "hdr")]
+    pub fn hdr(mut self) -> Self {
+        self.hdr = true;
+        self.format = wgpu::TextureFormat::Rgba16Float;
+        self
     }
 
     /// Sets the texture format.
@@ -293,6 +312,19 @@ pub struct HeadlessContext {
     format: wgpu::TextureFormat,
     /// Interaction state for ViewTree rendering
     interaction_state: InteractionContext,
+    /// The display side of [`HeadlessConfig::hdr`]: where readback resolves
+    /// the `Rgba16Float` scene to.
+    #[cfg(feature = "hdr")]
+    hdr: Option<HdrDisplay>,
+}
+
+/// An sRGB display target and the stage that resolves the HDR scene into it.
+#[cfg(feature = "hdr")]
+struct HdrDisplay {
+    target: RenderTarget,
+    /// Readback borrows the context immutably (it is a query, not a render),
+    /// while resolving lazily builds the bloom chain.
+    resolve: std::cell::RefCell<crate::backend::HdrResolve>,
 }
 
 impl HeadlessContext {
@@ -366,6 +398,25 @@ impl HeadlessContext {
             "Headless TextureManager created"
         );
 
+        #[cfg(feature = "hdr")]
+        let hdr = config.hdr.then(|| {
+            let display_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+            HdrDisplay {
+                target: RenderTarget::new(
+                    &device,
+                    config.width,
+                    config.height,
+                    display_format,
+                    Some("Headless HDR Display Target"),
+                ),
+                resolve: std::cell::RefCell::new(crate::backend::HdrResolve::new(
+                    &device,
+                    display_format,
+                    crate::api::HdrConfig::default(),
+                )),
+            }
+        });
+
         Ok(Self {
             adapter_info,
             device,
@@ -377,7 +428,16 @@ impl HeadlessContext {
             height: config.height,
             format: config.format,
             interaction_state: InteractionContext::new(),
+            #[cfg(feature = "hdr")]
+            hdr,
         })
+    }
+
+    /// The HDR resolve stage of an [`hdr`](HeadlessConfig::hdr) context, for
+    /// setting its tone mapping and bloom; `None` for an SDR context.
+    #[cfg(feature = "hdr")]
+    pub fn hdr_resolve_mut(&mut self) -> Option<&mut crate::backend::HdrResolve> {
+        self.hdr.as_mut().map(|hdr| hdr.resolve.get_mut())
     }
 
     /// The GPU this context renders on, as pinned by
@@ -507,7 +567,23 @@ impl HeadlessContext {
                 label: Some("Headless Readback Encoder"),
             });
 
-        readback.copy_texture_to_buffer(&mut encoder, &self.render_target.texture);
+        #[cfg(feature = "hdr")]
+        let presented = match &self.hdr {
+            Some(hdr) => {
+                hdr.resolve.borrow_mut().encode(
+                    &mut encoder,
+                    &self.device,
+                    &self.render_target,
+                    &hdr.target.view,
+                );
+                &hdr.target.texture
+            }
+            None => &self.render_target.texture,
+        };
+        #[cfg(not(feature = "hdr"))]
+        let presented = &self.render_target.texture;
+
+        readback.copy_texture_to_buffer(&mut encoder, presented);
         self.queue.submit(std::iter::once(encoder.finish()));
 
         readback

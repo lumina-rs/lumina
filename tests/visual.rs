@@ -191,3 +191,7 @@ mod transform_origin;
 
 #[path = "visual/filter_over_backdrop.rs"]
 mod filter_over_backdrop;
+
+#[cfg(feature = "hdr")]
+#[path = "visual/bloom.rs"]
+mod bloom;

@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use crate::backend::pipelines::PipelineSet;
-use crate::backend::readback::TextureReadback;
 use crate::compositor::{
     BackdropRegion, Compositor, CompositorError, FeedbackConfig, InstanceBackdropRequest,
     InstanceRenderRequest,
@@ -244,6 +243,14 @@ impl CompositorTestHarness {
         (self.width, self.height)
     }
 
+    /// Returns a mutable reference to the underlying headless context — for
+    /// its HDR resolve stage ([`HeadlessContext::hdr_resolve_mut`]) or
+    /// interaction state.
+    #[inline]
+    pub fn context_mut(&mut self) -> &mut HeadlessContext {
+        &mut self.ctx
+    }
+
     /// Returns a reference to the underlying headless context.
     #[inline]
     pub fn context(&self) -> &HeadlessContext {
@@ -350,20 +357,11 @@ impl CompositorTestHarness {
         Ok(self.read_pixels())
     }
 
-    /// Reads pixels from the render target.
+    /// Reads the presented pixels as sRGB bytes (an HDR context resolves its
+    /// scene first — see [`HeadlessConfig::hdr`]).
     pub fn read_pixels(&self) -> Vec<u8> {
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
-
-        let readback = TextureReadback::new(device, self.width, self.height);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Readback Encoder"),
-        });
-        readback.copy_texture_to_buffer(&mut encoder, &render_target.texture);
-        queue.submit(std::iter::once(encoder.finish()));
-        readback
-            .read_pixels_blocking(device)
+        self.ctx
+            .read_pixels()
             .expect("Failed to read pixels from GPU")
     }
 
