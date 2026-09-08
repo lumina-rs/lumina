@@ -1,14 +1,22 @@
 # Emissive Text Implementation Plan
 
-> **Status:** NOT STARTED — HDR rendering has since landed (`hdr` feature: `Rgba16Float` intermediate + tonemap, `src/api/hdr.rs`). Bloom has landed too (`Renderer::set_bloom_config`, `docs/completed/HDR_BLOOM_PLAN.md`, 2026-09-08); nothing blocks this plan now.
+> **Status:** NOT STARTED. Revised 2026-09-08 after HDR (`hdr` feature:
+> `Rgba16Float` intermediate + tone mapping, `src/api/hdr.rs`) and bloom
+> (`Renderer::set_bloom_config`, `docs/completed/HDR_BLOOM_PLAN.md`) shipped.
+> Phases 5 and 6 below are therefore done — by that work, in a different
+> shape than first sketched here — and the `HdrColor` type this plan once
+> proposed is unnecessary: `Color` was never clamped, and a fill of
+> `Color::linear(0.0, 3.0, 3.0, 1.0)` already reaches the HDR intermediate
+> and blooms (proved by `tests/visual/bloom.rs::text_over_a_glowing_element`).
+> What remains is the shader glow itself (Phases 2–4) and specular (Phase 7).
 
-This document outlines the implementation of emissive (glowing) text for Lumina, designed to be HDR-ready from the start even though HDR/bloom is a future enhancement.
+This document outlines the implementation of emissive (glowing) text for Lumina. The shader-based glow is the SDR path and defines the glow's radius on every target; under the `hdr` feature, bright text and bright glow additionally bloom with no text-specific code.
 
 ## Goals
 
-1. **Immediate**: Shader-based glow using existing SDF infrastructure
-2. **Future**: HDR color support with bloom post-processing for larger/realistic glows
-3. **Design constraint**: API should be HDR-compatible from day one
+1. **Shader-based glow** using the existing SDF infrastructure — works on SDR targets, where bloom cannot help
+2. **Compose with the shipped HDR path**: an emissive fill or glow above 1.0 blooms through `HdrResolve`; the text pipeline must never clamp colour
+3. **One colour type**: emissive colours are ordinary `Color` values, no parallel HDR type
 
 ## Current State
 
@@ -19,99 +27,43 @@ This document outlines the implementation of emissive (glowing) text for Lumina,
 | `sdf_text.wgsl` | ✅ Uses true SDF for effects | ⚠️ Needs glow code |
 | SDF range | ⚠️ 4.0px default | ⚠️ Limits glow radius |
 | Glyph quad sizing | ⚠️ Tight to glyph | ⚠️ Clips large glows |
-| Render targets | ✅ Rgba8UnormSrgb | ❌ Need Rgba16Float for HDR |
-| Color types | ⚠️ `[f32; 4]` clamped 0-1 | ⚠️ Need explicit HDR type |
+| Render targets | ✅ `Rgba16Float` intermediate under `hdr`, sRGB8 otherwise | ✅ Shipped |
+| Color types | ✅ `Color` and `[f32; 4]` are unclamped linear floats | ✅ Nothing clamps in the text path |
+| Bloom | ✅ `BloomConfig` on the `Renderer` (`hdr` feature) | ✅ Shipped — any pixel above threshold blooms |
 
 ---
 
-## Phase 1: HDR-Ready API Design
+## Phase 1: API Design
 
 **Goal**: Design color and glow types that work for both shader-based glow (now) and HDR bloom (future).
 
-### 1.1 Create `HdrColor` Type
+### 1.1 Emissive colours are plain `Color`
 
 **File:** `src/api/color.rs` (extend existing)
 
+`Color` stores unclamped linear `f32` channels and converts to the `[f32; 4]`
+the text pipelines take, so a glow or fill above 1.0 needs no new type. Two
+small additions make emissive intent legible:
+
 ```rust
-/// A color that can represent HDR values (intensity > 1.0).
-///
-/// For emissive/glowing effects, use values greater than 1.0 to indicate
-/// light emission intensity. When HDR rendering is enabled, these values
-/// will contribute to the bloom post-process.
-///
-/// # Examples
-///
-/// ```
-/// // Standard white (SDR)
-/// let white = HdrColor::new(1.0, 1.0, 1.0, 1.0);
-///
-/// // Bright neon cyan (emissive)
-/// let neon = HdrColor::new(0.0, 3.0, 3.0, 1.0);  // 3x intensity
-///
-/// // Subtle warm glow
-/// let warm = HdrColor::srgb(1.0, 0.8, 0.5).with_intensity(1.5);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HdrColor {
-    /// Red channel (can exceed 1.0 for HDR)
-    pub r: f32,
-    /// Green channel (can exceed 1.0 for HDR)
-    pub g: f32,
-    /// Blue channel (can exceed 1.0 for HDR)
-    pub b: f32,
-    /// Alpha channel (always 0.0-1.0)
-    pub a: f32,
-}
+impl Color {
+    /// Multiplies the colour channels by `intensity`, leaving alpha alone —
+    /// the way to say "this emits `intensity` times SDR white".
+    ///
+    /// ```
+    /// let neon = Color::srgb(0.0, 1.0, 1.0).with_intensity(3.0);
+    /// assert!(neon.is_hdr());
+    /// ```
+    pub const fn with_intensity(self, intensity: f32) -> Self { /* r, g, b * intensity */ }
 
-impl HdrColor {
-    /// Creates a new HDR color.
-    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self { r, g, b, a }
-    }
-
-    /// Creates an HDR color from sRGB values (0.0-1.0).
-    pub const fn srgb(r: f32, g: f32, b: f32) -> Self {
-        Self { r, g, b, a: 1.0 }
-    }
-
-    /// Multiplies RGB by intensity factor (for emissive effects).
-    pub fn with_intensity(self, intensity: f32) -> Self {
-        Self {
-            r: self.r * intensity,
-            g: self.g * intensity,
-            b: self.b * intensity,
-            a: self.a,
-        }
-    }
-
-    /// Returns true if any channel exceeds 1.0 (requires HDR rendering).
-    pub fn is_hdr(&self) -> bool {
-        self.r > 1.0 || self.g > 1.0 || self.b > 1.0
-    }
-
-    /// Returns the maximum channel value (luminance approximation).
-    pub fn max_component(&self) -> f32 {
-        self.r.max(self.g).max(self.b)
-    }
-
-    /// Converts to array format for shaders.
-    pub fn to_array(&self) -> [f32; 4] {
-        [self.r, self.g, self.b, self.a]
-    }
-}
-
-impl From<[f32; 4]> for HdrColor {
-    fn from(arr: [f32; 4]) -> Self {
-        Self::new(arr[0], arr[1], arr[2], arr[3])
-    }
-}
-
-impl From<HdrColor> for [f32; 4] {
-    fn from(c: HdrColor) -> Self {
-        c.to_array()
-    }
+    /// Whether any channel exceeds 1.0 — brighter than SDR white, so it
+    /// blooms under the `hdr` feature and clips to white without it.
+    pub fn is_hdr(self) -> bool { self.r > 1.0 || self.g > 1.0 || self.b > 1.0 }
 }
 ```
+
+`is_hdr` uses the largest channel, matching the bloom bright pass (a saturated
+3x red is HDR even though its luminance is 0.64).
 
 ### 1.2 Create `GlowBlendMode` Enum
 
@@ -147,9 +99,9 @@ pub struct TextStyle {
     // ... existing fields ...
 
     /// Glow color and intensity.
-    /// Use HDR values (> 1.0) for brighter glows.
-    /// When HDR rendering is enabled, this contributes to bloom.
-    pub glow_color: HdrColor,
+    /// Use HDR values (> 1.0) for brighter glows: under the `hdr` feature
+    /// they bloom; on SDR targets they clip to white.
+    pub glow_color: Color,
 
     /// Glow radius in logical pixels.
     /// Determines how far the glow extends from the text edge.
@@ -186,14 +138,14 @@ impl TextStyle {
     /// // Neon cyan glow
     /// let style = TextStyle::new()
     ///     .fill([0.5, 1.0, 1.0, 1.0])
-    ///     .glow(HdrColor::srgb(0.0, 1.0, 1.0).with_intensity(2.0), 8.0);
+    ///     .glow(Color::srgb(0.0, 1.0, 1.0).with_intensity(2.0), 8.0);
     ///
     /// // Subtle warm glow with custom falloff
     /// let style = TextStyle::new()
     ///     .fill([1.0, 0.9, 0.8, 1.0])
-    ///     .glow_with_power(HdrColor::srgb(1.0, 0.6, 0.2), 12.0, 0.5);
+    ///     .glow_with_power(Color::srgb(1.0, 0.6, 0.2), 12.0, 0.5);
     /// ```
-    pub fn glow(mut self, color: impl Into<HdrColor>, radius: f32) -> Self {
+    pub fn glow(mut self, color: impl Into<Color>, radius: f32) -> Self {
         self.glow_color = color.into();
         self.glow_radius = radius;
         self.glow_power = 1.0;
@@ -203,7 +155,7 @@ impl TextStyle {
     /// Sets glow with custom falloff power.
     pub fn glow_with_power(
         mut self,
-        color: impl Into<HdrColor>,
+        color: impl Into<Color>,
         radius: f32,
         power: f32,
     ) -> Self {
@@ -233,7 +185,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self {
             // ... existing defaults ...
-            glow_color: HdrColor::new(0.0, 0.0, 0.0, 0.0),
+            glow_color: Color::TRANSPARENT,
             glow_radius: 0.0,
             glow_power: 1.0,
             glow_inner: 0.0,
@@ -337,8 +289,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         final_color = mix(final_color, glow_rgb, inner_glow);
     }
 
-    // Clamp for SDR output (HDR version won't clamp)
-    return vec4<f32>(clamp(final_color, vec3(0.0), vec3(1.0)), final_alpha);
+    // Never clamp: the target format decides. An 8-bit sRGB target saturates
+    // on store; the hdr feature's Rgba16Float intermediate keeps values above
+    // 1.0 so the bloom bright pass can see them.
+    return vec4<f32>(final_color, final_alpha);
 }
 ```
 
@@ -686,182 +640,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
 ---
 
-## Phase 5: HDR Infrastructure (Future)
+## Phases 5–6: HDR and Bloom (shipped)
 
-**Goal**: Add HDR render target support for true emissive effects with bloom.
+Both landed independently of this plan; nothing text-specific remains.
 
-### 5.1 HDR Render Target Format
+- **HDR target** — under the `hdr` feature the whole frame composes into an
+  `Rgba16Float` intermediate and `backend::HdrResolve` resolves it to the
+  swapchain: `HdrConfig { operator: AcesFilmic | Reinhard | Passthrough,
+  exposure_ev, max_nits }` via `Renderer::set_hdr_config`.
+- **Bloom** — `Renderer::set_bloom_config(BloomConfig { threshold, knee,
+  intensity, max_mip_levels })`; a 13-tap bright pass over a half-resolution
+  mip chain, added back in the tonemap pass. Any pixel whose largest channel
+  exceeds the (exposure-scaled) threshold blooms, text included.
+- **Testing** — `HeadlessConfig::new(w, h).hdr()` gives a golden harness whose
+  readback runs the exact present path; `tests/visual/bloom.rs` shows the
+  shape, including text over a glowing element.
 
-**File:** `src/compositor/config.rs`
+### 5.1 The one interaction to design: shader glow under bloom
 
-```rust
-/// Color space and precision for rendering.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum ColorMode {
-    /// Standard dynamic range (8-bit per channel, sRGB).
-    /// Emissive colors are clamped to 1.0.
-    #[default]
-    Sdr,
-
-    /// High dynamic range (16-bit float per channel).
-    /// Emissive colors can exceed 1.0 and contribute to bloom.
-    Hdr {
-        /// Bloom threshold - pixels brighter than this contribute to bloom.
-        bloom_threshold: f32,
-        /// Bloom intensity multiplier.
-        bloom_intensity: f32,
-    },
-}
-```
-
-### 5.2 Conditional Render Target Creation
-
-**File:** `src/compositor/resources.rs`
-
-```rust
-fn create_render_targets(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-    color_mode: ColorMode,
-) -> RenderTargets {
-    let format = match color_mode {
-        ColorMode::Sdr => wgpu::TextureFormat::Rgba8UnormSrgb,
-        ColorMode::Hdr { .. } => wgpu::TextureFormat::Rgba16Float,
-    };
-
-    // ... create textures with format ...
-}
-```
-
-### 5.3 Remove Clamping in HDR Mode
-
-**File:** `src/backend/shaders/sdf_text.wgsl`
-
-```wgsl
-// In fragment shader
-#ifdef HDR_OUTPUT
-    // HDR: preserve full range for bloom extraction
-    return vec4<f32>(final_color, final_alpha);
-#else
-    // SDR: clamp to [0, 1]
-    return vec4<f32>(clamp(final_color, vec3(0.0), vec3(1.0)), final_alpha);
-#endif
-```
-
-Note: WGSL doesn't have preprocessor. Use either:
-- Separate shader variants
-- Uniform flag checked at runtime
-- Pipeline specialization constants (when wgpu supports them)
-
----
-
-## Phase 6: Bloom Post-Process (Future)
-
-**Goal**: Extract bright pixels and blur them for realistic glow.
-
-### 6.1 Bloom Pipeline
-
-**File:** `src/backend/pipelines/bloom.rs` (new)
-
-```rust
-/// Bloom post-processing pipeline.
-///
-/// Workflow:
-/// 1. Threshold pass: Extract pixels where luminance > threshold
-/// 2. Downsample passes: Progressive blur at reduced resolution
-/// 3. Upsample passes: Blend back up to full resolution
-/// 4. Composite pass: Add bloom to original image
-pub struct BloomPipeline {
-    threshold_pipeline: wgpu::RenderPipeline,
-    downsample_pipeline: wgpu::RenderPipeline,
-    upsample_pipeline: wgpu::RenderPipeline,
-    composite_pipeline: wgpu::RenderPipeline,
-    mip_chain: Vec<wgpu::TextureView>,
-}
-
-impl BloomPipeline {
-    pub fn new(device: &wgpu::Device, width: u32, height: u32, mip_levels: u32) -> Self;
-
-    pub fn encode(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        hdr_scene: &wgpu::TextureView,
-        output: &wgpu::TextureView,
-        config: &BloomConfig,
-    );
-}
-
-pub struct BloomConfig {
-    pub threshold: f32,      // 1.0 = only HDR pixels bloom
-    pub intensity: f32,      // Bloom brightness multiplier
-    pub radius: f32,         // Blur radius (affects mip level count)
-    pub soft_threshold: f32, // Smoothness of threshold transition
-}
-```
-
-### 6.2 Integration with Compositor
-
-**File:** `src/compositor/compositor.rs`
-
-```rust
-impl Compositor {
-    /// Renders with HDR and bloom post-processing.
-    pub fn render_hdr(
-        &mut self,
-        request: RenderRequest,
-        bloom_config: Option<BloomConfig>,
-    ) -> Result<(), CompositorError> {
-        // 1. Render scene to HDR target (Rgba16Float)
-        self.render_to_hdr_target(&request)?;
-
-        // 2. Apply bloom if configured
-        if let Some(bloom) = bloom_config {
-            self.bloom_pipeline.encode(
-                &mut encoder,
-                &device,
-                &queue,
-                &self.hdr_scene_view,
-                &self.hdr_bloom_view,
-                &bloom,
-            );
-        }
-
-        // 3. Tonemap HDR to SDR output
-        self.tonemap_pipeline.encode(
-            &mut encoder,
-            &self.hdr_scene_view,
-            &self.hdr_bloom_view,
-            request.output,
-            tonemapping_mode,
-        );
-
-        Ok(())
-    }
-}
-```
-
-### 6.3 Tonemapping
-
-**File:** `src/backend/pipelines/tonemap.rs` (new)
-
-```rust
-/// Tonemapping operators for HDR to SDR conversion.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum TonemapOperator {
-    /// Simple Reinhard (x / (1 + x))
-    Reinhard,
-    /// ACES filmic curve (default, matches film look)
-    #[default]
-    Aces,
-    /// Uncharted 2 filmic
-    Uncharted2,
-    /// No tonemapping (clamp only) - for testing
-    None,
-}
-```
+With bloom on, an additive glow ring whose colour exceeds 1.0 is itself HDR
+energy, so the ring blooms too: the shader glow sets the sharp core radius
+and bloom extends it softly. Phase 2 should therefore treat `glow_radius` as
+the SDR-visible radius and not try to emulate bloom's reach; the
+`emissive_text_demo` should show the same style on an SDR and an HDR
+surface so the difference is the compositor's, not the style's.
 
 ---
 
@@ -881,7 +683,7 @@ pub struct TextStyle {
 
     /// Specular highlight color.
     /// Use HDR values for intense highlights that bloom.
-    pub specular_color: HdrColor,
+    pub specular_color: Color,
 
     /// Specular intensity (0.0 = none, 1.0 = full).
     pub specular_intensity: f32,
@@ -916,11 +718,11 @@ impl TextStyle {
     /// // Gold metallic
     /// let style = TextStyle::new()
     ///     .fill([0.83, 0.69, 0.22, 1.0])
-    ///     .specular(HdrColor::srgb(1.0, 0.95, 0.7).with_intensity(1.5), 1.0, 32.0);
+    ///     .specular(Color::srgb(1.0, 0.95, 0.7).with_intensity(1.5), 1.0, 32.0);
     /// ```
     pub fn specular(
         mut self,
-        color: impl Into<HdrColor>,
+        color: impl Into<Color>,
         intensity: f32,
         shininess: f32,
     ) -> Self {
@@ -952,7 +754,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self {
             // ... existing defaults ...
-            specular_color: HdrColor::new(1.0, 1.0, 1.0, 0.0),
+            specular_color: Color::WHITE.with_alpha(0.0),
             specular_intensity: 0.0,
             shininess: 32.0,
             light_direction: [0.5, -0.5, 1.0],  // Top-right-front
@@ -1086,15 +888,13 @@ pub struct SdfTextInstance {
 | 2: Shader Glow | High | Medium | Phase 1 |
 | 3: SDF Range | Medium | Low | None |
 | 4: Quad Expansion | Medium | Medium | Phase 2 |
-| 5: HDR Infrastructure | Low (future) | Medium | Phase 1-4 |
-| 6: Bloom Post-Process | Low (future) | High | Phase 5 |
-| 7: Specular/Reflective | Low (future) | Medium | Phase 1, benefits from 5 |
+| 5: HDR Infrastructure | — | — | Shipped (`hdr` feature) |
+| 6: Bloom Post-Process | — | — | Shipped (`BloomConfig`) |
+| 7: Specular/Reflective | Low (future) | Medium | Phase 1 |
 
-**Recommended order**: 1 → 2 → 3 → 4 → (pause) → 5 → 6 → 7
+**Recommended order**: 1 → 2 → 3 → 4 → 7
 
-Phases 1-4 deliver usable emissive text. Phases 5-7 can be added later without API changes.
-
-Note: Phase 7 can be implemented before Phase 5-6 if specular highlights are needed without HDR bloom. The specular calculation works in SDR mode (highlights just clamp to 1.0).
+Phases 1-4 deliver usable emissive text on every target. Specular highlights above 1.0 bloom for free under `hdr` and clip to white on SDR.
 
 ---
 
@@ -1104,17 +904,17 @@ Note: Phase 7 can be implemented before Phase 5-6 if specular highlights are nee
 
 ```rust
 #[test]
-fn test_hdr_color_intensity() {
-    let c = HdrColor::srgb(1.0, 0.5, 0.0).with_intensity(2.0);
-    assert_eq!(c.r, 2.0);
-    assert_eq!(c.g, 1.0);
+fn color_with_intensity_scales_rgb_only() {
+    let c = Color::linear(1.0, 0.5, 0.0, 0.8).with_intensity(2.0);
+    assert_eq!((c.r, c.g, c.b, c.a), (2.0, 1.0, 0.0, 0.8));
     assert!(c.is_hdr());
+    assert!(!Color::linear(1.0, 1.0, 1.0, 1.0).is_hdr());
 }
 
 #[test]
 fn test_text_style_glow() {
     let style = TextStyle::new()
-        .glow(HdrColor::srgb(0.0, 1.0, 1.0), 8.0);
+        .glow(Color::srgb(0.0, 1.0, 1.0), 8.0);
     assert_eq!(style.glow_radius, 8.0);
     assert_eq!(style.glow_power, 1.0);
 }
@@ -1130,7 +930,7 @@ fn golden_emissive_text_neon() {
 
     let style = TextStyle::new()
         .fill([0.5, 1.0, 1.0, 1.0])
-        .glow(HdrColor::srgb(0.0, 1.0, 1.0).with_intensity(1.5), 12.0);
+        .glow(Color::srgb(0.0, 1.0, 1.0).with_intensity(1.5), 12.0);
 
     // Render "NEON" with glow
     harness.render_text("NEON", 48.0, [50.0, 100.0], style);
@@ -1161,7 +961,7 @@ Create `examples/emissive_text_demo.rs`:
 // - Sci-fi UI text
 // - Warm ambient glow
 // - Animated pulse effect
-// - Comparison: SDR clamped vs HDR bloom (when available)
+// - The same styles on an SDR surface and, under `--features hdr`, blooming
 ```
 
 ---
@@ -1184,24 +984,22 @@ let style = TextStyle::new()
 let style = TextStyle::new()
     .fill([0.8, 0.9, 1.0, 0.9])
     .outline([0.4, 0.6, 1.0, 1.0], 1.0)
-    .glow_with_power(HdrColor::srgb(0.3, 0.5, 1.0).with_intensity(2.0), 16.0, 0.7)
+    .glow_with_power(Color::srgb(0.3, 0.5, 1.0).with_intensity(2.0), 16.0, 0.7)
     .glow_inner(0.3);
 ```
 
-### Future HDR Usage (Phase 5+)
+### HDR Usage (shipped path)
 
 ```rust
-// Same API, but intensity values actually bloom
-let compositor = CompositorBuilder::new()
-    .color_mode(ColorMode::Hdr {
-        bloom_threshold: 1.0,
-        bloom_intensity: 0.5,
-    })
-    .build(&device, &queue)?;
+// Build with `--features hdr`; bloom is a renderer setting, not a text one.
+renderer.set_bloom_config(BloomConfig {
+    intensity: 0.3,
+    ..Default::default()
+});
 
-// Existing glow code works unchanged, but now blooms!
+// The same style now blooms: the 3x magenta ring is HDR energy.
 let style = TextStyle::new()
-    .glow(HdrColor::srgb(1.0, 0.0, 0.5).with_intensity(3.0), 20.0);
+    .glow(Color::srgb(1.0, 0.0, 0.5).with_intensity(3.0), 20.0);
 ```
 
 ---
@@ -1216,9 +1014,9 @@ After Phase 4, Lumina will match Unity TextMeshPro's glow features:
 | Inner glow | ✅ | ✅ |
 | Glow color | ✅ | ✅ |
 | Glow power/falloff | ✅ | ✅ |
-| HDR/bloom | ✅ (with URP) | ❌ (Phase 6) |
+| HDR/bloom | ✅ (with URP) | ✅ (`hdr` feature + `BloomConfig`, shipped) |
 
-After Phase 6, Lumina will have parity with TextMeshPro + Unity URP bloom.
+Bloom parity with TextMeshPro + Unity URP already holds; Phase 4 completes the glow parity.
 
 ---
 
@@ -1341,7 +1139,7 @@ fn benchmark_glow_1000_glyphs() {
 
     let style = TextStyle::new()
         .fill([1.0, 1.0, 1.0, 1.0])
-        .glow(HdrColor::srgb(0.0, 1.0, 1.0).with_intensity(1.5), 12.0);
+        .glow(Color::srgb(0.0, 1.0, 1.0).with_intensity(1.5), 12.0);
 
     // 1000 glyphs
     let text = "ABCDEFGHIJ".repeat(100);
@@ -1374,7 +1172,7 @@ fn benchmark_glow_vs_no_glow() {
     let text = "ABCDEFGHIJ".repeat(100);
 
     let plain = TextStyle::new().fill([1.0, 1.0, 1.0, 1.0]);
-    let glowing = plain.glow(HdrColor::srgb(0.0, 1.0, 1.0), 8.0);
+    let glowing = plain.glow(Color::srgb(0.0, 1.0, 1.0), 8.0);
 
     let plain_time = measure_render_time(&mut harness, &text, plain, 100);
     let glow_time = measure_render_time(&mut harness, &text, glowing, 100);
