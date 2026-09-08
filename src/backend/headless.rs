@@ -100,9 +100,10 @@ pub struct HeadlessConfig {
     /// Enable vibrant (backdrop-adaptive) text pipeline
     pub with_vibrant_text: bool,
     /// Compose into an `Rgba16Float` scene and resolve it (bloom, tone
-    /// mapping) to sRGB on readback, the way the windowed renderer presents.
+    /// mapping) on readback for a display of this encoding, the way the
+    /// windowed renderer presents.
     #[cfg(feature = "hdr")]
-    pub hdr: bool,
+    pub hdr: Option<crate::api::DisplayEncoding>,
 }
 
 impl Default for HeadlessConfig {
@@ -115,7 +116,7 @@ impl Default for HeadlessConfig {
             with_text: false,
             with_vibrant_text: false,
             #[cfg(feature = "hdr")]
-            hdr: false,
+            hdr: None,
         }
     }
 }
@@ -150,7 +151,18 @@ impl HeadlessConfig {
     /// [`hdr_resolve_mut`](HeadlessContext::hdr_resolve_mut).
     #[cfg(feature = "hdr")]
     pub fn hdr(mut self) -> Self {
-        self.hdr = true;
+        self.hdr = Some(crate::api::DisplayEncoding::Srgb);
+        self.format = wgpu::TextureFormat::Rgba16Float;
+        self
+    }
+
+    /// Like [`hdr`](Self::hdr), but resolves for an HDR10 display: readback
+    /// returns the PQ-encoded BT.2020 signal the tonemap pass writes, held at
+    /// 8 bits per channel, so goldens picture the code values a `Rgb10a2Unorm`
+    /// surface would carry.
+    #[cfg(feature = "hdr")]
+    pub fn hdr10(mut self) -> Self {
+        self.hdr = Some(crate::api::DisplayEncoding::Bt2100Pq);
         self.format = wgpu::TextureFormat::Rgba16Float;
         self
     }
@@ -232,6 +244,7 @@ async fn select_adapter(
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|_| HeadlessError::AdapterRequest);
@@ -318,7 +331,9 @@ pub struct HeadlessContext {
     hdr: Option<HdrDisplay>,
 }
 
-/// An sRGB display target and the stage that resolves the HDR scene into it.
+/// A display target and the stage that resolves the HDR scene into it: an
+/// sRGB texture for an SDR display, a raw UNORM texture holding the PQ signal
+/// for HDR10.
 #[cfg(feature = "hdr")]
 struct HdrDisplay {
     target: RenderTarget,
@@ -399,8 +414,12 @@ impl HeadlessContext {
         );
 
         #[cfg(feature = "hdr")]
-        let hdr = config.hdr.then(|| {
-            let display_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let hdr = config.hdr.map(|encoding| {
+            let display = crate::api::DisplayTarget::new(encoding);
+            let display_format = match encoding {
+                crate::api::DisplayEncoding::Bt2100Pq => wgpu::TextureFormat::Rgba8Unorm,
+                _ => wgpu::TextureFormat::Rgba8UnormSrgb,
+            };
             HdrDisplay {
                 target: RenderTarget::new(
                     &device,
@@ -412,6 +431,7 @@ impl HeadlessContext {
                 resolve: std::cell::RefCell::new(crate::backend::HdrResolve::new(
                     &device,
                     display_format,
+                    display,
                     crate::api::HdrConfig::default(),
                 )),
             }
@@ -1624,7 +1644,8 @@ mod adapter_pin_tests {
             backend,
             subgroup_min_size: 0,
             subgroup_max_size: 0,
-            transient_saves_memory: false,
+            transient_saves_memory: Some(false),
+            limit_bucket: None,
         }
     }
 

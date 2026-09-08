@@ -306,7 +306,7 @@ pub use backend::pipelines::{Pipeline, PipelineSet, PipelineSetBuilder};
 
 // HDR types (requires hdr feature)
 #[cfg(feature = "hdr")]
-pub use api::{BloomConfig, HdrConfig, ToneMapOperator};
+pub use api::{BloomConfig, DisplayEncoding, DisplayTarget, HdrConfig, ToneMapOperator};
 
 // Engine re-exports (always available)
 pub use engine::{

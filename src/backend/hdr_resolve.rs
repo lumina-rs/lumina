@@ -1,5 +1,6 @@
 //! The HDR resolve stage: bloom, then tone mapping, from the linear
-//! `Rgba16Float` scene to the display target.
+//! `Rgba16Float` scene to the display target, encoded the way that target's
+//! [`DisplayTarget`] expects.
 //!
 //! One type drives both the windowed [`Renderer`](crate::Renderer)'s present
 //! and the headless context's HDR readback, so golden tests exercise exactly
@@ -8,7 +9,7 @@
 //! also decides when it is resized — the chain simply rebuilds itself the
 //! first time it sees a scene of a new size.
 
-use crate::api::{BloomConfig, HdrConfig};
+use crate::api::{BloomConfig, DisplayTarget, HdrConfig};
 use crate::backend::pipelines::{
     BloomChain, BloomParams, BloomPipeline, TonemapParams, TonemapPipeline, TonemapUniforms,
     chain_depth,
@@ -18,6 +19,7 @@ use crate::backend::render_targets::RenderTarget;
 /// Bloom and tone mapping from an HDR scene to a display target.
 pub struct HdrResolve {
     tonemap: TonemapPipeline,
+    display: DisplayTarget,
     config: HdrConfig,
     bloom_config: Option<BloomConfig>,
     /// Compiled on the first bloomed frame; kept across
@@ -29,19 +31,28 @@ pub struct HdrResolve {
 }
 
 impl HdrResolve {
-    /// Creates the stage for display targets of `target_format`, with no bloom.
+    /// Creates the stage for display targets of `target_format` encoded for
+    /// `display`, with no bloom.
     pub fn new(
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
+        display: DisplayTarget,
         config: HdrConfig,
     ) -> Self {
         Self {
             tonemap: TonemapPipeline::new(device, target_format),
+            display,
             config,
             bloom_config: None,
             bloom_pipeline: None,
             bloom_chain: None,
         }
+    }
+
+    /// The display the tonemap pass encodes for.
+    #[inline]
+    pub fn display(&self) -> DisplayTarget {
+        self.display
     }
 
     /// The tone mapping configuration.
@@ -108,9 +119,10 @@ impl HdrResolve {
                     exposure: self.config.exposure_ev,
                     tone_op: self.config.operator.to_u32(),
                     max_nits: self.config.max_nits,
-                    output_color_space: 0, // sRGB
+                    display_encoding: self.display.encoding.to_u32(),
                     bloom_intensity,
-                    _padding: [0.0; 3],
+                    sdr_white_nits: self.display.sdr_white_nits,
+                    _padding: [0.0; 2],
                 },
             },
         );

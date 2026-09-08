@@ -151,7 +151,9 @@ fn run_compute<T: bytemuck::Pod>(
         .expect("channel closed")
         .expect("buffer map failed");
 
-    let data = buffer_slice.get_mapped_range();
+    let data = buffer_slice
+        .get_mapped_range()
+        .expect("mapped range unavailable");
     let results: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&data).to_vec();
     drop(data);
     staging_buffer.unmap();

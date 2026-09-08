@@ -412,7 +412,7 @@ Run `cargo run --release --example benchmark` to measure on your hardware.
 ### Complete
 - Visual Core (SDF renderer, shape primitives, effects)
 - Compositor (multi-pass blur, backdrop effects)
-- HDR (`Rgba16Float` intermediate, tone mapping, threshold bloom — `hdr` feature)
+- HDR (`Rgba16Float` intermediate, tone mapping, threshold bloom, scRGB and HDR10 PQ surfaces — `hdr` feature)
 - Text & Layout (cosmic-text, Taffy flexbox/grid)
 - Developer API (View, Style, Signal/Effect/Computed, springs)
 - High-Refresh Engine (240Hz physics, interpolation, damage tracking)

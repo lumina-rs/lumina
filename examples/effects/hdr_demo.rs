@@ -457,7 +457,9 @@ impl HdrApp {
 impl App for HdrApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         self.supports_hdr = renderer.supports_hdr();
-        self.surface_format_name = format!("{:?}", renderer.surface_format());
+        let display = renderer.display_target();
+        self.surface_format_name =
+            format!("{:?} as {:?}", renderer.surface_format(), display.encoding);
         self.hdr_config = *renderer.hdr_config();
         self.apply_bloom(renderer);
 
@@ -467,6 +469,7 @@ impl App for HdrApp {
             self.surface_format_name, self.supports_hdr
         );
         println!("  Peak luminance: {} nits", renderer.peak_luminance_nits());
+        println!("  SDR white: {} nits", display.sdr_white_nits);
         println!();
         self.print_status();
 

@@ -86,6 +86,7 @@ impl WebContext {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|e| WebError::WebGpuUnavailable(e.to_string()))?;
@@ -131,6 +132,7 @@ impl WebContext {
                 vec![]
             },
             desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &surface_config);
 

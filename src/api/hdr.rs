@@ -54,6 +54,98 @@ impl ToneMapOperator {
     }
 }
 
+/// How the display surface expects its pixels encoded.
+///
+/// Decided once when the surface is negotiated and reported by
+/// [`Renderer::display_target`](crate::Renderer::display_target); the tonemap
+/// pass encodes for it and screenshots decode from it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DisplayEncoding {
+    /// Standard dynamic range: BT.709 primaries, the surface's sRGB view
+    /// applies the transfer function. Values above 1.0 clip.
+    #[default]
+    Srgb,
+    /// scRGB: linear BT.709 floats on an `Rgba16Float` surface, where 1.0 is
+    /// SDR white and brighter values reach the display (Windows scRGB,
+    /// macOS EDR, Vulkan's extended linear sRGB).
+    ScRgbLinear,
+    /// HDR10: BT.2020 primaries under the SMPTE ST 2084 perceptual quantizer
+    /// on an `Rgb10a2Unorm` surface. The signal is absolute luminance, so
+    /// [`DisplayTarget::sdr_white_nits`] decides how bright 1.0 is.
+    Bt2100Pq,
+}
+
+impl DisplayEncoding {
+    /// Whether values above 1.0 can reach the display brighter than SDR white.
+    #[inline]
+    pub fn is_hdr(self) -> bool {
+        !matches!(self, Self::Srgb)
+    }
+
+    /// Returns the GPU shader constant for this encoding: the tonemap pass
+    /// writes linear values for the first two (the format or the display
+    /// interprets them) and PQ-encodes for the third.
+    #[inline]
+    pub(crate) fn to_u32(self) -> u32 {
+        match self {
+            Self::Srgb | Self::ScRgbLinear => 0,
+            Self::Bt2100Pq => 1,
+        }
+    }
+
+    /// The luminance a value of 1.0 denotes on this encoding when the OS
+    /// reports nothing better: 80 nits, the SDR reference, for sRGB and
+    /// scRGB; 203 nits, BT.2408's graphics white, for HDR10.
+    #[inline]
+    pub fn reference_white_nits(self) -> f32 {
+        match self {
+            Self::Srgb | Self::ScRgbLinear => crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS,
+            Self::Bt2100Pq => crate::math::hdr_transfer::HDR10_REFERENCE_WHITE_NITS,
+        }
+    }
+}
+
+/// The display the tonemap pass writes for: its encoding and where the
+/// display puts SDR white.
+///
+/// `sdr_white_nits` anchors the scene's relative scale to absolute luminance.
+/// A PQ surface needs it to encode at all; the Reinhard operator uses it to
+/// turn [`HdrConfig::max_nits`] into a white point in scene units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayTarget {
+    /// How the surface expects its pixels encoded.
+    pub encoding: DisplayEncoding,
+    /// Luminance the display shows a value of 1.0 at, in nits.
+    pub sdr_white_nits: f32,
+}
+
+impl DisplayTarget {
+    /// A target with the encoding's reference white.
+    pub fn new(encoding: DisplayEncoding) -> Self {
+        Self {
+            encoding,
+            sdr_white_nits: encoding.reference_white_nits(),
+        }
+    }
+
+    /// A standard dynamic range target: sRGB at 80 nits.
+    pub fn sdr() -> Self {
+        Self::new(DisplayEncoding::Srgb)
+    }
+
+    /// Whether values above 1.0 can reach the display brighter than SDR white.
+    #[inline]
+    pub fn is_hdr(&self) -> bool {
+        self.encoding.is_hdr()
+    }
+}
+
+impl Default for DisplayTarget {
+    fn default() -> Self {
+        Self::sdr()
+    }
+}
+
 /// HDR rendering configuration.
 ///
 /// Controls the tone mapping pass that converts the HDR compositor
@@ -193,5 +285,34 @@ mod tests {
         assert_eq!(config.operator, ToneMapOperator::AcesFilmic);
         assert!((config.exposure_ev - 1.0).abs() < f32::EPSILON);
         assert!((config.max_nits - 80.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn display_encoding_hdr_classification() {
+        assert!(!DisplayEncoding::Srgb.is_hdr());
+        assert!(DisplayEncoding::ScRgbLinear.is_hdr());
+        assert!(DisplayEncoding::Bt2100Pq.is_hdr());
+        assert_eq!(DisplayEncoding::default(), DisplayEncoding::Srgb);
+    }
+
+    #[test]
+    fn display_encoding_shader_constants() {
+        assert_eq!(DisplayEncoding::Srgb.to_u32(), 0);
+        assert_eq!(DisplayEncoding::ScRgbLinear.to_u32(), 0);
+        assert_eq!(DisplayEncoding::Bt2100Pq.to_u32(), 1);
+    }
+
+    #[test]
+    fn display_target_reference_white() {
+        assert_eq!(DisplayTarget::default(), DisplayTarget::sdr());
+        assert_eq!(DisplayTarget::sdr().sdr_white_nits, 80.0);
+        assert!(!DisplayTarget::sdr().is_hdr());
+        let pq = DisplayTarget::new(DisplayEncoding::Bt2100Pq);
+        assert_eq!(pq.sdr_white_nits, 203.0);
+        assert!(pq.is_hdr());
+        assert_eq!(
+            DisplayTarget::new(DisplayEncoding::ScRgbLinear).sdr_white_nits,
+            80.0
+        );
     }
 }

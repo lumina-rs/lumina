@@ -691,7 +691,7 @@ impl LuminaApp {
         self.context
             .queue()
             .submit(std::iter::once(encoder.finish()));
-        surface_texture.present();
+        self.context.queue().present(surface_texture);
 
         Ok(())
     }

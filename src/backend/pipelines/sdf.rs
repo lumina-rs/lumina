@@ -593,7 +593,7 @@ impl SdfPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, CompactInstance::LAYOUT],
+                buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -1156,7 +1156,7 @@ impl SdfPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, CompactInstance::LAYOUT],
+                buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -1217,7 +1217,7 @@ impl SdfPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, CompactInstance::LAYOUT],
+                buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

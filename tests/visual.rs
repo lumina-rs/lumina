@@ -195,3 +195,7 @@ mod filter_over_backdrop;
 #[cfg(feature = "hdr")]
 #[path = "visual/bloom.rs"]
 mod bloom;
+
+#[cfg(feature = "hdr")]
+#[path = "visual/hdr10.rs"]
+mod hdr10;

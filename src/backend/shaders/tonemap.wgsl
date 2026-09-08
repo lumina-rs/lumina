@@ -1,7 +1,10 @@
 // Tone Mapping Shader
 //
 // Full-screen post-process that maps linear HDR [0,inf) to display output.
-// Runs between the Rgba16Float compositor intermediate and the sRGB swapchain.
+// Runs between the Rgba16Float compositor intermediate and the swapchain.
+// The result is written linear for sRGB (the view encodes) and scRGB (the
+// display takes linear floats) surfaces, and PQ-encoded in BT.2020 for an
+// HDR10 surface, whose signal is absolute luminance.
 // Bloom (bloom.wgsl's mip 0) is added to the scene first, scaled by
 // `bloom_intensity`, so both are exposed and tone-mapped together.
 //
@@ -17,13 +20,14 @@ struct TonemapUniforms {
     tone_op: u32,
     // Display peak luminance in nits (SDR: 80.0, HDR: 400-1000+)
     max_nits: f32,
-    // Output color space: 0 = sRGB (default), 1 = Display-P3, 2 = Rec.2020 (reserved)
-    output_color_space: u32,
+    // Display encoding: 0 = linear out (sRGB view / scRGB), 1 = BT.2100 PQ
+    display_encoding: u32,
     // Strength of the bloom texture added to the scene; 0 when no bloom is bound.
     bloom_intensity: f32,
+    // Luminance a value of 1.0 shows at, in nits.
+    sdr_white_nits: f32,
     _pad0: f32,
     _pad1: f32,
-    _pad2: f32,
 }
 
 @group(0) @binding(0)
@@ -74,6 +78,34 @@ fn reinhard_extended(x: vec3<f32>, max_white: f32) -> vec3<f32> {
     return numerator / (1.0 + x);
 }
 
+// Linear BT.709 to linear BT.2020 (both D65, so white maps to white).
+fn bt709_to_bt2020(c: vec3<f32>) -> vec3<f32> {
+    let m = mat3x3<f32>(
+        vec3<f32>(0.627404, 0.069097, 0.016391),
+        vec3<f32>(0.329283, 0.919540, 0.088013),
+        vec3<f32>(0.043313, 0.011362, 0.895595),
+    );
+    return m * c;
+}
+
+// SMPTE ST 2084 perceptual quantizer: absolute nits to a [0, 1] code, with
+// 10 000 nits at 1.0. Mirrors `math::hdr_transfer::pq_encode`.
+fn pq_encode(nits: vec3<f32>) -> vec3<f32> {
+    let m1 = 2610.0 / 16384.0;
+    let m2 = 2523.0 / 4096.0 * 128.0;
+    let c1 = 3424.0 / 4096.0;
+    let c2 = 2413.0 / 4096.0 * 32.0;
+    let c3 = 2392.0 / 4096.0 * 32.0;
+    let y = clamp(nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0));
+    let ym1 = pow(y, vec3<f32>(m1));
+    return pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), vec3<f32>(m2));
+}
+
+// HDR10 signal for a linear BT.709 colour given relative to SDR white.
+fn encode_hdr10(linear_bt709: vec3<f32>, sdr_white_nits: f32) -> vec3<f32> {
+    return pq_encode(bt709_to_bt2020(linear_bt709) * sdr_white_nits);
+}
+
 @fragment
 fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
     // Both samples unconditional for WebGPU uniform control flow
@@ -87,9 +119,9 @@ fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
     // Apply tone mapping tone_op
     var mapped: vec3<f32>;
     if uniforms.tone_op == 1u {
-        // Reinhard extended: max_white derived from display peak luminance
-        // relative to SDR reference (80 nits)
-        let max_white = uniforms.max_nits / 80.0;
+        // Reinhard extended: the display's peak luminance in scene units,
+        // where 1.0 is SDR white
+        let max_white = uniforms.max_nits / uniforms.sdr_white_nits;
         mapped = reinhard_extended(exposed, max_white);
     } else if uniforms.tone_op == 2u {
         // Passthrough: no tone mapping (for HDR displays)
@@ -99,6 +131,11 @@ fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
         mapped = aces_filmic(exposed);
     }
 
+    var encoded = mapped;
+    if uniforms.display_encoding == 1u {
+        encoded = encode_hdr10(mapped, uniforms.sdr_white_nits);
+    }
+
     // Preserve original alpha
-    return vec4<f32>(mapped, hdr_color.a);
+    return vec4<f32>(encoded, hdr_color.a);
 }
