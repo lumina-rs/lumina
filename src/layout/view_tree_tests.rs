@@ -13146,8 +13146,8 @@ mod grid_layout {
     }
 
     /// A scrollable grid reports the full extent of its implicit tracks.
-    /// Exercises the ViewTree-side correction for taffy's grid content_size
-    /// (see `taffy_grid_content_size_underreports_implicit_tracks`).
+    /// A scrolling grid's content size covers its overflowing implicit
+    /// rows, so a scroll view over a card grid can reach the last card.
     #[test]
     fn grid_content_size_reports_implicit_track_extent() {
         let mut grid = View::new().key("grid").style(
