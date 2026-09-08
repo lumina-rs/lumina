@@ -2402,8 +2402,10 @@ impl TextRenderer {
 impl TextMeasurer for TextRenderer {
     /// Measures text dimensions for layout calculation.
     ///
-    /// This implementation creates a temporary buffer, measures it, and discards it.
-    /// For repeated measurements of the same text, consider caching the buffer.
+    /// Goes through the shaped-buffer LRU like every other buffer lookup, so
+    /// a run measured at the same width twice is shaped once. The key
+    /// includes the width: a run measured at a *new* width (every frame of
+    /// a drag-resize) is shaped from scratch.
     fn measure_text(
         &mut self,
         text: &str,
