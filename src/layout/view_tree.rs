@@ -1267,6 +1267,12 @@ impl ViewTree {
         self.scroll_offsets.get(&id).map(|o| o.interpolate(alpha))
     }
 
+    /// A run's unbounded single-line measurement from the pre-pass, whether
+    /// or not it wrapped inside its box.
+    pub(crate) fn get_intrinsic_text_measurement(&self, id: ViewId) -> Option<(f32, f32)> {
+        self.text_measurements.get(&id).copied()
+    }
+
     /// The text measurement (width, height) a view's run is drawn against:
     /// its wrapped extent when it wrapped inside its box, else its intrinsic
     /// single-line size.

@@ -1084,8 +1084,12 @@ fn generate_clipped_scene_recursive(
             }
         };
 
-        let effective_width_base =
-            super::view_tree_text::shaping_width(tc, text_width_base, content_width_base);
+        let effective_width_base = super::view_tree_text::shaping_width(
+            tc,
+            tree.get_intrinsic_text_measurement(view.id())
+                .map_or(text_width_base, |(w, _)| w),
+            content_width_base,
+        );
 
         // Resolve text color from already-computed effective_style (no extra compute_effective_style)
         // Priority: effective_style.text_color > tc.color > inherited > BLACK
