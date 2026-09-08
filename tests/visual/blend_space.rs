@@ -321,3 +321,49 @@ fn golden_blend_space_srgb() {
         ],
     );
 }
+
+/// A linear-light clear must display the same under both blend spaces: the
+/// sRGB-view target encodes on store, while the raw UNORM target needs the
+/// compositor to encode the clear value itself. Both the flat planner path
+/// (`render_simple`) and the clipped-group path are checked, with no quads
+/// so nothing but the clear reaches the target.
+#[test]
+#[ignore = "requires GPU backend"]
+fn dark_clear_displays_the_same_in_both_blend_spaces() {
+    // Linear 0.005 encodes to byte 16; stored raw it would read as byte 1.
+    let dark = wgpu::Color {
+        r: 0.005,
+        g: 0.005,
+        b: 0.005,
+        a: 1.0,
+    };
+    let expected = to_byte(enc(0.005));
+
+    for format in [
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba8Unorm,
+    ] {
+        let config = HeadlessConfig::new(W, H).format(format);
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::with_config(config, "tests/golden"))
+                .expect("create harness");
+
+        let flat = harness.render_simple(&[], dark).expect("render flat");
+        let flat = pixel_at(&flat, W / 2, H / 2, W).expect("center in bounds");
+        let clipped = harness
+            .render_clipped_groups(&[], dark)
+            .expect("render clipped");
+        let clipped = pixel_at(&clipped, W / 2, H / 2, W).expect("center in bounds");
+
+        for (path, actual) in [("flat", flat), ("clipped", clipped)] {
+            for channel in 0..3 {
+                let a = actual[channel] as i32;
+                assert!(
+                    (a - expected).abs() <= 1,
+                    "{format:?} {path} path: channel {channel} read {a}, expected {expected} \
+                     (a raw, unencoded clear reads as 1)"
+                );
+            }
+        }
+    }
+}

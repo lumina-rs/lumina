@@ -122,6 +122,11 @@ impl Compositor {
         )>,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
+        // Clear values are linear-light at the API; the blend space decides
+        // what the passes must write (a gamma target stores raw bytes, so
+        // dark clears need encoding). Every render-pass clear the planner
+        // emits descends from this one value.
+        let clear_color = self.blend_space().clear_color(clear_color);
         let (width, height) = self.state.physical_size;
         let filter_target: Option<wgpu::TextureView> =
             if self.active_output_filter_matrix().is_some() {
