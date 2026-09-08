@@ -526,10 +526,12 @@ fn apply_text_min_size(
         let padding_v = style.padding[0] + style.padding[2] + cpt + cpb;
 
         if matches!(style.min_width, Dimension::Auto) {
-            taffy_style.min_size.width = taffy::Dimension::length(text_width + padding_h);
+            taffy_style.min_size.width =
+                taffy::LengthPercentageAuto::length(text_width + padding_h);
         }
         if matches!(style.min_height, Dimension::Auto) {
-            taffy_style.min_size.height = taffy::Dimension::length(text_height + padding_v);
+            taffy_style.min_size.height =
+                taffy::LengthPercentageAuto::length(text_height + padding_v);
         }
     }
 }

@@ -41,12 +41,12 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             height: convert_dimension(style.height),
         },
         min_size: Size {
-            width: convert_dimension(style.min_width),
-            height: convert_dimension(style.min_height),
+            width: convert_length_auto(style.min_width),
+            height: convert_length_auto(style.min_height),
         },
         max_size: Size {
-            width: convert_dimension(style.max_width),
-            height: convert_dimension(style.max_height),
+            width: convert_length_auto(style.max_width),
+            height: convert_length_auto(style.max_height),
         },
         flex_direction: convert_flex_direction(style.flex_direction),
         justify_content: Some(convert_justify_content(style.justify_content)),
@@ -276,6 +276,17 @@ pub fn convert_dimension(dim: Dimension) -> taffy::Dimension {
         Dimension::Auto => taffy::Dimension::auto(),
         Dimension::Px(px) => taffy::Dimension::length(px),
         Dimension::Percent(p) => taffy::Dimension::percent(p / 100.0),
+    }
+}
+
+/// Converts a Lumina Dimension for taffy's `min_size` / `max_size`, which
+/// take [`taffy::LengthPercentageAuto`] (no sizing keywords) rather than
+/// [`taffy::Dimension`].
+pub fn convert_length_auto(dim: Dimension) -> taffy::LengthPercentageAuto {
+    match dim {
+        Dimension::Auto => taffy::LengthPercentageAuto::auto(),
+        Dimension::Px(px) => taffy::LengthPercentageAuto::length(px),
+        Dimension::Percent(p) => taffy::LengthPercentageAuto::percent(p / 100.0),
     }
 }
 
@@ -1065,14 +1076,11 @@ mod tests {
         assert_eq!(shrinkable[0].2, in_scroll_parent[0].2);
     }
 
-    /// Taffy 0.12's grid algorithm computes each item's content-size
-    /// contribution relative to the item's own grid area, not the container
-    /// (`compute/grid/alignment.rs` passes `x - grid_area.left`), so a grid
-    /// whose implicit tracks overflow reports only one row's extent.
-    /// `ViewTree::content_size` corrects this from child bounds; when a
-    /// taffy upgrade makes this pin fail, the correction can be removed.
+    /// A grid whose implicit rows overflow its scroll viewport reports the
+    /// full extent the items occupy, so `ViewTree::content_size` can hand
+    /// scroll views the true scrollable height straight from taffy.
     #[test]
-    fn taffy_grid_content_size_underreports_implicit_tracks() {
+    fn grid_scrollable_overflow_covers_implicit_tracks() {
         let container = ApiStyle::new()
             .size(200.0, 100.0)
             .overflow(Overflow::Scroll)
@@ -1087,8 +1095,8 @@ mod tests {
         );
         assert_eq!(container_layout.size.height, 100.0);
         assert_eq!(
-            container_layout.content_size.height, 60.0,
-            "taffy reports one row's extent, not the 240px the items occupy"
+            container_layout.scrollable_overflow_rect.bottom, 240.0,
+            "scrollable extent covers every implicit row"
         );
     }
 }

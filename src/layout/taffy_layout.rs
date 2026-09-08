@@ -169,49 +169,60 @@ impl Layout {
         self.taffy.compute_layout_with_measure(
             root,
             available_space,
-            |known_dimensions, available_space, _node_id, node_context, _style| {
-                let Some(NodeContext::Text {
-                    text,
-                    font_size,
-                    line_height,
-                    wrap,
-                    font_weight,
-                    font_family,
-                }) = node_context
-                else {
-                    // No context or non-text node - return zero size
-                    return Size {
-                        width: 0.0,
-                        height: 0.0,
-                    };
-                };
+            |inputs, _node_id, node_context, style| {
+                // `compute_leaf_layout` applies the leaf's own size, min/max,
+                // padding, and border around the measured content; the
+                // closure only sizes the content. Lumina has no `calc()`
+                // lengths, so the calc resolver never runs.
+                taffy::compute::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |known_dimensions, available_space| {
+                        let Some(NodeContext::Text {
+                            text,
+                            font_size,
+                            line_height,
+                            wrap,
+                            font_weight,
+                            font_family,
+                        }) = node_context
+                        else {
+                            // No context or non-text node - return zero size
+                            return Size {
+                                width: 0.0,
+                                height: 0.0,
+                            };
+                        };
 
-                // Determine max width for text measurement
-                let max_width = if *wrap {
-                    // For wrapping text, use available width
-                    match available_space.width {
-                        AvailableSpace::Definite(w) => Some(w),
-                        AvailableSpace::MinContent => Some(0.0),
-                        AvailableSpace::MaxContent => None,
-                    }
-                } else {
-                    None
-                };
+                        // Determine max width for text measurement
+                        let max_width = if *wrap {
+                            // For wrapping text, use available width
+                            match available_space.width {
+                                AvailableSpace::Definite(w) => Some(w),
+                                AvailableSpace::MinContent => Some(0.0),
+                                AvailableSpace::MaxContent => None,
+                            }
+                        } else {
+                            None
+                        };
 
-                let fw = *font_weight;
-                let ff = font_family.as_deref();
+                        let fw = *font_weight;
+                        let ff = font_family.as_deref();
 
-                // Use known dimensions if already computed
-                let width = known_dimensions.width.unwrap_or_else(|| {
-                    let (w, _) = measure(text, *font_size, *line_height, max_width, fw, ff);
-                    w
-                });
-                let height = known_dimensions.height.unwrap_or_else(|| {
-                    let (_, h) = measure(text, *font_size, *line_height, max_width, fw, ff);
-                    h
-                });
+                        // Use known dimensions if already computed
+                        let width = known_dimensions.width.unwrap_or_else(|| {
+                            let (w, _) = measure(text, *font_size, *line_height, max_width, fw, ff);
+                            w
+                        });
+                        let height = known_dimensions.height.unwrap_or_else(|| {
+                            let (_, h) = measure(text, *font_size, *line_height, max_width, fw, ff);
+                            h
+                        });
 
-                Size { width, height }
+                        Size { width, height }
+                    },
+                )
             },
         )?;
         Ok(())
