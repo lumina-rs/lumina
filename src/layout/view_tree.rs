@@ -21,8 +21,7 @@ use super::taffy_layout::Layout;
 use super::text_measurer::TextMeasurer;
 use super::tree_helpers::{
     DiffStats, PersistentNode, build_node_recursive_with_reuse,
-    build_node_with_text_recursive_with_reuse, collect_text_info_with_keys_recursive,
-    collect_wrapping_text_info,
+    build_node_with_text_recursive_with_reuse, measure_text_runs, measure_wrapped_runs,
 };
 use super::types::{
     ClippedQuadGroup, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform,
@@ -137,7 +136,7 @@ pub(super) struct CachedTextMeasurement {
 
 impl CachedTextMeasurement {
     /// Returns true if the cached measurement inputs match the given parameters.
-    fn matches(
+    pub(super) fn matches(
         &self,
         text: &str,
         font_size: f32,
@@ -190,8 +189,16 @@ pub struct ViewTree {
     pub(super) view_paths: HashMap<ViewId, Vec<usize>>,
     /// Root node ID
     pub(super) root_node: Option<NodeId>,
-    /// Cached text measurements for views with text content
-    pub(super) text_measurements: HashMap<ViewId, (f32, f32)>,
+    /// Intrinsic (unbounded-width) size of every non-empty text run, by
+    /// view. Written by the sizing pre-pass whenever the tree changes; stable
+    /// across relayout-only frames.
+    text_measurements: HashMap<ViewId, (f32, f32)>,
+    /// Runs that wrapped inside their laid-out box, re-measured at that
+    /// width. Rebuilt every layout (the box changes with the viewport) and
+    /// consulted before `text_measurements` so alignment sees the wrapped
+    /// extent. Kept apart from the intrinsic map so a run that wraps at one
+    /// width and fits at the next falls back to its intrinsic size.
+    wrapped_text_measurements: HashMap<ViewId, (f32, f32)>,
 
     // === Keyed Subtree Reuse ===
     /// Maps user-provided keys to their Taffy NodeIds from the previous frame.
@@ -303,6 +310,15 @@ pub struct ViewTree {
     /// Used by content layer caching to detect when scroll container content
     /// has changed (any Signal-driven rebuild increments this).
     rebuild_counter: u64,
+    /// The `rebuild_counter` value the taffy tree's text-measured styles
+    /// reflect, or `None` when the next text layout must rebuild it.
+    ///
+    /// A frame whose tree is unchanged since the last text layout (resize,
+    /// animation, scroll) needs only a taffy relayout: the sizing pre-pass
+    /// and the keyed diff would re-derive exactly what the taffy tree
+    /// already holds. Set by `compute_layout_with_text_internal`; cleared
+    /// where a view's layout style changes without a rebuild.
+    layout_synced_at: Option<u64>,
 
     // === Scene Fragment Cache ===
     /// Caches the scene output (quads + text) of keyed subtrees across frames.
@@ -422,6 +438,7 @@ impl ViewTree {
             view_paths: HashMap::new(),
             root_node: None,
             text_measurements: HashMap::new(),
+            wrapped_text_measurements: HashMap::new(),
             // Keyed subtree reuse
             old_key_to_node: HashMap::new(),
             text_measurement_cache: HashMap::new(),
@@ -458,6 +475,7 @@ impl ViewTree {
             last_scroll_phase: ScrollPhase::Unknown,
             last_scroll_at: now,
             rebuild_counter: 0,
+            layout_synced_at: None,
             scene_cache: super::scene_cache::SceneCache::new(),
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
@@ -1237,9 +1255,14 @@ impl ViewTree {
         self.scroll_offsets.get(&id).map(|o| o.interpolate(alpha))
     }
 
-    /// Gets the text measurement (width, height) for a view.
+    /// The text measurement (width, height) a view's run is drawn against:
+    /// its wrapped extent when it wrapped inside its box, else its intrinsic
+    /// single-line size.
     pub(crate) fn get_text_measurement(&self, id: ViewId) -> Option<(f32, f32)> {
-        self.text_measurements.get(&id).copied()
+        self.wrapped_text_measurements
+            .get(&id)
+            .or_else(|| self.text_measurements.get(&id))
+            .copied()
     }
 
     /// Returns the content size of a view after layout.
@@ -1508,88 +1531,19 @@ impl ViewTree {
         // Auto-invalidate scene cache when viewport dimensions change (resize).
         self.scene_cache
             .invalidate_if_viewport_changed(width, height);
-        // Clear per-frame measurements (these are by ViewId, ephemeral)
-        self.text_measurements.clear();
-
-        // Collect text measurement info with keys for caching
-        let text_info = collect_text_info_with_keys_recursive(&self.root);
-        let mut live_text_keys: HashSet<Cow<'static, str>> =
-            HashSet::with_capacity(text_info.len());
-        for (
-            view_id,
-            key,
-            text,
-            font_size,
-            line_height,
-            max_width,
-            letter_spacing,
-            font_weight,
-            font_family,
-        ) in text_info
-        {
-            if let Some(k) = &key {
-                live_text_keys.insert(k.clone());
-            }
-            // Check cache for keyed views (auto-keys are path-stable
-            // across frames when the tree structure is unchanged)
-            let cached = key.as_ref().and_then(|k| {
-                self.text_measurement_cache
-                    .get(k.as_ref())
-                    .and_then(|cached| {
-                        if cached.matches(
-                            &text,
-                            font_size,
-                            line_height,
-                            letter_spacing,
-                            font_weight,
-                            font_family.as_deref(),
-                        ) {
-                            Some(cached.size)
-                        } else {
-                            None
-                        }
-                    })
-            });
-
-            let size = if let Some(cached_size) = cached {
-                cached_size
-            } else {
-                let (w, h) = text_measurer.measure_text(
-                    &text,
-                    font_size,
-                    line_height,
-                    max_width,
-                    font_weight,
-                    font_family.as_deref(),
-                );
-                // Adjust width for letter spacing
-                let char_count = text.chars().count();
-                let spacing_extra = char_count.saturating_sub(1) as f32 * letter_spacing;
-                let size = (w + spacing_extra, h);
-
-                // Update cache for keyed views
-                if let Some(k) = &key {
-                    self.text_measurement_cache.insert(
-                        k.clone(),
-                        CachedTextMeasurement {
-                            text: text.clone(),
-                            font_size,
-                            line_height,
-                            letter_spacing,
-                            font_weight,
-                            font_family: font_family.clone(),
-                            size,
-                        },
-                    );
-                }
-
-                size
-            };
-
-            self.text_measurements.insert(view_id, size);
+        // A tree unchanged since the last text layout already has every
+        // intrinsic size baked into its taffy styles: this frame is a
+        // relayout (resize, animation, scroll), not a rebuild.
+        if self.layout_synced_at == Some(self.rebuild_counter) {
+            tracing::trace!(
+                rebuild = self.rebuild_counter,
+                "layout tree unchanged; relayout only"
+            );
+        } else {
+            self.measure_text_runs(text_measurer);
+            self.rebuild_layout_tree_with_text()?;
+            self.layout_synced_at = Some(self.rebuild_counter);
         }
-        // Rebuild layout tree with text measurements applied as min_size
-        self.rebuild_layout_tree_with_text()?;
 
         // Compute layout with measure function for wrapping text
         if let Some(root) = self.root_node {
@@ -1611,12 +1565,6 @@ impl ViewTree {
                 },
             )?;
         }
-
-        // Prune stale cache entries — only keep keys seen during this frame's
-        // text collection. This covers both layout-tree keys and path-based
-        // text keys (__t...) that aren't in key_to_id.
-        self.text_measurement_cache
-            .retain(|k, _| live_text_keys.contains(k));
 
         self.refresh_wrapped_text_measurements(text_measurer);
 
@@ -1697,6 +1645,8 @@ impl ViewTree {
         let h = rect.height.max(0.0);
         self.root.style.width = crate::api::Dimension::Px(w);
         self.root.style.height = crate::api::Dimension::Px(h);
+        // The root's layout style just changed under the built taffy tree.
+        self.layout_synced_at = None;
         self.compute_layout_with_text_internal(w, h, text_measurer)
             .ok()?;
         // Uncached: the scratch tree's layout positions change every frame as
@@ -1709,53 +1659,48 @@ impl ViewTree {
         ))
     }
 
+    /// The sizing pre-pass: measures every non-empty text run unbounded — the
+    /// intrinsic size flex sizing wants — and records it by view. Runs whose
+    /// text and font are unchanged reuse their keyed cache entry; entries for
+    /// runs the tree no longer has are dropped with the old cache.
+    fn measure_text_runs<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
+        self.text_measurements.clear();
+        let mut stale = std::mem::take(&mut self.text_measurement_cache);
+        let mut live = HashMap::with_capacity(stale.len());
+        measure_text_runs(
+            &self.root,
+            text_measurer,
+            &mut stale,
+            &mut live,
+            &mut self.text_measurements,
+        );
+        self.text_measurement_cache = live;
+    }
+
     /// Re-measures wrapping text at its final laid-out content width.
     ///
-    /// The pre-pass measures every text run unbounded — the intrinsic size
-    /// flex sizing wants — and stores that in `text_measurements`. Taffy then
-    /// wraps the run inside its resolved box via the measure closure, so the
-    /// *box* is right, but the stored measurement still describes a single
-    /// line. The renderer aligns against the stored value ([`TextAlign`] /
-    /// [`TextValign`]), so a message that wraps to two lines would be
-    /// centered as if it were one — drawn half a line too low. Refreshing the
-    /// stored measurement at the final width keeps alignment true. Runs that
-    /// already fit their box are left untouched (no extra measure calls).
+    /// The pre-pass measures every text run unbounded and stores that in
+    /// `text_measurements`. Taffy then wraps the run inside its resolved box
+    /// via the measure closure, so the *box* is right, but the intrinsic
+    /// measurement still describes a single line. The renderer aligns
+    /// against the stored value ([`TextAlign`] / [`TextValign`]), so a
+    /// message that wraps to two lines would be centered as if it were one —
+    /// drawn half a line too low. Measuring at the final width into
+    /// `wrapped_text_measurements` keeps alignment true. Runs that fit their
+    /// box get no entry (no extra measure calls) and read as intrinsic.
     ///
     /// [`TextAlign`]: crate::api::text_content::TextAlign
     /// [`TextValign`]: crate::api::text_content::TextValign
     fn refresh_wrapped_text_measurements<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
-        for info in collect_wrapping_text_info(&self.root) {
-            let Some(&node) = self.view_to_node.get(&info.view_id) else {
-                continue;
-            };
-            let Ok(layout) = self.get_layout(node) else {
-                continue;
-            };
-            let content_width = layout.size.width - layout.padding.left - layout.padding.right;
-            if content_width <= 0.0 {
-                continue;
-            }
-            let Some(&(stored_width, _)) = self.text_measurements.get(&info.view_id) else {
-                continue;
-            };
-            // Fits on the line(s) already measured — the stored value is true.
-            if stored_width <= content_width + 0.5 {
-                continue;
-            }
-            let (w, h) = text_measurer.measure_text(
-                &info.text,
-                info.font_size,
-                info.line_height,
-                Some(content_width),
-                info.font_weight,
-                info.font_family.as_deref(),
-            );
-            // Same letter-spacing widening as the pre-pass.
-            let spacing_extra =
-                info.text.chars().count().saturating_sub(1) as f32 * info.letter_spacing;
-            self.text_measurements
-                .insert(info.view_id, (w + spacing_extra, h));
-        }
+        self.wrapped_text_measurements.clear();
+        measure_wrapped_runs(
+            &self.root,
+            text_measurer,
+            &self.layout,
+            &self.view_to_node,
+            &self.text_measurements,
+            &mut self.wrapped_text_measurements,
+        );
     }
 
     /// Rebuilds the layout tree, applying text measurements as intrinsic sizes.

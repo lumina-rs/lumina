@@ -6582,6 +6582,132 @@ fn text_measurement_invalidated_on_change() {
 }
 
 // =============================================================================
+// Relayout-only frames skip the text pre-pass and the keyed diff
+// =============================================================================
+
+mod relayout_gate {
+    use super::*;
+
+    /// Width scales with text length so a text change is visible in bounds.
+    struct LengthMeasurer {
+        calls: usize,
+    }
+    impl TextMeasurer for LengthMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            line_height: f32,
+            _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            self.calls += 1;
+            (text.len() as f32 * font_size * 0.5, line_height)
+        }
+    }
+
+    /// A row, so the label's box is its intrinsic width rather than a
+    /// column stretch.
+    fn build(text: &str) -> View {
+        View::new()
+            .style(Style::new().row().width_percent(100.0).height(300.0))
+            .child(
+                View::new()
+                    .key("fill")
+                    .style(Style::new().width_percent(50.0).height(10.0)),
+            )
+            .child(
+                View::new()
+                    .key("label")
+                    .text(text)
+                    .font_size(10.0)
+                    .line_height(12.0),
+            )
+    }
+
+    #[test]
+    fn resize_frames_relayout_without_rebuilding_the_tree() {
+        let mut m = LengthMeasurer { calls: 0 };
+        let mut tree = ViewTree::new(build("hello")).expect("tree");
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        // The first text layout gives the label its measured min-size — a
+        // style change a re-run of the diff would not report again.
+        let first = tree.last_diff_stats().clone();
+        assert!(
+            first.styles_changed >= 1,
+            "text min-size applied: {first:?}"
+        );
+        let fill = tree.find_view_by_key("fill").expect("fill");
+        assert_eq!(tree.get_bounds(fill).expect("bounds").width, 200.0);
+
+        // A viewport change is a relayout: taffy re-solves at the new width
+        // while the diff never runs, so its stats are exactly the first
+        // frame's.
+        m.calls = 0;
+        tree.compute_layout_with_text(800.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(tree.get_bounds(fill).expect("bounds").width, 400.0);
+        assert_eq!(
+            *tree.last_diff_stats(),
+            first,
+            "resize-only frame must not re-run the layout diff"
+        );
+        assert_eq!(m.calls, 0, "resize-only frame re-measures nothing");
+    }
+
+    #[test]
+    fn set_root_after_relayout_frames_measures_the_new_text() {
+        let mut m = LengthMeasurer { calls: 0 };
+        let mut tree = ViewTree::new(build("hello")).expect("tree");
+        for w in [400.0, 500.0, 600.0] {
+            tree.compute_layout_with_text(w, 300.0, &mut m)
+                .expect("layout");
+        }
+
+        m.calls = 0;
+        tree.set_root(build("hello, world")).expect("rebuild");
+        tree.compute_layout_with_text(600.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(m.calls, 1, "only the changed run is measured");
+        assert_eq!(tree.last_diff_stats().nodes_created, 0);
+        let label = tree.find_view_by_key("label").expect("label");
+        assert_eq!(
+            tree.get_bounds(label).expect("bounds").width,
+            "hello, world".len() as f32 * 5.0
+        );
+    }
+
+    #[test]
+    fn patch_subtree_text_is_measured_at_the_next_layout() {
+        let mut m = LengthMeasurer { calls: 0 };
+        let mut tree = ViewTree::new(build("hello")).expect("tree");
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        tree.compute_layout_with_text(500.0, 300.0, &mut m)
+            .expect("layout");
+
+        let replacement = View::new()
+            .key("label")
+            .text("patched label")
+            .font_size(10.0)
+            .line_height(12.0);
+        tree.patch_subtree("label", replacement).expect("patch");
+        m.calls = 0;
+        tree.compute_layout_with_text(500.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(m.calls, 1);
+        let label = tree.find_view_by_key("label").expect("label");
+        assert_eq!(
+            tree.get_bounds(label).expect("bounds").width,
+            "patched label".len() as f32 * 5.0,
+            "the patched run's intrinsic width reaches taffy"
+        );
+    }
+}
+
+// =============================================================================
 // Property Tests for Keyed Reuse Correctness
 // =============================================================================
 
@@ -9772,103 +9898,6 @@ fn scene_and_separate_text_scroll_keys_match() {
     }
 }
 
-// =============================================================================
-// Path-Based Text Key Generation Tests
-// =============================================================================
-
-#[test]
-fn collect_text_info_generates_path_keys_for_unkeyed_views() {
-    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
-
-    let root = View::new()
-        .child(View::new().text("hello").font_size(14.0))
-        .child(View::new().text("world").font_size(14.0));
-
-    let info = collect_text_info_with_keys_recursive(&root);
-    assert_eq!(info.len(), 2);
-
-    // Both should have path-based keys (since no manual .key() was set)
-    let key0 = info[0].1.as_ref().expect("should have generated key");
-    let key1 = info[1].1.as_ref().expect("should have generated key");
-    assert!(
-        key0.starts_with("__t"),
-        "path key should start with __t, got {key0}"
-    );
-    assert!(
-        key1.starts_with("__t"),
-        "path key should start with __t, got {key1}"
-    );
-    assert_ne!(
-        key0, key1,
-        "sibling text views should have different path keys"
-    );
-}
-
-#[test]
-fn collect_text_info_preserves_explicit_keys() {
-    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
-
-    let root = View::new()
-        .child(View::new().key("my-label").text("hello").font_size(14.0))
-        .child(View::new().text("world").font_size(14.0));
-
-    let info = collect_text_info_with_keys_recursive(&root);
-    assert_eq!(info.len(), 2);
-
-    // First child has an explicit key — should be preserved
-    let key0 = info[0].1.as_ref().unwrap();
-    assert_eq!(key0.as_ref(), "my-label");
-
-    // Second child has no key — should get a path-based key
-    let key1 = info[1].1.as_ref().unwrap();
-    assert!(key1.starts_with("__t"));
-}
-
-#[test]
-fn collect_text_info_path_keys_stable_across_calls() {
-    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
-
-    let build = || {
-        View::new()
-            .child(View::new().child(View::new().text("nested").font_size(12.0)))
-            .child(View::new().text("sibling").font_size(12.0))
-    };
-
-    let info1 = collect_text_info_with_keys_recursive(&build());
-    let info2 = collect_text_info_with_keys_recursive(&build());
-
-    assert_eq!(info1.len(), info2.len());
-    for (a, b) in info1.iter().zip(info2.iter()) {
-        assert_eq!(
-            a.1, b.1,
-            "path keys should be identical for same tree structure"
-        );
-    }
-}
-
-#[test]
-fn collect_text_info_nested_path_keys_encode_depth() {
-    use crate::layout::tree_helpers::collect_text_info_with_keys_recursive;
-
-    // root -> child0 -> grandchild0 (text)
-    //      -> child1 (text)
-    let root = View::new()
-        .child(View::new().child(View::new().text("deep").font_size(10.0)))
-        .child(View::new().text("shallow").font_size(10.0));
-
-    let info = collect_text_info_with_keys_recursive(&root);
-    assert_eq!(info.len(), 2);
-
-    let deep_key = info[0].1.as_ref().unwrap();
-    let shallow_key = info[1].1.as_ref().unwrap();
-
-    // The nested text has a longer path (e.g. __t0/0) vs the sibling (e.g. __t1)
-    assert!(
-        deep_key.len() > shallow_key.len(),
-        "nested key {deep_key} should be longer than sibling key {shallow_key}"
-    );
-}
-
 #[test]
 fn text_measurement_cached_for_unkeyed_views() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12903,6 +12932,44 @@ mod wrapped_text_measurement_refresh {
         // And the laid-out box agrees with the refreshed measurement.
         let bounds = tree.get_bounds(id).expect("bounds");
         assert_eq!(bounds.height, 45.0);
+    }
+
+    #[test]
+    fn widening_the_box_restores_the_intrinsic_measurement() {
+        // The same 240px run laid out narrow (wraps to 3 lines), wide (fits
+        // on one), then narrow again. Each relayout must judge wrapping
+        // against the intrinsic width, not the previous frame's wrapped one:
+        // a stale 100px "stored width" would read as fitting a 300px box and
+        // leave the three-line height in place.
+        let text = View::new()
+            .key("msg")
+            .text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .font_size(10.0)
+            .line_height(15.0)
+            .text_wrap(None);
+        let root = View::new()
+            .style(Style::new().column().width_percent(100.0).height(300.0))
+            .child(text);
+        let mut tree = ViewTree::new(root).expect("tree");
+        let mut m = WrappingMeasurer;
+        let id = tree.find_view_by_key("msg").expect("msg");
+
+        let intrinsic = 40.0 * 10.0 * 0.6;
+
+        for (viewport, expected) in [
+            (100.0, (100.0, 45.0)),
+            (300.0, (intrinsic, 15.0)),
+            (100.0, (100.0, 45.0)),
+        ] {
+            tree.compute_layout_with_text(viewport, 300.0, &mut m)
+                .expect("layout");
+            assert_eq!(
+                tree.get_text_measurement(id).expect("measured"),
+                expected,
+                "measurement at viewport {viewport}"
+            );
+            assert_eq!(tree.get_bounds(id).expect("bounds").height, expected.1);
+        }
     }
 
     #[test]
