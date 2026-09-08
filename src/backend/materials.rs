@@ -1042,6 +1042,15 @@ impl Material {
         &self.shadows
     }
 
+    /// The GPU-side material this builder has accumulated so far, shadows
+    /// aside: what [`build`](Self::build) would return for a shadowless
+    /// material. Read it to inspect or round-trip a material's fields
+    /// (through [`BackdropConfig::from_material`](crate::compositor::BackdropConfig::from_material),
+    /// say) without having to strip its shadows first.
+    pub fn quad(&self) -> &QuadMaterial {
+        &self.inner
+    }
+
     /// Sets how this material's outer shadows are colored.
     ///
     /// [`ShadowMode::Caustic`] tints the shadow from the backdrop scene
@@ -2569,6 +2578,21 @@ mod tests {
         assert_eq!(mat.shadows()[0].blur, 10.0);
         assert_eq!(mat.shadows()[0].offset, [4.0, 4.0]);
         assert!(!mat.shadows()[0].inset);
+    }
+
+    #[test]
+    /// A shadowed material's quad fields are readable in place, so a value
+    /// read off a material round-trips without stripping its shadows.
+    #[test]
+    fn quad_reads_a_shadowed_material_without_building() {
+        let shadowed =
+            Material::new()
+                .border(2.0, RED)
+                .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]);
+        let unshadowed = Material::new().border(2.0, RED).build().expect("builds");
+        assert_eq!(shadowed.quad().border_width, unshadowed.border_width);
+        assert_eq!(shadowed.quad().border_color, unshadowed.border_color);
+        assert_eq!(shadowed.shadows().len(), 1);
     }
 
     #[test]
