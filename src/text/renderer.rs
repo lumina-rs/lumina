@@ -38,7 +38,10 @@ fn is_coverage_exempt(ch: char) -> bool {
         )
 }
 
-/// Cache key for shaped text buffers.
+/// Cache key for shaped text buffers: everything that determines a run's
+/// *shaping*. Width is deliberately absent — it only determines line
+/// breaking, which the cached buffer redoes on demand (see
+/// [`BufferCacheEntry::lay_out_at`]).
 ///
 /// Uses bit representation of floats for exact equality comparison,
 /// avoiding floating-point comparison issues.
@@ -50,8 +53,6 @@ struct BufferCacheKey {
     font_size_bits: u32,
     /// Line height as bits.
     line_height_bits: u32,
-    /// Max width as bits (None = no wrapping).
-    max_width_bits: Option<u32>,
     /// Scale factor as bits (cache is invalidated on scale change).
     scale_bits: u32,
     /// Hash of font family name (0 = default font).
@@ -68,18 +69,11 @@ struct BufferCacheKey {
 
 impl BufferCacheKey {
     #[cfg(test)]
-    fn new(
-        content: &str,
-        font_size: f32,
-        line_height: f32,
-        max_width: Option<f32>,
-        scale: f32,
-    ) -> Self {
+    fn new(content: &str, font_size: f32, line_height: f32, scale: f32) -> Self {
         Self::with_family(
             content,
             font_size,
             line_height,
-            max_width,
             scale,
             None,
             None,
@@ -93,7 +87,6 @@ impl BufferCacheKey {
         content: &str,
         font_size: f32,
         line_height: f32,
-        max_width: Option<f32>,
         scale: f32,
         font_family: Option<&str>,
         font_weight: Option<u16>,
@@ -126,7 +119,6 @@ impl BufferCacheKey {
             content_hash: hasher.finish(),
             font_size_bits: font_size.to_bits(),
             line_height_bits: line_height.to_bits(),
-            max_width_bits: max_width.map(|w| w.to_bits()),
             scale_bits: scale.to_bits(),
             font_family_hash,
             font_weight: font_weight.unwrap_or(0),
@@ -143,11 +135,71 @@ impl BufferCacheKey {
     }
 }
 
-/// Entry in the buffer cache with LRU tracking.
+/// The width a buffer is laid out at, as the bits of the *physical* width;
+/// `None` is unbounded (a single line).
+type LaidOutWidth = Option<u32>;
+
+/// Converts a logical wrap width to the [`LaidOutWidth`] it keys.
+fn physical_width_bits(max_width: Option<f32>, scale: f32) -> LaidOutWidth {
+    max_width.map(|w| (w * scale).to_bits())
+}
+
+/// Number of width → size results a cache entry remembers.
+///
+/// Taffy probes a text leaf at a handful of widths per layout (min-content,
+/// max-content, its definite width); four slots hold them all so the
+/// repeated probes within one layout never relayout the buffer.
+const MEASURE_MEMO_SLOTS: usize = 4;
+
+/// Sizes an entry has already been measured at, by width. FIFO-replaced;
+/// never invalidated, because an entry's shaping never changes.
+#[derive(Default)]
+struct MeasureMemo {
+    slots: [Option<(LaidOutWidth, (f32, f32))>; MEASURE_MEMO_SLOTS],
+    next: usize,
+}
+
+impl MeasureMemo {
+    fn get(&self, width: LaidOutWidth) -> Option<(f32, f32)> {
+        self.slots
+            .iter()
+            .flatten()
+            .find(|(w, _)| *w == width)
+            .map(|(_, size)| *size)
+    }
+
+    fn insert(&mut self, width: LaidOutWidth, size: (f32, f32)) {
+        self.slots[self.next] = Some((width, size));
+        self.next = (self.next + 1) % MEASURE_MEMO_SLOTS;
+    }
+}
+
+/// One shaped run in the buffer cache: shaped once, laid out at whatever
+/// width was last asked for.
 struct BufferCacheEntry {
     buffer: Buffer,
+    /// Width the buffer's line layout currently reflects.
+    laid_out_width: LaidOutWidth,
+    /// Sizes measured at earlier widths, so size-only queries skip layout.
+    measured: MeasureMemo,
     /// Frame number when this entry was last accessed.
     last_access_frame: u64,
+}
+
+impl BufferCacheEntry {
+    /// Lays the buffer out at `width` unless it already is. Line breaking
+    /// over the cached shaping — cosmic-text keeps the shaped glyph runs
+    /// across a size change and only redoes layout. Returns whether a
+    /// relayout ran.
+    fn lay_out_at(&mut self, width: LaidOutWidth, font_system: &mut FontSystem) -> bool {
+        if self.laid_out_width == width {
+            return false;
+        }
+        self.buffer.set_size(width.map(f32::from_bits), None);
+        self.buffer.shape_until_scroll(font_system, false);
+        self.laid_out_width = width;
+        true
+    }
 }
 
 /// Statistics for buffer cache performance monitoring.
@@ -157,10 +209,53 @@ pub struct BufferCacheStats {
     pub hits: u64,
     /// Number of cache misses this session.
     pub misses: u64,
+    /// Hits that needed the buffer laid out at a different width.
+    pub relayouts: u64,
     /// Current number of cached buffers.
     pub entries: usize,
     /// Number of entries evicted due to LRU.
     pub evictions: u64,
+}
+
+/// A run to shape: the inputs that pick a cache entry, minus width.
+struct RunSpec<'a> {
+    text: &'a str,
+    font_size: f32,
+    line_height: f32,
+    font_family: Option<&'a str>,
+    font_weight: Option<u16>,
+    font_style: Option<crate::api::FontStyle>,
+    /// 0 = none, 1 = end, 2 = middle, 3 = start.
+    ellipsize: u8,
+    font_features: Option<&'a crate::api::FontFeatures>,
+}
+
+impl RunSpec<'_> {
+    fn key(&self, scale: f32) -> BufferCacheKey {
+        BufferCacheKey::with_family(
+            self.text,
+            self.font_size,
+            self.line_height,
+            scale,
+            self.font_family,
+            self.font_weight,
+            self.font_style,
+            self.ellipsize,
+            self.font_features,
+        )
+    }
+}
+
+/// Measures a laid-out buffer in logical pixels: the widest line and the
+/// bottom of the last line.
+fn measure_buffer(buffer: &Buffer, scale: f32) -> (f32, f32) {
+    let mut width: f32 = 0.0;
+    let mut height: f32 = 0.0;
+    for run in buffer.layout_runs() {
+        width = width.max(run.line_w);
+        height = height.max(run.line_top + run.line_height);
+    }
+    (width / scale, height / scale)
 }
 
 /// Cursor affinity indicates which side of a grapheme boundary the cursor prefers.
@@ -304,7 +399,9 @@ pub struct TextRenderer {
     swash_cache: SwashCache,
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
     scale_factor: f32,
-    /// Cache of shaped text buffers to avoid re-shaping every frame.
+    /// Shaped text buffers, one per run, each re-laid-out in place when a
+    /// different width is asked for. A drag-resize therefore costs line
+    /// breaking per run per frame, never shaping.
     buffer_cache: HashMap<BufferCacheKey, BufferCacheEntry>,
     /// Current frame number for LRU tracking.
     current_frame: u64,
@@ -645,7 +742,8 @@ impl TextRenderer {
         )
     }
 
-    /// Internal: Get or create a cached buffer with optional font family, weight, style, and ellipsize mode.
+    /// Internal: the cached buffer for a run, laid out at `max_width`
+    /// (logical pixels; `None` = unbounded), as an owned clone.
     ///
     /// `ellipsize`: 0 = none, 1 = end, 2 = middle, 3 = start
     fn get_or_create_buffer_with_family(
@@ -660,38 +758,64 @@ impl TextRenderer {
         ellipsize: u8,
         font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
-        let key = BufferCacheKey::with_family(
+        let run = RunSpec {
             text,
             font_size,
             line_height,
-            max_width,
-            self.scale_factor,
             font_family,
             font_weight,
             font_style,
             ellipsize,
             font_features,
-        );
+        };
+        let key = run.key(self.scale_factor);
+        let width = physical_width_bits(max_width, self.scale_factor);
+        self.shape_if_absent(&key, width, &run);
+        let frame = self.current_frame;
+        let Some(entry) = self.buffer_cache.get_mut(&key) else {
+            // `shape_if_absent` just inserted it; an absent entry can only
+            // mean the map was emptied underneath us. Shape uncached.
+            return self.shape_buffer(&run, width);
+        };
+        entry.last_access_frame = frame;
+        if entry.lay_out_at(width, &mut self.font_system) {
+            self.cache_stats.relayouts += 1;
+        }
+        entry.buffer.clone()
+    }
 
-        // Check cache first
-        if let Some(entry) = self.buffer_cache.get_mut(&key) {
-            entry.last_access_frame = self.current_frame;
+    /// Shapes `run` into the cache if no entry exists for `key`, laid out
+    /// at `width`. Counts the lookup as a hit or a miss.
+    fn shape_if_absent(&mut self, key: &BufferCacheKey, width: LaidOutWidth, run: &RunSpec<'_>) {
+        if self.buffer_cache.contains_key(key) {
             self.cache_stats.hits += 1;
-            return entry.buffer.clone();
+            return;
         }
-
         self.cache_stats.misses += 1;
-
-        // Cache miss - create new buffer
-        let scale = self.scale_factor;
-        let metrics = Metrics::new(font_size * scale, line_height * scale);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
-
-        if let Some(width) = max_width {
-            buffer.set_size(Some(width * scale), None);
+        let buffer = self.shape_buffer(run, width);
+        if self.buffer_cache.len() >= BUFFER_CACHE_MAX_ENTRIES {
+            self.evict_lru_entries();
         }
+        self.buffer_cache.insert(
+            key.clone(),
+            BufferCacheEntry {
+                buffer,
+                laid_out_width: width,
+                measured: MeasureMemo::default(),
+                last_access_frame: self.current_frame,
+            },
+        );
+    }
 
-        let mut attrs = if let Some(family) = font_family {
+    /// Shapes a run from scratch and lays it out at `width` (physical bits).
+    /// The one place shaping happens for cached runs.
+    fn shape_buffer(&mut self, run: &RunSpec<'_>, width: LaidOutWidth) -> Buffer {
+        let scale = self.scale_factor;
+        let metrics = Metrics::new(run.font_size * scale, run.line_height * scale);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        buffer.set_size(width.map(f32::from_bits), None);
+
+        let mut attrs = if let Some(family) = run.font_family {
             // Check if fontdb knows this font family name.  If not (e.g. a
             // stale virtual alias), fall back to the generic SansSerif which we
             // configured to a real font at init.
@@ -704,11 +828,11 @@ impl TextRenderer {
             Attrs::new()
         };
 
-        if let Some(w) = font_weight {
+        if let Some(w) = run.font_weight {
             attrs = attrs.weight(Weight(w));
         }
 
-        if let Some(style) = font_style {
+        if let Some(style) = run.font_style {
             attrs = attrs.style(match style {
                 crate::api::FontStyle::Normal => Style::Normal,
                 crate::api::FontStyle::Italic => Style::Italic,
@@ -716,7 +840,7 @@ impl TextRenderer {
             });
         }
 
-        if let Some(features) = font_features
+        if let Some(features) = run.font_features
             && !features.is_empty()
         {
             let mut cosmic_features = cosmic_text::FontFeatures::new();
@@ -726,12 +850,11 @@ impl TextRenderer {
             attrs = attrs.font_features(cosmic_features);
         }
 
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(run.text, &attrs, Shaping::Advanced, None);
 
-        // Apply ellipsizing if requested
-        if ellipsize > 0 {
+        if run.ellipsize > 0 {
             use cosmic_text::{Ellipsize, EllipsizeHeightLimit};
-            let mode = match ellipsize {
+            let mode = match run.ellipsize {
                 1 => Ellipsize::End(EllipsizeHeightLimit::Lines(1)),
                 2 => Ellipsize::Middle(EllipsizeHeightLimit::Lines(1)),
                 3 => Ellipsize::Start(EllipsizeHeightLimit::Lines(1)),
@@ -741,20 +864,7 @@ impl TextRenderer {
         }
 
         buffer.shape_until_scroll(&mut self.font_system, false);
-
         self.record_missing_coverage(&buffer);
-
-        // Evict old entries if cache is full
-        if self.buffer_cache.len() >= BUFFER_CACHE_MAX_ENTRIES {
-            self.evict_lru_entries();
-        }
-
-        let entry = BufferCacheEntry {
-            buffer: buffer.clone(),
-            last_access_frame: self.current_frame,
-        };
-        self.buffer_cache.insert(key, entry);
-
         buffer
     }
 
@@ -1668,18 +1778,7 @@ impl TextRenderer {
     ///
     /// Returns (width, height) in **logical pixels**.
     pub fn measure(&self, buffer: &Buffer) -> (f32, f32) {
-        let mut width: f32 = 0.0;
-        let mut height: f32 = 0.0;
-        let inv_scale = 1.0 / self.scale_factor;
-
-        for run in buffer.layout_runs() {
-            let run_width = run.line_w;
-            width = width.max(run_width);
-            height = height.max(run.line_top + run.line_height);
-        }
-
-        // Convert from physical to logical
-        (width * inv_scale, height * inv_scale)
+        measure_buffer(buffer, self.scale_factor)
     }
 
     /// Measures the width of a text buffer in logical pixels.
@@ -2402,10 +2501,9 @@ impl TextRenderer {
 impl TextMeasurer for TextRenderer {
     /// Measures text dimensions for layout calculation.
     ///
-    /// Goes through the shaped-buffer LRU like every other buffer lookup, so
-    /// a run measured at the same width twice is shaped once. The key
-    /// includes the width: a run measured at a *new* width (every frame of
-    /// a drag-resize) is shaped from scratch.
+    /// Reads the cached shaped run in place — no buffer clone. A width the
+    /// run was already measured at is answered from the entry's memo; a new
+    /// width re-lays the cached shaping out, never reshapes it.
     fn measure_text(
         &mut self,
         text: &str,
@@ -2415,36 +2513,35 @@ impl TextMeasurer for TextRenderer {
         font_weight: Option<u16>,
         font_family: Option<&str>,
     ) -> (f32, f32) {
-        let needs_family_or_weight = font_family.is_some() || font_weight.is_some();
-        let buffer = match (max_width, needs_family_or_weight) {
-            (Some(width), true) => self.create_buffer_with_width_family_weight(
-                text,
-                font_size,
-                line_height,
-                width,
-                font_family,
-                font_weight,
-            ),
-            (Some(width), false) => {
-                self.create_buffer_with_width(text, font_size, line_height, width)
-            }
-            (None, true) => {
-                // No max_width — measure unconstrained with family/weight
-                self.get_or_create_buffer_with_family(
-                    text,
-                    font_size,
-                    line_height,
-                    None,
-                    font_family,
-                    font_weight,
-                    None,
-                    0,
-                    None,
-                )
-            }
-            (None, false) => self.create_buffer(text, font_size, line_height),
+        let run = RunSpec {
+            text,
+            font_size,
+            line_height,
+            font_family,
+            font_weight,
+            font_style: None,
+            ellipsize: 0,
+            font_features: None,
         };
-        self.measure(&buffer)
+        let scale = self.scale_factor;
+        let key = run.key(scale);
+        let width = physical_width_bits(max_width, scale);
+        self.shape_if_absent(&key, width, &run);
+        let frame = self.current_frame;
+        let Some(entry) = self.buffer_cache.get_mut(&key) else {
+            let buffer = self.shape_buffer(&run, width);
+            return measure_buffer(&buffer, scale);
+        };
+        entry.last_access_frame = frame;
+        if let Some(size) = entry.measured.get(width) {
+            return size;
+        }
+        if entry.lay_out_at(width, &mut self.font_system) {
+            self.cache_stats.relayouts += 1;
+        }
+        let size = measure_buffer(&entry.buffer, scale);
+        entry.measured.insert(width, size);
+        size
     }
 }
 
@@ -3297,17 +3394,131 @@ mod tests {
     }
 
     #[test]
-    fn buffer_cache_with_width() {
+    fn buffer_cache_relays_out_one_entry_per_run_across_widths() {
         let mut renderer = TextRenderer::new();
 
-        // Different widths should be separate cache entries
         let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 100.0);
         let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 200.0);
-        let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 100.0); // hit
+        let _ = renderer.create_buffer_with_width("Hello World", 16.0, 20.0, 100.0);
+        let _ = renderer.create_buffer("Hello World", 16.0, 20.0);
 
         let stats = renderer.buffer_cache_stats();
-        assert_eq!(stats.misses, 2);
-        assert_eq!(stats.hits, 1);
+        assert_eq!(stats.entries, 1, "width is not part of the run's identity");
+        assert_eq!(stats.misses, 1, "shaped once");
+        assert_eq!(stats.hits, 3);
+        assert_eq!(
+            stats.relayouts, 3,
+            "200, back to 100, then unbounded each re-lay the same shaping out"
+        );
+    }
+
+    /// The cached path must produce the layout a fresh buffer at that width
+    /// would: same measured size, same lines, same glyph placement.
+    #[test]
+    fn relayout_from_cached_shaping_matches_a_fresh_buffer() {
+        let text =
+            "The quick brown fox jumps over the lazy dog, then naps in the warm afternoon sun.";
+        let widths = [
+            None,
+            Some(0.0),
+            Some(40.0),
+            Some(120.0),
+            Some(300.0),
+            Some(120.0),
+            None,
+        ];
+        let mut cached = TextRenderer::new();
+        for w in widths {
+            let via_cache = match w {
+                Some(w) => cached.create_buffer_with_width(text, 14.0, 18.0, w),
+                None => cached.create_buffer(text, 14.0, 18.0),
+            };
+            let mut fresh_renderer = TextRenderer::new();
+            let fresh = match w {
+                Some(w) => fresh_renderer.create_buffer_with_width(text, 14.0, 18.0, w),
+                None => fresh_renderer.create_buffer(text, 14.0, 18.0),
+            };
+            assert_eq!(
+                cached.measure(&via_cache),
+                fresh_renderer.measure(&fresh),
+                "measurement at {w:?}"
+            );
+            let runs = |b: &Buffer| {
+                b.layout_runs()
+                    .map(|r| {
+                        (
+                            r.line_i,
+                            r.line_top.to_bits(),
+                            r.line_w.to_bits(),
+                            r.glyphs.len(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(runs(&via_cache), runs(&fresh), "line layout at {w:?}");
+        }
+        assert_eq!(
+            cached.buffer_cache_stats().misses,
+            1,
+            "one shape across every width"
+        );
+    }
+
+    #[test]
+    fn ellipsize_modes_do_not_share_an_entry() {
+        let mut renderer = TextRenderer::new();
+        let _ = renderer.create_buffer_with_width("Hello World, hello again", 16.0, 20.0, 60.0);
+        let _ = renderer.create_buffer_ellipsized(
+            "Hello World, hello again",
+            16.0,
+            20.0,
+            60.0,
+            None,
+            None,
+            None,
+            crate::api::TextOverflow::Ellipsis,
+            None,
+        );
+        assert_eq!(renderer.buffer_cache_stats().entries, 2);
+    }
+
+    #[test]
+    fn measure_memo_answers_repeated_widths_without_relayout() {
+        let mut renderer = TextRenderer::new();
+        let text = "wrap me across a few lines please";
+        let at_100 = renderer.measure_text(text, 16.0, 20.0, Some(100.0), None, None);
+        let at_200 = renderer.measure_text(text, 16.0, 20.0, Some(100.0 * 2.0), None, None);
+        assert_eq!(
+            at_100,
+            renderer.measure_text(text, 16.0, 20.0, Some(100.0), None, None)
+        );
+        assert_eq!(
+            at_200,
+            renderer.measure_text(text, 16.0, 20.0, Some(200.0), None, None)
+        );
+        assert_ne!(at_100, at_200);
+
+        let stats = renderer.buffer_cache_stats();
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.hits, 3);
+        assert_eq!(stats.relayouts, 1, "only the first query at 200 laid out");
+        assert_eq!(stats.entries, 1);
+    }
+
+    #[test]
+    fn measure_memo_evicts_oldest_width_first() {
+        let mut renderer = TextRenderer::new();
+        let text = "wrap me across a few lines please";
+        for w in [100.0, 110.0, 120.0, 130.0, 140.0] {
+            let _ = renderer.measure_text(text, 16.0, 20.0, Some(w), None, None);
+        }
+        let before = renderer.buffer_cache_stats().relayouts;
+        // 100 was the first of five widths through a four-slot memo: gone.
+        let _ = renderer.measure_text(text, 16.0, 20.0, Some(100.0), None, None);
+        assert_eq!(renderer.buffer_cache_stats().relayouts, before + 1);
+        // 140 is the newest: still memoized.
+        let _ = renderer.measure_text(text, 16.0, 20.0, Some(140.0), None, None);
+        assert_eq!(renderer.buffer_cache_stats().relayouts, before + 1);
     }
 
     #[test]
@@ -3371,7 +3582,6 @@ mod tests {
             "Hello",
             16.0,
             20.0,
-            None,
             1.0,
             Some("Inter"),
             None,
@@ -3383,7 +3593,6 @@ mod tests {
             "Hello",
             16.0,
             20.0,
-            None,
             1.0,
             Some("SF Pro"),
             None,
@@ -3396,28 +3605,18 @@ mod tests {
 
     #[test]
     fn buffer_cache_key_none_family_matches_default() {
-        let key_new = BufferCacheKey::new("Hello", 16.0, 20.0, None, 1.0);
+        let key_new = BufferCacheKey::new("Hello", 16.0, 20.0, 1.0);
         let key_with_none =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
+            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
         assert_eq!(key_new, key_with_none);
     }
 
     #[test]
     fn buffer_cache_key_differs_with_font_weight() {
         let key_normal =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
-        let key_bold = BufferCacheKey::with_family(
-            "Hello",
-            16.0,
-            20.0,
-            None,
-            1.0,
-            None,
-            Some(700),
-            None,
-            0,
-            None,
-        );
+            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
+        let key_bold =
+            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, Some(700), None, 0, None);
         assert_ne!(key_normal, key_bold);
     }
 
@@ -3425,12 +3624,11 @@ mod tests {
     fn buffer_cache_key_differs_with_font_style() {
         use crate::api::FontStyle;
         let key_normal =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
+            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
         let key_italic = BufferCacheKey::with_family(
             "Hello",
             16.0,
             20.0,
-            None,
             1.0,
             None,
             None,
@@ -3448,7 +3646,6 @@ mod tests {
             "Hello",
             16.0,
             20.0,
-            None,
             1.0,
             None,
             None,
@@ -3460,7 +3657,6 @@ mod tests {
             "Hello",
             16.0,
             20.0,
-            None,
             1.0,
             None,
             None,
@@ -3475,12 +3671,11 @@ mod tests {
     fn buffer_cache_key_none_style_matches_normal() {
         use crate::api::FontStyle;
         let key_none =
-            BufferCacheKey::with_family("Hello", 16.0, 20.0, None, 1.0, None, None, None, 0, None);
+            BufferCacheKey::with_family("Hello", 16.0, 20.0, 1.0, None, None, None, 0, None);
         let key_normal = BufferCacheKey::with_family(
             "Hello",
             16.0,
             20.0,
-            None,
             1.0,
             None,
             None,
