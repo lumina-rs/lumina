@@ -65,6 +65,7 @@ impl GpuState {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|_| RenderError::AdapterRequest)?;
@@ -100,6 +101,7 @@ impl GpuState {
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &surface_config);
 
@@ -541,7 +543,7 @@ impl HighRefreshApp {
         )?;
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        gpu.queue.present(output);
 
         // Clear damage for next frame
         self.damage_tracker.clear();

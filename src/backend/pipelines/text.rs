@@ -177,7 +177,7 @@ impl TextPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, TextInstance::LAYOUT],
+                buffers: &[Some(QuadVertex::LAYOUT), Some(TextInstance::LAYOUT)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -531,7 +531,7 @@ impl StyledTextPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[QuadVertex::LAYOUT, StyledTextInstance::LAYOUT],
+                buffers: &[Some(QuadVertex::LAYOUT), Some(StyledTextInstance::LAYOUT)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

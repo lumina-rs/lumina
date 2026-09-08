@@ -15,6 +15,7 @@
 pub mod animation_events;
 mod blur;
 pub mod corner_radius;
+pub mod hdr_transfer;
 pub mod keyframe;
 pub mod material;
 pub mod pixel_snap;

@@ -12,6 +12,10 @@ pub enum ReadbackError {
     #[error("Buffer mapping failed: {0}")]
     BufferMapFailed(#[from] wgpu::BufferAsyncError),
 
+    /// The mapped staging buffer could not be read back.
+    #[error("Mapped range unavailable: {0}")]
+    MappedRange(#[from] wgpu::MapRangeError),
+
     /// The internal channel was closed unexpectedly.
     #[error("Internal channel closed before mapping completed")]
     ChannelClosed,
@@ -135,7 +139,7 @@ impl TextureReadback {
         map_result?;
 
         // Read the data
-        let data = buffer_slice.get_mapped_range();
+        let data = buffer_slice.get_mapped_range()?;
 
         // Remove row padding if present
         let mut pixels =

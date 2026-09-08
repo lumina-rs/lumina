@@ -22,13 +22,17 @@ pub struct TonemapUniforms {
     pub tone_op: u32,
     /// Display peak luminance in nits (SDR: 80.0, HDR: 400-1000+).
     pub max_nits: f32,
-    /// Output color space: 0 = sRGB. Reserved for future wide-gamut support.
-    pub output_color_space: u32,
+    /// Display encoding: 0 writes linear values (an sRGB view or a scRGB
+    /// surface encodes them), 1 PQ-encodes BT.2020 for an HDR10 surface.
+    pub display_encoding: u32,
     /// Strength of the bloom texture added to the scene before exposure.
     /// Zero when no bloom is bound.
     pub bloom_intensity: f32,
+    /// Luminance the display shows a value of 1.0 at, in nits. Anchors the
+    /// PQ encode and turns `max_nits` into a white point in scene units.
+    pub sdr_white_nits: f32,
     /// Pads the struct to the 16-byte multiple uniform buffers require.
-    pub _padding: [f32; 3],
+    pub _padding: [f32; 2],
 }
 
 impl Default for TonemapUniforms {
@@ -37,9 +41,10 @@ impl Default for TonemapUniforms {
             exposure: 0.0,
             tone_op: 0, // ACES Filmic
             max_nits: 80.0,
-            output_color_space: 0, // sRGB
+            display_encoding: 0,
             bloom_intensity: 0.0,
-            _padding: [0.0; 3],
+            sdr_white_nits: 80.0,
+            _padding: [0.0; 2],
         }
     }
 }
@@ -291,13 +296,14 @@ mod tests {
         assert_eq!(uniforms.exposure, 0.0);
         assert_eq!(uniforms.tone_op, 0); // ACES
         assert_eq!(uniforms.max_nits, 80.0); // SDR
-        assert_eq!(uniforms.output_color_space, 0); // sRGB
+        assert_eq!(uniforms.display_encoding, 0); // linear out
         assert_eq!(uniforms.bloom_intensity, 0.0);
+        assert_eq!(uniforms.sdr_white_nits, 80.0);
     }
 
     #[test]
     fn tonemap_uniforms_size() {
-        // 5 fields × 4 bytes, padded to the next multiple of 16
+        // 6 fields × 4 bytes, padded to the next multiple of 16
         assert_eq!(std::mem::size_of::<TonemapUniforms>(), 32);
     }
 
@@ -307,7 +313,8 @@ mod tests {
         assert_eq!(zeroed.exposure, 0.0);
         assert_eq!(zeroed.tone_op, 0);
         assert_eq!(zeroed.max_nits, 0.0);
-        assert_eq!(zeroed.output_color_space, 0);
+        assert_eq!(zeroed.display_encoding, 0);
+        assert_eq!(zeroed.sdr_white_nits, 0.0);
         assert_eq!(zeroed.bloom_intensity, 0.0);
     }
 
@@ -317,9 +324,10 @@ mod tests {
             exposure: 1.5,
             tone_op: 1, // Reinhard
             max_nits: 400.0,
-            output_color_space: 0,
+            display_encoding: 1,
             bloom_intensity: 0.2,
-            _padding: [0.0; 3],
+            sdr_white_nits: 203.0,
+            _padding: [0.0; 2],
         };
         assert!((uniforms.exposure - 1.5).abs() < f32::EPSILON);
         assert_eq!(uniforms.tone_op, 1);

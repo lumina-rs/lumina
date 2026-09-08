@@ -109,4 +109,4 @@ pub use view_transition::ViewTransition;
 #[cfg(feature = "hdr")]
 pub use bloom::BloomConfig;
 #[cfg(feature = "hdr")]
-pub use hdr::{HdrConfig, ToneMapOperator};
+pub use hdr::{DisplayEncoding, DisplayTarget, HdrConfig, ToneMapOperator};

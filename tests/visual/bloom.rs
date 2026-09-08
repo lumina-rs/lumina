@@ -6,7 +6,7 @@
 //! centred; sub-threshold content is untouched byte for byte) are
 //! GPU-environment independent. The two stored goldens pin the look.
 
-use lumina::api::{BloomConfig, Color, HdrConfig, Quad};
+use lumina::api::{BloomConfig, Color, DisplayTarget, HdrConfig, Quad};
 use lumina::backend::headless::HeadlessConfig;
 use lumina::backend::{HdrResolve, RenderTarget};
 use lumina::testing::CompositorTestHarness;
@@ -305,7 +305,12 @@ fn chain_rebuilds_when_the_scene_is_resized() {
         wgpu::TextureFormat::Rgba8UnormSrgb,
         Some("display"),
     );
-    let mut resolve = HdrResolve::new(device, display.format, HdrConfig::default());
+    let mut resolve = HdrResolve::new(
+        device,
+        display.format,
+        DisplayTarget::sdr(),
+        HdrConfig::default(),
+    );
     resolve.set_bloom_config(BloomConfig::default());
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

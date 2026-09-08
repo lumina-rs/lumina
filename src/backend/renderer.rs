@@ -396,11 +396,10 @@ pub struct Renderer<'window> {
     /// Format used for render pass views (sRGB for SDR, Rgba16Float/Rgb10a2Unorm for HDR).
     render_format: wgpu::TextureFormat,
 
-    /// Whether the swapchain surface is HDR-capable.
-    /// When true, the tone mapping pass outputs to an HDR surface and
-    /// the display handles extended dynamic range.
+    /// The display the tonemap pass encodes for: the negotiated surface's
+    /// encoding and where the OS puts SDR white.
     #[cfg(feature = "hdr")]
-    hdr_surface: bool,
+    display: crate::api::DisplayTarget,
 
     // Delegate all rendering to Compositor
     compositor: Compositor,
@@ -530,6 +529,29 @@ impl crate::layout::TextMeasurer for ZeroTextMeasurer {
     }
 }
 
+/// The display a freshly negotiated surface presents to: `encoding` as
+/// negotiated, and SDR white where the OS reports it for an HDR display
+/// (Windows and macOS do; Linux does not yet), else the encoding's reference
+/// white.
+#[cfg(feature = "hdr")]
+fn display_target(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    encoding: crate::api::DisplayEncoding,
+) -> crate::api::DisplayTarget {
+    let mut display = crate::api::DisplayTarget::new(encoding);
+    if encoding.is_hdr()
+        && let Some(sdr_white) = surface
+            .display_hdr_info(adapter)
+            .luminance
+            .and_then(|luminance| luminance.sdr_white_nits)
+            .filter(|nits| nits.is_finite() && *nits > 0.0)
+    {
+        display.sdr_white_nits = sdr_white;
+    }
+    display
+}
+
 impl<'window> Renderer<'window> {
     /// Creates a new renderer attached to a window.
     ///
@@ -635,6 +657,7 @@ impl<'window> Renderer<'window> {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|_| RenderError::AdapterRequest)?;
@@ -675,23 +698,27 @@ impl<'window> Renderer<'window> {
         // When HDR is enabled, negotiate the best HDR-capable surface format.
         // Falls back to sRGB if no HDR format is available.
         #[cfg(feature = "hdr")]
-        let (surface_format, render_format, hdr_surface) = {
+        let negotiation = {
             if !config.blend_space.is_linear() {
                 tracing::warn!(
                     "BlendSpace::Srgb is SDR-only; the HDR surface path blends \
                      linearly by definition — falling back to BlendSpace::Linear"
                 );
             }
-            let result =
-                crate::backend::render_targets::negotiate_hdr_surface_format(&surface_caps);
+            let negotiation = crate::backend::render_targets::negotiate_hdr_surface(&surface_caps);
             tracing::info!(
-                surface_format = ?result.0,
-                hdr = result.2,
-                "HDR surface negotiation: {:?} (HDR: {})",
-                result.0, result.2,
+                surface_format = ?negotiation.surface_format,
+                color_space = ?negotiation.color_space,
+                encoding = ?negotiation.encoding,
+                "HDR surface negotiation"
             );
-            result
+            negotiation
         };
+        #[cfg(feature = "hdr")]
+        let (surface_format, render_format) =
+            (negotiation.surface_format, negotiation.render_format);
+        #[cfg(feature = "hdr")]
+        let display = display_target(&surface, &adapter, negotiation.encoding);
 
         #[cfg(not(feature = "hdr"))]
         let surface_format = surface_caps
@@ -709,7 +736,7 @@ impl<'window> Renderer<'window> {
         //   format. Hardware decodes/encodes around every blend.
         // - Srgb: render through the raw UNORM view, so blending runs on the
         //   stored gamma-encoded bytes, the way browsers composite SDR.
-        // When HDR: render_format is already set by negotiate_hdr_surface_format.
+        // When HDR: render_format is already set by negotiate_hdr_surface.
         #[cfg(not(feature = "hdr"))]
         let render_format = match config.blend_space {
             crate::backend::BlendSpace::Linear => surface_format.add_srgb_suffix(),
@@ -739,6 +766,10 @@ impl<'window> Renderer<'window> {
                 vec![]
             },
             desired_maximum_frame_latency: 2,
+            #[cfg(feature = "hdr")]
+            color_space: negotiation.color_space,
+            #[cfg(not(feature = "hdr"))]
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &surface_config);
 
@@ -792,7 +823,7 @@ impl<'window> Renderer<'window> {
             Some("Lumina HDR Intermediate"),
         );
         #[cfg(feature = "hdr")]
-        let hdr_config = if hdr_surface {
+        let hdr_config = if display.is_hdr() {
             // HDR swapchain detected — default to Passthrough so HDR values
             // reach the display. The user can switch to ACES/Reinhard if desired.
             crate::api::HdrConfig {
@@ -803,7 +834,8 @@ impl<'window> Renderer<'window> {
             crate::api::HdrConfig::default()
         };
         #[cfg(feature = "hdr")]
-        let hdr_resolve = crate::backend::HdrResolve::new(&device, render_format, hdr_config);
+        let hdr_resolve =
+            crate::backend::HdrResolve::new(&device, render_format, display, hdr_config);
 
         Ok(Self {
             instance,
@@ -815,7 +847,7 @@ impl<'window> Renderer<'window> {
             surface_caps,
             render_format,
             #[cfg(feature = "hdr")]
-            hdr_surface,
+            display,
             compositor,
             textures,
             presentation_mode,
@@ -960,13 +992,28 @@ impl<'window> Renderer<'window> {
         self.screenshot_result.take()
     }
 
+    /// How readback must decode this swapchain's pixels.
+    fn surface_encoding(
+        &self,
+    ) -> Result<crate::backend::screenshot::SurfaceEncoding, ScreenshotError> {
+        #[cfg(feature = "hdr")]
+        let sdr_white_nits = self.display.sdr_white_nits;
+        #[cfg(not(feature = "hdr"))]
+        let sdr_white_nits = crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS;
+        crate::backend::screenshot::SurfaceEncoding::of(
+            self.surface_config.format,
+            self.surface_config.color_space,
+            sdr_white_nits,
+        )
+    }
+
     /// Whether [`request_screenshot`](Self::request_screenshot) can succeed
     /// on this surface.
     pub fn screenshot_supported(&self) -> bool {
         self.surface_config
             .usage
             .contains(wgpu::TextureUsages::COPY_SRC)
-            && crate::backend::screenshot::SurfaceEncoding::of(self.surface_config.format).is_ok()
+            && self.surface_encoding().is_ok()
     }
 
     /// Records the swapchain copy for a pending screenshot into `encoder`.
@@ -989,7 +1036,7 @@ impl<'window> Renderer<'window> {
                 "surface was created without COPY_SRC usage".into(),
             ));
         }
-        let encoding = crate::backend::screenshot::SurfaceEncoding::of(self.surface_config.format)?;
+        let encoding = self.surface_encoding()?;
         let readback = TextureReadback::with_bytes_per_pixel(
             &self.device,
             self.surface_config.width,
@@ -1004,7 +1051,7 @@ impl<'window> Renderer<'window> {
     /// straight RGBA8. Blocks on the GPU — acceptable for a diagnostic
     /// capture, never on a hot path.
     fn finish_screenshot(&self, readback: TextureReadback) -> Result<Screenshot, ScreenshotError> {
-        let encoding = crate::backend::screenshot::SurfaceEncoding::of(self.surface_config.format)?;
+        let encoding = self.surface_encoding()?;
         let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
         let pixels = readback.read_pixels_blocking(&self.device)?;
         let (width, height) = readback.dimensions();
@@ -1139,46 +1186,57 @@ impl<'window> Renderer<'window> {
 
     /// Returns true if the current surface supports HDR output.
     ///
-    /// When true, the swapchain uses an HDR-capable format (e.g. `Rgba16Float`
-    /// for macOS EDR, `Rgb10a2Unorm` for HDR10) and values > 1.0 can produce
-    /// brighter-than-SDR-white output on HDR displays.
+    /// When true, the swapchain is presented in an HDR color space
+    /// (`Rgba16Float` as scRGB, or `Rgb10a2Unorm` as HDR10) and values > 1.0
+    /// reach the display brighter than SDR white.
     ///
-    /// When false, the swapchain is standard 8-bit sRGB and all values are
+    /// When false, the swapchain is standard sRGB and all values are
     /// clamped to `[0, 1]`.
     #[cfg(feature = "hdr")]
     #[inline]
     pub fn supports_hdr(&self) -> bool {
-        self.hdr_surface
+        self.display.is_hdr()
+    }
+
+    /// The display the tonemap pass encodes for: the surface's encoding and
+    /// the luminance the OS shows a value of 1.0 at.
+    #[cfg(feature = "hdr")]
+    #[inline]
+    pub fn display_target(&self) -> crate::api::DisplayTarget {
+        self.display
     }
 
     /// Returns the active surface format.
     ///
     /// This is the format of the swapchain texture. Common values:
     /// - `Bgra8UnormSrgb` — standard SDR
-    /// - `Rgba16Float` — HDR (macOS EDR, Windows scRGB)
-    /// - `Rgb10a2Unorm` — HDR10
+    /// - `Rgba16Float` — HDR as scRGB (macOS EDR, Windows scRGB)
+    /// - `Rgb10a2Unorm` — HDR10, PQ-encoded by the tonemap pass
     #[cfg(feature = "hdr")]
     #[inline]
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_config.format
     }
 
-    /// Returns the display's estimated peak luminance in nits.
+    /// Returns the display's peak luminance in nits.
     ///
-    /// Falls back to 80.0 (SDR reference white) if unknown. Currently
-    /// wgpu does not expose display luminance, so this returns 80.0 for
-    /// SDR surfaces and a conservative 400.0 for HDR surfaces.
-    ///
-    /// For accurate values, query the OS display API directly and pass
-    /// the result to [`HdrConfig::max_nits`](crate::api::HdrConfig).
+    /// On an HDR surface this is what the OS reports for the display
+    /// (Windows, macOS, and the web report it; Linux does not yet), falling
+    /// back to a conservative 400.0 when it reports nothing. SDR surfaces
+    /// report 80.0, the SDR reference white. Feed it to
+    /// [`HdrConfig::max_nits`](crate::api::HdrConfig) for the Reinhard
+    /// operator's white point.
     #[cfg(feature = "hdr")]
-    #[inline]
     pub fn peak_luminance_nits(&self) -> f32 {
-        if self.hdr_surface {
-            400.0 // Conservative HDR estimate
-        } else {
-            80.0 // SDR reference white
+        if !self.display.is_hdr() {
+            return crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS;
         }
+        self.surface
+            .display_hdr_info(&self.adapter)
+            .luminance
+            .and_then(|luminance| luminance.max_nits)
+            .filter(|nits| nits.is_finite() && *nits > 0.0)
+            .unwrap_or(400.0)
     }
 
     /// Returns the current logical size (in logical pixels).
@@ -3946,7 +4004,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         // content is ready before compositing reads it.
         foreign_command_buffers.push(encoder.finish());
         self.renderer.queue.submit(foreign_command_buffers);
-        self.output.present();
+        self.renderer.queue.present(self.output);
 
         if let Some(begun) = screenshot {
             self.renderer.screenshot_result =
@@ -4087,6 +4145,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(
@@ -4107,6 +4166,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(
@@ -4119,6 +4179,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(
@@ -4135,6 +4196,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(
@@ -4147,6 +4209,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(
@@ -4163,6 +4226,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(
@@ -4179,6 +4243,7 @@ mod tests {
             formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format_capabilities: vec![],
         };
 
         assert_eq!(

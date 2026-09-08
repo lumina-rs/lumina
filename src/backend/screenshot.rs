@@ -71,14 +71,15 @@ impl Screenshot {
     }
 }
 
-/// How a swapchain stores its pixels, as far as readback needs to know.
+/// How a swapchain stores its pixels, as far as readback needs to know: the
+/// byte layout of the format and the signal its color space puts in it.
 ///
-/// The 8-bit formats hold display-encoded bytes and only need reordering.
-/// The HDR formats hold linear light: `Rgba16Float` is scRGB (values above
-/// 1.0 are brighter than SDR white) and `Rgb10a2Unorm` holds what the tonemap
-/// pass wrote, unencoded. A [`Screenshot`] is what an SDR display would show
-/// of that surface, so those are clamped to `[0, 1]` and sRGB-encoded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The sRGB-encoded layouts only need reordering and rescaling. The HDR
+/// signals are decoded to linear light first: `Rgba16Float` is scRGB (values
+/// above 1.0 are brighter than SDR white) and HDR10 is PQ-encoded BT.2020
+/// in absolute nits. A [`Screenshot`] is what an SDR display would show of
+/// that surface, so those are clamped to `[0, 1]` and sRGB-encoded.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SurfaceEncoding {
     /// Bytes are already R, G, B, A.
     Rgba8,
@@ -87,19 +88,36 @@ pub(crate) enum SurfaceEncoding {
     /// Four little-endian half floats, linear.
     Rgba16Float,
     /// One little-endian `u32`: 10 bits each of R, G, B from the low end,
-    /// then 2 bits of alpha; linear.
+    /// then 2 bits of alpha; sRGB-encoded.
     Rgb10a2Unorm,
+    /// The same packing carrying an HDR10 signal: PQ-encoded BT.2020, whose
+    /// absolute luminance `sdr_white_nits` maps back to a scale where 1.0
+    /// is SDR white.
+    Rgb10a2Pq {
+        /// Luminance the display shows a value of 1.0 at, in nits.
+        sdr_white_nits: f32,
+    },
 }
 
 impl SurfaceEncoding {
-    /// Classifies a surface format for readback, rejecting anything the
-    /// renderer never negotiates as a swapchain.
-    pub(crate) fn of(format: wgpu::TextureFormat) -> Result<Self, ScreenshotError> {
+    /// Classifies a surface for readback, rejecting anything the renderer
+    /// never negotiates as a swapchain.
+    ///
+    /// `sdr_white_nits` is the display's SDR white, which only an HDR10
+    /// surface needs.
+    pub(crate) fn of(
+        format: wgpu::TextureFormat,
+        color_space: wgpu::SurfaceColorSpace,
+        sdr_white_nits: f32,
+    ) -> Result<Self, ScreenshotError> {
         use wgpu::TextureFormat::*;
         match format {
             Rgba8Unorm | Rgba8UnormSrgb => Ok(Self::Rgba8),
             Bgra8Unorm | Bgra8UnormSrgb => Ok(Self::Bgra8),
             Rgba16Float => Ok(Self::Rgba16Float),
+            Rgb10a2Unorm if color_space == wgpu::SurfaceColorSpace::Bt2100Pq => {
+                Ok(Self::Rgb10a2Pq { sdr_white_nits })
+            }
             Rgb10a2Unorm => Ok(Self::Rgb10a2Unorm),
             other => Err(ScreenshotError::Unsupported(format!(
                 "surface format {other:?} is not a swapchain format readback understands"
@@ -110,7 +128,7 @@ impl SurfaceEncoding {
     /// Bytes per texel as stored, the stride readback copies with.
     pub(crate) fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Rgba8 | Self::Bgra8 | Self::Rgb10a2Unorm => 4,
+            Self::Rgba8 | Self::Bgra8 | Self::Rgb10a2Unorm | Self::Rgb10a2Pq { .. } => 4,
             Self::Rgba16Float => 8,
         }
     }
@@ -150,9 +168,18 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
             .0
             .iter()
             .flat_map(|&bytes| {
-                let packed = u32::from_le_bytes(bytes);
-                let ten = |shift: u32| ((packed >> shift) & 0x3ff) as f32 / 1023.0;
-                encode_linear([ten(0), ten(10), ten(20), (packed >> 30) as f32 / 3.0])
+                let [r, g, b, a] = unpack_10_10_10_2(bytes);
+                [to_byte(r), to_byte(g), to_byte(b), to_byte(a)]
+            })
+            .collect(),
+        SurfaceEncoding::Rgb10a2Pq { sdr_white_nits } => pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&bytes| {
+                let [r, g, b, a] = unpack_10_10_10_2(bytes);
+                let [r, g, b] = crate::math::hdr_transfer::decode_hdr10([r, g, b], sdr_white_nits);
+                encode_linear([r, g, b, a])
             })
             .collect(),
     };
@@ -162,6 +189,14 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
         }
     }
     rgba
+}
+
+/// Unpacks a little-endian 10:10:10:2 texel to unit-range channels: 10 bits
+/// each of R, G, B from the low end, then 2 bits of alpha.
+fn unpack_10_10_10_2(bytes: [u8; 4]) -> [f32; 4] {
+    let packed = u32::from_le_bytes(bytes);
+    let ten = |shift: u32| ((packed >> shift) & 0x3ff) as f32 / 1023.0;
+    [ten(0), ten(10), ten(20), (packed >> 30) as f32 / 3.0]
 }
 
 /// One linear-light pixel to display-encoded RGBA8: colour clamped to SDR
@@ -198,35 +233,35 @@ mod tests {
     fn encoding_covers_every_negotiated_swapchain_format() {
         use wgpu::TextureFormat::*;
         assert_eq!(
-            SurfaceEncoding::of(Rgba8UnormSrgb).unwrap(),
+            SurfaceEncoding::of(Rgba8UnormSrgb, wgpu::SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Rgba8
         );
         assert_eq!(
-            SurfaceEncoding::of(Rgba8Unorm).unwrap(),
+            SurfaceEncoding::of(Rgba8Unorm, wgpu::SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Rgba8
         );
         assert_eq!(
-            SurfaceEncoding::of(Bgra8UnormSrgb).unwrap(),
+            SurfaceEncoding::of(Bgra8UnormSrgb, wgpu::SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Bgra8
         );
         assert_eq!(
-            SurfaceEncoding::of(Bgra8Unorm).unwrap(),
+            SurfaceEncoding::of(Bgra8Unorm, wgpu::SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Bgra8
         );
         assert_eq!(
-            SurfaceEncoding::of(Rgba16Float).unwrap(),
+            SurfaceEncoding::of(Rgba16Float, wgpu::SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Rgba16Float
         );
         assert_eq!(
-            SurfaceEncoding::of(Rgb10a2Unorm).unwrap(),
+            SurfaceEncoding::of(Rgb10a2Unorm, wgpu::SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Rgb10a2Unorm
         );
         assert!(matches!(
-            SurfaceEncoding::of(Rgba32Float),
+            SurfaceEncoding::of(Rgba32Float, wgpu::SurfaceColorSpace::Auto, 80.0),
             Err(ScreenshotError::Unsupported(_))
         ));
         assert!(matches!(
-            SurfaceEncoding::of(Depth24PlusStencil8),
+            SurfaceEncoding::of(Depth24PlusStencil8, wgpu::SurfaceColorSpace::Auto, 80.0),
             Err(ScreenshotError::Unsupported(_))
         ));
     }
@@ -304,15 +339,71 @@ mod tests {
     #[test]
     fn ten_bit_surfaces_unpack_from_the_low_bits_up() {
         let px = packed_10_10_10_2(1023, 0, 512, 3);
-        // 512/1023 = 0.5005 linear → sRGB 188.
+        // An sRGB 10-bit surface rescales: 512/1023 → 128.
         assert_eq!(
             to_rgba8(&px, SurfaceEncoding::Rgb10a2Unorm, false),
-            vec![255, 0, 188, 255]
+            vec![255, 0, 128, 255]
         );
         let px = packed_10_10_10_2(0, 1023, 0, 1);
         assert_eq!(
             to_rgba8(&px, SurfaceEncoding::Rgb10a2Unorm, false),
             vec![0, 255, 0, 85]
+        );
+    }
+
+    #[test]
+    fn hdr10_surfaces_decode_pq_to_sdr() {
+        use crate::math::hdr_transfer::{encode_hdr10, pq_encode};
+        let pq = SurfaceEncoding::Rgb10a2Pq {
+            sdr_white_nits: 203.0,
+        };
+        let code = |unit: f32| (unit * 1023.0).round() as u32;
+
+        // Reference white: PQ(203 nits) in every channel decodes to white.
+        let white = code(pq_encode(203.0));
+        let px = packed_10_10_10_2(white, white, white, 3);
+        assert_eq!(to_rgba8(&px, pq, false), vec![255, 255, 255, 255]);
+
+        // Black stays black.
+        let px = packed_10_10_10_2(0, 0, 0, 3);
+        assert_eq!(to_rgba8(&px, pq, false), vec![0, 0, 0, 255]);
+
+        // A quarter of SDR white: linear 0.25 → sRGB 137, within a level.
+        let [r, g, b] = encode_hdr10([0.25, 0.25, 0.25], 203.0).map(code);
+        let out = to_rgba8(&packed_10_10_10_2(r, g, b, 3), pq, false);
+        for c in &out[..3] {
+            assert!((*c as i32 - 137).abs() <= 1, "got {out:?}");
+        }
+
+        // Brighter than SDR white clips to white on the SDR screenshot.
+        let bright = code(pq_encode(1000.0));
+        let px = packed_10_10_10_2(bright, bright, bright, 3);
+        assert_eq!(to_rgba8(&px, pq, false), vec![255, 255, 255, 255]);
+
+        // Pure BT.709 red survives the BT.2020 round trip.
+        let [r, g, b] = encode_hdr10([1.0, 0.0, 0.0], 203.0).map(code);
+        let out = to_rgba8(&packed_10_10_10_2(r, g, b, 3), pq, false);
+        assert_eq!(out[0], 255);
+        assert!(out[1] <= 2 && out[2] <= 2, "got {out:?}");
+    }
+
+    #[test]
+    fn ten_bit_encoding_follows_the_color_space() {
+        use wgpu::SurfaceColorSpace;
+        use wgpu::TextureFormat::Rgb10a2Unorm;
+        assert_eq!(
+            SurfaceEncoding::of(Rgb10a2Unorm, SurfaceColorSpace::Bt2100Pq, 203.0).unwrap(),
+            SurfaceEncoding::Rgb10a2Pq {
+                sdr_white_nits: 203.0
+            }
+        );
+        assert_eq!(
+            SurfaceEncoding::of(Rgb10a2Unorm, SurfaceColorSpace::Srgb, 80.0).unwrap(),
+            SurfaceEncoding::Rgb10a2Unorm
+        );
+        assert_eq!(
+            SurfaceEncoding::of(Rgb10a2Unorm, SurfaceColorSpace::Auto, 80.0).unwrap(),
+            SurfaceEncoding::Rgb10a2Unorm
         );
     }
 
