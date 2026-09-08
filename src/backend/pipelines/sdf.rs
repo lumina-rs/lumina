@@ -358,8 +358,9 @@ pub struct SdfPipeline {
     frame_data_bind_group_layout: wgpu::BindGroupLayout,
     /// Sampler for the scene capture binding (clamp, bilinear)
     scene_capture_sampler: wgpu::Sampler,
-    /// Dynamic offset alignment (from device limits)
-    frame_uniforms_alignment: u32,
+    /// Byte stride between frame-uniform slots (struct size rounded up to
+    /// the device's uniform offset alignment)
+    frame_uniforms_stride: u32,
     /// Current slot index for frame uniforms writes
     frame_uniforms_slot: Cell<u32>,
     /// Slots written since `begin_frame_uniforms` — the overflow detector.
@@ -543,12 +544,14 @@ impl SdfPipeline {
             ..Default::default()
         });
 
-        // Create frame uniforms buffer with multiple slots for dynamic offsets.
-        // Each slot is aligned to the device's minimum uniform buffer offset alignment.
-        let frame_uniforms_alignment = device.limits().min_uniform_buffer_offset_alignment;
+        // One dynamic-offset slot per viewport context per frame; the stride
+        // is the struct size rounded up to the device alignment, not the
+        // alignment itself, which is 16 bytes on lavapipe and would overlap.
+        let frame_uniforms_stride =
+            super::uniform_slot_stride(device, std::mem::size_of::<SdfFrameUniforms>());
         let frame_uniforms_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Frame Uniforms Buffer"),
-            size: (Self::MAX_FRAME_UNIFORMS_SLOTS * frame_uniforms_alignment) as u64,
+            size: (Self::MAX_FRAME_UNIFORMS_SLOTS * frame_uniforms_stride) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -826,7 +829,7 @@ impl SdfPipeline {
             frame_uniforms_bind_group,
             frame_data_bind_group_layout: frame_uniforms_bind_group_layout,
             scene_capture_sampler,
-            frame_uniforms_alignment,
+            frame_uniforms_stride,
             frame_uniforms_slot: Cell::new(0),
             frame_uniforms_writes: Cell::new(0),
             pipeline_layout,
@@ -927,7 +930,7 @@ impl SdfPipeline {
             Self::MAX_FRAME_UNIFORMS_SLOTS,
         );
         let slot = self.frame_uniforms_slot.get();
-        let offset = slot * self.frame_uniforms_alignment;
+        let offset = slot * self.frame_uniforms_stride;
         queue.write_buffer(
             &self.frame_uniforms_buffer,
             offset as u64,
@@ -1585,32 +1588,20 @@ mod tests {
     }
 
     #[test]
-    fn frame_uniforms_slot_offset_arithmetic() {
-        // Verify the offset calculation that write_frame_uniforms uses.
-        // With typical 256-byte alignment and the 64-slot budget (one slot
-        // per viewport context per frame; a rebuild re-rendering many cached
-        // scroll containers is the high-water mark):
-        let alignment: u32 = 256;
-        let max_slots: u32 = SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS;
-        assert_eq!(max_slots, 64);
-
-        // slot_offset(slot) = slot * alignment
-        let slot_offset = |slot: u32| slot * alignment;
-
-        assert_eq!(slot_offset(0), 0); // Slot 0 → offset 0
-        assert_eq!(slot_offset(1), 256); // Slot 1 → offset 256
-        assert_eq!(slot_offset(63), 16128); // Slot 63 → offset 16128
-        // Slot wraps: (63 + 1) % 64 = 0
-        assert_eq!((63 + 1) % max_slots, 0);
-        // Total buffer size = 64 * 256 = 16 KB
-        assert_eq!(max_slots * alignment, 16384);
-    }
-
-    #[test]
-    fn frame_uniforms_size_fits_in_alignment() {
-        // The uniform data (48 bytes) must fit within the minimum alignment (typically 256).
-        // This ensures each slot has enough room.
-        const { assert!(SdfFrameUniforms::SIZE <= 256) };
+    fn frame_uniforms_slots_never_overlap() {
+        // The stride follows the device alignment: 48 bytes on a 16-byte
+        // device (lavapipe), 64 on NVIDIA, 256 on the WebGPU default. Every
+        // slot must hold a whole struct and start on an aligned offset.
+        let size = std::mem::size_of::<SdfFrameUniforms>() as u32;
+        assert_eq!(size, 48);
+        for (alignment, expected) in [(16, 48), (64, 64), (256, 256)] {
+            let stride = super::super::slot_stride(size, alignment);
+            assert_eq!(stride, expected, "alignment {alignment}");
+            for slot in 0..SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS {
+                assert_eq!((slot * stride) % alignment, 0);
+                assert!(stride >= size);
+            }
+        }
     }
 
     #[test]
