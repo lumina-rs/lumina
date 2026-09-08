@@ -1,7 +1,7 @@
 //! HDR Rendering Demo
 //!
 //! Demonstrates Lumina's HDR rendering pipeline with super-white colors,
-//! tone mapping operators, and exposure control.
+//! bloom, tone mapping operators, and exposure control.
 //!
 //! **Drag this window between your HDR and non-HDR monitors** to see the difference:
 //! - HDR monitor: super-white elements appear significantly brighter than UI chrome
@@ -11,11 +11,16 @@
 //! - **1/2/3**: Switch tone mapping (ACES / Reinhard / Passthrough)
 //! - **Up/Down**: Adjust exposure (+/- 0.25 EV)
 //! - **0**: Reset exposure to 0.0
+//! - **B**: Toggle bloom
+//! - **Left/Right**: Adjust bloom intensity (+/- 0.05)
+//! - **PageUp/PageDown**: Adjust bloom threshold (+/- 0.25)
 //! - **Q/Escape**: Quit
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, HdrConfig, JustifyContent, ToneMapOperator, View, ViewTree};
+use lumina::{
+    AlignItems, BloomConfig, Color, HdrConfig, JustifyContent, ToneMapOperator, View, ViewTree,
+};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -234,9 +239,20 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
         )
 }
 
+fn bloom_status(bloom: Option<&BloomConfig>) -> String {
+    match bloom {
+        Some(b) => format!(
+            "Bloom: {:.2} above {:.2} [B, Left/Right, PgUp/PgDn]",
+            b.intensity, b.threshold
+        ),
+        None => "Bloom: off [B]".to_string(),
+    }
+}
+
 fn build_ui(
     theme: &Theme,
     config: &HdrConfig,
+    bloom: Option<&BloomConfig>,
     supports_hdr: bool,
     surface_format: &str,
     width: f32,
@@ -350,6 +366,12 @@ fn build_ui(
                 )
                 .child(
                     View::new()
+                        .text(bloom_status(bloom))
+                        .font_size(12.0)
+                        .text_color(theme.accent),
+                )
+                .child(
+                    View::new()
                         .text(format!("Peak: {:.0} nits", config.max_nits))
                         .font_size(12.0)
                         .text_color(theme.text_dim),
@@ -372,7 +394,7 @@ fn build_ui(
         // Footer
         .child(
             View::new()
-                .text("[1] ACES  [2] Reinhard  [3] Passthrough  |  [Up/Down] Exposure  [0] Reset  |  [Q] Quit")
+                .text("[1] ACES  [2] Reinhard  [3] Passthrough  |  [Up/Down] Exposure  [0] Reset  |  [B] Bloom  [Left/Right] Intensity  [PgUp/PgDn] Threshold  |  [Q] Quit")
                 .font_size(11.0)
                 .text_color(theme.text_dim),
         )
@@ -387,6 +409,9 @@ struct HdrApp {
     /// delta, so it freezes automatically while the window is hidden.
     anim_time: f32,
     hdr_config: HdrConfig,
+    /// `None` while bloom is toggled off; the last tuning survives the toggle.
+    bloom: Option<BloomConfig>,
+    bloom_tuning: BloomConfig,
     supports_hdr: bool,
     surface_format_name: String,
 }
@@ -396,6 +421,8 @@ impl HdrApp {
         Self {
             anim_time: 0.0,
             hdr_config: HdrConfig::default(),
+            bloom: Some(BloomConfig::default()),
+            bloom_tuning: BloomConfig::default(),
             supports_hdr: false,
             surface_format_name: String::new(),
         }
@@ -403,10 +430,27 @@ impl HdrApp {
 
     fn print_status(&self) {
         println!(
-            "  Operator: {}  |  Exposure: {:+.2} EV",
+            "  Operator: {}  |  Exposure: {:+.2} EV  |  {}",
             operator_name(self.hdr_config.operator),
             self.hdr_config.exposure_ev,
+            bloom_status(self.bloom.as_ref()),
         );
+    }
+
+    fn apply_bloom(&self, renderer: &mut lumina::Renderer) {
+        match self.bloom {
+            Some(bloom) => renderer.set_bloom_config(bloom),
+            None => renderer.clear_bloom_config(),
+        }
+    }
+
+    fn retune_bloom(&mut self, renderer: &mut lumina::Renderer, f: impl FnOnce(&mut BloomConfig)) {
+        f(&mut self.bloom_tuning);
+        if self.bloom.is_some() {
+            self.bloom = Some(self.bloom_tuning);
+        }
+        self.apply_bloom(renderer);
+        self.print_status();
     }
 }
 
@@ -415,6 +459,7 @@ impl App for HdrApp {
         self.supports_hdr = renderer.supports_hdr();
         self.surface_format_name = format!("{:?}", renderer.surface_format());
         self.hdr_config = *renderer.hdr_config();
+        self.apply_bloom(renderer);
 
         println!("Lumina HDR Demo v{}", lumina::VERSION);
         println!(
@@ -469,6 +514,26 @@ impl App for HdrApp {
                     cx.renderer.set_hdr_config(self.hdr_config);
                     self.print_status();
                 }
+                PhysicalKey::Code(KeyCode::KeyB) => {
+                    self.bloom = match self.bloom {
+                        Some(_) => None,
+                        None => Some(self.bloom_tuning),
+                    };
+                    self.apply_bloom(cx.renderer);
+                    self.print_status();
+                }
+                PhysicalKey::Code(KeyCode::ArrowRight) => self.retune_bloom(cx.renderer, |b| {
+                    b.intensity = (b.intensity + 0.05).min(1.0);
+                }),
+                PhysicalKey::Code(KeyCode::ArrowLeft) => self.retune_bloom(cx.renderer, |b| {
+                    b.intensity = (b.intensity - 0.05).max(0.0);
+                }),
+                PhysicalKey::Code(KeyCode::PageUp) => self.retune_bloom(cx.renderer, |b| {
+                    b.threshold = (b.threshold + 0.25).min(8.0);
+                }),
+                PhysicalKey::Code(KeyCode::PageDown) => self.retune_bloom(cx.renderer, |b| {
+                    b.threshold = (b.threshold - 0.25).max(0.0);
+                }),
                 _ => {}
             }
         }
@@ -483,6 +548,7 @@ impl App for HdrApp {
         let ui = build_ui(
             &theme,
             &self.hdr_config,
+            self.bloom.as_ref(),
             self.supports_hdr,
             &self.surface_format_name,
             w,
