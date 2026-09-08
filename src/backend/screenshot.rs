@@ -12,6 +12,13 @@ use std::io::Cursor;
 use super::readback::ReadbackError;
 
 /// An RGBA8 copy of one presented frame, in physical pixels, rows top-down.
+///
+/// This is what an SDR display would show of the swapchain: an HDR surface
+/// (`Rgba16Float` scRGB or `Rgb10a2Unorm`) is clamped to SDR range and
+/// sRGB-encoded, so values brighter than white saturate exactly as they do
+/// when that surface is presented on an SDR monitor. To capture an HDR scene
+/// without clipping, switch the tone mapping operator away from
+/// `Passthrough` before requesting the screenshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screenshot {
     /// Width in physical pixels.
@@ -64,43 +71,123 @@ impl Screenshot {
     }
 }
 
-/// Byte order of a surface texture's 8-bit channels as they come out of readback.
+/// How a swapchain stores its pixels, as far as readback needs to know.
+///
+/// The 8-bit formats hold display-encoded bytes and only need reordering.
+/// The HDR formats hold linear light: `Rgba16Float` is scRGB (values above
+/// 1.0 are brighter than SDR white) and `Rgb10a2Unorm` holds what the tonemap
+/// pass wrote, unencoded. A [`Screenshot`] is what an SDR display would show
+/// of that surface, so those are clamped to `[0, 1]` and sRGB-encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChannelOrder {
+pub(crate) enum SurfaceEncoding {
     /// Bytes are already R, G, B, A.
-    Rgba,
+    Rgba8,
     /// Bytes are B, G, R, A — the common swapchain layout on desktop.
-    Bgra,
+    Bgra8,
+    /// Four little-endian half floats, linear.
+    Rgba16Float,
+    /// One little-endian `u32`: 10 bits each of R, G, B from the low end,
+    /// then 2 bits of alpha; linear.
+    Rgb10a2Unorm,
 }
 
-/// Classifies a surface format for readback, rejecting anything that is not
-/// four 8-bit channels (the only layout [`Screenshot`] represents).
-pub(crate) fn channel_order(format: wgpu::TextureFormat) -> Result<ChannelOrder, ScreenshotError> {
-    use wgpu::TextureFormat::*;
-    match format {
-        Rgba8Unorm | Rgba8UnormSrgb => Ok(ChannelOrder::Rgba),
-        Bgra8Unorm | Bgra8UnormSrgb => Ok(ChannelOrder::Bgra),
-        other => Err(ScreenshotError::Unsupported(format!(
-            "surface format {other:?} is not an 8-bit RGBA or BGRA format"
-        ))),
+impl SurfaceEncoding {
+    /// Classifies a surface format for readback, rejecting anything the
+    /// renderer never negotiates as a swapchain.
+    pub(crate) fn of(format: wgpu::TextureFormat) -> Result<Self, ScreenshotError> {
+        use wgpu::TextureFormat::*;
+        match format {
+            Rgba8Unorm | Rgba8UnormSrgb => Ok(Self::Rgba8),
+            Bgra8Unorm | Bgra8UnormSrgb => Ok(Self::Bgra8),
+            Rgba16Float => Ok(Self::Rgba16Float),
+            Rgb10a2Unorm => Ok(Self::Rgb10a2Unorm),
+            other => Err(ScreenshotError::Unsupported(format!(
+                "surface format {other:?} is not a swapchain format readback understands"
+            ))),
+        }
+    }
+
+    /// Bytes per texel as stored, the stride readback copies with.
+    pub(crate) fn bytes_per_pixel(self) -> u32 {
+        match self {
+            Self::Rgba8 | Self::Bgra8 | Self::Rgb10a2Unorm => 4,
+            Self::Rgba16Float => 8,
+        }
     }
 }
 
-/// Normalises raw surface bytes to straight RGBA.
+/// Converts raw surface bytes to straight RGBA8 as an SDR display would
+/// present them.
 ///
 /// An opaque swapchain's alpha channel is never shown — the display
 /// compositor ignores it and drivers leave whatever the clear wrote — so for
 /// `opaque` surfaces alpha is forced to 255 rather than trusting it.
-pub(crate) fn normalize_pixels(mut pixels: Vec<u8>, order: ChannelOrder, opaque: bool) -> Vec<u8> {
-    for px in pixels.as_chunks_mut::<4>().0 {
-        if order == ChannelOrder::Bgra {
-            px.swap(0, 2);
-        }
-        if opaque {
+pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -> Vec<u8> {
+    let mut rgba: Vec<u8> = match encoding {
+        SurfaceEncoding::Rgba8 => pixels.to_vec(),
+        SurfaceEncoding::Bgra8 => pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[b, g, r, a]| [r, g, b, a])
+            .collect(),
+        SurfaceEncoding::Rgba16Float => pixels
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .flat_map(|&[r0, r1, g0, g1, b0, b1, a0, a1]| {
+                let channel = |lo, hi| half::f16::from_le_bytes([lo, hi]).to_f32();
+                encode_linear([
+                    channel(r0, r1),
+                    channel(g0, g1),
+                    channel(b0, b1),
+                    channel(a0, a1),
+                ])
+            })
+            .collect(),
+        SurfaceEncoding::Rgb10a2Unorm => pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&bytes| {
+                let packed = u32::from_le_bytes(bytes);
+                let ten = |shift: u32| ((packed >> shift) & 0x3ff) as f32 / 1023.0;
+                encode_linear([ten(0), ten(10), ten(20), (packed >> 30) as f32 / 3.0])
+            })
+            .collect(),
+    };
+    if opaque {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
-    pixels
+    rgba
+}
+
+/// One linear-light pixel to display-encoded RGBA8: colour clamped to SDR
+/// range and sRGB-encoded, alpha clamped and scaled.
+fn encode_linear([r, g, b, a]: [f32; 4]) -> [u8; 4] {
+    [
+        to_byte(linear_to_srgb(r)),
+        to_byte(linear_to_srgb(g)),
+        to_byte(linear_to_srgb(b)),
+        to_byte(a),
+    ]
+}
+
+/// The sRGB transfer function on a clamped linear value.
+fn linear_to_srgb(linear: f32) -> f32 {
+    let c = linear.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// `[0, 1]` to a rounded byte; NaN and out-of-range values clamp.
+fn to_byte(unit: f32) -> u8 {
+    (unit.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 #[cfg(test)]
@@ -108,36 +195,141 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channel_order_accepts_only_8bit_four_channel_formats() {
+    fn encoding_covers_every_negotiated_swapchain_format() {
         use wgpu::TextureFormat::*;
-        assert_eq!(channel_order(Rgba8UnormSrgb).unwrap(), ChannelOrder::Rgba);
-        assert_eq!(channel_order(Rgba8Unorm).unwrap(), ChannelOrder::Rgba);
-        assert_eq!(channel_order(Bgra8UnormSrgb).unwrap(), ChannelOrder::Bgra);
-        assert_eq!(channel_order(Bgra8Unorm).unwrap(), ChannelOrder::Bgra);
-        assert!(matches!(
-            channel_order(Rgba16Float),
-            Err(ScreenshotError::Unsupported(_))
-        ));
-        assert!(matches!(
-            channel_order(Rgb10a2Unorm),
-            Err(ScreenshotError::Unsupported(_))
-        ));
-    }
-
-    #[test]
-    fn normalize_swizzles_bgra_and_forces_opaque_alpha() {
-        let bgra = vec![1, 2, 3, 0, 10, 20, 30, 7];
-        let rgba = normalize_pixels(bgra, ChannelOrder::Bgra, true);
-        assert_eq!(rgba, vec![3, 2, 1, 255, 30, 20, 10, 255]);
-    }
-
-    #[test]
-    fn normalize_keeps_rgba_and_alpha_for_transparent_surfaces() {
-        let rgba = vec![1, 2, 3, 0, 10, 20, 30, 7];
         assert_eq!(
-            normalize_pixels(rgba.clone(), ChannelOrder::Rgba, false),
-            rgba
+            SurfaceEncoding::of(Rgba8UnormSrgb).unwrap(),
+            SurfaceEncoding::Rgba8
         );
+        assert_eq!(
+            SurfaceEncoding::of(Rgba8Unorm).unwrap(),
+            SurfaceEncoding::Rgba8
+        );
+        assert_eq!(
+            SurfaceEncoding::of(Bgra8UnormSrgb).unwrap(),
+            SurfaceEncoding::Bgra8
+        );
+        assert_eq!(
+            SurfaceEncoding::of(Bgra8Unorm).unwrap(),
+            SurfaceEncoding::Bgra8
+        );
+        assert_eq!(
+            SurfaceEncoding::of(Rgba16Float).unwrap(),
+            SurfaceEncoding::Rgba16Float
+        );
+        assert_eq!(
+            SurfaceEncoding::of(Rgb10a2Unorm).unwrap(),
+            SurfaceEncoding::Rgb10a2Unorm
+        );
+        assert!(matches!(
+            SurfaceEncoding::of(Rgba32Float),
+            Err(ScreenshotError::Unsupported(_))
+        ));
+        assert!(matches!(
+            SurfaceEncoding::of(Depth24PlusStencil8),
+            Err(ScreenshotError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn stride_matches_the_stored_texel() {
+        assert_eq!(SurfaceEncoding::Rgba8.bytes_per_pixel(), 4);
+        assert_eq!(SurfaceEncoding::Bgra8.bytes_per_pixel(), 4);
+        assert_eq!(SurfaceEncoding::Rgb10a2Unorm.bytes_per_pixel(), 4);
+        assert_eq!(SurfaceEncoding::Rgba16Float.bytes_per_pixel(), 8);
+    }
+
+    #[test]
+    fn bgra_is_swizzled_and_opaque_alpha_forced() {
+        let bgra = [1, 2, 3, 0, 10, 20, 30, 7];
+        assert_eq!(
+            to_rgba8(&bgra, SurfaceEncoding::Bgra8, true),
+            vec![3, 2, 1, 255, 30, 20, 10, 255]
+        );
+    }
+
+    #[test]
+    fn rgba_and_alpha_are_kept_for_transparent_surfaces() {
+        let rgba = [1, 2, 3, 0, 10, 20, 30, 7];
+        assert_eq!(to_rgba8(&rgba, SurfaceEncoding::Rgba8, false), rgba);
+    }
+
+    fn half_pixel(rgba: [f32; 4]) -> Vec<u8> {
+        rgba.iter()
+            .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn half_float_surfaces_are_srgb_encoded() {
+        // Linear 0.5 encodes to sRGB 188; 1.0 to 255; 0.0 to 0.
+        let px = half_pixel([0.5, 1.0, 0.0, 1.0]);
+        assert_eq!(
+            to_rgba8(&px, SurfaceEncoding::Rgba16Float, false),
+            vec![188, 255, 0, 255]
+        );
+        // The linear segment: 0.002 * 12.92 = 0.0258 → 7.
+        let px = half_pixel([0.002, 0.002, 0.002, 0.5]);
+        assert_eq!(
+            to_rgba8(&px, SurfaceEncoding::Rgba16Float, false),
+            vec![7, 7, 7, 128]
+        );
+    }
+
+    #[test]
+    fn hdr_values_clamp_to_sdr_white_and_negatives_to_black() {
+        let px = half_pixel([4.0, -0.25, 65504.0, 3.0]);
+        assert_eq!(
+            to_rgba8(&px, SurfaceEncoding::Rgba16Float, false),
+            vec![255, 0, 255, 255]
+        );
+        let px = half_pixel([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN]);
+        let out = to_rgba8(&px, SurfaceEncoding::Rgba16Float, false);
+        assert_eq!(out, vec![0, 255, 0, 0]);
+    }
+
+    #[test]
+    fn half_float_opaque_surfaces_ignore_stored_alpha() {
+        let px = half_pixel([1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            to_rgba8(&px, SurfaceEncoding::Rgba16Float, true),
+            vec![255, 255, 255, 255]
+        );
+    }
+
+    fn packed_10_10_10_2(r: u32, g: u32, b: u32, a: u32) -> [u8; 4] {
+        (r | (g << 10) | (b << 20) | (a << 30)).to_le_bytes()
+    }
+
+    #[test]
+    fn ten_bit_surfaces_unpack_from_the_low_bits_up() {
+        let px = packed_10_10_10_2(1023, 0, 512, 3);
+        // 512/1023 = 0.5005 linear → sRGB 188.
+        assert_eq!(
+            to_rgba8(&px, SurfaceEncoding::Rgb10a2Unorm, false),
+            vec![255, 0, 188, 255]
+        );
+        let px = packed_10_10_10_2(0, 1023, 0, 1);
+        assert_eq!(
+            to_rgba8(&px, SurfaceEncoding::Rgb10a2Unorm, false),
+            vec![0, 255, 0, 85]
+        );
+    }
+
+    #[test]
+    fn encoding_is_monotonic_and_hits_both_ends() {
+        let mut prev = 0;
+        for i in 0..=1000 {
+            let v = i as f32 / 1000.0;
+            let byte = to_byte(linear_to_srgb(v));
+            assert!(byte >= prev, "{v}");
+            prev = byte;
+        }
+        assert_eq!(to_byte(linear_to_srgb(0.0)), 0);
+        assert_eq!(to_byte(linear_to_srgb(1.0)), 255);
+        // Either side of the mid-grey rounding boundary (linear 0.214 is sRGB 0.5).
+        assert_eq!(to_byte(linear_to_srgb(0.2122)), 127);
+        assert_eq!(to_byte(linear_to_srgb(0.2158)), 128);
     }
 
     #[test]
