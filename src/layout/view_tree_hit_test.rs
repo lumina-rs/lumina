@@ -153,10 +153,12 @@ fn node_at_recursive(
             (x, y)
         };
 
-    // Check children in reverse order (last child = topmost in paint order, checked first).
-    // This matches CSS/browser behavior where later siblings are "on top".
-    for child in view.children.iter().rev() {
-        if let Some(child_id) = node_at_recursive(
+    // Visit children topmost-first, in the order the paint walk stacks
+    // them: a higher `z_index` paints above its siblings, equal z keeps
+    // tree order with later siblings on top (CSS stacking). Hitting in any
+    // other order would let a sibling shadow a view that visibly covers it.
+    let hit_child = |child: &View| {
+        node_at_recursive(
             tree,
             child,
             child_x,
@@ -165,8 +167,25 @@ fn node_at_recursive(
             target_y,
             child_scale,
             false,
-        ) {
-            return Some(child_id);
+        )
+    };
+    let siblings_differ_in_z = view
+        .children
+        .windows(2)
+        .any(|pair| pair[0].style.z_index != pair[1].style.z_index);
+    if siblings_differ_in_z {
+        let mut by_paint_order: Vec<&View> = view.children.iter().collect();
+        by_paint_order.sort_by(|a, b| a.style.z_index.total_cmp(&b.style.z_index));
+        for child in by_paint_order.into_iter().rev() {
+            if let Some(child_id) = hit_child(child) {
+                return Some(child_id);
+            }
+        }
+    } else {
+        for child in view.children.iter().rev() {
+            if let Some(child_id) = hit_child(child) {
+                return Some(child_id);
+            }
         }
     }
 
@@ -602,6 +621,59 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
 
         assert_eq!(node_at(&tree, 100.0, 100.0), Some(root_id));
+    }
+
+    /// Two overlapping siblings: the earlier one paints on top through
+    /// `z_index`, so it must take the hit — what you see is what you hit.
+    #[test]
+    fn node_at_follows_z_index_over_sibling_order() {
+        let raised = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.position = crate::api::Position::Absolute;
+            s.z_index = 10.0;
+            s
+        });
+        let raised_id = raised.id();
+        let later = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.position = crate::api::Position::Absolute;
+            s
+        });
+        let later_id = later.id();
+
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .child(raised)
+            .child(later);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        assert_eq!(node_at(&tree, 50.0, 50.0), Some(raised_id));
+
+        // Equal z keeps tree order: the later sibling is on top.
+        let first = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.position = crate::api::Position::Absolute;
+            s
+        });
+        let second = View::new().with_style(|mut s| {
+            s.width = 100.0.into();
+            s.height = 100.0.into();
+            s.position = crate::api::Position::Absolute;
+            s
+        });
+        let second_id = second.id();
+        let root = View::new()
+            .style(Style::new().width(200.0).height(200.0))
+            .child(first)
+            .child(second);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        assert_eq!(node_at(&tree, 50.0, 50.0), Some(second_id));
+        assert_ne!(later_id, second_id);
     }
 
     #[test]
