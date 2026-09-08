@@ -1,6 +1,6 @@
 # Shape Once, Relayout Per Width — the text buffer cache during resize
 
-> **Status:** NOT STARTED
+> **Status:** SHIPPED — `3047857` on main, 2026-09-08 (see *Outcome*)
 > **Created:** 2026-09-08
 > **Repos touched:** `lumina` only (`src/text/renderer.rs` and its tests)
 > **Deliverable:** `TextRenderer`'s shaped-buffer cache keyed without width;
@@ -189,6 +189,39 @@ them after the first relayout.
 - New, not breaking: `min-content` / `max-content` / `fit-content` sizing
   keywords on width, height, and flex-basis, and `flex-wrap: balance`.
   Worth exposing through `Style` later; unrelated to this plan.
+
+## Outcome
+
+Landed as designed, in one commit to `src/text/renderer.rs`
+(+320 / −125 lines). The width left the key; `BufferCacheEntry` gained
+`laid_out_width` and a four-slot `MeasureMemo`; `lay_out_at` does the
+relayout; `RunSpec` bundles the run inputs so the shape path, the drawing
+constructors, and `measure_text` share one lookup; `BufferCacheStats`
+reports `relayouts`. The drawing constructors still return an owned clone.
+
+Same fixture as the baseline, release, taffy 0.14:
+
+| Frame | Baseline | Shipped | Relayouts |
+|---|---|---|---|
+| Cold | 8.5 ms, 120 misses | 6.3 ms, 80 misses (one per run) | 40 |
+| Steady, same width | 0.09 ms | 0.01 ms | 0 |
+| Drag, new width (60-frame mean) | 3.0 ms | 0.17 ms | 40 per frame |
+| Return through earlier widths | 2.8 ms, misses | 0.17 ms, 0 misses | 40 per frame |
+| Rebuild storm, fixed width | 0.56 ms | 0.14 ms | 0 |
+| Evictions across the run | 128 every other frame | 0 | — |
+
+Every acceptance target was met: drag mean under 1 ms (0.17), cold misses
+equal to the run count (80 — the fixture's 40 titles count too), zero
+evictions, lumina suite green, and all 1265 lumina-ui golden scenes
+unchanged. Layout equivalence is pinned by
+`relayout_from_cached_shaping_matches_a_fresh_buffer`, which compares
+measurement and per-line layout against a freshly shaped buffer across
+unbounded, zero, and definite widths, including a return to an earlier
+width.
+
+The remaining per-frame text cost on a drag is line breaking plus the
+draw-side buffer clone; the `&Buffer`-for-drawing refactor under
+*Alternatives considered* is the next lever if it ever matters.
 
 ## Alternatives considered
 
