@@ -5,9 +5,11 @@
 > **Repos touched:** `lumina` only (`src/text/renderer.rs` and its tests)
 > **Deliverable:** `TextRenderer`'s shaped-buffer cache keyed without width;
 > one shaped `Buffer` per run, re-laid-out at whatever width is asked for
-> **Depends on:** nothing — the relayout-only layout gate
-> (`ViewTree::layout_synced_at`, merged `f52ae17`) already removed the
-> per-frame diff, which is what made this the dominant resize cost
+> **Depends on:** the taffy 0.14 upgrade (see *taffy 0.14* below) — do it
+> first so the baseline and acceptance numbers reflect the new probe
+> pattern. The relayout-only layout gate (`ViewTree::layout_synced_at`,
+> merged `f52ae17`) already removed the per-frame diff, which is what made
+> this the dominant resize cost
 > **Related:** lumina-ui `docs/analyses/FLOEM_FOLLOWUPS.md` item 2 (the
 > measurement this plan answers)
 
@@ -138,6 +140,58 @@ Two consumers, two return shapes:
 `BufferCacheStats` gains `relayouts` (hits that needed a `set_size`) so the
 bench can distinguish "hit, memo" from "hit, relaid" from "miss, shaped".
 The existing `cache_stats.hits/misses` keep their meaning.
+
+## taffy 0.14
+
+lumina pins taffy 0.12.2; 0.13.0 and 0.14.0 have shipped (2026-08). Checked
+against the release notes and the PRs behind them; the design above is
+independent of taffy, but three things follow.
+
+**Sequence the upgrade first.** The baseline's "about five probes per run
+per layout" is a 0.12 figure. 0.14 skips the automatic min-content probe
+when a flex item's minimum main size is already resolved (#1119), measures
+flex children only in `ContentSize` mode and skips the probe outright when
+the preferred main size is definite (#1155), and replaces the per-node
+measure cache's fixed slots with an axis-aware clock cache (#1010) — which
+is more correct and may issue *more* probes where a cross-axis hit used to
+mask one. The counts will differ; measure after upgrading, then implement,
+then measure again. Lumina's wrapping runs carry no explicit `min-width`
+(`apply_text_min_size` skips them), so #1119 will not remove their probes.
+
+**Key the memo on the request, not just the width.** In 0.14 the measure
+closure receives the full `LayoutInput` — `run_mode`, `sizing_mode`,
+`axis`, `known_dimensions`, `available_space` — and returns a
+`LayoutOutput`; lumina wraps its existing logic in an explicit
+`compute_leaf_layout` (#1091). `RunMode::ComputeSize` requests are the
+memo's customers; `PerformLayout` is the one call per run per frame that
+needs the buffer laid out. A `RequestedAxis::Horizontal` request for
+min-content or max-content width needs no line layout at all — the
+longest unbreakable segment and the sum of advances are both readable from
+the shaped runs — so those two memo entries can be filled from shaping
+alone. Refinement, not a requirement: the memo as designed already serves
+them after the first relayout.
+
+**The upgrade's own breakage, for whoever does it.** Not this plan's
+scope, listed so it is not rediscovered:
+
+- `Style::min_size` / `max_size` become `LengthPercentageAuto`
+  (`apply_text_min_size` in `tree_helpers.rs`, ~10 sites in
+  `style_convert.rs`).
+- `Layout::content_size` becomes `scrollable_overflow_rect` (`right` /
+  `bottom`); `scroll_width()` / `scroll_height()` are unchanged and are
+  the likely replacement for `ViewTree::content_size`. 0.13 also changed
+  what it measures (#1051: from the padding-box origin, including end
+  padding) — scroll extents shift, expect scroll-view golden diffs.
+- The measure closure signature (`taffy_layout.rs`, one site).
+- `length()` and friends take `Into<f64>` (#974), which retires the
+  `float_literal_f32_fallback` warning at `style_convert.rs:392`.
+- `TaffyTree::remove` marks the former parent dirty (#1085) — harmless
+  for the orphan sweeps, which run before relayout.
+- Flexbox and grid correctness fixes throughout 0.13/0.14 will move some
+  layouts by pixels; budget a golden curation pass.
+- New, not breaking: `min-content` / `max-content` / `fit-content` sizing
+  keywords on width, height, and flex-basis, and `flex-wrap: balance`.
+  Worth exposing through `Style` later; unrelated to this plan.
 
 ## Alternatives considered
 
