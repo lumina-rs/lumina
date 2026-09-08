@@ -252,8 +252,8 @@ fn premult_blur_preserves_colour_across_a_transparent_edge() {
 #[ignore = "requires GPU backend"]
 fn premult_blur_of_uniform_opaque_field_is_unchanged() {
     let mut src = vec![0u8; (EW * EH * 4) as usize];
-    for px in src.chunks_exact_mut(4) {
-        px.copy_from_slice(&GREY);
+    for px in src.as_chunks_mut::<4>().0 {
+        *px = GREY;
     }
 
     let out = blur(EW, EH, ESIGMA, &src);
@@ -484,7 +484,7 @@ fn premult_vs_straight_comparison_image() {
     const SEP: u32 = 6;
     let total_w = DW * 3 + SEP * 2;
     let mut img = vec![0u8; (total_w * DH * 4) as usize];
-    for px in img.chunks_exact_mut(4) {
+    for px in img.as_chunks_mut::<4>().0 {
         px[3] = 255; // opaque gutter
     }
     let mut put = |panel: u32, x: u32, y: u32, rgb: [u8; 3]| {

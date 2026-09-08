@@ -1649,7 +1649,7 @@ mod adapter_pin_tests {
         }
     }
 
-    fn best<'a>(infos: &'a [wgpu::AdapterInfo], prefer_software: bool) -> &'a str {
+    fn best(infos: &[wgpu::AdapterInfo], prefer_software: bool) -> &str {
         infos
             .iter()
             .min_by_key(|i| adapter_rank(i, prefer_software))

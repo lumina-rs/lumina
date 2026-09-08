@@ -266,18 +266,17 @@ mod tests {
         }
     }
 
+    const HAN: RangeInclusive<u32> = 0x4E00..=0x9FFF;
+    const KANA: RangeInclusive<u32> = 0x3040..=0x30FF;
+    const ARABIC: RangeInclusive<u32> = 0x0600..=0x06FF;
+
     /// SC/JP variants covering the same Han range, plus a locale-neutral
     /// Arabic slice — the shapes that exercise every resolution rule.
     fn cjk_manifest() -> FontSliceManifest {
         FontSliceManifest::new(vec![
-            slice("Noto Sans SC", &["zh"], &[0x4E00..=0x9FFF], "sc.0.ttf"),
-            slice(
-                "Noto Sans JP",
-                &["ja"],
-                &[0x4E00..=0x9FFF, 0x3040..=0x30FF],
-                "jp.0.ttf",
-            ),
-            slice("Noto Sans Arabic", &[], &[0x0600..=0x06FF], "arabic.ttf"),
+            slice("Noto Sans SC", &["zh"], &[HAN], "sc.0.ttf"),
+            slice("Noto Sans JP", &["ja"], &[HAN, KANA], "jp.0.ttf"),
+            slice("Noto Sans Arabic", &[], &[ARABIC], "arabic.ttf"),
         ])
     }
 

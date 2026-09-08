@@ -1028,7 +1028,9 @@ fn filtered_text_layer(bounds: [f32; 4], chain: FilterChain) -> ClippedQuadGroup
 /// once blurred.
 #[cfg(feature = "text")]
 fn band_count(buf: &[u8], lo: u16, hi: u16) -> usize {
-    buf.chunks_exact(4)
+    buf.as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| {
             let l = p[0].max(p[1]).max(p[2]) as u16;
             l >= lo && l < hi

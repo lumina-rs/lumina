@@ -55,7 +55,9 @@ fn rounded_clip_container() -> View {
 /// fixtures' quads (red/green/blue fills, gray border) never reach that.
 fn white_pixel_count(pixels: &[u8]) -> usize {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
         .count()
 }

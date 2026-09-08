@@ -303,12 +303,14 @@ mod tests {
         assert_eq!(plan.fonts.len(), 1);
     }
 
+    const HAN: std::ops::RangeInclusive<u32> = 0x4E00..=0x9FFF;
+
     #[test]
     fn manifest_mode_skips_the_css_stage() {
         let manifest = FontSliceManifest::new(vec![FontSlice {
             family: "Custom".to_string(),
             locales: vec![],
-            ranges: vec![0x4E00..=0x9FFF],
+            ranges: vec![HAN],
             url: "https://self.hosted/han.woff2".to_string(),
         }]);
         let mut engine = FallbackEngine::with_manifest(manifest, "en-US");

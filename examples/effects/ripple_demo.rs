@@ -526,20 +526,20 @@ impl App for RippleApp {
                 // Reveal updates happen in render() via update_reveal().
             }
 
-            WindowEvent::MouseInput { state, button, .. } => {
-                if *button == MouseButton::Left {
-                    match state {
-                        ElementState::Pressed => {
-                            if let Some(tree) = build_hit_test_tree(cx.renderer) {
-                                self.on_pointer_down(&tree);
-                            }
-                        }
-                        ElementState::Released => {
-                            self.on_pointer_up();
-                        }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed => {
+                    if let Some(tree) = build_hit_test_tree(cx.renderer) {
+                        self.on_pointer_down(&tree);
                     }
                 }
-            }
+                ElementState::Released => {
+                    self.on_pointer_up();
+                }
+            },
 
             _ => {}
         }

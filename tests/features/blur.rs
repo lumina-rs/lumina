@@ -246,10 +246,8 @@ fn over_budget_backdrop_regions_still_render_a_frame() {
     // The striped background proves content drew: a frame that aborted before
     // its render pass leaves the target untouched (uniform), and one that
     // cleared but drew nothing leaves it uniformly black.
-    let distinct: std::collections::HashSet<[u8; 4]> = pixels
-        .chunks_exact(4)
-        .map(|p| [p[0], p[1], p[2], p[3]])
-        .collect();
+    let distinct: std::collections::HashSet<[u8; 4]> =
+        pixels.as_chunks::<4>().0.iter().copied().collect();
     assert!(
         distinct.len() > 4,
         "frame has only {} distinct colors — content did not render",

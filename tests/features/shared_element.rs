@@ -118,8 +118,10 @@ fn same_pixel(a: (u8, u8, u8), b: (u8, u8, u8)) -> bool {
 
 /// Counts pixels whose max channel difference exceeds `tolerance`.
 fn diff_count(a: &[u8], b: &[u8], tolerance: u8) -> usize {
-    a.chunks_exact(4)
-        .zip(b.chunks_exact(4))
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
         .filter(|(pa, pb)| {
             pa.iter()
                 .zip(pb.iter())

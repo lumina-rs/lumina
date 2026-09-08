@@ -186,7 +186,9 @@ fn clipped_backdrop_overlay_shows_main_tree_text() {
 
     // Control: main-pass text coexists with overlay phasing.
     let outside = with_text
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(i, p)| {
             let (x, y) = (i % 400, i / 400);

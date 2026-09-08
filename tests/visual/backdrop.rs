@@ -243,8 +243,10 @@ fn dual_filter_diverges_from_kawase() {
 
     assert_eq!(kawase.len(), dual_filter.len(), "frame sizes must match");
     let differing = kawase
-        .chunks_exact(4)
-        .zip(dual_filter.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dual_filter.as_chunks::<4>().0)
         .filter(|(k, d)| {
             // Compare RGB with a small tolerance so trivial rounding doesn't count.
             (0..3).any(|c| (k[c] as i16 - d[c] as i16).abs() > 8)

@@ -2824,8 +2824,8 @@ mod tests {
             let bytes = f32_to_f16_bytes(&input);
             assert_eq!(bytes.len(), 8);
             // f16 representation of 1.0 is 0x3C00 (little-endian: [0x00, 0x3C])
-            for chunk in bytes.chunks_exact(2) {
-                assert_eq!(chunk, [0x00, 0x3C]);
+            for chunk in bytes.as_chunks::<2>().0 {
+                assert_eq!(*chunk, [0x00, 0x3C]);
             }
         }
 

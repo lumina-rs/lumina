@@ -186,7 +186,9 @@ fn clipped_backdrop_text_renders_at_any_z() {
 
     // Control: the outside label renders through the clipped path at all.
     let outside = with_text
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(i, p)| {
             let (x, y) = (i % 400, i / 400);
@@ -213,7 +215,9 @@ fn clipped_backdrop_text_renders_at_any_z() {
     // text above every quad (z 10 here, quads top out at 1) was pushed past
     // the far plane and silently dropped.
     let on_top_crisp = text_on_top
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(i, p)| {
             let (x, y) = (i % 400, i / 400);

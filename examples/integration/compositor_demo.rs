@@ -574,33 +574,33 @@ fn main() {
                     }
                 }
 
-                WindowEvent::MouseInput { state, button, .. } => {
-                    if *button == MouseButton::Left {
-                        match state {
-                            ElementState::Pressed => {
-                                let (x, y) = cx.renderer.cursor().read();
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Left,
+                    ..
+                } => match state {
+                    ElementState::Pressed => {
+                        let (x, y) = cx.renderer.cursor().read();
 
-                                if let Some(idx) = self.title_bar_at(x, y) {
-                                    let win = &self.windows[idx];
-                                    self.drag_state = Some(DragState {
-                                        window_idx: idx,
-                                        offset_x: x - win.x,
-                                        offset_y: y - win.y,
-                                    });
-                                    self.bring_to_front(idx);
-                                    if let Some(drag) = &mut self.drag_state {
-                                        drag.window_idx = self.windows.len() - 1;
-                                    }
-                                } else if let Some(idx) = self.window_at(x, y) {
-                                    self.bring_to_front(idx);
-                                }
+                        if let Some(idx) = self.title_bar_at(x, y) {
+                            let win = &self.windows[idx];
+                            self.drag_state = Some(DragState {
+                                window_idx: idx,
+                                offset_x: x - win.x,
+                                offset_y: y - win.y,
+                            });
+                            self.bring_to_front(idx);
+                            if let Some(drag) = &mut self.drag_state {
+                                drag.window_idx = self.windows.len() - 1;
                             }
-                            ElementState::Released => {
-                                self.drag_state = None;
-                            }
+                        } else if let Some(idx) = self.window_at(x, y) {
+                            self.bring_to_front(idx);
                         }
                     }
-                }
+                    ElementState::Released => {
+                        self.drag_state = None;
+                    }
+                },
 
                 _ => {}
             }

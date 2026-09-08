@@ -82,8 +82,8 @@ fn texel(buf: &[u8], w: u32, x: u32, y: u32) -> (u8, u8, u8, u8) {
 /// Fills a `w·h` buffer with a solid RGBA8 colour.
 fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
     let mut v = vec![0u8; (w * h * 4) as usize];
-    for px in v.chunks_exact_mut(4) {
-        px.copy_from_slice(&rgba);
+    for px in v.as_chunks_mut::<4>().0 {
+        *px = rgba;
     }
     v
 }

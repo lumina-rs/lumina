@@ -255,8 +255,7 @@ fn build_ui(
     bloom: Option<&BloomConfig>,
     supports_hdr: bool,
     surface_format: &str,
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
     time: f32,
 ) -> View {
     let swatches = swatches();
@@ -554,8 +553,7 @@ impl App for HdrApp {
             self.bloom.as_ref(),
             self.supports_hdr,
             &self.surface_format_name,
-            w,
-            h,
+            (w, h),
             time,
         );
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");

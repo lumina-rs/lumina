@@ -285,15 +285,13 @@ impl App for OpticalMaterialsApp {
                     PhysicalKey::Code(KeyCode::Digit4) => self.selected_preset = 3,
                     PhysicalKey::Code(KeyCode::Digit5) => self.selected_preset = 4,
                     PhysicalKey::Code(KeyCode::Digit6) => self.selected_preset = 5,
-                    PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        if self.selected_preset > 0 {
-                            self.selected_preset -= 1;
-                        }
+                    PhysicalKey::Code(KeyCode::ArrowUp) if self.selected_preset > 0 => {
+                        self.selected_preset -= 1;
                     }
-                    PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        if self.selected_preset < self.presets.len() - 1 {
-                            self.selected_preset += 1;
-                        }
+                    PhysicalKey::Code(KeyCode::ArrowDown)
+                        if self.selected_preset < self.presets.len() - 1 =>
+                    {
+                        self.selected_preset += 1;
                     }
                     _ => {}
                 }
