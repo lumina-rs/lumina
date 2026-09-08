@@ -2580,7 +2580,6 @@ mod tests {
         assert!(!mat.shadows()[0].inset);
     }
 
-    #[test]
     /// A shadowed material's quad fields are readable in place, so a value
     /// read off a material round-trips without stripping its shadows.
     #[test]
