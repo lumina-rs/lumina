@@ -662,9 +662,8 @@ impl TextRenderer {
         }
         let mut resolved = cosmic_text::FontFeatures::new();
         if let Some(defaults) = defaults {
-            let overridden = |tag: &[u8; 4]| {
-                run.is_some_and(|r| r.as_slice().iter().any(|f| &f.tag == tag))
-            };
+            let overridden =
+                |tag: &[u8; 4]| run.is_some_and(|r| r.as_slice().iter().any(|f| &f.tag == tag));
             for f in defaults.as_slice() {
                 if !overridden(&f.tag) {
                     resolved.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
@@ -4143,10 +4142,8 @@ mod tests {
         let mut renderer = renderer_with_inter_only();
         let plain = shape(&mut renderer, "0");
 
-        renderer.set_family_default_features(
-            "Inter",
-            crate::api::FontFeatures::new().slashed_zero(),
-        );
+        renderer
+            .set_family_default_features("Inter", crate::api::FontFeatures::new().slashed_zero());
         let slashed = shape(&mut renderer, "0");
 
         assert_ne!(
@@ -4216,10 +4213,8 @@ mod tests {
         let _ = renderer.create_buffer("0", 16.0, 20.0);
         assert!(!renderer.buffer_cache.is_empty());
 
-        renderer.set_family_default_features(
-            "Inter",
-            crate::api::FontFeatures::new().slashed_zero(),
-        );
+        renderer
+            .set_family_default_features("Inter", crate::api::FontFeatures::new().slashed_zero());
         assert!(renderer.buffer_cache.is_empty());
         assert_eq!(renderer.font_generation(), generation + 1);
 
