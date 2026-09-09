@@ -68,8 +68,14 @@ thiserror = "2.0.17"
 # Cross-platform time (re-exports std::time on native, browser Performance.now() on WASM)
 web-time = "1.1"
 
-# Image loading for textures (PNG + JPEG by default; HDR/EXR codecs behind `hdr` feature)
-image = { version = "0.25.9", default-features = false, features = ["png", "jpeg"] }
+# Image decoders for textures. Every pure-Rust raster format the `image`
+# crate offers; `View::raster_image` and `Renderer::load_image` accept all of
+# them. Left out: `avif` (encode-only, pulls ravif), `avif-native` (links
+# dav1d, a C dependency), and `hdr`/`exr`, which live behind the `hdr` feature
+# because they also gate the f16 upload path.
+image = { version = "0.25.9", default-features = false, features = [
+  "png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "tga", "qoi", "pnm", "dds", "ff",
+] }
 
 # Half-precision float for HDR texture uploads (f32→f16 conversion)
 # Decodes Rgba16Float swapchains for screenshots and HDR image data.
