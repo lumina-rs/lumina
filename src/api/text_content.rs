@@ -856,17 +856,17 @@ pub enum TextValign {
 
 /// How text overflow is handled when content exceeds View bounds.
 ///
-/// A raw text view is a single line truncated with an ellipsis by default
-/// ([`Ellipsis`](Self::Ellipsis)); [`View::wrap`](crate::View::wrap) turns
-/// it into a paragraph. Nothing defaults to clipping, which drops text with
-/// no visual indicator.
+/// Text wraps by default: a run inside a bounded width breaks onto further
+/// lines rather than losing content, and one with no bound stays a single
+/// line. Chrome that must stay on one line asks for it with
+/// [`View::truncate`](crate::View::truncate). Nothing defaults to clipping,
+/// which drops text with no visual indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextOverflow {
     /// Text is clipped at View bounds with no visual indicator. An editor
     /// that scrolls its own text wants this; a label never does.
     Clip,
-    /// Text is truncated with "..." at the end when it overflows (the
-    /// default).
+    /// Text is truncated with "..." at the end when it overflows.
     Ellipsis,
     /// Text is truncated with "..." in the middle, preserving both start and end.
     ///
@@ -876,7 +876,7 @@ pub enum TextOverflow {
     /// # Example
     /// `/Users/you/Documents/ImportantFile.txt` → `/Users/.../ImportantFile.txt`
     MiddleEllipsis,
-    /// Text wraps to multiple lines.
+    /// Text wraps to multiple lines (the default).
     Wrap {
         /// Maximum number of lines; the last one is truncated with an
         /// ellipsis. `None` means unlimited.
@@ -886,7 +886,7 @@ pub enum TextOverflow {
 
 impl Default for TextOverflow {
     fn default() -> Self {
-        Self::Ellipsis
+        Self::Wrap { max_lines: None }
     }
 }
 
@@ -1344,7 +1344,7 @@ mod tests {
         assert_eq!(content.color, None);
         assert_eq!(content.align, TextAlign::Start);
         assert_eq!(content.valign, TextValign::Center);
-        assert_eq!(content.overflow, TextOverflow::Ellipsis);
+        assert_eq!(content.overflow, TextOverflow::Wrap { max_lines: None });
     }
 
     #[test]
@@ -1413,7 +1413,7 @@ mod tests {
 
     #[test]
     fn is_multiline() {
-        assert!(!TextContent::new("Test").is_multiline());
+        assert!(TextContent::new("Test").is_multiline(), "wraps by default");
         assert!(
             !TextContent::new("Test")
                 .overflow(TextOverflow::Clip)
@@ -1440,7 +1440,10 @@ mod tests {
 
     #[test]
     fn text_overflow_default() {
-        assert_eq!(TextOverflow::default(), TextOverflow::Ellipsis);
+        assert_eq!(
+            TextOverflow::default(),
+            TextOverflow::Wrap { max_lines: None }
+        );
     }
 
     // === TextShadow Tests ===

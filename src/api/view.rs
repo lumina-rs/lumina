@@ -1641,8 +1641,8 @@ impl View {
         self
     }
 
-    /// Wraps the text onto as many lines as its width needs. A raw text view
-    /// is one truncated line until told to wrap.
+    /// Wraps the text onto as many lines as its width needs — the default,
+    /// restated after a [`truncate`](Self::truncate).
     ///
     /// If no text content exists, creates one with an empty string.
     #[inline]
@@ -1674,8 +1674,8 @@ impl View {
     }
 
     /// Keeps the text on one line, truncated with an ellipsis where it
-    /// overflows its width — the default, restated after a
-    /// [`wrap`](Self::wrap). Shorthand for
+    /// overflows its width: the mode for chrome in a constrained row — a
+    /// tab, a table cell, a menu item. Shorthand for
     /// `.text_overflow(TextOverflow::Ellipsis)`.
     ///
     /// If no text content exists, creates one with an empty string.
@@ -3135,10 +3135,10 @@ mod tests {
     }
 
     #[test]
-    fn view_text_truncates_by_default() {
+    fn view_text_wraps_by_default() {
         let view = View::new().text("Test");
         let tc = view.text_content().expect("should have text content");
-        assert_eq!(tc.overflow, TextOverflow::Ellipsis);
+        assert_eq!(tc.overflow, TextOverflow::Wrap { max_lines: None });
     }
 
     #[test]

@@ -6671,7 +6671,9 @@ mod relayout_gate {
         tree.set_root(build("hello, world")).expect("rebuild");
         tree.compute_layout_with_text(600.0, 300.0, &mut m)
             .expect("layout");
-        assert_eq!(m.calls, 1, "only the changed run is measured");
+        // A wrapping run measures twice: its intrinsic size and its
+        // longest word.
+        assert_eq!(m.calls, 2, "only the changed run is measured");
         assert_eq!(tree.last_diff_stats().nodes_created, 0);
         let label = tree.find_view_by_key("label").expect("label");
         assert_eq!(
@@ -6698,7 +6700,7 @@ mod relayout_gate {
         m.calls = 0;
         tree.compute_layout_with_text(500.0, 300.0, &mut m)
             .expect("layout");
-        assert_eq!(m.calls, 1);
+        assert_eq!(m.calls, 2, "the patched run: intrinsic and longest word");
         let label = tree.find_view_by_key("label").expect("label");
         assert_eq!(
             tree.get_bounds(label).expect("bounds").width,
@@ -10005,8 +10007,8 @@ fn text_measurement_cache_invalidated_when_text_changes() {
 
     let count = measurer.count.load(Ordering::Relaxed);
     assert_eq!(
-        count, 1,
-        "only the changed text should re-measure (got {count} calls)"
+        count, 2,
+        "only the changed text should re-measure, intrinsic and longest word (got {count} calls)"
     );
 }
 
@@ -11493,11 +11495,19 @@ fn node_transform_opacity_cascades_to_child_text() {
     let mut tree = ViewTree::new(root).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    let text_a0 = gen_scene(&mut tree)
-        .text
-        .first()
-        .map(|t| t.color[3])
-        .expect("expected one text item");
+    /// The alpha a text item composites at: inline, or inside the fade
+    /// layer that flattened its subtree, times that layer's opacity.
+    fn effective_text_alpha(scene: &crate::layout::SceneOutput) -> f32 {
+        if let Some(t) = scene.text.first() {
+            return t.color[3];
+        }
+        scene
+            .fade_layers
+            .iter()
+            .find_map(|l| l.text.first().map(|t| t.color[3] * l.opacity))
+            .expect("expected one text item")
+    }
+    let text_a0 = effective_text_alpha(&gen_scene(&mut tree));
 
     assert!(tree.set_node_transform_by_key(
         "card",
@@ -11507,11 +11517,7 @@ fn node_transform_opacity_cascades_to_child_text() {
         },
     ));
 
-    let text_a1 = gen_scene(&mut tree)
-        .text
-        .first()
-        .map(|t| t.color[3])
-        .expect("expected one text item");
+    let text_a1 = effective_text_alpha(&gen_scene(&mut tree));
 
     assert!(
         (text_a1 - text_a0 * 0.4).abs() < 1e-4,
@@ -12315,15 +12321,25 @@ fn presence_ghost_text_fades_and_sheds_identity() {
     let progress = tree.presence_ghost_progress("b").unwrap();
 
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    let ghost_text = scene
+    // The ghost's text rides its fade layer at full alpha; the layer's
+    // opacity is the fade.
+    let (ghost_text, ghost_alpha) = scene
         .text
         .iter()
         .find(|t| t.text == "b")
+        .map(|t| (t, t.color[3]))
+        .or_else(|| {
+            scene.fade_layers.iter().find_map(|l| {
+                l.text
+                    .iter()
+                    .find(|t| t.text == "b")
+                    .map(|t| (t, t.color[3] * l.opacity))
+            })
+        })
         .expect("ghost text renders after removal");
     assert!(
-        (ghost_text.color[3] - progress).abs() < 1e-4,
-        "ghost text alpha {} should track exit progress {progress}",
-        ghost_text.color[3]
+        (ghost_alpha - progress).abs() < 1e-4,
+        "ghost text alpha {ghost_alpha} should track exit progress {progress}"
     );
     // Render-only: no identity for text hit-testing, no content-cache routing.
     assert_eq!(ghost_text.view_key, None);
@@ -12931,7 +12947,7 @@ mod wrapped_text_measurement_refresh {
         assert_eq!(layout_height(wrapped, bounded()), 30.0, "two lines");
 
         let raw = View::new().text(sentence).font_size(10.0).line_height(15.0);
-        assert_eq!(layout_height(raw, bounded()), 15.0, "raw text is one line");
+        assert_eq!(layout_height(raw, bounded()), 30.0, "raw text wraps too");
 
         let truncated = View::new()
             .text(sentence)

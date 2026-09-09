@@ -17,7 +17,7 @@ use super::lis::longest_increasing_subsequence;
 use super::style_convert::convert_style_to_taffy;
 use super::taffy_layout::{Layout, NodeContext};
 use super::text_measurer::TextMeasurer;
-use super::view_tree::CachedTextMeasurement;
+use super::view_tree::{CachedTextMeasurement, TextRunSize};
 
 // =============================================================================
 // Persistent Node State (for incremental layout)
@@ -71,12 +71,13 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
     measurer: &mut M,
     stale: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
     live: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
-    measurements: &mut HashMap<ViewId, (f32, f32)>,
+    measurements: &mut HashMap<ViewId, TextRunSize>,
 ) {
     if let Some(tc) = &view.text_content
         && !tc.text.is_empty()
     {
         let font_weight = tc.weight.map(|w| w.to_value());
+        let wraps = matches!(tc.overflow, TextOverflow::Wrap { .. });
         let cached = view.key.as_ref().and_then(|key| {
             let (key, entry) = stale.remove_entry(key)?;
             let hit = entry.matches(
@@ -87,11 +88,25 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
                 font_weight,
                 tc.font_family.as_deref(),
             );
+            // A run that has started wrapping since it was cached still
+            // needs its longest word; the intrinsic size is reused.
             hit.then(|| {
-                let size = entry.size;
+                let size = TextRunSize {
+                    intrinsic: entry.size,
+                    min_content: entry.min_content,
+                };
                 live.insert(key, entry);
                 size
             })
+        });
+        let cached = cached.map(|mut size| {
+            if wraps && size.min_content.is_none() {
+                size.min_content = Some(measure_min_content(tc, measurer, font_weight));
+                if let Some(entry) = view.key.as_ref().and_then(|key| live.get_mut(key)) {
+                    entry.min_content = size.min_content;
+                }
+            }
+            size
         });
         let size = cached.unwrap_or_else(|| {
             let (w, h) = measurer.measure_text(
@@ -102,7 +117,10 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
                 font_weight,
                 tc.font_family.as_deref(),
             );
-            let size = (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h);
+            let size = TextRunSize {
+                intrinsic: (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h),
+                min_content: wraps.then(|| measure_min_content(tc, measurer, font_weight)),
+            };
             if let Some(key) = &view.key {
                 live.insert(
                     key.clone(),
@@ -113,7 +131,8 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
                         letter_spacing: tc.letter_spacing,
                         font_weight,
                         font_family: tc.font_family.clone(),
-                        size,
+                        size: size.intrinsic,
+                        min_content: size.min_content,
                     },
                 );
             }
@@ -126,6 +145,25 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
     }
 }
 
+/// A wrapping run's size at zero width: its longest word, the narrowest a
+/// flex or grid parent may squeeze it. Measured once with the intrinsic size
+/// so taffy's min-content probes are answered from the pre-pass.
+fn measure_min_content<M: TextMeasurer>(
+    tc: &crate::api::text_content::TextContent,
+    measurer: &mut M,
+    font_weight: Option<u16>,
+) -> (f32, f32) {
+    let (w, h) = measurer.measure_text(
+        &tc.text,
+        tc.font_size,
+        tc.line_height,
+        Some(0.0),
+        font_weight,
+        tc.font_family.as_deref(),
+    );
+    (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h)
+}
+
 /// Re-measures every wrapping run that overflows its laid-out content width
 /// at that width, recording the wrapped extent in `wrapped` (see
 /// `ViewTree::refresh_wrapped_text_measurements`). Runs that fit on the line
@@ -135,7 +173,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
     measurer: &mut M,
     layout: &Layout,
     view_to_node: &HashMap<ViewId, NodeId>,
-    intrinsic: &HashMap<ViewId, (f32, f32)>,
+    intrinsic: &HashMap<ViewId, TextRunSize>,
     wrapped: &mut HashMap<ViewId, (f32, f32)>,
 ) {
     if let Some(tc) = &view.text_content
@@ -143,7 +181,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
         && matches!(tc.overflow, TextOverflow::Wrap { .. })
         && let Some(&node) = view_to_node.get(&view.id())
         && let Ok(laid_out) = layout.get_layout(node)
-        && let Some(&(intrinsic_width, _)) = intrinsic.get(&view.id())
+        && let Some(intrinsic_width) = intrinsic.get(&view.id()).map(|m| m.intrinsic.0)
     {
         let content_width = laid_out.size.width - laid_out.padding.left - laid_out.padding.right;
         if content_width > 0.0
@@ -327,7 +365,7 @@ pub fn build_node_with_text_recursive_with_reuse(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
-    text_measurements: &HashMap<ViewId, (f32, f32)>,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
     old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
@@ -380,7 +418,9 @@ pub fn build_node_with_text_recursive_with_reuse(
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         view.style.layout_hash().hash(&mut hasher);
         // Include text measurement in hash (affects min_size)
-        if !needs_lazy_measure && let Some(&(tw, th)) = text_measurements.get(&view.id()) {
+        if !needs_lazy_measure
+            && let Some(&(tw, th)) = text_measurements.get(&view.id()).map(|m| &m.intrinsic)
+        {
             tw.to_bits().hash(&mut hasher);
             th.to_bits().hash(&mut hasher);
         }
@@ -442,9 +482,10 @@ pub fn build_node_with_text_recursive_with_reuse(
                 max_lines: tc.overflow.max_lines(),
                 intrinsic: text_measurements
                     .get(&view.id())
-                    .copied()
-                    .unwrap_or((f32::MAX, tc.line_height)),
-                min_content: None,
+                    .map_or((f32::MAX, tc.line_height), |m| m.intrinsic),
+                min_content: text_measurements
+                    .get(&view.id())
+                    .and_then(|m| m.min_content),
                 font_weight: tc.weight.map(|w| w.to_value()),
                 font_family: tc.font_family.clone(),
             };
@@ -494,9 +535,10 @@ pub fn build_node_with_text_recursive_with_reuse(
                 max_lines: tc.overflow.max_lines(),
                 intrinsic: text_measurements
                     .get(&view.id())
-                    .copied()
-                    .unwrap_or((f32::MAX, tc.line_height)),
-                min_content: None,
+                    .map_or((f32::MAX, tc.line_height), |m| m.intrinsic),
+                min_content: text_measurements
+                    .get(&view.id())
+                    .and_then(|m| m.min_content),
                 font_weight: tc.weight.map(|w| w.to_value()),
                 font_family: tc.font_family.clone(),
             };
@@ -530,10 +572,12 @@ fn apply_text_min_size(
     style: &crate::api::Style,
     taffy_style: &mut taffy::Style,
     view_id: ViewId,
-    text_measurements: &HashMap<ViewId, (f32, f32)>,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
     needs_lazy_measure: bool,
 ) {
-    if !needs_lazy_measure && let Some(&(text_width, text_height)) = text_measurements.get(&view_id)
+    if !needs_lazy_measure
+        && let Some(&(text_width, text_height)) =
+            text_measurements.get(&view_id).map(|m| &m.intrinsic)
     {
         let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(style);
         let padding_h = style.padding[1] + style.padding[3] + cpr + cpl;
@@ -619,7 +663,7 @@ fn build_collection_children_with_text(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
-    text_measurements: &HashMap<ViewId, (f32, f32)>,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
     old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,

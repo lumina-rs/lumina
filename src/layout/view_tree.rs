@@ -132,6 +132,18 @@ pub(super) struct CachedTextMeasurement {
     pub font_family: Option<String>,
     /// The measured result: (width, height).
     pub size: (f32, f32),
+    /// The run's size at zero width (its longest word), measured for
+    /// wrapping runs so a rebuild never re-asks.
+    pub min_content: Option<(f32, f32)>,
+}
+
+/// What the sizing pre-pass records for one text run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TextRunSize {
+    /// The unbounded single-line size.
+    pub intrinsic: (f32, f32),
+    /// The size at zero width; only a wrapping run measures it.
+    pub min_content: Option<(f32, f32)>,
 }
 
 impl CachedTextMeasurement {
@@ -200,7 +212,7 @@ pub struct ViewTree {
     /// Intrinsic (unbounded-width) size of every non-empty text run, by
     /// view. Written by the sizing pre-pass whenever the tree changes; stable
     /// across relayout-only frames.
-    text_measurements: HashMap<ViewId, (f32, f32)>,
+    text_measurements: HashMap<ViewId, TextRunSize>,
     /// Runs that wrapped inside their laid-out box, re-measured at that
     /// width. Rebuilt every layout (the box changes with the viewport) and
     /// consulted before `text_measurements` so alignment sees the wrapped
@@ -1270,7 +1282,7 @@ impl ViewTree {
     /// A run's unbounded single-line measurement from the pre-pass, whether
     /// or not it wrapped inside its box.
     pub(crate) fn get_intrinsic_text_measurement(&self, id: ViewId) -> Option<(f32, f32)> {
-        self.text_measurements.get(&id).copied()
+        self.text_measurements.get(&id).map(|m| m.intrinsic)
     }
 
     /// The text measurement (width, height) a view's run is drawn against:
@@ -1279,8 +1291,8 @@ impl ViewTree {
     pub(crate) fn get_text_measurement(&self, id: ViewId) -> Option<(f32, f32)> {
         self.wrapped_text_measurements
             .get(&id)
-            .or_else(|| self.text_measurements.get(&id))
             .copied()
+            .or_else(|| self.text_measurements.get(&id).map(|m| m.intrinsic))
     }
 
     /// Returns the content size of a view after layout.
