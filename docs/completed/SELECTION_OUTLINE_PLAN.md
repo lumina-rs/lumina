@@ -1,6 +1,6 @@
 # Selection Outline — Outline Follows the Element's Shape
 
-**Status:** Proposed 2026-09-08; complete 2026-09-09 (lumina `ef7a98d`, lumina-ui `0af0c06`). Item 2.5 of lumina-ui's `docs/implementation_plans/ERGONOMICS_BURNDOWN_PLAN.md`.
+**Status:** Proposed 2026-09-08; complete 2026-09-09 (lumina `ef7a98d`, lumina-ui `0af0c06`). Item 2.5 of lumina-ui's `docs/completed/ERGONOMICS_BURNDOWN_PLAN.md`.
 **Repos touched:** `lumina` (the primitive), `lumina-ui` (three consumers become readers).
 **Size:** M. One shader band, one new instance flag, one emission helper replacing three; a handful of tests.
 
