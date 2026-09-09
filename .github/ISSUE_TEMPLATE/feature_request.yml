@@ -1,0 +1,16 @@
+name: Feature request
+description: Something Lumina should do that it can't today.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you building, and what stops you?
+      description: The problem is more useful to us than a proposed API.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried?
+      description: Workarounds, other toolkits that handle it, or why the existing API doesn't fit.

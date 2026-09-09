@@ -488,7 +488,7 @@ trunk serve
 
 Lumina is designed for community ownership. Clear module boundaries and strict feature gating enable independent work, and the project is structured for eventual foundation stewardship.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including:
+Bug reports and feature requests are welcome without a patch — open an [issue](https://github.com/lumina-rs/lumina/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including:
 
 - **Feature gating discipline** — every dependency is `optional`, every module has a flag, and minimal builds must keep compiling. Users who don't opt in don't pay — not in binary size, not in compile time.
 - **AI contributions** — welcome, with clear standards for documentation, code clarity, and golden image tests. The tool doesn't matter; the output quality does.

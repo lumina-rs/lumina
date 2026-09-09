@@ -1,0 +1,39 @@
+name: Bug report
+description: Something renders wrong, crashes, or misbehaves.
+labels: [bug]
+body:
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what you saw
+      description: A screenshot or short recording. Any AppLoop example captures its own frame with `LUMINA_CAPTURE_PNG=<path>`.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest reproduction
+      description: An example name plus the steps that trigger it, or a snippet we can paste into one.
+      placeholder: cargo run --example ... then ...
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      placeholder: RTX 4070, NVIDIA 580.xx / Apple M2 / Intel Xe, Mesa 25.1
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and display server
+      description: Wayland or X11 and which compositor, or browser and version for web builds.
+      placeholder: Arch, Hyprland (Wayland) / macOS 15 / Chrome 140 on Windows 11
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lumina version
+      description: Crate version or git commit.

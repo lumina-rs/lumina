@@ -2,6 +2,19 @@
 
 We welcome contributions from humans, AI agents, and organizations alike. Lumina is rendering infrastructure — it needs to be rock-solid, well-gated, and maintainable by a broad community. These guidelines exist to keep it that way.
 
+## Reporting Bugs and Requesting Features
+
+You don't need a patch to contribute. Bug reports, rendering differences, platform quirks, and feature ideas all belong in the [issue tracker](https://github.com/lumina-rs/lumina/issues), and a clear report is as valuable as a fix. (Security vulnerabilities are the one exception — see [Reporting Vulnerabilities](#reporting-vulnerabilities).)
+
+A rendering bug is only actionable if we can see it and run it. Include:
+
+- **What you expected and what you saw.** A screenshot or short recording beats a description. Any `AppLoop` example captures its own frame with `LUMINA_CAPTURE_PNG=<path>` (or `./scripts/capture_example.sh <example>`), which is exact on every platform.
+- **GPU and driver** — vendor, model, and driver version. Two GPUs never agree bit-for-bit, so this decides whether we can reproduce it.
+- **OS and display server** — Wayland or X11 and which compositor, or the browser and version for web builds.
+- **The smallest reproduction** — an example name and the steps that trigger it, or a snippet we can paste into one.
+
+Feature requests should say what you're building and what Lumina stops you from doing today. The problem is more useful to us than a proposed API.
+
 ## Feature Gating: The Core Discipline
 
 Lumina powers everything from full desktop applications to embedded kiosk UIs running on a Raspberry Pi with 1GB of RAM. A kiosk doesn't need SDF text rendering. A web app doesn't need DRM/KMS. A headless test doesn't need wgpu.
