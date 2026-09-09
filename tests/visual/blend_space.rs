@@ -356,8 +356,8 @@ fn dark_clear_displays_the_same_in_both_blend_spaces() {
         let clipped = pixel_at(&clipped, W / 2, H / 2, W).expect("center in bounds");
 
         for (path, actual) in [("flat", flat), ("clipped", clipped)] {
-            for channel in 0..3 {
-                let a = actual[channel] as i32;
+            for (channel, &value) in actual.iter().take(3).enumerate() {
+                let a = value as i32;
                 assert!(
                     (a - expected).abs() <= 1,
                     "{format:?} {path} path: channel {channel} read {a}, expected {expected} \
