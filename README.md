@@ -3,7 +3,7 @@
 **Type-safe rendering infrastructure for Rust.**
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
-[![Rust Version](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust Version](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
 
 ---
 
@@ -455,7 +455,7 @@ We're not trying to replace anyone's work. We're trying to solve the rendering p
 git clone https://github.com/lumina-rs/lumina
 cd lumina
 
-# Build (requires Rust 1.88+)
+# Build (requires Rust 1.94+)
 cargo build
 
 # Run tests
