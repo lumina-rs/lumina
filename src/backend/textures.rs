@@ -166,7 +166,7 @@ pub struct TextureManager {
     /// entries not used in the current resolve pass are evicted LRU-first
     /// once the resident bytes exceed the budget.
     #[cfg(feature = "svg")]
-    svg_cache: HashMap<(u64, u32, u32), SvgCacheEntry>,
+    svg_cache: HashMap<(u64, u32, u32), ImageCacheEntry>,
     /// RGBA bytes currently resident in `svg_cache`.
     #[cfg(feature = "svg")]
     svg_cache_bytes: u64,
@@ -175,19 +175,26 @@ pub struct TextureManager {
     /// working set larger than the budget stays fully resident.
     #[cfg(feature = "svg")]
     svg_cache_budget: u64,
-    /// Monotonic resolve-pass counter, advanced by
-    /// [`finish_svg_resolve`](Self::finish_svg_resolve). Cache hits stamp
-    /// their entry with the current value, which is what protects them
-    /// from eviction within the pass.
-    #[cfg(feature = "svg")]
-    svg_pass: u64,
+    /// Decoded raster images keyed by content hash. A bitmap is
+    /// size-independent, so one mipmapped texture serves every display size.
+    /// Bounded by [`raster_cache_budget`](Self::set_raster_cache_budget)
+    /// under the same stale-only LRU rule as `svg_cache`.
+    raster_cache: HashMap<u64, ImageCacheEntry>,
+    /// GPU bytes, mip chains included, currently resident in `raster_cache`.
+    raster_cache_bytes: u64,
+    /// Eviction threshold for `raster_cache` in bytes.
+    raster_cache_budget: u64,
+    /// Monotonic image-resolve-pass counter, advanced by
+    /// [`finish_image_resolve`](Self::finish_image_resolve). Cache hits stamp
+    /// their entry with the current value, which is what protects them from
+    /// eviction within the pass.
+    image_pass: u64,
 }
 
-/// A cached rasterized-SVG texture with LRU bookkeeping.
-#[cfg(feature = "svg")]
-struct SvgCacheEntry {
+/// A cached image texture with LRU bookkeeping.
+struct ImageCacheEntry {
     texture: TextureId,
-    /// GPU size of the texture: width × height × 4 (RGBA8).
+    /// GPU size of the texture, mip chain included.
     bytes: u64,
     /// The resolve pass that last requested this entry.
     last_used: u64,
@@ -198,6 +205,12 @@ struct SvgCacheEntry {
 /// over a large SVG from staying resident forever.
 #[cfg(feature = "svg")]
 const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
+
+/// Default [`raster_cache`](TextureManager) eviction budget. One photo is
+/// tens of megabytes where an icon is tens of kilobytes (a 12 MP image is
+/// 48 MB before its mip chain), so this holds a few no-longer-displayed
+/// photos without letting a browsed album pin VRAM forever.
+const RASTER_CACHE_DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
 
 /// A loaded GPU texture with metadata.
 struct ManagedTexture {
@@ -253,8 +266,10 @@ impl TextureManager {
             svg_cache_bytes: 0,
             #[cfg(feature = "svg")]
             svg_cache_budget: SVG_CACHE_DEFAULT_BUDGET,
-            #[cfg(feature = "svg")]
-            svg_pass: 0,
+            raster_cache: HashMap::new(),
+            raster_cache_bytes: 0,
+            raster_cache_budget: RASTER_CACHE_DEFAULT_BUDGET,
+            image_pass: 0,
         }
     }
 
@@ -691,7 +706,7 @@ impl TextureManager {
     /// so per-frame resolve passes are cheap once an image has been shown at
     /// a size. Entries that fall out of use are evicted once the cache
     /// exceeds its byte budget — see
-    /// [`finish_svg_resolve`](Self::finish_svg_resolve).
+    /// [`finish_image_resolve`](Self::finish_image_resolve).
     ///
     /// `content_hash` must be a hash of `svg_data` (see
     /// [`SvgImageSource`](crate::api::SvgImageSource), which computes it once
@@ -714,7 +729,7 @@ impl TextureManager {
     ) -> Result<TextureId, TextureError> {
         let key = (content_hash, physical_width, physical_height);
         if let Some(entry) = self.svg_cache.get_mut(&key) {
-            entry.last_used = self.svg_pass;
+            entry.last_used = self.image_pass;
             return Ok(entry.texture);
         }
         let id = self.load_svg(
@@ -730,54 +745,119 @@ impl TextureManager {
         let bytes = u64::from(physical_width) * u64::from(physical_height) * 4;
         self.svg_cache.insert(
             key,
-            SvgCacheEntry {
+            ImageCacheEntry {
                 texture: id,
                 bytes,
-                last_used: self.svg_pass,
+                last_used: self.image_pass,
             },
         );
         self.svg_cache_bytes += bytes;
         Ok(id)
     }
 
-    /// Marks the end of an SVG resolve pass: evicts stale cache entries
-    /// beyond the byte budget, LRU-first, and advances the recency clock.
+    /// Decodes an encoded raster image into a mipmapped texture, cached by
+    /// content hash.
     ///
-    /// `Renderer::resolve_svg_images` / `HeadlessContext::resolve_svg_images`
-    /// call this once per pass. Entries requested during the pass that just
+    /// The first call for a `content_hash` decodes and uploads; later calls
+    /// return the existing [`TextureId`], so per-frame resolve passes are
+    /// cheap once an image has been shown. Mipmaps are always generated: a
+    /// photo lands far larger than its display box, and minifying it without
+    /// them shimmers. Entries that fall out of use are evicted once the cache
+    /// exceeds its byte budget — see
+    /// [`finish_image_resolve`](Self::finish_image_resolve).
+    ///
+    /// `content_hash` must be a hash of `bytes` (see
+    /// [`RasterImageSource`](crate::api::RasterImageSource), which computes
+    /// it once at construction).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the bytes are not an image in an
+    /// enabled format.
+    pub fn load_raster_cached(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        content_hash: u64,
+    ) -> Result<TextureId, TextureError> {
+        if let Some(entry) = self.raster_cache.get_mut(&content_hash) {
+            entry.last_used = self.image_pass;
+            return Ok(entry.texture);
+        }
+        let id = self.load_image_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            bytes,
+            Some("Raster image"),
+            TextureOptions { mipmaps: true },
+        )?;
+        let resident = self
+            .textures
+            .get(&id.0)
+            .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
+        self.raster_cache.insert(
+            content_hash,
+            ImageCacheEntry {
+                texture: id,
+                bytes: resident,
+                last_used: self.image_pass,
+            },
+        );
+        self.raster_cache_bytes += resident;
+        Ok(id)
+    }
+
+    /// Marks the end of an image resolve pass: evicts stale entries of both
+    /// image caches beyond their byte budgets, LRU-first, and advances the
+    /// recency clock.
+    ///
+    /// `Renderer::resolve_images` / `HeadlessContext::resolve_images` call
+    /// this once per pass. Entries requested during the pass that just
     /// completed are never evicted, so a live working set larger than the
     /// budget stays resident — the budget bounds only how much
-    /// no-longer-displayed data survives (e.g. sizes minted during a window
-    /// resize over a large SVG).
-    #[cfg(feature = "svg")]
-    pub fn finish_svg_resolve(&mut self) {
-        while self.svg_cache_bytes > self.svg_cache_budget {
-            let stale = self
-                .svg_cache
-                .iter()
-                .filter(|(_, entry)| entry.last_used < self.svg_pass)
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key);
-            let Some(key) = stale else {
-                break;
-            };
-            if let Some(entry) = self.svg_cache.remove(&key) {
-                self.svg_cache_bytes -= entry.bytes;
-                self.textures.remove(&entry.texture.0);
-                self.bind_groups.remove(&entry.texture.0);
-            }
-        }
-        self.svg_pass += 1;
+    /// no-longer-displayed data survives (sizes minted during a window resize
+    /// over a large SVG, photos scrolled out of an album).
+    pub fn finish_image_resolve(&mut self) {
+        #[cfg(feature = "svg")]
+        evict_stale_images(
+            &mut self.svg_cache,
+            &mut self.svg_cache_bytes,
+            self.svg_cache_budget,
+            self.image_pass,
+            &mut self.textures,
+            &mut self.bind_groups,
+        );
+        evict_stale_images(
+            &mut self.raster_cache,
+            &mut self.raster_cache_bytes,
+            self.raster_cache_budget,
+            self.image_pass,
+            &mut self.textures,
+            &mut self.bind_groups,
+        );
+        self.image_pass += 1;
     }
 
     /// Sets the byte budget for stale rasterized-SVG textures (default 16MiB).
     ///
-    /// See [`finish_svg_resolve`](Self::finish_svg_resolve) for the eviction
-    /// contract. Raise it for apps that render large SVG artwork at many
-    /// sizes; the icon sets of a typical UI stay well under the default.
+    /// See [`finish_image_resolve`](Self::finish_image_resolve) for the
+    /// eviction contract. Raise it for apps that render large SVG artwork at
+    /// many sizes; the icon sets of a typical UI stay well under the default.
     #[cfg(feature = "svg")]
     pub fn set_svg_cache_budget(&mut self, bytes: u64) {
         self.svg_cache_budget = bytes;
+    }
+
+    /// Sets the byte budget for stale decoded raster images (default 64MiB).
+    ///
+    /// See [`finish_image_resolve`](Self::finish_image_resolve) for the
+    /// eviction contract. Raise it for a photo browser that flips between
+    /// many large images; lower it on memory-constrained devices.
+    pub fn set_raster_cache_budget(&mut self, bytes: u64) {
+        self.raster_cache_budget = bytes;
     }
 
     /// Re-rasterizes an SVG at a new size or scale factor.
@@ -1175,20 +1255,56 @@ impl TextureManager {
         }
         self.bind_groups.remove(&id.0);
         #[cfg(feature = "svg")]
-        {
-            let mut freed = 0;
-            self.svg_cache.retain(|_, entry| {
-                if entry.texture == id {
-                    freed += entry.bytes;
-                    false
-                } else {
-                    true
-                }
-            });
-            self.svg_cache_bytes -= freed;
-        }
+        forget_cached_image(&mut self.svg_cache, &mut self.svg_cache_bytes, id);
+        forget_cached_image(&mut self.raster_cache, &mut self.raster_cache_bytes, id);
         Ok(())
     }
+}
+
+/// Evicts entries of `cache` not used in the current `pass`, LRU-first,
+/// until its resident bytes fit `budget`, freeing their GPU textures.
+fn evict_stale_images<K: Copy + Eq + std::hash::Hash>(
+    cache: &mut HashMap<K, ImageCacheEntry>,
+    resident: &mut u64,
+    budget: u64,
+    pass: u64,
+    textures: &mut HashMap<u32, ManagedTexture>,
+    bind_groups: &mut HashMap<u32, wgpu::BindGroup>,
+) {
+    while *resident > budget {
+        let stale = cache
+            .iter()
+            .filter(|(_, entry)| entry.last_used < pass)
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| *key);
+        let Some(key) = stale else {
+            break;
+        };
+        if let Some(entry) = cache.remove(&key) {
+            *resident -= entry.bytes;
+            textures.remove(&entry.texture.0);
+            bind_groups.remove(&entry.texture.0);
+        }
+    }
+}
+
+/// Drops the cache entry for a texture removed by other means, keeping the
+/// resident byte count honest.
+fn forget_cached_image<K>(
+    cache: &mut HashMap<K, ImageCacheEntry>,
+    resident: &mut u64,
+    id: TextureId,
+) {
+    let mut freed = 0;
+    cache.retain(|_, entry| {
+        if entry.texture == id {
+            freed += entry.bytes;
+            false
+        } else {
+            true
+        }
+    });
+    *resident -= freed;
 }
 
 /// Information about a loaded texture.
@@ -1203,6 +1319,19 @@ pub struct TextureInfo {
 /// Calculates the number of mip levels for a texture.
 fn calculate_mip_levels(width: u32, height: u32) -> u32 {
     (width.max(height) as f32).log2().floor() as u32 + 1
+}
+
+/// GPU bytes of an RGBA8 texture with `mip_levels` levels: each level halves
+/// both dimensions (never below one texel), so a full chain costs about a
+/// third more than the base level.
+fn mip_chain_bytes(width: u32, height: u32, mip_levels: u32) -> u64 {
+    (0..mip_levels)
+        .map(|level| {
+            let w = u64::from((width >> level).max(1));
+            let h = u64::from((height >> level).max(1));
+            w * h * 4
+        })
+        .sum()
 }
 
 /// Returns bytes per pixel for uncompressed texture formats.
@@ -2593,6 +2722,15 @@ mod tests {
         // max(512, 64) = 512, log2(512) = 9, +1 = 10
         assert_eq!(calculate_mip_levels(512, 64), 10);
         assert_eq!(calculate_mip_levels(64, 512), 10);
+    }
+
+    #[test]
+    fn mip_chain_bytes_sums_every_level() {
+        assert_eq!(mip_chain_bytes(4, 4, 1), 64);
+        // 4×4 + 2×2 + 1×1 texels, 4 bytes each.
+        assert_eq!(mip_chain_bytes(4, 4, 3), (16 + 4 + 1) * 4);
+        // A narrow level clamps to one texel wide, not zero.
+        assert_eq!(mip_chain_bytes(8, 2, 4), (16 + 4 + 2 + 1) * 4);
     }
 
     // ==================== New Error Variant Tests ====================

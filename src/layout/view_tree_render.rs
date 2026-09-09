@@ -8,7 +8,8 @@
 #![allow(clippy::type_complexity)]
 
 use crate::api::{
-    ContinuousAnimation, ForeignTextureId, Quad, Style, SvgImageSource, View, ViewId,
+    ContinuousAnimation, ForeignTextureId, Quad, RasterImageSource, Style, SvgImageSource, View,
+    ViewId,
 };
 
 use super::interaction_state::InteractionContext;
@@ -278,14 +279,14 @@ fn collect_foreign_viewports_recursive(
 }
 
 // ==========================================================================
-// SVG Image Resolution
+// Image Source Resolution
 // ==========================================================================
 
 /// A request to rasterize a view's SVG source at its laid-out physical size.
 ///
-/// Produced by [`ViewTree::collect_svg_image_requests`]. The renderer resolve
+/// Produced by [`ViewTree::collect_svg_image_requests`]. The image resolve
 /// pass rasterizes each request (or hits its content+size cache) and writes
-/// the textures back via [`ViewTree::apply_svg_textures`].
+/// the textures back via [`ViewTree::apply_image_textures`].
 #[derive(Debug, Clone)]
 pub struct SvgImageRequest {
     /// The view carrying the SVG source.
@@ -298,7 +299,48 @@ pub struct SvgImageRequest {
     pub height: u32,
 }
 
+/// A request to decode a view's raster image source.
+///
+/// Produced by [`ViewTree::collect_raster_image_requests`]. Carries no size:
+/// a bitmap decodes once regardless of layout, and `image_fit` places it at
+/// display time. The image resolve pass decodes each request (or hits its
+/// content cache) and writes the textures back via
+/// [`ViewTree::apply_image_textures`].
+#[derive(Debug, Clone)]
+pub struct RasterImageRequest {
+    /// The view carrying the raster source.
+    pub view_id: ViewId,
+    /// The encoded image to decode.
+    pub source: RasterImageSource,
+}
+
 impl ViewTree {
+    /// Collects one decode request per view that has a raster image source,
+    /// from the main tree, every overlay tree, and both screens of an
+    /// in-flight [`ScreenTransition`](super::ScreenTransition).
+    pub fn collect_raster_image_requests(&self) -> Vec<RasterImageRequest> {
+        let mut requests = Vec::new();
+        self.collect_raster_image_requests_into(&mut requests);
+        requests
+    }
+
+    fn collect_raster_image_requests_into(&self, requests: &mut Vec<RasterImageRequest>) {
+        if self.has_root_node() {
+            collect_raster_requests_recursive(self.root(), requests);
+        }
+        for layer in self.overlays() {
+            layer.tree.collect_raster_image_requests_into(requests);
+        }
+        if let Some(screens) = self.screen_transition.as_deref() {
+            screens
+                .outgoing
+                .collect_raster_image_requests_into(requests);
+            screens
+                .incoming
+                .collect_raster_image_requests_into(requests);
+        }
+    }
+
     /// Collects one rasterization request per view that has an SVG source and
     /// a non-zero laid-out size, from the main tree, every overlay tree, and
     /// both screens of an in-flight
@@ -331,29 +373,29 @@ impl ViewTree {
         }
     }
 
-    /// Writes resolved SVG textures into their views' styles (`texture`,
-    /// `texture_mix = 1`, and the source's template flag) so the normal
-    /// image quad path renders them. Walks the main tree, every overlay tree,
-    /// and both screens of an in-flight transition, mirroring
-    /// [`collect_svg_image_requests`](Self::collect_svg_image_requests).
+    /// Writes resolved image textures (SVG or raster) into their views' styles
+    /// (`texture`, `texture_mix = 1`, and the SVG source's template flag) so
+    /// the normal image quad path renders them. Walks the main tree, every
+    /// overlay tree, and both screens of an in-flight transition, mirroring
+    /// the request collectors.
     ///
     /// Returns whether any style actually changed — a steady-state frame
     /// re-applies the same cached textures and reports `false`.
-    pub fn apply_svg_textures(
+    pub fn apply_image_textures(
         &mut self,
         resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
     ) -> bool {
         if resolved.is_empty() {
             return false;
         }
-        let mut changed = apply_svg_textures_recursive(self.root_mut(), resolved);
+        let mut changed = apply_image_textures_recursive(self.root_mut(), resolved);
         for layer in self.overlays_mut() {
-            changed |= layer.tree.apply_svg_textures(resolved);
+            changed |= layer.tree.apply_image_textures(resolved);
         }
         let screens_changed = match self.screen_transition.as_deref_mut() {
             Some(screens) => {
-                let changed = screens.outgoing.apply_svg_textures(resolved)
-                    | screens.incoming.apply_svg_textures(resolved);
+                let changed = screens.outgoing.apply_image_textures(resolved)
+                    | screens.incoming.apply_image_textures(resolved);
                 // The screens' pixels just changed, so anything cached from
                 // them (a snapshot of a screen's rendered image) is stale.
                 if changed {
@@ -402,22 +444,40 @@ fn collect_svg_requests_recursive(
     }
 }
 
-/// Returns whether any view's style changed.
-fn apply_svg_textures_recursive(
+fn collect_raster_requests_recursive(view: &View, requests: &mut Vec<RasterImageRequest>) {
+    if let Some(source) = view.raster_image.as_ref() {
+        requests.push(RasterImageRequest {
+            view_id: view.id(),
+            source: source.clone(),
+        });
+    }
+    for child in &view.children {
+        collect_raster_requests_recursive(child, requests);
+    }
+}
+
+/// Returns whether any view's style changed. A view holds one image source,
+/// so the template flag is the SVG source's when that is the one set, and
+/// off for a raster image.
+fn apply_image_textures_recursive(
     view: &mut View,
     resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
 ) -> bool {
     let mut changed = false;
-    if let Some(source) = view.svg_image.as_ref()
-        && let Some(&texture) = resolved.get(&view.id())
-    {
-        changed = view.style.texture != texture || view.style.texture_mix != 1.0;
+    if let Some(&texture) = resolved.get(&view.id()) {
+        let template = view
+            .svg_image
+            .as_ref()
+            .is_some_and(|source| source.template);
+        changed = view.style.texture != texture
+            || view.style.texture_mix != 1.0
+            || view.style.texture_is_template != template;
         view.style.texture = texture;
         view.style.texture_mix = 1.0;
-        view.style.texture_is_template = source.template;
+        view.style.texture_is_template = template;
     }
     for child in &mut view.children {
-        changed |= apply_svg_textures_recursive(child, resolved);
+        changed |= apply_image_textures_recursive(child, resolved);
     }
     changed
 }
@@ -2599,7 +2659,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod svg_image_tests {
+mod image_source_tests {
     use super::*;
     use crate::api::TextureId;
     use std::collections::HashMap;
@@ -2684,7 +2744,7 @@ mod svg_image_tests {
 
         let mut resolved = HashMap::new();
         resolved.insert(requests[0].view_id, TextureId(9));
-        tree.apply_svg_textures(&resolved);
+        tree.apply_image_textures(&resolved);
 
         let overlay = tree.overlay("popup").expect("overlay present");
         let icon_view = &overlay.tree.root().children[0];
@@ -2726,7 +2786,7 @@ mod svg_image_tests {
         for (i, request) in requests.iter().enumerate() {
             resolved.insert(request.view_id, TextureId(i as u32 + 1));
         }
-        tree.apply_svg_textures(&resolved);
+        tree.apply_image_textures(&resolved);
 
         let screens = tree.screen_transition().expect("transition installed");
         for screen in [&screens.outgoing, &screens.incoming] {
@@ -2750,7 +2810,7 @@ mod svg_image_tests {
         assert_eq!(requests.len(), 1);
         let mut resolved = HashMap::new();
         resolved.insert(requests[0].view_id, TextureId(7));
-        tree.apply_svg_textures(&resolved);
+        tree.apply_image_textures(&resolved);
 
         let svg_view = &tree.root().children[0];
         assert_eq!(svg_view.style.texture, TextureId(7));
@@ -2760,5 +2820,78 @@ mod svg_image_tests {
         let plain_view = &tree.root().children[1];
         assert_eq!(plain_view.style.texture, TextureId(0));
         assert_eq!(plain_view.style.texture_mix, 0.0);
+    }
+
+    const PNG_BYTES: &[u8] = b"pretend these are PNG bytes";
+
+    fn photo() -> View {
+        View::new()
+            .raster_image(PNG_BYTES)
+            .with_style(|s| s.width(80.0).height(60.0))
+    }
+
+    #[test]
+    fn raster_collect_covers_main_overlay_and_screen_trees() {
+        use crate::api::Transition;
+        use crate::layout::{NavDirection, OverlayLayer, ScreenTransition, ScreenTransitionStyle};
+
+        let laid_out = |root: View| {
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(200.0, 200.0).expect("layout");
+            tree
+        };
+        let mut tree = laid_out(
+            View::new()
+                .with_style(|s| s.width(200.0).height(200.0))
+                .child(photo())
+                .child(View::new()),
+        );
+        tree.set_overlay(OverlayLayer::new(
+            "popup",
+            laid_out(View::new().child(photo())),
+        ));
+        tree.begin_screen_transition(ScreenTransition::new(
+            laid_out(View::new().child(photo())),
+            laid_out(View::new().child(photo())),
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        ));
+
+        let requests = tree.collect_raster_image_requests();
+        assert_eq!(requests.len(), 4, "main, overlay, and both screens");
+        assert!(requests.iter().all(|r| &*r.source.data == PNG_BYTES));
+        assert!(tree.collect_svg_image_requests(1.0).is_empty());
+    }
+
+    #[test]
+    fn raster_apply_writes_texture_without_template() {
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0))
+            .child(photo())
+            .child(icon(48.0));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let raster = tree.collect_raster_image_requests();
+        let svg = tree.collect_svg_image_requests(1.0);
+        assert_eq!((raster.len(), svg.len()), (1, 1));
+        let mut resolved = HashMap::new();
+        resolved.insert(raster[0].view_id, TextureId(3));
+        resolved.insert(svg[0].view_id, TextureId(4));
+        assert!(tree.apply_image_textures(&resolved));
+
+        let photo_view = &tree.root().children[0];
+        assert_eq!(photo_view.style.texture, TextureId(3));
+        assert_eq!(photo_view.style.texture_mix, 1.0);
+        assert!(!photo_view.style.texture_is_template);
+        let icon_view = &tree.root().children[1];
+        assert_eq!(icon_view.style.texture, TextureId(4));
+        assert!(icon_view.style.texture_is_template);
+
+        assert!(
+            !tree.apply_image_textures(&resolved),
+            "re-applying the same textures is a steady-state no-op"
+        );
     }
 }

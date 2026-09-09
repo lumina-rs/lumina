@@ -426,7 +426,7 @@ fn svg_image_view_resolves_and_renders_tinted() {
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(100.0, 100.0).expect("layout");
 
-    ctx.resolve_svg_images(&mut tree, 1.0);
+    ctx.resolve_images(&mut tree, 1.0);
 
     let pixels = ctx
         .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
@@ -485,13 +485,13 @@ fn svg_cache_evicts_stale_lru_within_budget() {
 
     // Pass 1: only the 32px entry exists — under budget, survives.
     let small = load(&mut textures, 32);
-    textures.finish_svg_resolve();
+    textures.finish_image_resolve();
     assert!(textures.dimensions(small).is_some());
 
     // Pass 2: a 40px entry pushes the total to 10496B — the stale 32px
     // entry is evicted, the just-used 40px entry stays.
     let large = load(&mut textures, 40);
-    textures.finish_svg_resolve();
+    textures.finish_image_resolve();
     assert!(
         textures.dimensions(small).is_none(),
         "stale over-budget entry must be evicted and its GPU texture freed"
@@ -505,7 +505,7 @@ fn svg_cache_evicts_stale_lru_within_budget() {
     // but both were used this pass — neither may be evicted.
     let resmall = load(&mut textures, 32);
     let relarge = load(&mut textures, 40);
-    textures.finish_svg_resolve();
+    textures.finish_image_resolve();
     assert_ne!(
         resmall, small,
         "an evicted size re-rasterizes to a fresh texture"
@@ -513,6 +513,189 @@ fn svg_cache_evicts_stale_lru_within_budget() {
     assert_eq!(relarge, large, "the resident size is a cache hit");
     assert!(textures.dimensions(resmall).is_some());
     assert!(textures.dimensions(relarge).is_some());
+}
+
+/// The checked-in raster fixtures: one image encoded twice. Both decode to
+/// 96×64 with a white disc on the left, a green block on the right, and a
+/// dark band along the bottom edge.
+const FIXTURE_PNG: &[u8] = include_bytes!("fixtures/images/gradient_shapes.png");
+const FIXTURE_WEBP: &[u8] = include_bytes!("fixtures/images/gradient_shapes.webp");
+
+/// Equal content shares one raster texture; different content does not.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn raster_cache_reuses_texture_for_equal_content() {
+    use lumina::TextureManager;
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+
+    let first = textures
+        .load_raster_cached(ctx.device(), ctx.queue(), layout, FIXTURE_PNG, 1)
+        .expect("decode png");
+    let again = textures
+        .load_raster_cached(ctx.device(), ctx.queue(), layout, FIXTURE_PNG, 1)
+        .expect("cache hit");
+    assert_eq!(first, again, "same content hash must reuse the texture");
+    assert_eq!(textures.len(), 1, "a cache hit uploads nothing");
+    assert_eq!(
+        textures.dimensions(first),
+        Some((96, 64)),
+        "decoded at native size"
+    );
+
+    let other = textures
+        .load_raster_cached(ctx.device(), ctx.queue(), layout, FIXTURE_WEBP, 2)
+        .expect("decode webp — the explicit decoder list must include it");
+    assert_ne!(first, other, "different content decodes its own texture");
+    assert_eq!(textures.dimensions(other), Some((96, 64)));
+}
+
+/// Stale raster entries beyond the byte budget are evicted LRU-first;
+/// entries used in the current pass survive even over budget.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn raster_cache_evicts_stale_lru_within_budget() {
+    use lumina::TextureManager;
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+    // Each 96×64 fixture costs 32,764 B with its seven mip levels: room for
+    // one, not two.
+    textures.set_raster_cache_budget(40_000);
+
+    let load = |t: &mut TextureManager, bytes: &[u8], hash: u64| {
+        t.load_raster_cached(ctx.device(), ctx.queue(), layout, bytes, hash)
+            .expect("decode")
+    };
+
+    // Pass 1: only the PNG exists — under budget, survives.
+    let png = load(&mut textures, FIXTURE_PNG, 1);
+    textures.finish_image_resolve();
+    assert!(textures.dimensions(png).is_some());
+
+    // Pass 2: the WebP pushes the total over budget — the stale PNG is
+    // evicted, the just-used WebP stays.
+    let webp = load(&mut textures, FIXTURE_WEBP, 2);
+    textures.finish_image_resolve();
+    assert!(
+        textures.dimensions(png).is_none(),
+        "stale over-budget entry must be evicted and its GPU texture freed"
+    );
+    assert!(
+        textures.dimensions(webp).is_some(),
+        "the current pass's entry must survive"
+    );
+
+    // Pass 3: both requested in one pass. Over budget, but both were used
+    // this pass — neither may be evicted.
+    let repng = load(&mut textures, FIXTURE_PNG, 1);
+    let rewebp = load(&mut textures, FIXTURE_WEBP, 2);
+    textures.finish_image_resolve();
+    assert_ne!(repng, png, "an evicted image re-decodes to a fresh texture");
+    assert_eq!(rewebp, webp, "the resident image is a cache hit");
+    assert!(textures.dimensions(repng).is_some());
+    assert!(textures.dimensions(rewebp).is_some());
+}
+
+/// A view's raster source resolves after layout and renders its pixels.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+#[cfg(feature = "text")]
+fn raster_image_view_resolves_and_renders() {
+    use lumina::{View, ViewTree};
+
+    let config = HeadlessConfig::new(100, 100).software();
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let root = View::new()
+        .with_style(|s| s.width(100.0).height(100.0))
+        .child(
+            View::new()
+                .raster_image(FIXTURE_PNG)
+                .with_style(|s| s.width(96.0).height(64.0)),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(100.0, 100.0).expect("layout");
+
+    ctx.resolve_images(&mut tree, 1.0);
+
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .expect("render");
+    let at = |x: u32, y: u32| common::pixel_at(&pixels, x, y, 100).expect("in bounds");
+
+    let disc = at(28, 32);
+    assert!(
+        disc[0] > 220 && disc[1] > 220 && disc[2] > 220,
+        "the fixture's white disc should render at its center, got {disc:?}"
+    );
+    let block = at(74, 32);
+    assert!(
+        block[1] > 150 && block[0] < 120 && block[2] < 120,
+        "the fixture's green block should render, got {block:?}"
+    );
+    let outside = at(90, 90);
+    assert!(
+        outside[0] < 30 && outside[1] < 30 && outside[2] < 30,
+        "outside the image the clear color shows through, got {outside:?}"
+    );
+}
+
+/// Bytes that do not decode leave the view rendering only its background.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+#[cfg(feature = "text")]
+fn raster_image_decode_failure_renders_background_only() {
+    use lumina::{View, ViewTree};
+
+    let config = HeadlessConfig::new(100, 100).software();
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let root = View::new()
+        .with_style(|s| s.width(100.0).height(100.0))
+        .child(
+            View::new()
+                .raster_image(b"definitely not an image".as_slice())
+                .with_style(|s| {
+                    s.width(60.0)
+                        .height(60.0)
+                        .background(Color::srgb(1.0, 0.0, 0.0))
+                }),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(100.0, 100.0).expect("layout");
+
+    let textures_before = ctx.textures().len();
+    ctx.resolve_images(&mut tree, 1.0);
+    assert_eq!(
+        ctx.textures().len(),
+        textures_before,
+        "a failed decode must not leave a texture behind"
+    );
+
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .expect("render");
+    let center = common::pixel_at(&pixels, 30, 30, 100).expect("in bounds");
+    assert!(
+        center[0] > 200 && center[1] < 50 && center[2] < 50,
+        "the view's own background should show, got {center:?}"
+    );
 }
 
 /// Styles are rebuilt every frame and hand their gradient to the buffer each

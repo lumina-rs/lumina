@@ -74,6 +74,7 @@ pub mod gradients;
 #[cfg(feature = "hdr")]
 pub mod hdr_resolve;
 pub mod headless;
+mod image_resolve;
 pub mod materials;
 pub mod pipelines;
 pub mod polygon_buffer;

@@ -2214,41 +2214,27 @@ impl<'window> Renderer<'window> {
         ))
     }
 
-    /// Rasterizes every [`View::svg_image`](crate::View::svg_image) in the
-    /// tree at its laid-out physical size and writes the textures into the
-    /// views' styles.
+    /// Resolves every image source in the tree to a texture and writes it
+    /// into the view's style: [`View::raster_image`](crate::View::raster_image)
+    /// bytes are decoded once at native size, and
+    /// [`View::svg_image`](crate::View::svg_image) sources are rasterized at
+    /// their laid-out physical size.
     ///
     /// Call after [`layout_view_tree`](Self::layout_view_tree) each frame,
-    /// before quads are generated. Rasterization is cached by content and
-    /// size, so steady-state frames only walk the tree and hit the cache.
-    /// Views whose SVG fails to parse are skipped with a warning and render
+    /// before quads are generated. Results are cached by content (and size,
+    /// for SVG), so steady-state frames only walk the tree and hit the cache.
+    /// Views whose bytes fail to decode are skipped with a warning and render
     /// no image.
-    #[cfg(feature = "svg")]
-    pub fn resolve_svg_images(&mut self, tree: &mut crate::layout::ViewTree) {
-        let requests = tree.collect_svg_image_requests(self.scale_factor());
-        if !requests.is_empty()
-            && let Some(layout) = self.compositor.texture_bind_group_layout()
-        {
-            let mut resolved = std::collections::HashMap::new();
-            for request in requests {
-                match self.textures.load_svg_cached(
-                    &self.device,
-                    &self.queue,
-                    layout,
-                    &request.source.data,
-                    request.source.hash,
-                    request.width,
-                    request.height,
-                ) {
-                    Ok(id) => {
-                        resolved.insert(request.view_id, id);
-                    }
-                    Err(e) => tracing::warn!("SVG image rasterization failed: {e}"),
-                }
-            }
-            tree.apply_svg_textures(&resolved);
-        }
-        self.textures.finish_svg_resolve();
+    pub fn resolve_images(&mut self, tree: &mut crate::layout::ViewTree) {
+        let scale = self.scale_factor();
+        super::image_resolve::resolve_images(
+            &mut self.textures,
+            &self.device,
+            &self.queue,
+            self.compositor.texture_bind_group_layout(),
+            tree,
+            scale,
+        );
     }
 
     /// Loads a texture from encoded image bytes (PNG, JPEG, BMP, GIF, TIFF, etc.).
