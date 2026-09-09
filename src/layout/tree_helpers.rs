@@ -361,7 +361,7 @@ pub fn build_node_recursive_with_reuse(
 ///
 /// Same as [`build_node_recursive_with_reuse`] but also applies text measurement
 /// constraints as min_size.
-pub fn build_node_with_text_recursive_with_reuse(
+pub(super) fn build_node_with_text_recursive_with_reuse(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
