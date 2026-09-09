@@ -1481,12 +1481,27 @@ impl ViewTree {
                 }
             }
 
+            // A child closes with its parent even while the resolver still
+            // declares it.
+            let closing: HashSet<String> = self
+                .overlays
+                .iter()
+                .filter(|o| o.is_closing)
+                .map(|o| o.key.clone())
+                .collect();
+            for o in self.overlays.iter_mut() {
+                if !o.is_closing && o.parent.as_ref().is_some_and(|p| closing.contains(p)) {
+                    o.is_closing = true;
+                }
+            }
+
             // Keep declared overlays, in-flight exits, and manually-managed
             // overlays. Settled exits are removed by `update_overlay_animations`
             // once `is_closing && animation_progress < 0.01`.
             self.overlays.retain(|o| {
                 active_keys.contains(&o.key) || o.is_closing || !was_resolver.contains(&o.key)
             });
+            self.drop_orphaned_overlays();
 
             // Update the set of resolver-managed keys.
             self.resolver_overlay_keys = active_keys;
@@ -3112,6 +3127,7 @@ impl ViewTree {
                 index += 1;
             }
         }
+        self.drop_orphaned_overlays();
 
         any_animating
     }
@@ -3600,6 +3616,18 @@ impl ViewTree {
     /// tree.set_overlay(OverlayLayer::new("my-modal", modal_tree).as_modal(0.5));
     /// ```
     pub fn set_overlay(&mut self, mut layer: OverlayLayer) {
+        // A child cannot exist without its parent: a registration that
+        // outlived the content it sat in still declares a layer, and that
+        // layer must not come back on its own.
+        if let Some(p) = layer.parent.as_deref()
+            && !self.overlays.iter().any(|o| o.key == p)
+        {
+            if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
+                let stale = self.overlays.remove(pos);
+                self.absorb_dropped_overlay_presence(&stale.tree);
+            }
+            return;
+        }
         // Overlays render into the same framebuffer as this tree, so they
         // share its device pixel grid. Resolvers build overlay trees fresh
         // (scale factor at its 1.0 default), and without the real scale the
@@ -3678,14 +3706,72 @@ impl ViewTree {
             self.overlays[pos] = layer;
         } else {
             layer.tree.motion_preference = self.motion_preference;
-            // Insert sorted by z_index (stable: equal z_index preserves insertion order)
-            let z = layer.z_index;
-            let insert_pos = self
+            // A child goes directly above its parent's subtree, so it paints
+            // over the parent and under anything opened later; a top-level
+            // layer sorts by z-index (stable: equal z keeps insertion order).
+            let insert_pos = match layer
+                .parent
+                .as_deref()
+                .and_then(|p| self.overlay_subtree_end(p))
+            {
+                Some(end) => end,
+                None => {
+                    let z = layer.z_index;
+                    self.overlays
+                        .iter()
+                        .position(|o| o.z_index > z)
+                        .unwrap_or(self.overlays.len())
+                }
+            };
+            self.overlays.insert(insert_pos, layer);
+        }
+    }
+
+    /// The index just past `parent_key` and every layer descending from it,
+    /// or `None` when no such layer exists.
+    fn overlay_subtree_end(&self, parent_key: &str) -> Option<usize> {
+        let start = self.overlays.iter().position(|o| o.key == parent_key)?;
+        let mut end = start + 1;
+        while end < self.overlays.len()
+            && self.overlay_descends_from(&self.overlays[end], parent_key)
+        {
+            end += 1;
+        }
+        Some(end)
+    }
+
+    fn overlay_descends_from(&self, layer: &OverlayLayer, ancestor: &str) -> bool {
+        let mut parent = layer.parent.as_deref();
+        for _ in 0..16 {
+            match parent {
+                Some(p) if p == ancestor => return true,
+                Some(p) => {
+                    parent = self
+                        .overlays
+                        .iter()
+                        .find(|o| o.key == p)
+                        .and_then(|o| o.parent.as_deref());
+                }
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Drops every layer whose parent layer is gone. A child rides its parent
+    /// out and must not outlive it.
+    fn drop_orphaned_overlays(&mut self) {
+        loop {
+            let keys: HashSet<String> = self.overlays.iter().map(|o| o.key.clone()).collect();
+            let Some(index) = self
                 .overlays
                 .iter()
-                .position(|o| o.z_index > z)
-                .unwrap_or(self.overlays.len());
-            self.overlays.insert(insert_pos, layer);
+                .position(|o| o.parent.as_ref().is_some_and(|p| !keys.contains(p)))
+            else {
+                return;
+            };
+            let layer = self.overlays.remove(index);
+            self.absorb_dropped_overlay_presence(&layer.tree);
         }
     }
 
@@ -3731,6 +3817,7 @@ impl ViewTree {
         if let Some(pos) = self.overlays.iter().position(|o| o.key == key) {
             let layer = self.overlays.remove(pos);
             self.absorb_dropped_overlay_presence(&layer.tree);
+            self.drop_orphaned_overlays();
             Some(layer)
         } else {
             None

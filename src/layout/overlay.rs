@@ -290,6 +290,13 @@ pub struct OverlayLayer {
     /// [`ViewTree::set_overlay`](super::ViewTree::set_overlay) — the
     /// registration's signal is the source of truth during a drag.
     pub interactive_dismiss: Option<InteractiveDismiss>,
+
+    /// The layer this one was opened from, when its registration lives in
+    /// that layer's tree rather than the main tree — a dropdown inside a
+    /// modal. The child is a top-level layer like any other, but it sits
+    /// directly above its parent, closes with it, and rides the parent's
+    /// entry and exit transform.
+    pub parent: Option<String>,
 }
 
 /// Below this settled progress a slow-released dismiss drag closes the overlay;
@@ -329,6 +336,7 @@ impl std::fmt::Debug for OverlayLayer {
             .field("animation_progress", &self.animation_progress)
             .field("is_closing", &self.is_closing)
             .field("interactive_dismiss", &self.interactive_dismiss)
+            .field("parent", &self.parent)
             .finish()
     }
 }
@@ -364,7 +372,14 @@ impl OverlayLayer {
             animation_progress: 0.0,
             is_closing: false,
             interactive_dismiss: None,
+            parent: None,
         }
+    }
+
+    /// Marks this layer as opened from `parent`; see [`OverlayLayer::parent`].
+    pub fn parent(mut self, parent: impl Into<String>) -> Self {
+        self.parent = Some(parent.into());
+        self
     }
 
     /// Sets the z-index for overlay ordering.

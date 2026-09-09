@@ -555,6 +555,52 @@ fn display_target(
     display
 }
 
+/// Each overlay layer's pose this frame, in layer order. A layer opened from
+/// another ([`OverlayLayer::parent`](crate::layout::OverlayLayer::parent))
+/// rides its parent's pose on top of its own, so a dropdown fades and slides
+/// with the modal that opened it. Parents precede their children in the
+/// layer list, so a parent's pose is final by the time its child composes
+/// with it.
+fn overlay_poses(
+    tree: &crate::layout::ViewTree,
+    viewport_w: f32,
+    viewport_h: f32,
+    z_step: f32,
+) -> Vec<crate::layout::LayerTransform> {
+    use crate::layout::LayerTransform;
+    let layers: Vec<&crate::layout::OverlayLayer> = tree.overlays().collect();
+    let mut poses: Vec<LayerTransform> = Vec::with_capacity(layers.len());
+    for (i, overlay) in layers.iter().enumerate() {
+        let transition = overlay.current_transition();
+        let (opacity, scale, offset_x, offset_y) =
+            transition.interpolate(overlay.animation_progress);
+        let bounds = overlay
+            .tree
+            .cached_bounds()
+            .unwrap_or(crate::layout::Rect::new(0.0, 0.0, viewport_w, viewport_h));
+        let own = LayerTransform {
+            scale: LayerTransform::uniform_scale(scale),
+            anchor: [
+                bounds.x + bounds.width * transition.scale_anchor[0],
+                bounds.y + bounds.height * transition.scale_anchor[1],
+            ],
+            offset: [offset_x, offset_y],
+            opacity,
+            z_offset: z_step * (i + 1) as f32 + 1.0,
+        };
+        let parent = overlay
+            .parent
+            .as_deref()
+            .and_then(|p| layers.iter().position(|l| l.key == p))
+            .filter(|&pi| pi < i);
+        poses.push(match parent {
+            Some(pi) => own.within(&poses[pi]),
+            None => own,
+        });
+    }
+    poses
+}
+
 impl<'window> Renderer<'window> {
     /// Creates a new renderer attached to a window.
     ///
@@ -3269,7 +3315,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         animated: bool,
     ) {
         use crate::api::Style;
-        use crate::layout::LayerTransform;
 
         // Z-offset between overlay layers (1000 provides room for complex UIs)
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
@@ -3298,14 +3343,11 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.queue_scene_text(se_text);
         }
 
+        let poses = overlay_poses(tree, viewport_w, viewport_h, OVERLAY_Z_OFFSET);
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
-
-            // Get transition values for current animation progress
-            let transition = overlay.current_transition();
-            let (opacity, scale, offset_x, offset_y) =
-                transition.interpolate(overlay.animation_progress);
-            let scale_anchor = transition.scale_anchor;
+            let xform = poses[i];
+            let opacity = xform.opacity;
 
             // Skip rendering if fully transparent
             if opacity < 0.001 {
@@ -3347,25 +3389,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                     .generate_animated_render_data(&self.renderer.interaction_state)
             } else {
                 overlay.tree.generate_render_data()
-            };
-
-            // Compute overlay bounds for scale anchor calculation
-            // Use cached bounds or fallback to viewport if layout hasn't run
-            let overlay_bounds = overlay
-                .tree
-                .cached_bounds()
-                .unwrap_or(crate::layout::Rect::new(0.0, 0.0, viewport_w, viewport_h));
-            let anchor_x = overlay_bounds.x + overlay_bounds.width * scale_anchor[0];
-            let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
-
-            // Offset z-indices for overlay content (+1 to be above backdrop)
-            let z_offset = base_z + 1.0;
-            let xform = LayerTransform {
-                scale: LayerTransform::uniform_scale(scale),
-                anchor: [anchor_x, anchor_y],
-                offset: [offset_x, offset_y],
-                opacity,
-                z_offset,
             };
 
             // Apply transforms to quads
@@ -3456,13 +3479,11 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.queue_scene_text(se_text);
         }
 
+        let poses = overlay_poses(tree, viewport_w, viewport_h, OVERLAY_Z_OFFSET);
         for (i, overlay) in tree.overlays_mut().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
-
-            let transition = overlay.current_transition();
-            let (opacity, scale, offset_x, offset_y) =
-                transition.interpolate(overlay.animation_progress);
-            let scale_anchor = transition.scale_anchor;
+            let xform = poses[i];
+            let opacity = xform.opacity;
 
             if opacity < 0.001 {
                 continue;
@@ -3516,22 +3537,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 .generate_clipped_scene_for_overlay(&self.renderer.interaction_state, 1.0);
             let content_groups = scene.quad_groups;
             let content_text = scene.text;
-
-            let overlay_bounds = overlay
-                .tree
-                .cached_bounds()
-                .unwrap_or(crate::layout::Rect::new(0.0, 0.0, viewport_w, viewport_h));
-            let anchor_x = overlay_bounds.x + overlay_bounds.width * scale_anchor[0];
-            let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
-
-            let z_offset = base_z + 1.0;
-            let xform = LayerTransform {
-                scale: LayerTransform::uniform_scale(scale),
-                anchor: [anchor_x, anchor_y],
-                offset: [offset_x, offset_y],
-                opacity,
-                z_offset,
-            };
 
             // 3. Push each clipped group with overlay transforms applied
             if let Some(ref mut groups) = self.clipped_groups {

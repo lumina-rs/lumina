@@ -62,6 +62,35 @@ impl LayerTransform {
     /// Mirrors the `(scale - 1.0).abs() > 0.001` guard the overlay paths have
     /// always used: below this threshold the scale branch is skipped entirely
     /// so unscaled layers don't accumulate floating-point drift.
+    /// This transform applied inside `parent`: a point lands where
+    /// `parent(self(p))` puts it. Scales and opacities multiply, and the
+    /// offset absorbs the parent's scaling of this layer's anchor and offset,
+    /// so the result is again a scale about this layer's own anchor plus an
+    /// offset. The z offset stays this layer's.
+    pub fn within(&self, parent: &Self) -> Self {
+        let mut scale = [0.0; 2];
+        let mut offset = [0.0; 2];
+        for axis in 0..2 {
+            let (sp, sc) = (parent.scale[axis], self.scale[axis]);
+            let (ap, ac) = (parent.anchor[axis], self.anchor[axis]);
+            let s = sp * sc;
+            // parent(self(p)) = p * s + k
+            let k = ap * (1.0 - sp)
+                + ac * sp * (1.0 - sc)
+                + self.offset[axis] * sp
+                + parent.offset[axis];
+            scale[axis] = s;
+            offset[axis] = k - ac * (1.0 - s);
+        }
+        Self {
+            scale,
+            anchor: self.anchor,
+            offset,
+            opacity: self.opacity * parent.opacity,
+            z_offset: self.z_offset,
+        }
+    }
+
     #[inline]
     fn has_scale(&self) -> bool {
         (self.scale[0] - 1.0).abs() > 0.001 || (self.scale[1] - 1.0).abs() > 0.001
@@ -522,5 +551,38 @@ mod tests {
         };
         t.apply_clip(&mut group);
         assert_eq!(group.clip_rect.unwrap(), [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn within_lands_points_where_parent_then_child_would() {
+        let parent = LayerTransform {
+            scale: [0.5, 0.5],
+            anchor: [100.0, 100.0],
+            offset: [10.0, -4.0],
+            opacity: 0.5,
+            z_offset: 1001.0,
+        };
+        let child = LayerTransform {
+            scale: [2.0, 2.0],
+            anchor: [20.0, 40.0],
+            offset: [5.0, 5.0],
+            opacity: 0.8,
+            z_offset: 2001.0,
+        };
+        let map = |t: &LayerTransform, p: [f32; 2]| {
+            [
+                t.anchor[0] + (p[0] - t.anchor[0]) * t.scale[0] + t.offset[0],
+                t.anchor[1] + (p[1] - t.anchor[1]) * t.scale[1] + t.offset[1],
+            ]
+        };
+        let composed = child.within(&parent);
+        for p in [[30.0, 50.0], [0.0, 0.0], [200.0, -30.0]] {
+            let direct = map(&parent, map(&child, p));
+            let via = map(&composed, p);
+            assert!((direct[0] - via[0]).abs() < 1e-3 && (direct[1] - via[1]).abs() < 1e-3);
+        }
+        assert_eq!(composed.scale, [1.0, 1.0]);
+        assert!((composed.opacity - 0.4).abs() < 1e-6);
+        assert_eq!(composed.z_offset, 2001.0, "the child keeps its own z band");
     }
 }

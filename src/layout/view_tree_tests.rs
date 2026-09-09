@@ -2804,6 +2804,111 @@ fn overlay_iterator_returns_in_order() {
 }
 
 #[test]
+fn child_overlay_sits_directly_above_its_parent() {
+    use crate::layout::OverlayLayer;
+
+    let layer = |key: &str| OverlayLayer::new(key, ViewTree::new(View::new()).unwrap());
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay(layer("modal"));
+    tree.set_overlay(layer("toast"));
+    tree.set_overlay(layer("dd").parent("modal"));
+    tree.set_overlay(layer("dd2").parent("modal"));
+    tree.set_overlay(layer("sub").parent("dd"));
+
+    let keys: Vec<_> = tree.overlays().map(|o| o.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec!["modal", "dd", "sub", "dd2", "toast"],
+        "children paint over their parent and under layers opened later"
+    );
+}
+
+#[test]
+fn removing_a_parent_overlay_drops_its_children() {
+    use crate::layout::OverlayLayer;
+
+    let layer = |key: &str| OverlayLayer::new(key, ViewTree::new(View::new()).unwrap());
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay(layer("modal"));
+    tree.set_overlay(layer("dd").parent("modal"));
+    tree.set_overlay(layer("sub").parent("dd"));
+    tree.set_overlay(layer("toast"));
+
+    tree.remove_overlay("modal");
+    let keys: Vec<_> = tree.overlays().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, vec!["toast"], "a child does not outlive its parent");
+}
+
+#[test]
+fn child_overlay_closes_and_leaves_with_its_parent() {
+    use crate::layout::{OverlayLayer, OverlayResolver};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Declares exactly the keys it is told to, `dd` as a child of `modal`.
+    struct Declaring(Rc<RefCell<Vec<&'static str>>>);
+    impl OverlayResolver for Declaring {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _measurer: &mut dyn TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            self.0
+                .borrow()
+                .iter()
+                .map(|key| {
+                    let layer = OverlayLayer::new(*key, ViewTree::new(View::new()).unwrap());
+                    if *key == "dd" {
+                        layer.parent("modal")
+                    } else {
+                        layer
+                    }
+                })
+                .collect()
+        }
+    }
+
+    let declared = Rc::new(RefCell::new(vec!["modal", "dd"]));
+    let mut tree =
+        ViewTree::new(View::new().style(Style::new().width(800.0).height(600.0))).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(Declaring(declared.clone()))));
+    let mut m = MockMeasurer;
+    tree.compute_layout_with_text(800.0, 600.0, &mut m).unwrap();
+    let keys: Vec<_> = tree.overlays().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, vec!["modal", "dd"]);
+
+    // The modal's content is gone, but its dropdown's registration — as a
+    // stale one would — still declares the child.
+    *declared.borrow_mut() = vec!["dd"];
+    tree.compute_layout_with_text(800.0, 600.0, &mut m).unwrap();
+    let closing: Vec<_> = tree
+        .overlays()
+        .map(|o| (o.key.as_str(), o.is_closing))
+        .collect();
+    assert_eq!(
+        closing,
+        vec![("modal", true), ("dd", true)],
+        "the child exits with its parent although it is still declared"
+    );
+
+    // The parent's exit completes and takes the child with it, and the stale
+    // declaration must not bring the child back on a later frame.
+    for _ in 0..600 {
+        tree.update_overlay_animations(1.0 / 60.0);
+        if tree.overlays().next().is_none() {
+            break;
+        }
+    }
+    assert!(tree.overlays().next().is_none(), "both layers are gone");
+    tree.compute_layout_with_text(800.0, 600.0, &mut m).unwrap();
+    assert!(
+        tree.overlays().next().is_none(),
+        "a child declared without its parent is not a layer"
+    );
+}
+
+#[test]
 fn backdrop_dim_creates_correct_config() {
     use crate::layout::Backdrop;
 
