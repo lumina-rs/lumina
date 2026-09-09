@@ -93,7 +93,7 @@ pub use types::{
     ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;
-pub use view_tree_render::{ForeignViewport, SvgImageRequest};
+pub use view_tree_render::{ForeignViewport, RasterImageRequest, SvgImageRequest};
 #[cfg(feature = "text")]
 pub(crate) use view_tree_scene::strip_all_scroll_keys;
 pub use view_tree_winit::{EventResponse, FocusedIme};

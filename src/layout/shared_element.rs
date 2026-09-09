@@ -1153,11 +1153,12 @@ pub(super) fn refresh_screen_morph_fragments(
 ///
 /// The match-time freeze runs inside the layout pass, where GPU-side work is
 /// out of reach — so an endpoint whose subtree carries an
-/// [`svg_image`](crate::View::svg_image) froze before the resolve pass could
-/// rasterize it, and holds template rects with no texture. Retaking the freeze
-/// after that pass is the only way the hero flies with its icons; the resolve
-/// calls this exactly when it wrote a texture a screen tree didn't already
-/// have, so a steady-state frame still pays nothing.
+/// [`svg_image`](crate::View::svg_image) or
+/// [`raster_image`](crate::View::raster_image) froze before the image resolve
+/// pass could produce its texture, and holds bare rects with none. Retaking
+/// the freeze after that pass is the only way the hero flies with its images;
+/// the resolve calls this exactly when it wrote a texture a screen tree didn't
+/// already have, so a steady-state frame still pays nothing.
 pub(super) fn rebind_screen_morph_fragments(
     transition: &mut SharedElementTransition,
     screens: &mut super::screen_transition::ScreenTransition,

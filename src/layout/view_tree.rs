@@ -4142,7 +4142,7 @@ impl ViewTree {
     /// Re-freezes screen-synced morph endpoints from the live screen trees,
     /// regenerating their fragments first.
     ///
-    /// Called by [`apply_svg_textures`](Self::apply_svg_textures) when the
+    /// Called by [`apply_image_textures`](Self::apply_image_textures) when the
     /// resolve pass wrote a texture into a screen tree: those trees are frozen
     /// into morph endpoints during the layout pass, one step before anything
     /// could be rasterized. A no-op without a screen-synced morph in flight.

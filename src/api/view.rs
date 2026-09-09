@@ -551,6 +551,10 @@ pub struct View {
     /// pass (None for most views to save memory).
     pub(crate) svg_image: Option<SvgImageSource>,
 
+    /// Encoded raster image decoded by the post-layout resolve pass (None for
+    /// most views to save memory).
+    pub(crate) raster_image: Option<RasterImageSource>,
+
     /// Internal marker: this view's children form a keyed collection.
     /// When true, the engine applies LIS-based diffing instead of positional matching.
     /// Set by `for_each()` and `for_count()`.
@@ -569,8 +573,8 @@ pub struct ViewId(pub u64);
 
 /// An SVG source rasterized at the view's laid-out size.
 ///
-/// Set by [`View::svg_image`]. After layout, a resolve pass
-/// (`Renderer::resolve_svg_images` / `HeadlessContext::resolve_svg_images`)
+/// Set by [`View::svg_image`]. After layout, the image resolve pass
+/// (`Renderer::resolve_images` / `HeadlessContext::resolve_images`)
 /// rasterizes the SVG at the node's physical pixel size, caches the result by
 /// content and size, and writes the texture into the view's style — so the
 /// image is crisp at any display size and DPI.
@@ -584,6 +588,33 @@ pub struct SvgImageSource {
     /// Monochrome template: the SVG's alpha acts as a stencil and the tint
     /// comes from the view's `background` color (pass white-filled bytes).
     pub template: bool,
+}
+
+/// Encoded raster image bytes (PNG, JPEG, WebP, GIF, BMP, TIFF, ...) shown
+/// by a view.
+///
+/// Set by [`View::raster_image`]. After layout, the image resolve pass
+/// (`Renderer::resolve_images` / `HeadlessContext::resolve_images`) decodes
+/// and uploads the bytes once, caches the texture by content, and writes it
+/// into the view's style. Unlike an SVG, a decoded bitmap is size-independent,
+/// so the cache key is the content alone and the texture carries mipmaps for
+/// display at any size.
+#[derive(Debug, Clone)]
+pub struct RasterImageSource {
+    /// The encoded image file contents.
+    pub data: std::sync::Arc<[u8]>,
+    /// Hash of `data`, computed once at construction. The texture cache key,
+    /// so equal content shares a texture regardless of allocation.
+    pub hash: u64,
+}
+
+/// Content hash of an image source's bytes: the cache key for the texture the
+/// resolve pass produces from them.
+fn content_hash(data: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl View {
@@ -611,6 +642,7 @@ impl View {
             animation: None,
             foreign_texture_id: None,
             svg_image: None,
+            raster_image: None,
             collection_tag: false,
             presence: None,
             hit_testable: false,
@@ -684,6 +716,7 @@ impl View {
         self.animation = None;
         self.foreign_texture_id = None;
         self.svg_image = None;
+        self.raster_image = None;
         self.collection_tag = false;
         self.presence = None;
     }
@@ -891,9 +924,10 @@ impl View {
     /// (pass white-filled bytes) tinted by the view's `background` color,
     /// exactly like [`image_template`](Self::image_template).
     ///
-    /// Requires a post-layout resolve pass: `Renderer::resolve_svg_images`
-    /// in windowed apps, `HeadlessContext::resolve_svg_images` in headless
-    /// rendering. Without it the view renders no image.
+    /// Requires the post-layout image resolve pass: `Renderer::resolve_images`
+    /// in windowed apps, `HeadlessContext::resolve_images` in headless
+    /// rendering. Without it the view renders no image. A view shows one
+    /// image source: this replaces any [`raster_image`](Self::raster_image).
     ///
     /// # Example
     ///
@@ -903,15 +937,47 @@ impl View {
     ///     .with_style(|s| s.width(48.0).height(48.0).background(Color::RED))
     /// ```
     pub fn svg_image(mut self, data: impl Into<std::sync::Arc<[u8]>>, template: bool) -> Self {
-        use std::hash::{Hash, Hasher};
         let data: std::sync::Arc<[u8]> = data.into();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        data.hash(&mut hasher);
         self.svg_image = Some(SvgImageSource {
-            hash: hasher.finish(),
+            hash: content_hash(&data),
             data,
             template,
         });
+        self.raster_image = None;
+        self
+    }
+
+    /// Displays an encoded raster image (PNG, JPEG, WebP, GIF, BMP, TIFF, ...).
+    ///
+    /// Unlike [`image`](Self::image), which needs a [`TextureId`] minted by
+    /// the renderer, the view carries the bytes and the engine owns the
+    /// texture: the image resolve pass decodes and uploads them once, cached
+    /// by content, so rebuilding a view with the same bytes never re-decodes.
+    /// The texture carries mipmaps and is placed by `image_fit`, so a photo
+    /// far larger than its box renders without shimmer.
+    ///
+    /// Requires the post-layout image resolve pass: `Renderer::resolve_images`
+    /// in windowed apps, `HeadlessContext::resolve_images` in headless
+    /// rendering. Without it the view renders no image. Bytes that fail to
+    /// decode are logged and the view renders only its background. A view
+    /// shows one image source: this replaces any [`svg_image`](Self::svg_image),
+    /// and the resolved texture overwrites one set by [`image`](Self::image).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .raster_image(std::fs::read("photo.jpg")?)
+    ///     .image_fit(ImageFit::Cover)
+    ///     .with_style(|s| s.width(400.0).height(300.0))
+    /// ```
+    pub fn raster_image(mut self, data: impl Into<std::sync::Arc<[u8]>>) -> Self {
+        let data: std::sync::Arc<[u8]> = data.into();
+        self.raster_image = Some(RasterImageSource {
+            hash: content_hash(&data),
+            data,
+        });
+        self.svg_image = None;
         self
     }
 
@@ -1243,6 +1309,7 @@ impl View {
         view.animation = self.animation.clone();
         view.foreign_texture_id = self.foreign_texture_id;
         view.svg_image = self.svg_image.clone();
+        view.raster_image = self.raster_image.clone();
         view.collection_tag = self.collection_tag;
         view.presence = self.presence.clone();
         view.children = self.children.iter().map(View::clone_structural).collect();
@@ -3012,6 +3079,40 @@ mod tests {
         assert_eq!(view.style.texture, TextureId(10));
         assert!((view.style.texture_mix - 1.0).abs() < f32::EPSILON);
         assert!(view.style.texture_is_template);
+    }
+
+    #[test]
+    fn image_sources_are_exclusive_and_hash_by_content() {
+        let png: &[u8] = b"not really a png";
+        let raster = View::new().raster_image(png);
+        let source = raster.raster_image.as_ref().expect("raster source set");
+        assert_eq!(&*source.data, png);
+        assert_eq!(
+            source.hash,
+            View::new()
+                .raster_image(png.to_vec())
+                .raster_image
+                .expect("raster source set")
+                .hash,
+            "equal bytes must share a cache key across allocations"
+        );
+        assert_ne!(
+            source.hash,
+            View::new()
+                .raster_image(b"other bytes".as_slice())
+                .raster_image
+                .expect("raster source set")
+                .hash
+        );
+
+        let replaced = View::new()
+            .raster_image(png)
+            .svg_image(b"<svg/>".as_slice(), false);
+        assert!(replaced.raster_image.is_none() && replaced.svg_image.is_some());
+        let replaced = View::new()
+            .svg_image(b"<svg/>".as_slice(), false)
+            .raster_image(png);
+        assert!(replaced.svg_image.is_none() && replaced.raster_image.is_some());
     }
 
     #[test]

@@ -1,6 +1,10 @@
 # Raster Image Source Plan
 
-**Status:** Not started.
+**Status:** Complete (2026-09-09). Landed as written, with three findings from implementation:
+
+- `apply_image_textures` keeps a `ViewId → TextureId` map. Instead of moving the template flag into the map value, `raster_image` and `svg_image` replace each other on a view, so the one applier reads the flag from whichever source is set.
+- `image_fit` was never consumed anywhere in the render path, so the fit golden this plan calls for would have shown four identical stretches. The fit now runs in the shader from `textureDimensions` (commit "honor ImageFit in the texture path"), and the golden is `raster_image/fit_modes`.
+- The quad-emission predicate ignored textures, so an image view without a background emitted no quad at all; `Style::paints` is now the one predicate every emission site uses.
 
 **Motivating consumer:** the Glass Workshop in lumina-ui wants any image file as its canvas backdrop (see `lumina-ui/docs/implementation_plans/WORKSHOP_IMAGE_BACKDROP_PLAN.md`). The workshop scene is a plain function shared by the interactive example and the golden tests, so it cannot hold a renderer. Today an image can only reach a `View` as a `TextureId` minted through `Renderer::load_image`, which application code sees exactly once, inside the app runner's setup hook. Nothing built after that point (a file dropped on the window, a path from a file dialog, bytes from the network) can become a texture without threading `&mut Renderer` into scene code, and the headless context has no image loader at all.
 

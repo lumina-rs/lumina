@@ -568,13 +568,14 @@ impl Quad {
             }
         }
 
-        // Add texture if enabled (texture_mix > 0 means texture should blend)
-        if self.style.texture_mix > 0.0 && self.style.texture.0 > 0 {
-            mat = mat.texture_scaled(
-                self.style.texture,
-                self.style.texture_mix,
-                self.style.texture_scale,
-            );
+        if self.style.shows_texture() {
+            mat = mat
+                .texture_scaled(
+                    self.style.texture,
+                    self.style.texture_mix,
+                    self.style.texture_scale,
+                )
+                .texture_fit(self.style.image_fit);
             if self.style.texture_is_template {
                 mat = mat.texture_template(true);
             }

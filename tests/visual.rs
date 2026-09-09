@@ -72,6 +72,9 @@ mod blend_space;
 #[path = "visual/rtt_transform.rs"]
 mod rtt_transform;
 
+#[path = "visual/raster_image.rs"]
+mod raster_image;
+
 #[path = "visual/accessibility.rs"]
 mod accessibility;
 

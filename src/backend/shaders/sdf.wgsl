@@ -59,7 +59,8 @@ struct QuadMaterial {
     // Texture (texture_id 0 = disabled)
     texture_id: u32,
     texture_is_template: u32,
-    _pad5a: f32, _pad5b: f32,
+    image_fit: u32,   // ImageFit::material_code: 0 fill, 1 cover, 2 contain, 3 scale-down
+    _pad5: f32,
     texture_blend: f32,
     texture_scale_x: f32,
     texture_scale_y: f32,
@@ -536,6 +537,44 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 // ============================================================================
 // Fragment Shader Utilities
 // ============================================================================
+
+// ============================================================================
+// Image fit (ImageFit::material_code)
+// ============================================================================
+
+const IMAGE_FIT_FILL: u32 = 0u;
+const IMAGE_FIT_COVER: u32 = 1u;
+const IMAGE_FIT_CONTAIN: u32 = 2u;
+const IMAGE_FIT_SCALE_DOWN: u32 = 3u;
+
+// Maps quad-relative UV (0..1 across the quad) to texture UV for a fit mode,
+// from the quad's size and the texture's dimensions. The image is centered;
+// `k` is the span of texture UV the quad covers per axis, so k < 1 crops
+// (cover) and k > 1 leaves bars (contain). Scale-down is contain that never
+// magnifies: its span is at least the quad's size in texels.
+fn image_fit_uv(uv: vec2<f32>, quad_size: vec2<f32>, tex_size: vec2<f32>, fit: u32) -> vec2<f32> {
+    let quad = max(quad_size, vec2<f32>(1e-3));
+    let tex = max(tex_size, vec2<f32>(1e-3));
+    // Quad aspect relative to texture aspect: r > 1 means the quad is the
+    // wider of the two.
+    let r = (quad.x / quad.y) / (tex.x / tex.y);
+    let aspect = vec2<f32>(r, 1.0);
+    var k = vec2<f32>(1.0, 1.0);
+    if fit == IMAGE_FIT_COVER {
+        k = aspect / max(r, 1.0);
+    } else if fit == IMAGE_FIT_CONTAIN {
+        k = aspect / min(r, 1.0);
+    } else if fit == IMAGE_FIT_SCALE_DOWN {
+        k = max(aspect / min(r, 1.0), quad / tex);
+    }
+    return 0.5 + (uv - 0.5) * k;
+}
+
+// 1 where a fitted UV lands on the texture, 0 in the bars outside it.
+fn image_fit_coverage(fit_uv: vec2<f32>) -> f32 {
+    let inside = step(vec2<f32>(0.0), fit_uv) * step(fit_uv, vec2<f32>(1.0));
+    return inside.x * inside.y;
+}
 
 // CSS border-radius overlap rule (mirror of math::normalize_corner_radii):
 // when any edge's two adjacent radii sum past its length, all four radii
@@ -1972,8 +2011,20 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // Texture sample — MUST be in uniform control flow (before any early
     // return). Hoisted ahead of the SDF to enable interior fill elision.
     // -------------------------------------------------------------------------
-    let tex_uv = in.uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
+    // Quad-relative UV from local_pos, not in.uv: the vertex rect is expanded
+    // by the shadow margin, so in.uv spans margin and all.
+    let quad_uv = in.local_pos / max(in.size, vec2<f32>(1e-3)) + 0.5;
+    let fit_uv = image_fit_uv(
+        quad_uv,
+        in.size,
+        vec2<f32>(textureDimensions(texture_atlas)),
+        mat.image_fit
+    );
+    let tex_uv = fit_uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
     let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
+    // Contain and scale-down leave bars beside the image where the fill
+    // shows through, as CSS object-fit paints background-color there.
+    let tex_inside = image_fit_coverage(fit_uv);
 
     // Main shape SDF - dispatches to appropriate SDF based on shape_type
     let dist = calculate_shape_sdf(
@@ -2040,9 +2091,9 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
 
     if mat.texture_id > 0u {
         if mat.texture_is_template != 0u {
-            fill_color = vec4<f32>(fill_color.rgb, fill_color.a * tex_color.a);
+            fill_color = vec4<f32>(fill_color.rgb, fill_color.a * tex_color.a * tex_inside);
         } else {
-            fill_color = mix(fill_color, tex_color, mat.texture_blend);
+            fill_color = mix(fill_color, tex_color, mat.texture_blend * tex_inside);
         }
     }
 

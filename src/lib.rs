@@ -143,7 +143,6 @@ pub use api::{
     GridPlacement,
     GridTrack,
     ImageFit,
-    ImageFitTransform,
     // IME (Input Method Editor) types
     ImeAction,
     ImeContentKind,
@@ -178,6 +177,7 @@ pub use api::{
     Position,
     PreeditStyle,
     Quad,
+    RasterImageSource,
     RepeatCount,
     RichText,
     Rotation3D,
@@ -323,10 +323,11 @@ pub use layout::{
     FocusDirection, FocusState, ForeignViewport, INPUT_GRACE_PERIOD, InteractionContext,
     InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
     NodeTransform, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
-    RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
-    SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
-    ScreenTransitionStyle, Scroller, SvgImageRequest, TextMeasurer, TimerHandle, TransitionState,
-    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
+    RUBBER_BAND_COEFFICIENT, RasterImageRequest, Rect, RenderTransform,
+    SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
+    ScreenTransitionResolution, ScreenTransitionStyle, Scroller, SvgImageRequest, TextMeasurer,
+    TimerHandle, TransitionState, VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState,
+    ViewTree,
 };
 
 // Ripple re-exports (always available)

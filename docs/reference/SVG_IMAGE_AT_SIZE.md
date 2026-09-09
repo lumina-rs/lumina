@@ -29,13 +29,16 @@ one-frame settle, no ambient rasterizer, no build-time renderer access.
 - `ViewTree::collect_svg_image_requests(scale) -> Vec<SvgImageRequest>` walks the
   laid-out tree (mirrors `collect_foreign_viewports`) and emits one request per
   `svg_image` view with a non-zero laid-out size, at physical pixels.
-  `ViewTree::apply_svg_textures(&map)` writes the resolved `TextureId` (plus
-  `texture_mix = 1`, `texture_is_template`) back onto each view.
+  `ViewTree::apply_image_textures(&map)` writes the resolved `TextureId` (plus
+  `texture_mix = 1`, `texture_is_template`) back onto each view; the same
+  applier serves `View::raster_image` sources.
 - `TextureManager::load_svg_cached(..)` — the (hash, w, h) → `TextureId` cache
   over `rasterize_svg_to_straight_alpha`. Persists across frames, so a given icon
   at a given size rasterizes once.
-- `Renderer::resolve_svg_images(&mut tree)` / `HeadlessContext::resolve_svg_images
-  (&mut tree, scale)` — collect → cache-or-rasterize → apply. All `svg`-gated.
+- `Renderer::resolve_images(&mut tree)` / `HeadlessContext::resolve_images
+  (&mut tree, scale)` — collect → cache-or-rasterize → apply, for raster and
+  SVG sources alike (`backend/image_resolve.rs`). The SVG half is `svg`-gated;
+  the entry point is not.
 
 ## Wiring
 

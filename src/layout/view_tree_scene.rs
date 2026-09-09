@@ -887,16 +887,7 @@ fn generate_clipped_scene_recursive(
     // Interaction effects (ripple/reveal)
     let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
 
-    let has_visible_border = effective_style.has_visible_border();
-    let paints = effective_style.background.a > 0.0
-        || has_visible_border
-        || effective_style.material_id > 0
-        || effective_style.inline_material.is_some()
-        || effective_style.gradient_enabled
-        // A gradient border leaves the edge colours transparent, so
-        // `has_visible_border` cannot see it.
-        || effective_style.border_gradient.is_some()
-        || has_interaction_effects;
+    let paints = effective_style.paints() || has_interaction_effects;
 
     let edge_quads = if paints {
         per_edge_border_quads(

@@ -1489,6 +1489,28 @@ impl Style {
             || Self::edge_visible(self.border_left)
     }
 
+    /// Whether an image texture is mixed into the fill.
+    #[inline]
+    pub fn shows_texture(&self) -> bool {
+        self.texture_mix > 0.0 && self.texture.0 > 0
+    }
+
+    /// Whether this style draws anything of its own: a fill (background,
+    /// gradient, material, or image texture) or a border. A view whose style
+    /// paints nothing emits no quad, whatever its size.
+    #[inline]
+    pub fn paints(&self) -> bool {
+        self.background.a > 0.0
+            || self.has_visible_border()
+            || self.material_id > 0
+            || self.inline_material.is_some()
+            || self.gradient_enabled
+            // A gradient border leaves the edge colours transparent, so
+            // `has_visible_border` cannot see it.
+            || self.border_gradient.is_some()
+            || self.shows_texture()
+    }
+
     /// Returns the uniform border `(width, color)` if all four edges are
     /// identical, for use with the efficient SDF rendering path.
     #[inline]

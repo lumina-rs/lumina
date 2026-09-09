@@ -87,8 +87,8 @@ pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{Computed, Effect, Signal, SignalId, batch, effect, memo};
 pub use style::{
     AlignItems, BlendMode, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement,
-    GridTrack, ImageFit, ImageFitTransform, JustifyContent, Overflow, Position, RepeatCount, Style,
-    StyleOverride, TextureId, TrackBound,
+    GridTrack, ImageFit, JustifyContent, Overflow, Position, RepeatCount, Style, StyleOverride,
+    TextureId, TrackBound,
 };
 pub use text_content::{
     CaretInfo, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO, FontFeature, FontFeatures, FontStyle,
@@ -100,8 +100,8 @@ pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};
 pub use transition::{StateTransitions, Transition};
 pub use view::{
     ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
-    InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler,
-    SvgImageSource, TransitionContent, View, ViewId,
+    InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler,
+    RasterImageSource, ScrollHandler, SvgImageSource, TransitionContent, View, ViewId,
 };
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 pub use view_transition::ViewTransition;

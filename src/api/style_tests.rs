@@ -2074,3 +2074,31 @@ mod lerp_shadows {
         assert_eq!(lerp_shadows(&to, &from, 1.0)[1].color.a, 0.0);
     }
 }
+
+// === Paint Predicate Tests ===
+
+#[test]
+fn empty_style_paints_nothing() {
+    assert!(!Style::new().paints());
+    assert!(!Style::new().width(100.0).height(100.0).paints());
+}
+
+#[test]
+fn image_texture_alone_paints() {
+    let style = Style::new().texture(TextureId(3), 1.0);
+    assert!(style.shows_texture());
+    assert!(style.paints(), "an image view with no background must draw");
+
+    let muted = Style::new().texture(TextureId(3), 0.0);
+    assert!(!muted.shows_texture());
+    assert!(!muted.paints());
+    assert!(!Style::new().texture(TextureId::NONE, 1.0).paints());
+}
+
+#[test]
+fn background_border_and_gradient_paint() {
+    assert!(Style::new().background(Color::RED).paints());
+    assert!(!Style::new().background(Color::TRANSPARENT).paints());
+    assert!(Style::new().border(1.0, Color::RED).paints());
+    assert!(Style::new().gradient(Color::RED, Color::BLUE).paints());
+}
