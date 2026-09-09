@@ -618,29 +618,16 @@ impl Compositor {
         // Pass 1: find minimum z of any backdrop blur quad
         let mut min_backdrop_z = f32::MAX;
         for quad in &instances {
-            let material_id = quad.material_id;
-            let material = resources.materials.get(material_id);
-            let has_material_backdrop = material
-                .map(|m| m.backdrop_blur_enabled != 0)
-                .unwrap_or(false);
-            let has_flag_backdrop = quad.has_backdrop();
-
-            if has_material_backdrop || has_flag_backdrop {
+            if quad.needs_composite_pass(resources.materials.get(quad.material_id)) {
                 min_backdrop_z = min_backdrop_z.min(quad.position[2]);
             }
         }
 
         // Pass 2: partition quads
         for quad in &instances {
-            let material_id = quad.material_id;
-            let material = resources.materials.get(material_id);
+            let material = resources.materials.get(quad.material_id);
 
-            let has_material_backdrop = material
-                .map(|m| m.backdrop_blur_enabled != 0)
-                .unwrap_or(false);
-            let has_flag_backdrop = quad.has_backdrop();
-
-            if has_material_backdrop || has_flag_backdrop {
+            if quad.needs_composite_pass(material) {
                 // This quad needs the composite pass — extract region and add to foreground.
                 // Always prefer material-derived config so displacement/vibrancy fields
                 // are captured even when backdrop_blur_enabled is 0.

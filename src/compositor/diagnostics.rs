@@ -55,9 +55,7 @@ impl QuadUploadSummary {
                 z_max = z;
             }
 
-            // Backdrop blur is indicated by flag bits — check material for blur-related flags
-            // Bit 11 indicates backdrop blur in the flags field
-            if quad.flags & (1 << 11) != 0 {
+            if quad.has_backdrop() {
                 has_blur = true;
             }
 

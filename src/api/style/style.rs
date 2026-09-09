@@ -470,6 +470,14 @@ pub struct Style {
     pub outline_color: Color,
     /// Gap between element border and outline.
     pub outline_offset: f32,
+    /// Paint only the outline band, nothing of the element itself.
+    ///
+    /// Set on the clone of an element's quad that carries its outline (see
+    /// [`Quad::outline_clone`](crate::Quad::outline_clone)). The clone keeps
+    /// the element's shape, transforms and material so the band follows the
+    /// element's own SDF; this marker tells the shader to draw the band and
+    /// skip fill, border, shadows and effects.
+    pub outline_only: bool,
 
     // === Clip Properties ===
     /// Clip shape for children of this view.
@@ -657,6 +665,7 @@ impl Style {
             outline_width: 0.0,
             outline_color: Color::TRANSPARENT,
             outline_offset: 0.0,
+            outline_only: false,
             // Clip defaults
             clip_shape: None,
             // Alpha mask defaults
@@ -2537,7 +2546,7 @@ impl Style {
     /// Sets the gap between element border and outline.
     ///
     /// A positive value creates space between the element and its outline.
-    /// Default is 2.0 pixels.
+    /// Defaults to 0.0: the outline hugs the element's edge.
     #[inline]
     pub const fn outline_offset(mut self, offset: f32) -> Self {
         self.outline_offset = offset;
@@ -2982,6 +2991,7 @@ impl Style {
         self.outline_width.to_bits().hash(&mut hasher);
         hash_color(&self.outline_color, &mut hasher);
         self.outline_offset.to_bits().hash(&mut hasher);
+        self.outline_only.hash(&mut hasher);
 
         // Clip properties
         self.clip_shape.is_some().hash(&mut hasher);

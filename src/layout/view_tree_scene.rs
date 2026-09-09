@@ -8,7 +8,7 @@
 #![allow(clippy::type_complexity)]
 
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{Color, Quad, Shape, Style, View};
+use crate::api::{Color, Quad, Shape, View};
 
 use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
@@ -21,9 +21,9 @@ use super::types::{
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
     add_quad_to_group_with_scroll_key, apply_continuous_animation, apply_opacity_to_borders,
-    apply_opacity_to_gradients, apply_opacity_to_shadows, inject_interaction_effects,
-    intersect_clip_rects, is_child_outside_clip, merge_clip_groups, per_edge_border_quads,
-    resolve_deferred_shape,
+    apply_opacity_to_gradients, apply_opacity_to_shadows, apply_transform_to_outline,
+    inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
+    per_edge_border_quads, resolve_deferred_shape,
 };
 
 /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -837,6 +837,7 @@ fn generate_clipped_scene_recursive(
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
     apply_opacity_to_shadows(&mut effective_style, opacity_mult);
     apply_opacity_to_gradients(&mut effective_style, opacity_mult);
+    apply_transform_to_outline(&mut effective_style, opacity_mult, combined_scale);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }
@@ -880,51 +881,14 @@ fn generate_clipped_scene_recursive(
         effective_filter_owned.as_ref().or(current_filter);
 
     // ===================================================================
-    // QUADS: outline, interaction effects, main quad, per-edge borders
+    // QUADS: interaction effects, main quad, per-edge borders, outline
     // ===================================================================
-
-    // Outline (renders behind main element)
-    if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-        let scaled_outline_width = effective_style.outline_width * combined_scale;
-        let scaled_outline_offset = effective_style.outline_offset * combined_scale;
-        let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-
-        let outline_radii = [
-            (effective_style.corner_radii[0] + total_offset).max(0.0),
-            (effective_style.corner_radii[1] + total_offset).max(0.0),
-            (effective_style.corner_radii[2] + total_offset).max(0.0),
-            (effective_style.corner_radii[3] + total_offset).max(0.0),
-        ];
-
-        let outline_z = effective_z + 0.001;
-        let mut outline_color = effective_style.outline_color;
-        outline_color.a *= opacity_mult;
-
-        quads.push((
-            outline_z,
-            current_clip,
-            current_clip_shapes.to_vec(),
-            current_alpha_mask.cloned(),
-            effective_filter.cloned(),
-            Quad {
-                position: [x - total_offset, y - total_offset, outline_z],
-                size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                style: Style::new()
-                    .border(scaled_outline_width, outline_color)
-                    .corner_radii(outline_radii),
-                render_layer: Default::default(),
-                camera,
-            },
-            current_scroll_key.map(String::from),
-        ));
-    }
 
     // Interaction effects (ripple/reveal)
     let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
 
-    // Main quad + per-edge borders
     let has_visible_border = effective_style.has_visible_border();
-    if effective_style.background.a > 0.0
+    let paints = effective_style.background.a > 0.0
         || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
@@ -932,9 +896,10 @@ fn generate_clipped_scene_recursive(
         // A gradient border leaves the edge colours transparent, so
         // `has_visible_border` cannot see it.
         || effective_style.border_gradient.is_some()
-        || has_interaction_effects
-    {
-        let edge_quads = per_edge_border_quads(
+        || has_interaction_effects;
+
+    let edge_quads = if paints {
+        per_edge_border_quads(
             &effective_style,
             x,
             y,
@@ -944,21 +909,30 @@ fn generate_clipped_scene_recursive(
             opacity_mult,
             accumulated_scale,
             camera,
-        );
+        )
+    } else {
+        Vec::new()
+    };
 
+    let main_quad = Quad {
+        position: [x, y, effective_z],
+        size: [width, height],
+        style: effective_style,
+        render_layer: Default::default(),
+        camera,
+    };
+    // Emitted whether or not the element paints: an outline on an invisible
+    // element is legal, as in CSS, and how hit areas get debugged.
+    let outline_quad = main_quad.outline_clone();
+
+    if paints {
         quads.push((
             effective_z,
             current_clip,
             current_clip_shapes.to_vec(),
             current_alpha_mask.cloned(),
             effective_filter.cloned(),
-            Quad {
-                position: [x, y, effective_z],
-                size: [width, height],
-                style: effective_style,
-                render_layer: Default::default(),
-                camera,
-            },
+            main_quad,
             current_scroll_key.map(String::from),
         ));
 
@@ -974,6 +948,18 @@ fn generate_clipped_scene_recursive(
                 current_scroll_key.map(String::from),
             ));
         }
+    }
+
+    if let Some(outline_quad) = outline_quad {
+        quads.push((
+            outline_quad.position[2],
+            current_clip,
+            current_clip_shapes.to_vec(),
+            current_alpha_mask.cloned(),
+            effective_filter.cloned(),
+            outline_quad,
+            current_scroll_key.map(String::from),
+        ));
     }
 
     // ===================================================================

@@ -172,6 +172,16 @@ struct InstanceStyle {
     vanishing_x: f32,
     vanishing_y: f32,
     _pad_perspective: f32,
+    // Outline band (32 bytes) — painted only when flags bit 11 is set.
+    // Lengths are in the instance's px space, like radii.
+    outline_r: f32,
+    outline_g: f32,
+    outline_b: f32,
+    outline_a: f32,
+    outline_width: f32,
+    outline_offset: f32,
+    _pad_outline_a: f32,
+    _pad_outline_b: f32,
 }
 
 struct InstanceInput {
@@ -207,6 +217,10 @@ struct VertexOutput {
     @location(10) exposure: f32,
     // Fragment-shader clipping rect [x, y, width, height] in physical pixels
     @location(11) @interpolate(flat) clip_rect: vec4<f32>,
+    // Outline band: colour, and [width, offset, outline_only flag, unused].
+    // Lengths are in the instance's px space, like radii and local_pos.
+    @location(12) @interpolate(flat) outline_color: vec4<f32>,
+    @location(13) @interpolate(flat) outline_params: vec4<f32>,
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
@@ -354,6 +368,9 @@ const COLORSPACE_LINEAR_SRGB: u32 = 0u;
 const COLORSPACE_OKLAB: u32 = 1u;
 const COLORSPACE_SRGB: u32 = 2u;
 
+// QuadInstance::FLAG_OUTLINE_ONLY: the instance paints only its outline band.
+const OUTLINE_ONLY_FLAG: u32 = 0x800u;
+
 // Shape type constants (matches Rust Shape enum / QuadInstance flags bits 0-7)
 const SHAPE_ROUNDED_RECT: u32 = 0u;
 const SHAPE_ELLIPSE: u32 = 1u;
@@ -419,8 +436,20 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
             shadow_expand = max(shadow_expand, reach);
         }
     }
-    let expanded_size = instance.quad_size + vec2<f32>(shadow_expand * 2.0);
-    let expanded_pos = instance.quad_pos.xy - vec2<f32>(shadow_expand);
+    // An outline clone paints a band outside the shape instead of a shadow:
+    // grow by its reach the same way. The extra pixel covers the width
+    // quantisation (which can round up by half a device pixel) and the
+    // coverage estimator's footprint across the band's outer edge.
+    let flags = style.flags;
+    let outline_only = (flags & OUTLINE_ONLY_FLAG) != 0u;
+    let outline_expand = select(
+        0.0,
+        style.outline_offset + style.outline_width + 1.0,
+        outline_only,
+    );
+    let expand = max(shadow_expand, outline_expand);
+    let expanded_size = instance.quad_size + vec2<f32>(expand * 2.0);
+    let expanded_pos = instance.quad_pos.xy - vec2<f32>(expand);
 
     // The pivot is a point on the quad's own rect (transform_origin is
     // normalized over quad_size, default center). The shadow expansion only
@@ -485,7 +514,6 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Extract shape rendering data from style flags
     // flags layout: bits 0-7 = shape_type, bits 16-23 = vertex_count
-    let flags = style.flags;
     out.shape_type = flags & 0xFFu;
     out.polygon_id = style.polygon_id;
     out.vertex_count = (flags >> 16u) & 0xFFu;
@@ -493,6 +521,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Pass through HDR exposure from style
     out.exposure = style.exposure;
     out.clip_rect = instance.clip_rect;
+
+    out.outline_color = vec4<f32>(style.outline_r, style.outline_g, style.outline_b, style.outline_a);
+    out.outline_params = vec4<f32>(
+        style.outline_width,
+        style.outline_offset,
+        select(0.0, 1.0, outline_only),
+        0.0,
+    );
 
     return out;
 }
@@ -1974,6 +2010,28 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         in.vertex_count,
         mat.corner_smoothing,
     );
+
+    // -------------------------------------------------------------------------
+    // Outline band. An outline clone paints the shape grown by
+    // `offset + width` minus the shape grown by `offset`, and nothing else:
+    // no fill, border, shadow, bevel or material effect, and no exposure
+    // (the ring is UI chrome, not the element's content). Negative insets
+    // grow, so the SDF makes the offset curve exact for every shape type,
+    // transform and corner smoothing the element has. The width is quantised
+    // to whole device pixels like the border's, so a 2 px ring is 2 device
+    // pixels everywhere rather than a washed-out 1.5. This sits above the
+    // interior elision, which would otherwise paint the fill colour inside.
+    // -------------------------------------------------------------------------
+    if in.outline_params.z != 0.0 {
+        let raw_ow = in.outline_params.x;
+        let ow = select(raw_ow, round(raw_ow), raw_ow >= 1.0);
+        let offset = in.outline_params.y;
+        let band = max(
+            shape_coverage(probe, -(offset + ow)) - shape_coverage(probe, -offset),
+            0.0,
+        );
+        return vec4<f32>(in.outline_color.rgb, in.outline_color.a * band);
+    }
 
     // -------------------------------------------------------------------------
     // 2. Base color, texture, and gradient

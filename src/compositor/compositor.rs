@@ -4675,12 +4675,8 @@ impl Compositor {
                     0.5
                 };
 
-                let is_backdrop = resources_ref
-                    .materials
-                    .get(scaled.material_id)
-                    .map(|m| m.backdrop_blur_enabled != 0)
-                    .unwrap_or(false)
-                    || scaled.has_backdrop();
+                let is_backdrop =
+                    scaled.needs_composite_pass(resources_ref.materials.get(scaled.material_id));
 
                 infos.push(QuadBackdropInfo {
                     is_backdrop,

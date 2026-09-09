@@ -963,7 +963,8 @@ fn view_tree_generate_render_data_multiple_quads() {
 fn view_tree_generate_quads_with_outline() {
     // View with outline (focus ring) should generate 2 quads:
     // 1. Main element quad (lower z)
-    // 2. Outline quad (border only, slightly higher z to avoid being covered by parent backgrounds)
+    // 2. Its outline clone (same geometry, slightly higher z so the band
+    //    paints above later siblings)
     let root = View::new().style(
         Style::new()
             .width(100.0)
@@ -988,31 +989,17 @@ fn view_tree_generate_quads_with_outline() {
     // Verify main quad is the element
     assert_eq!(main_quad.size[0], 100.0);
     assert_eq!(main_quad.size[1], 100.0);
+    assert!(!main_quad.style.outline_only);
 
-    // Outline should be larger than main element (expanded by offset + width/2)
-    let default_offset = 0.0; // Style::new() defaults outline_offset to 0.0
-    let width = 2.0;
-    let expansion = default_offset + width / 2.0;
-    assert_eq!(
-        outline_quad.size[0],
-        100.0 + expansion * 2.0,
-        "outline width should be expanded"
-    );
-    assert_eq!(
-        outline_quad.size[1],
-        100.0 + expansion * 2.0,
-        "outline height should be expanded"
-    );
-
-    // Outline quad should have border but transparent background
-    assert_eq!(outline_quad.style.background.a, 0.0);
-    assert!(outline_quad.style.has_visible_border());
-    let (bw, bc) = outline_quad
-        .style
-        .uniform_border()
-        .expect("outline should have uniform border");
-    assert!(bw > 0.0);
-    assert_eq!(bc, Color::BLUE);
+    // The outline is a clone of the element: same box, marked outline-only,
+    // carrying the band's width and colour. The band itself is painted by the
+    // shader outside the element's SDF, so the quad is not grown.
+    assert_eq!(outline_quad.size, main_quad.size);
+    assert_eq!(outline_quad.position[..2], main_quad.position[..2]);
+    assert!(outline_quad.style.outline_only);
+    assert_eq!(outline_quad.style.outline_width, 2.0);
+    assert_eq!(outline_quad.style.outline_color, Color::BLUE);
+    assert!(!outline_quad.style.has_visible_border());
 }
 
 #[test]
@@ -1050,8 +1037,9 @@ fn view_tree_generate_quads_no_outline_when_zero_width() {
 }
 
 #[test]
-fn view_tree_outline_respects_corner_radii() {
-    // Outline corner radii should be expanded to maintain consistent gap
+fn view_tree_outline_keeps_the_element_radii() {
+    // The clone keeps the element's own radii: the gap comes from the band's
+    // offset on the SDF, not from a grown quad.
     let root = View::new().style(
         Style::new()
             .width(100.0)
@@ -1069,12 +1057,10 @@ fn view_tree_outline_respects_corner_radii() {
 
     // After sorting: main quad (z=0.0), outline quad (z=0.001)
     let outline_quad = &quads[1];
-    // Outline radii should be expanded by total_offset (4.0 + 2.0/2.0 = 5.0)
-    let expected_radius = 8.0 + 5.0;
-    assert_eq!(outline_quad.style.corner_radii[0], expected_radius);
-    assert_eq!(outline_quad.style.corner_radii[1], expected_radius);
-    assert_eq!(outline_quad.style.corner_radii[2], expected_radius);
-    assert_eq!(outline_quad.style.corner_radii[3], expected_radius);
+    assert!(outline_quad.style.outline_only);
+    assert_eq!(outline_quad.style.corner_radii, [8.0; 4]);
+    assert_eq!(outline_quad.style.outline_offset, 4.0);
+    assert_eq!(outline_quad.style.outline_width, 2.0);
 }
 
 #[test]
@@ -1128,9 +1114,10 @@ fn view_tree_outline_only_view() {
     let quads = tree.generate_quads();
     assert_eq!(quads.len(), 1, "outline-only view should generate 1 quad");
 
-    // Should be the outline quad
-    assert!(quads[0].style.has_visible_border());
+    // Should be the outline clone of an element that paints nothing itself
+    assert!(quads[0].style.outline_only);
     assert_eq!(quads[0].style.background.a, 0.0);
+    assert!(!quads[0].style.has_visible_border());
 }
 
 // === Text Layout Tests ===

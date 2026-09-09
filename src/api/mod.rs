@@ -75,7 +75,7 @@ pub use ime_driver::{TextEditOp, TextInputEvent};
 pub use motion::MotionPreference;
 pub use perspective::PerspectiveCamera;
 pub use platform_output::PlatformOutput;
-pub use quad::Quad;
+pub use quad::{OUTLINE_Z_LIFT, Quad};
 pub use rotation3d::Rotation3D;
 pub use safe_area::SafeAreaInsets;
 pub use shape::{

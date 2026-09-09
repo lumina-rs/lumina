@@ -3,6 +3,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::api::Color;
+use crate::backend::materials::QuadMaterial;
 
 /// Render layer for compositing order.
 ///
@@ -713,6 +714,16 @@ pub struct QuadInstance {
     /// share one coherent vanishing point. Ignored when
     /// `perspective_distance` is 0.
     pub vanishing_point: [f32; 2],
+
+    // === Outline ===
+    /// Outline band color [r, g, b, a]. Painted only by an instance carrying
+    /// [`FLAG_OUTLINE_ONLY`](Self::FLAG_OUTLINE_ONLY).
+    pub outline_color: Color,
+    /// Outline band thickness, in the same px space as `size`.
+    pub outline_width: f32,
+    /// Gap between the shape's edge and the inner edge of the band, in the
+    /// same px space as `size`.
+    pub outline_offset: f32,
 }
 
 impl Default for QuadInstance {
@@ -750,6 +761,14 @@ impl QuadInstance {
     pub const FLAG_LAYER_SHIFT: u32 = 9;
     /// Bit mask for render layer in flags (bits 9-10, 2 bits = 4 layers max).
     pub const FLAG_LAYER_MASK: u32 = 0b11 << Self::FLAG_LAYER_SHIFT;
+
+    /// Flag bit: paint only the outline band.
+    ///
+    /// Set on a clone of an element's instance that carries its outline. The
+    /// shader draws the band `outline_offset` outside the element's own SDF
+    /// and skips fill, border, shadows and every material effect. Such an
+    /// instance never needs a backdrop composite, whatever its material says.
+    pub const FLAG_OUTLINE_ONLY: u32 = 1 << 11;
 }
 
 impl QuadInstance {
@@ -844,6 +863,9 @@ impl QuadInstance {
         clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         perspective_distance: 0.0, // Orthographic
         vanishing_point: [0.0, 0.0],
+        outline_color: Color::TRANSPARENT,
+        outline_width: 0.0,
+        outline_offset: 0.0,
     };
 
     /// Creates a new QuadInstance with default values.
@@ -1097,6 +1119,51 @@ impl QuadInstance {
         (self.flags & Self::FLAG_NEEDS_BACKDROP) != 0
     }
 
+    /// Returns true if this quad needs the backdrop composite pass: its flag
+    /// or its material asks for one, and it is not an outline-only clone.
+    ///
+    /// An outline clone shares its element's material, so a glass element's
+    /// clone would otherwise register a second blur region; the band is opaque
+    /// paint over whatever lies beneath and needs no backdrop of its own.
+    #[inline]
+    pub fn needs_composite_pass(&self, material: Option<&QuadMaterial>) -> bool {
+        !self.is_outline_only()
+            && (self.has_backdrop() || material.is_some_and(|m| m.backdrop_blur_enabled != 0))
+    }
+
+    /// Sets the outline band's width and color.
+    ///
+    /// The band is painted only by an instance marked
+    /// [`outline_only`](Self::outline_only); on the element itself these
+    /// fields are inert.
+    #[inline]
+    pub const fn outline(mut self, width: f32, color: Color) -> Self {
+        self.outline_width = width;
+        self.outline_color = color;
+        self
+    }
+
+    /// Sets the gap between the shape's edge and the outline band.
+    #[inline]
+    pub const fn outline_offset(mut self, offset: f32) -> Self {
+        self.outline_offset = offset;
+        self
+    }
+
+    /// Marks this instance as painting only its outline band.
+    ///
+    /// See [`FLAG_OUTLINE_ONLY`](Self::FLAG_OUTLINE_ONLY).
+    #[inline]
+    pub const fn outline_only(self) -> Self {
+        self.with_flags(self.flags | Self::FLAG_OUTLINE_ONLY)
+    }
+
+    /// Returns true if this instance paints only its outline band.
+    #[inline]
+    pub const fn is_outline_only(&self) -> bool {
+        (self.flags & Self::FLAG_OUTLINE_ONLY) != 0
+    }
+
     /// Sets the render layer for backdrop compositing.
     ///
     /// Layers determine when this quad is rendered relative to backdrop effects:
@@ -1324,6 +1391,9 @@ impl QuadInstance {
                 self.vanishing_point[0] * scale,
                 self.vanishing_point[1] * scale,
             ],
+            outline_color: self.outline_color,
+            outline_width: self.outline_width * scale,
+            outline_offset: self.outline_offset * scale,
         }
     }
 }
@@ -1344,7 +1414,7 @@ impl QuadInstance {
 ///
 /// Uses only `f32` and `u32` fields (no `vec2`/`vec3`) to ensure identical
 /// memory layout between Rust (`#[repr(C)]`) and WGSL storage buffers.
-/// Total: 80 bytes with 4-byte alignment.
+/// Total: 112 bytes with 4-byte alignment.
 ///
 /// # Example
 ///
@@ -1394,6 +1464,17 @@ pub struct InstanceStyle {
     /// Keeps the struct at a 16-byte multiple; reserved for extending the
     /// perspective block (unused).
     pub _pad_perspective: f32,
+
+    // === Outline (32 bytes) ===
+    /// Outline band color [r, g, b, a]. See [`QuadInstance::outline_color`].
+    pub outline_color: Color,
+    /// Outline band thickness, in the instance's px space.
+    pub outline_width: f32,
+    /// Gap between the shape's edge and the band, in the instance's px space.
+    pub outline_offset: f32,
+    /// Keeps the struct at a 16-byte multiple; reserved for extending the
+    /// outline block (unused).
+    pub _pad_outline: [f32; 2],
 }
 
 impl InstanceStyle {
@@ -1412,6 +1493,10 @@ impl InstanceStyle {
             perspective_distance: quad.perspective_distance,
             vanishing_point: quad.vanishing_point,
             _pad_perspective: 0.0,
+            outline_color: quad.outline_color,
+            outline_width: quad.outline_width,
+            outline_offset: quad.outline_offset,
+            _pad_outline: [0.0; 2],
         }
     }
 
@@ -1875,10 +1960,54 @@ mod tests {
 
     #[test]
     fn quad_instance_size_matches_expected() {
-        // 35 4-byte fields: geometry + transform (15), color (4), radii (4),
+        // 41 4-byte fields: geometry + transform (15), color (4), radii (4),
         // material/flags/texture/polygon (4), exposure (1), clip_rect (4),
-        // perspective camera (3).
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 140);
+        // perspective camera (3), outline (6).
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 164);
+    }
+
+    #[test]
+    fn quad_instance_outline_builders_roundtrip() {
+        let plain = QuadInstance::new()
+            .outline(2.0, Color::RED)
+            .outline_offset(1.5);
+        assert_eq!(plain.outline_width, 2.0);
+        assert_eq!(plain.outline_offset, 1.5);
+        assert_eq!(plain.outline_color, Color::RED);
+        assert!(!plain.is_outline_only(), "the fields alone paint nothing");
+
+        let band = plain.outline_only();
+        assert!(band.is_outline_only());
+        assert_eq!(
+            band.flags & !QuadInstance::FLAG_OUTLINE_ONLY,
+            plain.flags,
+            "the marker touches no other flag bit"
+        );
+    }
+
+    #[test]
+    fn quad_instance_scaled_scales_outline_lengths_not_color() {
+        let scaled = QuadInstance::new()
+            .outline(2.0, Color::RED)
+            .outline_offset(1.5)
+            .scaled(2.0);
+        assert_eq!(scaled.outline_width, 4.0);
+        assert_eq!(scaled.outline_offset, 3.0);
+        assert_eq!(scaled.outline_color, Color::RED);
+    }
+
+    #[test]
+    fn needs_composite_pass_from_flag_or_material_never_for_outline_clone() {
+        let glass =
+            crate::Material::new().backdrop_blur(crate::compositor::BackdropConfig::default());
+        let plain = QuadInstance::new();
+        assert!(!plain.needs_composite_pass(None));
+        assert!(plain.needs_composite_pass(Some(glass.quad())));
+        assert!(plain.needs_backdrop().needs_composite_pass(None));
+
+        let clone = plain.outline(2.0, Color::RED).outline_only();
+        assert!(!clone.needs_composite_pass(Some(glass.quad())));
+        assert!(!clone.needs_backdrop().needs_composite_pass(None));
     }
 
     #[test]

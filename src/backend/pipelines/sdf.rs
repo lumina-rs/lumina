@@ -746,19 +746,9 @@ impl SdfPipeline {
 
         // Create default styles buffer with a single default style
         // This is index 0 (default style) - actual styles start at index 0 per-frame
-        let default_style = crate::backend::buffers::InstanceStyle {
-            color: crate::api::Color::WHITE,
-            radii: [0.0; 4],
-            material_id: 0,
-            flags: 0,
-            texture_layer: 0,
-            polygon_id: 0,
-            transform_origin: [0.5, 0.5, 0.0],
-            exposure: 0.0,
-            perspective_distance: 0.0,
-            vanishing_point: [0.0, 0.0],
-            _pad_perspective: 0.0,
-        };
+        let default_style = crate::backend::buffers::InstanceStyle::from_quad(
+            &crate::backend::buffers::QuadInstance::DEFAULT,
+        );
         let default_styles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Default Styles Buffer"),
             size: std::mem::size_of::<crate::backend::buffers::InstanceStyle>() as u64,

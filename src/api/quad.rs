@@ -48,6 +48,11 @@
 use crate::api::Color;
 use crate::api::style::Style;
 
+/// How far an outline clone sits above its element in z: enough to paint over
+/// later siblings at the element's z (a focused row's ring crossing into the
+/// next row), below the next integer z-index step.
+pub const OUTLINE_Z_LIFT: f32 = 0.001;
+
 /// A positioned, sized shape with visual styling for direct GPU rendering.
 ///
 /// `Quad` provides fluent builder methods that delegate to [`Style`] for all
@@ -715,13 +720,18 @@ impl Quad {
         let mut flags = self.style.shape.shape_type_id() as u32;
 
         // Backdrop flag: set when blur is requested OR when displacement needs
-        // the composite pass (displacement runs in material.wgsl).
+        // the composite pass (displacement runs in material.wgsl). An outline
+        // clone shares its element's material but paints opaque band pixels
+        // over the scene, so it takes the outline flag instead and never
+        // registers a backdrop region of its own.
         let has_displacement = self
             .style
             .inline_material
             .as_ref()
             .is_some_and(|m| m.has_displacement());
-        if self.style.backdrop || has_displacement {
+        if self.style.outline_only {
+            flags |= QuadInstance::FLAG_OUTLINE_ONLY;
+        } else if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
         // Set vertex count for polygon shapes
@@ -760,8 +770,30 @@ impl Quad {
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
             perspective_distance: self.camera.map_or(0.0, |c| c.distance),
             vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
+            outline_color: self.style.outline_color,
+            outline_width: self.style.outline_width,
+            outline_offset: self.style.outline_offset,
         }
         .layer(self.render_layer)
+    }
+
+    /// The quad that paints this quad's outline, if it has a visible one.
+    ///
+    /// An outline is a band `outline_offset` outside the element's own SDF,
+    /// so it follows every shape, transform and material the element has.
+    /// The clone is this quad with [`Style::outline_only`] set and its z
+    /// lifted by a hair, so the band paints above later siblings the way CSS
+    /// paints outlines after the content of their stacking context. Emit it
+    /// beside the element; whether the element itself paints anything is
+    /// irrelevant, an outline on an invisible element is legal.
+    pub fn outline_clone(&self) -> Option<Self> {
+        if self.style.outline_width <= 0.0 || self.style.outline_color.a <= 0.0 {
+            return None;
+        }
+        let mut clone = self.clone();
+        clone.position[2] += OUTLINE_Z_LIFT;
+        clone.style.outline_only = true;
+        Some(clone)
     }
 
     /// Converts this Quad to one or more QuadInstances for GPU rendering.
@@ -859,7 +891,9 @@ impl Quad {
             .inline_material
             .as_ref()
             .is_some_and(|m| m.has_displacement());
-        if self.style.backdrop || has_displacement {
+        if self.style.outline_only {
+            flags |= QuadInstance::FLAG_OUTLINE_ONLY;
+        } else if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
         let vertex_count = self.style.shape.vertex_count();
@@ -895,6 +929,9 @@ impl Quad {
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
             perspective_distance: self.camera.map_or(0.0, |c| c.distance),
             vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
+            outline_color: self.style.outline_color,
+            outline_width: self.style.outline_width,
+            outline_offset: self.style.outline_offset,
         }
         .layer(self.render_layer)
     }
@@ -1266,6 +1303,111 @@ mod tests {
         let quad = Quad::new().backdrop(15.0);
         let instance = quad.to_instance_for_test();
         assert!(instance.flags & QuadInstance::FLAG_NEEDS_BACKDROP != 0);
+    }
+
+    // ==========================================================================
+    // Outline Clone Tests
+    // ==========================================================================
+
+    /// A rotated, off-pivot glass ellipse with an outline: every property the
+    /// old separate outline quad used to drop.
+    fn outlined_glass_ellipse() -> Quad {
+        use crate::api::Shape;
+        use crate::compositor::BackdropConfig;
+        Quad {
+            position: [10.0, 20.0, 3.0],
+            size: [120.0, 60.0],
+            style: Style::new()
+                .shape(Shape::Ellipse)
+                .rotate(0.5)
+                .transform_origin(0.2, 0.8)
+                .with_material(crate::Material::new().backdrop_blur(BackdropConfig::default()))
+                .outline(3.0, Color::BLUE)
+                .outline_offset(2.0),
+            render_layer: Default::default(),
+            camera: None,
+        }
+    }
+
+    #[test]
+    fn outline_clone_is_the_element_marked_outline_only() {
+        use crate::api::Shape;
+        let element = outlined_glass_ellipse();
+        let clone = element.outline_clone().expect("visible outline");
+
+        assert_eq!(clone.size, element.size);
+        assert_eq!(clone.position[..2], element.position[..2]);
+        assert_eq!(clone.position[2], 3.0 + OUTLINE_Z_LIFT);
+        assert!(matches!(clone.style.shape, Shape::Ellipse));
+        assert_eq!(clone.style.rotation, 0.5);
+        assert_eq!(clone.style.transform_origin, [0.2, 0.8]);
+        assert!(clone.style.inline_material.is_some());
+        assert_eq!(clone.style.outline_width, 3.0);
+        assert_eq!(clone.style.outline_offset, 2.0);
+        assert!(clone.style.outline_only);
+        assert!(!element.style.outline_only, "the element is left untouched");
+    }
+
+    #[test]
+    fn outline_clone_absent_without_a_visible_outline() {
+        assert!(Quad::new().outline_clone().is_none());
+        let zero_width = Quad {
+            style: Style::new().outline(0.0, Color::BLUE),
+            ..Quad::new()
+        };
+        assert!(zero_width.outline_clone().is_none());
+        let transparent = Quad {
+            style: Style::new().outline(2.0, Color::TRANSPARENT),
+            ..Quad::new()
+        };
+        assert!(transparent.outline_clone().is_none());
+    }
+
+    #[test]
+    fn outline_clone_instance_carries_the_band_and_no_backdrop() {
+        use crate::backend::buffers::QuadInstance;
+        use crate::compositor::{BackdropConfig, regions_from_quads};
+
+        let element = outlined_glass_ellipse();
+        let clone = element.outline_clone().expect("visible outline");
+        let e = element.to_instance_for_test();
+        let c = clone.to_instance_for_test();
+
+        assert!(!e.is_outline_only());
+        assert!(c.is_outline_only());
+        assert!(
+            !c.has_backdrop(),
+            "the band paints over the scene, no region"
+        );
+        assert_eq!(c.outline_width, 3.0);
+        assert_eq!(c.outline_offset, 2.0);
+        assert_eq!(c.outline_color, Color::BLUE);
+        assert_eq!(c.size, e.size);
+        assert_eq!(c.rotation, e.rotation);
+        assert_eq!(c.transform_origin, e.transform_origin);
+        assert_eq!(
+            c.flags & QuadInstance::FLAG_SHAPE_MASK,
+            e.flags & QuadInstance::FLAG_SHAPE_MASK
+        );
+
+        // An inline glass material is classified through the material, a
+        // `Style::backdrop` element through the flag; the clone follows neither.
+        let glass = crate::Material::new().backdrop_blur(BackdropConfig::default());
+        assert!(e.needs_composite_pass(Some(glass.quad())));
+        assert!(!c.needs_composite_pass(Some(glass.quad())));
+
+        let mut blurred = Quad::new().backdrop(15.0);
+        blurred.style = blurred.style.outline(2.0, Color::BLUE);
+        let blurred_clone = blurred.outline_clone().expect("visible outline");
+        let pair = [
+            blurred.to_instance_for_test(),
+            blurred_clone.to_instance_for_test(),
+        ];
+        assert!(pair[0].has_backdrop());
+        assert_eq!(
+            regions_from_quads(&pair, BackdropConfig::default()).len(),
+            1
+        );
     }
 
     // ==========================================================================

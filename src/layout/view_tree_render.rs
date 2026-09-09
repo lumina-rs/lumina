@@ -529,31 +529,19 @@ fn generate_quads_recursive(
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + style.z_index;
 
-    // Generate outline quad FIRST (renders behind the main element)
-    generate_outline_quad(
-        style,
-        x,
-        y,
-        width,
-        height,
-        effective_z,
-        opacity_mult,
-        combined_scale,
-        camera,
-        quads,
-    );
-
     // Only generate a quad if the view has visible content
     let has_visible_border = style.has_visible_border();
-    if style.background.a > 0.0
+    let paints = style.background.a > 0.0
         || has_visible_border
         || style.material_id > 0
         || style.inline_material.is_some()
         || style.gradient_enabled
         // A gradient border leaves the edge colours transparent, so
         // `has_visible_border` cannot see it.
-        || style.border_gradient.is_some()
-    {
+        || style.border_gradient.is_some();
+    let has_outline = style.outline_width > 0.0 && style.outline_color.a > 0.0;
+
+    if paints || has_outline {
         let mut quad_style = style.clone();
         // Resolve deferred shape now that layout dimensions are known
         resolve_deferred_shape(&mut quad_style, width, height);
@@ -562,21 +550,28 @@ fn generate_quads_recursive(
         apply_opacity_to_borders(&mut quad_style, opacity_mult);
         apply_opacity_to_shadows(&mut quad_style, opacity_mult);
         apply_opacity_to_gradients(&mut quad_style, opacity_mult);
+        apply_transform_to_outline(&mut quad_style, opacity_mult, combined_scale);
         // Scale corner radii by combined scale (render transform + subtree scale)
         for radius in &mut quad_style.corner_radii {
             *radius *= combined_scale;
         }
 
-        quads.push((
-            effective_z,
-            Quad {
-                position: [x, y, effective_z],
-                size: [width, height],
-                style: quad_style,
-                render_layer: Default::default(),
-                camera,
-            },
-        ));
+        let main_quad = Quad {
+            position: [x, y, effective_z],
+            size: [width, height],
+            style: quad_style,
+            render_layer: Default::default(),
+            camera,
+        };
+        // Emitted whether or not the element paints: an outline on an
+        // invisible element is legal, as in CSS, and how hit areas get debugged.
+        let outline_quad = main_quad.outline_clone();
+        if paints {
+            quads.push((effective_z, main_quad));
+        }
+        if let Some(outline_quad) = outline_quad {
+            quads.push((outline_quad.position[2], outline_quad));
+        }
     }
 
     // Generate per-edge border quads for non-uniform borders
@@ -623,98 +618,6 @@ fn generate_quads_recursive(
             quads,
             apply_transform,
         );
-    }
-}
-
-/// Generates an outline quad if the style has an outline.
-#[allow(clippy::too_many_arguments)]
-fn generate_outline_quad(
-    style: &Style,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    effective_z: f32,
-    opacity_mult: f32,
-    scale: f32,
-    camera: Option<crate::api::PerspectiveCamera>,
-    quads: &mut Vec<(f32, Quad)>,
-) {
-    if style.outline_width > 0.0 && style.outline_color.a > 0.0 {
-        let scaled_outline_width = style.outline_width * scale;
-        let scaled_outline_offset = style.outline_offset * scale;
-        let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-        let outline_radii = [
-            (style.corner_radii[0] * scale + total_offset).max(0.0),
-            (style.corner_radii[1] * scale + total_offset).max(0.0),
-            (style.corner_radii[2] * scale + total_offset).max(0.0),
-            (style.corner_radii[3] * scale + total_offset).max(0.0),
-        ];
-        // Outline renders slightly in front to avoid being covered by parent backgrounds.
-        let outline_z = effective_z + 0.001;
-
-        let mut outline_color = style.outline_color;
-        outline_color.a *= opacity_mult;
-
-        quads.push((
-            outline_z,
-            Quad {
-                position: [x - total_offset, y - total_offset, outline_z],
-                size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                style: Style::new()
-                    .border(scaled_outline_width, outline_color)
-                    .corner_radii(outline_radii),
-                render_layer: Default::default(),
-                camera,
-            },
-        ));
-    }
-}
-
-/// Generates an animated outline quad if the style has an outline.
-#[allow(clippy::too_many_arguments)]
-fn generate_animated_outline_quad(
-    effective_style: &Style,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    effective_z: f32,
-    opacity_mult: f32,
-    scale: f32,
-    camera: Option<crate::api::PerspectiveCamera>,
-    quads: &mut Vec<(f32, Quad)>,
-) {
-    if effective_style.outline_width > 0.0 && effective_style.outline_color.a > 0.0 {
-        let scaled_outline_width = effective_style.outline_width * scale;
-        let scaled_outline_offset = effective_style.outline_offset * scale;
-        let total_offset = scaled_outline_offset + scaled_outline_width / 2.0;
-
-        // Expand corner radii to maintain consistent gap around corners
-        let outline_radii = [
-            (effective_style.corner_radii[0] + total_offset).max(0.0),
-            (effective_style.corner_radii[1] + total_offset).max(0.0),
-            (effective_style.corner_radii[2] + total_offset).max(0.0),
-            (effective_style.corner_radii[3] + total_offset).max(0.0),
-        ];
-
-        let outline_z = effective_z + 0.001;
-
-        let mut outline_color = effective_style.outline_color;
-        outline_color.a *= opacity_mult;
-
-        quads.push((
-            outline_z,
-            Quad {
-                position: [x - total_offset, y - total_offset, outline_z],
-                size: [width + total_offset * 2.0, height + total_offset * 2.0],
-                style: Style::new()
-                    .border(scaled_outline_width, outline_color)
-                    .corner_radii(outline_radii),
-                render_layer: Default::default(),
-                camera,
-            },
-        ));
     }
 }
 
@@ -837,6 +740,7 @@ fn generate_animated_quads_recursive(
     apply_opacity_to_borders(&mut effective_style, opacity_mult);
     apply_opacity_to_shadows(&mut effective_style, opacity_mult);
     apply_opacity_to_gradients(&mut effective_style, opacity_mult);
+    apply_transform_to_outline(&mut effective_style, opacity_mult, combined_scale);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }
@@ -844,35 +748,22 @@ fn generate_animated_quads_recursive(
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + effective_style.z_index;
 
-    // Generate outline quad FIRST (renders behind the main element)
-    generate_animated_outline_quad(
-        &effective_style,
-        x,
-        y,
-        width,
-        height,
-        effective_z,
-        opacity_mult,
-        combined_scale,
-        camera,
-        quads,
-    );
-
     // Inject ripple/reveal data into the material if active
     let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
 
     // Only generate a quad if the view has visible content
     let has_visible_border = effective_style.has_visible_border();
-    if effective_style.background.a > 0.0
+    let paints = effective_style.background.a > 0.0
         || has_visible_border
         || effective_style.material_id > 0
         || effective_style.inline_material.is_some()
         || effective_style.gradient_enabled
         || effective_style.border_gradient.is_some()
-        || has_interaction_effects
-    {
-        // Generate per-edge border quads before consuming effective_style
-        let edge_quads = per_edge_border_quads(
+        || has_interaction_effects;
+
+    // Generate per-edge border quads before consuming effective_style
+    let edge_quads = if paints {
+        per_edge_border_quads(
             &effective_style,
             x,
             y,
@@ -882,18 +773,28 @@ fn generate_animated_quads_recursive(
             opacity_mult,
             accumulated_scale,
             camera,
-        );
+        )
+    } else {
+        Vec::new()
+    };
 
-        quads.push((
-            effective_z,
-            Quad {
-                position: [x, y, effective_z],
-                size: [width, height],
-                style: effective_style,
-                render_layer: Default::default(),
-                camera,
-            },
-        ));
+    let main_quad = Quad {
+        position: [x, y, effective_z],
+        size: [width, height],
+        style: effective_style,
+        render_layer: Default::default(),
+        camera,
+    };
+    // Emitted whether or not the element paints: an outline on an invisible
+    // element is legal, as in CSS, and how hit areas get debugged.
+    let outline_quad = main_quad.outline_clone();
+
+    if let Some(outline_quad) = outline_quad {
+        quads.push((outline_quad.position[2], outline_quad));
+    }
+
+    if paints {
+        quads.push((effective_z, main_quad));
 
         for quad in edge_quads {
             let z = effective_z + 0.0005;
@@ -1124,6 +1025,16 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 // ==========================================================================
 
 /// Applies opacity multiplier to all per-edge border colors on a style.
+/// Folds a node's paint-time transform into its outline: the render-transform
+/// scale into the band's lengths and the accumulated opacity into its colour.
+/// The outline clone is built from the node's own quad afterwards, so this is
+/// the one place the outline learns about either.
+pub(super) fn apply_transform_to_outline(style: &mut Style, opacity_mult: f32, scale: f32) {
+    style.outline_width *= scale;
+    style.outline_offset *= scale;
+    style.outline_color.a *= opacity_mult;
+}
+
 pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
     for (_, c) in [
         &mut style.border_top,
@@ -1968,6 +1879,16 @@ mod tests {
     }
 
     #[test]
+    fn apply_transform_to_outline_scales_lengths_and_dims_colour() {
+        let mut style = Style::new().outline(2.0, Color::BLUE).outline_offset(3.0);
+        apply_transform_to_outline(&mut style, 0.25, 1.5);
+        assert!((style.outline_width - 3.0).abs() < 1e-6);
+        assert!((style.outline_offset - 4.5).abs() < 1e-6);
+        assert!((style.outline_color.a - 0.25).abs() < 1e-6);
+        assert_eq!(style.outline_color.b, Color::BLUE.b);
+    }
+
+    #[test]
     fn apply_opacity_to_borders_no_borders_no_crash() {
         let mut style = Style::new();
         apply_opacity_to_borders(&mut style, 0.5); // Should not panic
@@ -2195,48 +2116,73 @@ mod tests {
     }
 
     // ======================================================================
-    // generate_outline_quad
+    // Outline clone
     // ======================================================================
 
+    /// The clone carries the element's own shape and transform; the band is
+    /// drawn on the element's SDF, so nothing about the geometry changes.
     #[test]
-    fn outline_quad_expanded_by_offset() {
-        let mut quads = Vec::new();
-        let style = Style::new().outline(3.0, Color::BLUE).outline_offset(5.0);
+    fn outline_clone_is_the_element_marked_outline_only() {
+        use crate::api::{OUTLINE_Z_LIFT, Shape};
 
-        generate_outline_quad(
-            &style, 10.0, 20.0, 100.0, 50.0, 0.0, 1.0, 1.0, None, &mut quads,
-        );
-        assert_eq!(quads.len(), 1);
+        let view = View::new().with_style(|s| {
+            s.width(100.0)
+                .height(50.0)
+                .background(Color::WHITE)
+                .shape(Shape::Ellipse)
+                .rotate(0.4)
+                .transform_origin(0.1, 0.9)
+                .outline(3.0, Color::BLUE)
+                .outline_offset(5.0)
+        });
+        let mut tree = super::ViewTree::new(view).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
 
-        let total_offset = 5.0 + 3.0 / 2.0; // offset + width/2 = 6.5
-        let (outline_z, outline) = &quads[0];
-        assert!(*outline_z > 0.0);
-        assert!((outline.position[0] - (10.0 - total_offset)).abs() < 0.01);
-        assert!((outline.position[1] - (20.0 - total_offset)).abs() < 0.01);
-        assert!((outline.size[0] - (100.0 + total_offset * 2.0)).abs() < 0.01);
-        assert!((outline.size[1] - (50.0 + total_offset * 2.0)).abs() < 0.01);
+        let quads = tree.generate_quads();
+        assert_eq!(quads.len(), 2);
+        let (element, outline) = (&quads[0], &quads[1]);
+
+        assert!(!element.style.outline_only);
+        assert!(outline.style.outline_only);
+        assert_eq!(outline.size, element.size);
+        assert_eq!(outline.position[..2], element.position[..2]);
+        assert!((outline.position[2] - (element.position[2] + OUTLINE_Z_LIFT)).abs() < 1e-6);
+        assert!(matches!(outline.style.shape, Shape::Ellipse));
+        assert_eq!(outline.style.rotation, 0.4);
+        assert_eq!(outline.style.transform_origin, [0.1, 0.9]);
+        assert_eq!(outline.style.outline_width, 3.0);
+        assert_eq!(outline.style.outline_offset, 5.0);
+        assert_eq!(outline.style.outline_color, Color::BLUE);
     }
 
+    /// A render transform scales the band's lengths and dims its colour, the
+    /// way it does the element's radii and background.
     #[test]
-    fn outline_quad_not_generated_for_zero_width() {
-        let mut quads = Vec::new();
-        let style = Style::new();
+    fn outline_follows_the_render_transform() {
+        let view = View::new().with_style(|s| {
+            s.width(100.0)
+                .height(50.0)
+                .background(Color::WHITE)
+                .outline(3.0, Color::BLUE)
+                .outline_offset(5.0)
+        });
+        let mut tree = super::ViewTree::new(view).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        tree.set_transform(crate::layout::RenderTransform {
+            scale: 2.0,
+            opacity: 0.5,
+            ..Default::default()
+        });
 
-        generate_outline_quad(
-            &style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, None, &mut quads,
-        );
-        assert!(quads.is_empty());
-    }
-
-    #[test]
-    fn outline_quad_not_generated_for_transparent_color() {
-        let mut quads = Vec::new();
-        let style = Style::new().outline(2.0, Color::TRANSPARENT);
-
-        generate_outline_quad(
-            &style, 0.0, 0.0, 100.0, 50.0, 0.0, 1.0, 1.0, None, &mut quads,
-        );
-        assert!(quads.is_empty());
+        let quads = tree.generate_quads();
+        let outline = quads
+            .iter()
+            .find(|q| q.style.outline_only)
+            .expect("outline clone");
+        assert_eq!(outline.size, [200.0, 100.0]);
+        assert!((outline.style.outline_width - 6.0).abs() < 1e-6);
+        assert!((outline.style.outline_offset - 10.0).abs() < 1e-6);
+        assert!((outline.style.outline_color.a - 0.5).abs() < 1e-6);
     }
 
     // ==========================================================================

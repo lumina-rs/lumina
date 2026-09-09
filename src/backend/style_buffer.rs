@@ -204,19 +204,7 @@ mod tests {
     use crate::backend::buffers::InstanceStyle;
 
     fn make_style(color: Color) -> InstanceStyle {
-        InstanceStyle {
-            color,
-            radii: [0.0; 4],
-            material_id: 0,
-            flags: 0,
-            texture_layer: 0,
-            polygon_id: 0,
-            transform_origin: [0.5, 0.5, 0.0],
-            exposure: 0.0,
-            perspective_distance: 0.0,
-            vanishing_point: [0.0, 0.0],
-            _pad_perspective: 0.0,
-        }
+        InstanceStyle::from_quad(&crate::backend::buffers::QuadInstance::DEFAULT.color(color))
     }
 
     fn make_style_with_radii(color: Color, radii: [f32; 4]) -> InstanceStyle {
@@ -349,7 +337,9 @@ mod tests {
             .with_texture_layer(2)
             .with_polygon(5)
             .with_exposure(1.5)
-            .transform_origin(0.25, 0.75);
+            .transform_origin(0.25, 0.75)
+            .outline(2.0, Color::RED)
+            .outline_offset(1.5);
 
         let style = InstanceStyle::from_quad(&quad);
 
@@ -361,6 +351,9 @@ mod tests {
         assert_eq!(style.exposure, 1.5);
         assert_eq!(style.transform_origin[0], 0.25);
         assert_eq!(style.transform_origin[1], 0.75);
+        assert_eq!(style.outline_color, Color::RED);
+        assert_eq!(style.outline_width, 2.0);
+        assert_eq!(style.outline_offset, 1.5);
     }
 
     // =========================================================================
@@ -404,8 +397,8 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn instance_style_is_80_bytes() {
-        assert_eq!(std::mem::size_of::<InstanceStyle>(), 80);
+    fn instance_style_is_112_bytes() {
+        assert_eq!(std::mem::size_of::<InstanceStyle>(), 112);
     }
 
     #[test]
@@ -570,8 +563,8 @@ mod tests {
         let after = num_items * compact_size + num_styles * style_size;
 
         // Even with no dedup, the overhead should be modest
-        // CompactInstance(52) + InstanceStyle(64) = 116 bytes vs QuadInstance(112)
-        // Slight increase (~3%) is acceptable — the style buffer fetch is cached
+        // CompactInstance(68) + InstanceStyle(112) = 180 bytes vs QuadInstance(164)
+        // Slight increase (~10%) is acceptable — the style buffer fetch is cached
         let overhead_ratio = after as f64 / before as f64;
         assert!(
             overhead_ratio < 1.10,

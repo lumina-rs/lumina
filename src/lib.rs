@@ -164,6 +164,8 @@ pub use api::{
     Modifier,
     Modifiers,
     MotionPreference,
+    // Quad (direct GPU rendering with fluent API)
+    OUTLINE_Z_LIFT,
     Overflow,
     PanAxis,
     PanEdge,
@@ -175,7 +177,6 @@ pub use api::{
     PointerType,
     Position,
     PreeditStyle,
-    // Quad (direct GPU rendering with fluent API)
     Quad,
     RepeatCount,
     RichText,
