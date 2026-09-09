@@ -143,7 +143,6 @@ pub use api::{
     GridPlacement,
     GridTrack,
     ImageFit,
-    ImageFitTransform,
     // IME (Input Method Editor) types
     ImeAction,
     ImeContentKind,

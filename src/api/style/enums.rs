@@ -292,120 +292,18 @@ pub enum ImageFit {
 }
 
 impl ImageFit {
-    /// Computes texture scale and offset to apply this fit mode.
-    ///
-    /// Given a view's dimensions and a texture's native dimensions, returns
-    /// `(scale_x, scale_y, offset_x, offset_y)` for UV transformation.
-    ///
-    /// - `scale` values > 1.0 mean the texture is zoomed in (cropped)
-    /// - `offset` values center the texture within the view
-    ///
-    /// # Arguments
-    ///
-    /// * `view_w`, `view_h` - The view's layout dimensions
-    /// * `tex_w`, `tex_h` - The texture's native pixel dimensions
-    pub fn compute_uv_transform(
-        self,
-        view_w: f32,
-        view_h: f32,
-        tex_w: f32,
-        tex_h: f32,
-    ) -> ImageFitTransform {
-        if view_w <= 0.0 || view_h <= 0.0 || tex_w <= 0.0 || tex_h <= 0.0 {
-            return ImageFitTransform::IDENTITY;
-        }
-
-        let view_aspect = view_w / view_h;
-        let tex_aspect = tex_w / tex_h;
-
+    /// The mode's code in `QuadMaterial::image_fit`, matched by the
+    /// `IMAGE_FIT_*` constants in `sdf.wgsl`, where the fit is computed from
+    /// the quad size and the bound texture's dimensions. `Fill` is zero so a
+    /// zeroed material stretches, as a raw texture always did.
+    pub const fn material_code(self) -> u32 {
         match self {
-            ImageFit::Fill => ImageFitTransform::IDENTITY,
-            ImageFit::Cover => {
-                if tex_aspect > view_aspect {
-                    // Texture is wider: scale to fill height, crop sides
-                    let scale_x = tex_aspect / view_aspect;
-                    ImageFitTransform {
-                        scale_x,
-                        scale_y: 1.0,
-                        offset_x: (1.0 - scale_x) * 0.5,
-                        offset_y: 0.0,
-                    }
-                } else {
-                    // Texture is taller: scale to fill width, crop top/bottom
-                    let scale_y = view_aspect / tex_aspect;
-                    ImageFitTransform {
-                        scale_x: 1.0,
-                        scale_y,
-                        offset_x: 0.0,
-                        offset_y: (1.0 - scale_y) * 0.5,
-                    }
-                }
-            }
-            ImageFit::Contain => {
-                if tex_aspect > view_aspect {
-                    // Texture is wider: fit width, letterbox top/bottom
-                    let scale_y = view_aspect / tex_aspect;
-                    ImageFitTransform {
-                        scale_x: 1.0,
-                        scale_y,
-                        offset_x: 0.0,
-                        offset_y: (1.0 - scale_y) * 0.5,
-                    }
-                } else {
-                    // Texture is taller: fit height, letterbox sides
-                    let scale_x = tex_aspect / view_aspect;
-                    ImageFitTransform {
-                        scale_x,
-                        scale_y: 1.0,
-                        offset_x: (1.0 - scale_x) * 0.5,
-                        offset_y: 0.0,
-                    }
-                }
-            }
-            ImageFit::ScaleDown => {
-                // Only scale down, never up
-                if tex_w <= view_w && tex_h <= view_h {
-                    // Image fits naturally: center without scaling
-                    let scale_x = tex_w / view_w;
-                    let scale_y = tex_h / view_h;
-                    ImageFitTransform {
-                        scale_x,
-                        scale_y,
-                        offset_x: (1.0 - scale_x) * 0.5,
-                        offset_y: (1.0 - scale_y) * 0.5,
-                    }
-                } else {
-                    // Image is larger: use Contain behavior
-                    ImageFit::Contain.compute_uv_transform(view_w, view_h, tex_w, tex_h)
-                }
-            }
+            ImageFit::Fill => 0,
+            ImageFit::Cover => 1,
+            ImageFit::Contain => 2,
+            ImageFit::ScaleDown => 3,
         }
     }
-}
-
-/// UV transform parameters computed by [`ImageFit::compute_uv_transform`].
-///
-/// Apply to UV coordinates as: `uv_out = uv_in * scale + offset`
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImageFitTransform {
-    /// Horizontal UV scale (1.0 = no change, >1.0 = zoomed in).
-    pub scale_x: f32,
-    /// Vertical UV scale (1.0 = no change, >1.0 = zoomed in).
-    pub scale_y: f32,
-    /// Horizontal UV offset (centering).
-    pub offset_x: f32,
-    /// Vertical UV offset (centering).
-    pub offset_y: f32,
-}
-
-impl ImageFitTransform {
-    /// Identity transform (no change to UVs).
-    pub const IDENTITY: Self = Self {
-        scale_x: 1.0,
-        scale_y: 1.0,
-        offset_x: 0.0,
-        offset_y: 0.0,
-    };
 }
 
 /// Position mode for layout.
@@ -440,81 +338,21 @@ mod tests {
     }
 
     #[test]
-    fn image_fit_fill_is_identity() {
-        let t = ImageFit::Fill.compute_uv_transform(200.0, 100.0, 400.0, 200.0);
-        assert_eq!(t, ImageFitTransform::IDENTITY);
+    fn image_fit_material_codes_are_distinct_and_fill_is_zero() {
+        let codes = [
+            ImageFit::Fill,
+            ImageFit::Cover,
+            ImageFit::Contain,
+            ImageFit::ScaleDown,
+        ]
+        .map(ImageFit::material_code);
+        assert_eq!(codes[0], 0, "a zeroed material must stretch");
+        for (i, a) in codes.iter().enumerate() {
+            for b in &codes[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
-
-    #[test]
-    fn image_fit_cover_same_aspect() {
-        // Same aspect ratio: no cropping needed
-        let t = ImageFit::Cover.compute_uv_transform(200.0, 100.0, 400.0, 200.0);
-        assert!((t.scale_x - 1.0).abs() < 0.001);
-        assert!((t.scale_y - 1.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn image_fit_cover_wider_texture() {
-        // Texture is wider (4:1) than view (2:1): crop sides
-        let t = ImageFit::Cover.compute_uv_transform(200.0, 100.0, 400.0, 100.0);
-        assert!(t.scale_x > 1.0, "Should zoom in horizontally");
-        assert!((t.scale_y - 1.0).abs() < 0.001, "No vertical change");
-        // Offset should center the crop
-        assert!(t.offset_x < 0.0, "Offset should shift UV left");
-    }
-
-    #[test]
-    fn image_fit_cover_taller_texture() {
-        // Texture is taller (1:2) than view (2:1): crop top/bottom
-        let t = ImageFit::Cover.compute_uv_transform(200.0, 100.0, 100.0, 200.0);
-        assert!((t.scale_x - 1.0).abs() < 0.001, "No horizontal change");
-        assert!(t.scale_y > 1.0, "Should zoom in vertically");
-    }
-
-    #[test]
-    fn image_fit_contain_wider_texture() {
-        // Texture is wider: letterbox top/bottom
-        let t = ImageFit::Contain.compute_uv_transform(200.0, 100.0, 400.0, 100.0);
-        assert!((t.scale_x - 1.0).abs() < 0.001, "Width fills view");
-        assert!(t.scale_y < 1.0, "Height is letterboxed");
-    }
-
-    #[test]
-    fn image_fit_contain_taller_texture() {
-        // Texture is taller: letterbox sides
-        let t = ImageFit::Contain.compute_uv_transform(200.0, 100.0, 100.0, 200.0);
-        assert!(t.scale_x < 1.0, "Width is letterboxed");
-        assert!((t.scale_y - 1.0).abs() < 0.001, "Height fills view");
-    }
-
-    #[test]
-    fn image_fit_scale_down_small_image() {
-        // Image is smaller than view: center at natural size
-        let t = ImageFit::ScaleDown.compute_uv_transform(200.0, 200.0, 50.0, 50.0);
-        assert!((t.scale_x - 0.25).abs() < 0.001, "50/200 = 0.25");
-        assert!((t.scale_y - 0.25).abs() < 0.001);
-        // Should be centered
-        assert!((t.offset_x - 0.375).abs() < 0.001, "(1-0.25)/2 = 0.375");
-    }
-
-    #[test]
-    fn image_fit_scale_down_large_image() {
-        // Image is larger: behaves like Contain
-        let contain = ImageFit::Contain.compute_uv_transform(100.0, 100.0, 400.0, 200.0);
-        let scale_down = ImageFit::ScaleDown.compute_uv_transform(100.0, 100.0, 400.0, 200.0);
-        assert_eq!(contain, scale_down);
-    }
-
-    #[test]
-    fn image_fit_zero_dimensions_returns_identity() {
-        let t = ImageFit::Cover.compute_uv_transform(0.0, 100.0, 200.0, 200.0);
-        assert_eq!(t, ImageFitTransform::IDENTITY);
-
-        let t = ImageFit::Cover.compute_uv_transform(100.0, 100.0, 0.0, 200.0);
-        assert_eq!(t, ImageFitTransform::IDENTITY);
-    }
-
-    // ==================== Existing enum tests ====================
 
     #[test]
     fn texture_id_none_is_zero() {

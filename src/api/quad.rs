@@ -569,11 +569,13 @@ impl Quad {
         }
 
         if self.style.shows_texture() {
-            mat = mat.texture_scaled(
-                self.style.texture,
-                self.style.texture_mix,
-                self.style.texture_scale,
-            );
+            mat = mat
+                .texture_scaled(
+                    self.style.texture,
+                    self.style.texture_mix,
+                    self.style.texture_scale,
+                )
+                .texture_fit(self.style.image_fit);
             if self.style.texture_is_template {
                 mat = mat.texture_template(true);
             }

@@ -87,8 +87,8 @@ pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{Computed, Effect, Signal, SignalId, batch, effect, memo};
 pub use style::{
     AlignItems, BlendMode, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement,
-    GridTrack, ImageFit, ImageFitTransform, JustifyContent, Overflow, Position, RepeatCount, Style,
-    StyleOverride, TextureId, TrackBound,
+    GridTrack, ImageFit, JustifyContent, Overflow, Position, RepeatCount, Style, StyleOverride,
+    TextureId, TrackBound,
 };
 pub use text_content::{
     CaretInfo, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO, FontFeature, FontFeatures, FontStyle,

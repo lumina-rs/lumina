@@ -1275,7 +1275,9 @@ pub(super) fn inject_interaction_effects(
             }
         }
         if style.shows_texture() {
-            m = m.texture_scaled(style.texture, style.texture_mix, style.texture_scale);
+            m = m
+                .texture_scaled(style.texture, style.texture_mix, style.texture_scale)
+                .texture_fit(style.image_fit);
             if style.texture_is_template {
                 m = m.texture_template(true);
             }

@@ -319,8 +319,12 @@ pub struct QuadMaterial {
     pub texture_id: u32,
     /// Template rendering mode. 0 = normal blend, 1 = use texture alpha as stencil for fill color.
     pub texture_is_template: u32,
+    /// How the texture maps onto the quad: an
+    /// [`ImageFit::material_code`](crate::api::ImageFit::material_code).
+    /// 0 stretches the texture over the quad.
+    pub image_fit: u32,
     /// Padding for GPU alignment.
-    pub _pad5: [f32; 2],
+    pub _pad5: f32,
     /// Texture blend factor. 0 = pure color, 1 = pure texture.
     pub texture_blend: f32,
     /// Texture tiling scale [x, y].
@@ -722,7 +726,8 @@ impl QuadMaterial {
         _pad4: 0.0,
         texture_id: 0,
         texture_is_template: 0,
-        _pad5: [0.0; 2],
+        image_fit: 0,
+        _pad5: 0.0,
         texture_blend: 0.0,
         texture_scale: [1.0, 1.0],
         _pad6: 0.0,
@@ -845,6 +850,7 @@ impl QuadMaterial {
         self.distortion.to_bits().hash(&mut hasher);
         self.texture_id.hash(&mut hasher);
         self.texture_is_template.hash(&mut hasher);
+        self.image_fit.hash(&mut hasher);
         self.texture_blend.to_bits().hash(&mut hasher);
         for v in &self.texture_scale {
             v.to_bits().hash(&mut hasher);
@@ -1196,6 +1202,17 @@ impl Material {
     /// fill color: `output.rgb = fill_color.rgb`, `output.a = fill_color.a * texture.a`.
     pub fn texture_template(mut self, template: bool) -> Self {
         self.inner.texture_is_template = if template { 1 } else { 0 };
+        self
+    }
+
+    /// Sets how the texture maps onto the quad's box.
+    ///
+    /// The fit is computed in the shader from the quad size and the bound
+    /// texture's dimensions, so it needs no CPU-side knowledge of the
+    /// texture. `Contain` and `ScaleDown` leave bars where the fill shows
+    /// through, as CSS `object-fit` paints `background-color` there.
+    pub fn texture_fit(mut self, fit: crate::api::ImageFit) -> Self {
+        self.inner.image_fit = fit.material_code();
         self
     }
 
@@ -2777,10 +2794,11 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, distortion), 120);
         assert_eq!(offset_of!(QuadMaterial, _pad4), 124);
 
-        // Row 8: texture_id + texture_is_template + _pad5 (16 bytes)
+        // Row 8: texture_id + texture_is_template + image_fit + _pad5 (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, texture_id), 128);
         assert_eq!(offset_of!(QuadMaterial, texture_is_template), 132);
-        assert_eq!(offset_of!(QuadMaterial, _pad5), 136);
+        assert_eq!(offset_of!(QuadMaterial, image_fit), 136);
+        assert_eq!(offset_of!(QuadMaterial, _pad5), 140);
 
         // Row 9: texture_blend + texture_scale + _pad6 (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, texture_blend), 144);
