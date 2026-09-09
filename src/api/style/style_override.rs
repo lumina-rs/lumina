@@ -706,6 +706,14 @@ mod tests {
     }
 
     #[test]
+    fn apply_override_text_color_without_base_keeps_base_at_rest() {
+        let base = Style::new();
+        let so = StyleOverride::new().text_color(Color::WHITE);
+        assert_eq!(base.apply_override(&so, 0.0).text_color, None);
+        assert_eq!(base.apply_override(&so, 0.5).text_color, Some(Color::WHITE));
+    }
+
+    #[test]
     fn apply_override_opacity() {
         let base = Style::new().background(Color::linear(1.0, 0.0, 0.0, 1.0));
         let so = StyleOverride::new().opacity(0.5);

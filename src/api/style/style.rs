@@ -2697,12 +2697,15 @@ impl Style {
             result.subtree_scale = lerp_f32(result.subtree_scale, ss, t);
         }
 
-        // Text color
+        // Text color. Without a base color there is nothing to lerp from:
+        // the override applies once the transition has left rest, and at
+        // rest the view keeps its content or inherited color.
         if let Some(tc) = override_style.text_color {
-            result.text_color = Some(match result.text_color {
-                Some(base) => base.lerp(tc, t),
-                None => tc, // No base color, use override directly at t > 0
-            });
+            result.text_color = match result.text_color {
+                Some(base) => Some(base.lerp(tc, t)),
+                None if t > 0.0 => Some(tc),
+                None => None,
+            };
         }
 
         // Color adjustments (brightness/saturation applied to the fill:

@@ -512,29 +512,44 @@ impl InteractionContext {
     /// Call this once per frame before rendering. Returns `true` if any
     /// animation is still in progress.
     pub fn update_animations(&mut self, dt: f32) -> bool {
-        let mut any_animating = false;
+        self.aim_animations();
 
+        let mut any_animating = false;
+        for anim in self.animations.values_mut() {
+            if anim.update(dt) {
+                any_animating = true;
+            }
+        }
+        any_animating
+    }
+
+    /// Snaps every spring to the target its interaction state implies.
+    ///
+    /// A headless render has no frames to animate through: a golden or
+    /// smoke test syncs selection and value state, settles, and then
+    /// generates its scene at rest.
+    pub fn settle_animations(&mut self) {
+        self.aim_animations();
+        for anim in self.animations.values_mut() {
+            anim.snap_to_targets();
+        }
+    }
+
+    /// Points every spring at the target its interaction state implies.
+    fn aim_animations(&mut self) {
         for (key, anim) in &mut self.animations {
-            // Set targets based on current interaction state
             let is_hovered = self.hovered.as_deref() == Some(key.as_ref());
             let is_focused = self.focused.as_deref() == Some(key.as_ref()) && self.focus_visible;
             let is_pressed = self.pressed.contains(key);
             let is_selected = self.selected.contains(key);
             let is_disabled = self.disabled.contains(key);
-
             anim.set_targets(is_hovered, is_focused, is_selected, is_pressed, is_disabled);
 
-            // Set value spring target (not part of set_targets — managed externally)
+            // The value spring is driven by `set_value`, not by state flags.
             if let Some(&target) = self.values.get(key) {
                 anim.value.set_target(target);
             }
-
-            if anim.update(dt) {
-                any_animating = true;
-            }
         }
-
-        any_animating
     }
 
     /// Returns whether any animation is currently in progress.
@@ -841,6 +856,21 @@ mod tests {
 
         ctx.toggle_selected("item");
         assert!(!ctx.is_selected("item"));
+    }
+
+    #[test]
+    fn settle_snaps_springs_to_their_state_targets() {
+        let mut ctx = InteractionContext::new();
+        ctx.get_or_create_animation("knob", ViewAnimationState::default);
+        ctx.set_selected("knob", true);
+        ctx.set_value("knob", 0.75);
+
+        ctx.settle_animations();
+
+        let anim = ctx.get_animation("knob").expect("animation");
+        assert_eq!(anim.selected.position(), 1.0);
+        assert_eq!(anim.value.position(), 0.75);
+        assert!(!anim.is_animating());
     }
 
     #[test]
