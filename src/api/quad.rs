@@ -568,8 +568,7 @@ impl Quad {
             }
         }
 
-        // Add texture if enabled (texture_mix > 0 means texture should blend)
-        if self.style.texture_mix > 0.0 && self.style.texture.0 > 0 {
+        if self.style.shows_texture() {
             mat = mat.texture_scaled(
                 self.style.texture,
                 self.style.texture_mix,

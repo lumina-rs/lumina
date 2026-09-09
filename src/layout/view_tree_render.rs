@@ -529,16 +529,7 @@ fn generate_quads_recursive(
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + style.z_index;
 
-    // Only generate a quad if the view has visible content
-    let has_visible_border = style.has_visible_border();
-    let paints = style.background.a > 0.0
-        || has_visible_border
-        || style.material_id > 0
-        || style.inline_material.is_some()
-        || style.gradient_enabled
-        // A gradient border leaves the edge colours transparent, so
-        // `has_visible_border` cannot see it.
-        || style.border_gradient.is_some();
+    let paints = style.paints();
     let has_outline = style.outline_width > 0.0 && style.outline_color.a > 0.0;
 
     if paints || has_outline {
@@ -751,15 +742,7 @@ fn generate_animated_quads_recursive(
     // Inject ripple/reveal data into the material if active
     let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
 
-    // Only generate a quad if the view has visible content
-    let has_visible_border = effective_style.has_visible_border();
-    let paints = effective_style.background.a > 0.0
-        || has_visible_border
-        || effective_style.material_id > 0
-        || effective_style.inline_material.is_some()
-        || effective_style.gradient_enabled
-        || effective_style.border_gradient.is_some()
-        || has_interaction_effects;
+    let paints = effective_style.paints() || has_interaction_effects;
 
     // Generate per-edge border quads before consuming effective_style
     let edge_quads = if paints {
@@ -1231,7 +1214,7 @@ pub(super) fn inject_interaction_effects(
                 );
             }
         }
-        if style.texture_mix > 0.0 && style.texture.0 > 0 {
+        if style.shows_texture() {
             m = m.texture_scaled(style.texture, style.texture_mix, style.texture_scale);
             if style.texture_is_template {
                 m = m.texture_template(true);
