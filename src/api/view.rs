@@ -13,7 +13,7 @@ use crate::api::text_content::{
     DEFAULT_LINE_HEIGHT_RATIO, FontFeatures, FontStyle, FontWeight, TextAlign, TextContent,
     TextOutline, TextOverflow, TextShadow, TextValign, VibrantTextConfig,
 };
-use crate::api::transition::Transition;
+use crate::api::transition::{StateTransitions, Transition};
 use crate::api::{
     ChildAnimation, Color, ForeignTextureId, PanGesture, PanPhase, Shape, Style, TextureId,
     ViewPresence, ViewTransition,
@@ -201,8 +201,12 @@ pub struct InteractiveStyles {
     /// Style override when view is disabled.
     pub disabled: Option<StyleOverride>,
 
-    /// Default transition for all state changes.
-    pub transition: Transition,
+    /// Transition for every state without its own override.
+    ///
+    /// `None` defers to the ambient default the renderer resolves at layout
+    /// (the design language's motion profile), so a view only carries a
+    /// transition when it deliberately departs from it.
+    pub transition: Option<Transition>,
 
     /// Override transition for hover state (None = use default).
     pub hover_transition: Option<Transition>,
@@ -234,15 +238,32 @@ pub struct InteractiveStyles {
 }
 
 impl InteractiveStyles {
-    /// Gets the transition for a specific state, falling back to default.
+    /// Resolves every spring's transition: the per-state override, else the
+    /// view's own default, else `ambient`.
     #[inline]
-    pub fn transition_for_state(&self, state: InteractionState) -> Transition {
+    pub fn state_transitions(&self, ambient: Transition) -> StateTransitions {
+        let base = self.transition.unwrap_or(ambient);
+        StateTransitions {
+            hover: self.hover_transition.unwrap_or(base),
+            focused: self.focused_transition.unwrap_or(base),
+            selected: self.selected_transition.unwrap_or(base),
+            pressed: self.pressed_transition.unwrap_or(base),
+            disabled: self.disabled_transition.unwrap_or(base),
+            value: self.value_transition.unwrap_or(base),
+        }
+    }
+
+    /// The transition a single state resolves to; see
+    /// [`state_transitions`](Self::state_transitions).
+    #[inline]
+    pub fn transition_for_state(&self, state: InteractionState, ambient: Transition) -> Transition {
+        let all = self.state_transitions(ambient);
         match state {
-            InteractionState::Hover => self.hover_transition.unwrap_or(self.transition),
-            InteractionState::Focused => self.focused_transition.unwrap_or(self.transition),
-            InteractionState::Selected => self.selected_transition.unwrap_or(self.transition),
-            InteractionState::Pressed => self.pressed_transition.unwrap_or(self.transition),
-            InteractionState::Disabled => self.disabled_transition.unwrap_or(self.transition),
+            InteractionState::Hover => all.hover,
+            InteractionState::Focused => all.focused,
+            InteractionState::Selected => all.selected,
+            InteractionState::Pressed => all.pressed,
+            InteractionState::Disabled => all.disabled,
         }
     }
 
@@ -2403,10 +2424,12 @@ impl View {
 
     // === Transitions ===
 
-    /// Sets the default transition for all state changes.
+    /// Sets this view's transition for every state without its own override.
     ///
-    /// This transition is used for any state that doesn't have a specific
-    /// override set via the per-state transition methods.
+    /// Views that don't call this animate with the renderer's ambient default
+    /// ([`Renderer::set_default_transition`](crate::Renderer::set_default_transition)),
+    /// which is how a design language sets motion once for the whole app.
+    /// Call this only where a view deliberately departs from that default.
     ///
     /// # Example
     ///
@@ -2418,7 +2441,7 @@ impl View {
     /// ```
     #[inline]
     pub fn transition(mut self, transition: Transition) -> Self {
-        self.ensure_interactive().transition = transition;
+        self.ensure_interactive().transition = Some(transition);
         self
     }
 
@@ -3452,7 +3475,7 @@ mod tests {
         let interactive = view
             .interactive_styles()
             .expect("should have interactive styles");
-        assert_eq!(interactive.transition, Transition::SNAPPY);
+        assert_eq!(interactive.transition, Some(Transition::SNAPPY));
     }
 
     #[test]
@@ -3463,7 +3486,7 @@ mod tests {
         let interactive = view
             .interactive_styles()
             .expect("should have interactive styles");
-        assert_eq!(interactive.transition, Transition::SMOOTH);
+        assert_eq!(interactive.transition, Some(Transition::SMOOTH));
         assert_eq!(interactive.hover_transition, Some(Transition::INSTANT));
     }
 
@@ -3523,7 +3546,7 @@ mod tests {
         assert!(interactive.focused.is_some());
         assert!(interactive.pressed.is_some());
         assert!(interactive.disabled.is_some());
-        assert_eq!(interactive.transition, Transition::SNAPPY);
+        assert_eq!(interactive.transition, Some(Transition::SNAPPY));
         assert_eq!(interactive.hover_transition, Some(Transition::SMOOTH));
         assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
         assert!(view.handlers().is_some());
@@ -3539,7 +3562,7 @@ mod tests {
         assert!(styles.selected.is_none());
         assert!(styles.pressed.is_none());
         assert!(styles.disabled.is_none());
-        assert_eq!(styles.transition, Transition::default());
+        assert!(styles.transition.is_none());
         assert!(styles.hover_transition.is_none());
         assert!(styles.focused_transition.is_none());
         assert!(styles.selected_transition.is_none());
@@ -3548,50 +3571,47 @@ mod tests {
     }
 
     #[test]
-    fn interactive_styles_transition_for_state_uses_override() {
+    fn state_transitions_prefer_the_per_state_override() {
         let styles = InteractiveStyles {
-            transition: Transition::SMOOTH,
+            transition: Some(Transition::SMOOTH),
             hover_transition: Some(Transition::SNAPPY),
             ..Default::default()
         };
 
+        let all = styles.state_transitions(Transition::GENTLE);
+        assert_eq!(all.hover, Transition::SNAPPY);
+        assert_eq!(all.focused, Transition::SMOOTH);
+        assert_eq!(all.value, Transition::SMOOTH);
         assert_eq!(
-            styles.transition_for_state(InteractionState::Hover),
+            styles.transition_for_state(InteractionState::Hover, Transition::GENTLE),
             Transition::SNAPPY
-        );
-        assert_eq!(
-            styles.transition_for_state(InteractionState::Focused),
-            Transition::SMOOTH
         );
     }
 
     #[test]
-    fn interactive_styles_transition_for_state_falls_back() {
+    fn state_transitions_fall_back_to_the_view_default() {
         let styles = InteractiveStyles {
-            transition: Transition::BOUNCY,
+            transition: Some(Transition::BOUNCY),
             ..Default::default()
         };
 
         assert_eq!(
-            styles.transition_for_state(InteractionState::Hover),
-            Transition::BOUNCY
+            styles.state_transitions(Transition::GENTLE),
+            StateTransitions::uniform(Transition::BOUNCY)
         );
-        assert_eq!(
-            styles.transition_for_state(InteractionState::Focused),
-            Transition::BOUNCY
-        );
-        assert_eq!(
-            styles.transition_for_state(InteractionState::Selected),
-            Transition::BOUNCY
-        );
-        assert_eq!(
-            styles.transition_for_state(InteractionState::Pressed),
-            Transition::BOUNCY
-        );
-        assert_eq!(
-            styles.transition_for_state(InteractionState::Disabled),
-            Transition::BOUNCY
-        );
+    }
+
+    #[test]
+    fn state_transitions_fall_back_to_the_ambient_default() {
+        let styles = InteractiveStyles {
+            pressed_transition: Some(Transition::INSTANT),
+            ..Default::default()
+        };
+
+        let all = styles.state_transitions(Transition::GENTLE);
+        assert_eq!(all.pressed, Transition::INSTANT);
+        assert_eq!(all.hover, Transition::GENTLE);
+        assert_eq!(all.disabled, Transition::GENTLE);
     }
 
     #[test]

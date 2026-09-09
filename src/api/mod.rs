@@ -97,7 +97,7 @@ pub use text_content::{
 };
 pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};
-pub use transition::Transition;
+pub use transition::{StateTransitions, Transition};
 pub use view::{
     ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
     InteractionState, InteractiveStyles, KeyHandler, MagnifyHandler, PointerHandler, ScrollHandler,

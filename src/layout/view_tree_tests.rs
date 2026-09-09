@@ -5737,6 +5737,89 @@ mod pointer_cancel_tests {
 
 // === Value Spring Layout Override Tests ===
 
+fn hoverable(key: &'static str) -> View {
+    use crate::api::StyleOverride;
+    View::new()
+        .key(key)
+        .style(Style::new().size(10.0, 10.0))
+        .hover_style(StyleOverride::new().opacity(0.5))
+}
+
+/// Three views under one ambient default: one that says nothing about
+/// motion, one with its own `.transition()`, one that also overrides a
+/// single state.
+fn transition_fixture() -> ViewTree {
+    use crate::api::Transition;
+    ViewTree::new(View::new().style(Style::new().row()).children(vec![
+            hoverable("ambient"),
+            hoverable("own").transition(Transition::SNAPPY),
+            hoverable("state")
+                .transition(Transition::SNAPPY)
+                .hover_transition(Transition::INSTANT),
+        ]))
+    .expect("tree")
+}
+
+#[test]
+fn init_resolves_view_transitions_against_the_ambient_default() {
+    use crate::api::Transition;
+
+    let tree = transition_fixture();
+    let mut ctx = InteractionContext::new();
+    ctx.init_animations_from_tree(&tree, Transition::GENTLE);
+
+    let stiffness = |key: &str| {
+        let anim = ctx.get_animation(key).expect("animation");
+        (anim.hover.stiffness, anim.pressed.stiffness)
+    };
+    assert_eq!(
+        stiffness("ambient"),
+        (Transition::GENTLE.stiffness, Transition::GENTLE.stiffness),
+        "a view without a transition follows the ambient default"
+    );
+    assert_eq!(
+        stiffness("own"),
+        (Transition::SNAPPY.stiffness, Transition::SNAPPY.stiffness),
+        "a view's own transition overrides the ambient default for every state"
+    );
+    assert_eq!(
+        stiffness("state"),
+        (Transition::INSTANT.stiffness, Transition::SNAPPY.stiffness),
+        "a per-state transition overrides the view's own for that state only"
+    );
+}
+
+#[test]
+fn changing_the_ambient_default_retunes_tracked_views_in_flight() {
+    use crate::api::Transition;
+
+    let tree = transition_fixture();
+    let mut ctx = InteractionContext::new();
+    ctx.init_animations_from_tree(&tree, Transition::GENTLE);
+
+    ctx.set_hovered(Some("ambient"));
+    for _ in 0..3 {
+        ctx.update_animations(1.0 / 60.0);
+    }
+    let before = ctx.get_animation("ambient").unwrap().hover.clone();
+    assert!(
+        before.position() > 0.0 && before.position() < 1.0,
+        "mid-flight"
+    );
+
+    ctx.init_animations_from_tree(&tree, Transition::SNAPPY);
+
+    let after = &ctx.get_animation("ambient").unwrap().hover;
+    assert_eq!(after.stiffness, Transition::SNAPPY.stiffness, "retuned");
+    assert_eq!(after.position(), before.position(), "position kept");
+    assert_eq!(after.velocity, before.velocity, "velocity kept");
+    assert_eq!(
+        ctx.get_animation("own").unwrap().hover.stiffness,
+        Transition::SNAPPY.stiffness,
+        "a view's own transition is untouched by the ambient change"
+    );
+}
+
 #[test]
 fn value_spring_width_animates_layout() {
     use crate::api::{StyleOverride, Transition};

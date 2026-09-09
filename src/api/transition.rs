@@ -120,6 +120,41 @@ impl Default for Transition {
     }
 }
 
+/// One transition per interaction spring of a view.
+///
+/// Produced by resolving a view's declared transitions against the ambient
+/// default (see `InteractiveStyles::state_transitions`), and consumed by the
+/// per-view animation state that drives the springs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StateTransitions {
+    /// Spring toward the hovered state.
+    pub hover: Transition,
+    /// Spring toward the focused state.
+    pub focused: Transition,
+    /// Spring toward the selected state.
+    pub selected: Transition,
+    /// Spring toward the pressed state.
+    pub pressed: Transition,
+    /// Spring toward the disabled state.
+    pub disabled: Transition,
+    /// Spring for the generic 0–1 `value` channel.
+    pub value: Transition,
+}
+
+impl StateTransitions {
+    /// The same transition for every spring.
+    pub const fn uniform(transition: Transition) -> Self {
+        Self {
+            hover: transition,
+            focused: transition,
+            selected: transition,
+            pressed: transition,
+            disabled: transition,
+            value: transition,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

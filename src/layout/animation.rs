@@ -4,7 +4,7 @@
 //! animation progress for each interaction state (hover, focus, selected,
 //! pressed, disabled).
 
-use crate::api::Transition;
+use crate::api::{StateTransitions, Transition};
 use crate::math::Spring1D;
 
 /// Animation state for a single view's interactive styles.
@@ -20,13 +20,14 @@ use crate::math::Spring1D;
 /// use lumina::Transition;
 ///
 /// // Create with per-state transitions
-/// let mut state = ViewAnimationState::new(
-///     Transition::SMOOTH,   // hover
-///     Transition::SNAPPY,   // focused
-///     Transition::SNAPPY,   // selected
-///     Transition::INSTANT,  // pressed
-///     Transition::SMOOTH,   // disabled
-/// );
+/// let mut state = ViewAnimationState::new(StateTransitions {
+///     hover: Transition::SMOOTH,
+///     focused: Transition::SNAPPY,
+///     selected: Transition::SNAPPY,
+///     pressed: Transition::INSTANT,
+///     disabled: Transition::SMOOTH,
+///     value: Transition::SMOOTH,
+/// });
 ///
 /// // Update targets based on current interaction state
 /// state.set_targets(
@@ -68,29 +69,39 @@ impl ViewAnimationState {
     ///
     /// Each transition configures the spring physics (stiffness, damping)
     /// for that particular state's animation.
-    pub fn new(
-        hover_t: Transition,
-        focused_t: Transition,
-        selected_t: Transition,
-        pressed_t: Transition,
-        disabled_t: Transition,
-        value_t: Transition,
-    ) -> Self {
+    pub fn new(t: StateTransitions) -> Self {
+        let spring = |t: Transition| Spring1D::new(0.0).configure(t.stiffness, t.damping);
         Self {
-            hover: Spring1D::new(0.0).configure(hover_t.stiffness, hover_t.damping),
-            focused: Spring1D::new(0.0).configure(focused_t.stiffness, focused_t.damping),
-            selected: Spring1D::new(0.0).configure(selected_t.stiffness, selected_t.damping),
-            pressed: Spring1D::new(0.0).configure(pressed_t.stiffness, pressed_t.damping),
-            disabled: Spring1D::new(0.0).configure(disabled_t.stiffness, disabled_t.damping),
-            value: Spring1D::new(0.0).configure(value_t.stiffness, value_t.damping),
+            hover: spring(t.hover),
+            focused: spring(t.focused),
+            selected: spring(t.selected),
+            pressed: spring(t.pressed),
+            disabled: spring(t.disabled),
+            value: spring(t.value),
         }
     }
 
     /// Creates animation state with uniform transition for all states.
     pub fn uniform(transition: Transition) -> Self {
-        Self::new(
-            transition, transition, transition, transition, transition, transition,
-        )
+        Self::new(StateTransitions::uniform(transition))
+    }
+
+    /// Re-configures the springs whose transition changed, keeping position
+    /// and velocity so a spring mid-flight continues under the new physics
+    /// rather than restarting.
+    pub fn retune(&mut self, t: StateTransitions) {
+        let retune = |spring: &mut Spring1D, t: Transition| {
+            if spring.stiffness != t.stiffness || spring.damping != t.damping {
+                spring.stiffness = t.stiffness;
+                spring.damping = t.damping;
+            }
+        };
+        retune(&mut self.hover, t.hover);
+        retune(&mut self.focused, t.focused);
+        retune(&mut self.selected, t.selected);
+        retune(&mut self.pressed, t.pressed);
+        retune(&mut self.disabled, t.disabled);
+        retune(&mut self.value, t.value);
     }
 
     /// Updates all springs with the given delta time.
@@ -226,20 +237,43 @@ mod tests {
 
     #[test]
     fn per_state_transitions_configure_differently() {
-        let state = ViewAnimationState::new(
-            Transition::SMOOTH,  // ~250ms response
-            Transition::SNAPPY,  // ~150ms response
-            Transition::BOUNCY,  // ~300ms response
-            Transition::INSTANT, // ~50ms response
-            Transition::GENTLE,  // ~400ms response
-            Transition::SMOOTH,  // value spring
-        );
+        let state = ViewAnimationState::new(StateTransitions {
+            hover: Transition::SMOOTH,
+            focused: Transition::SNAPPY,
+            selected: Transition::BOUNCY,
+            pressed: Transition::INSTANT,
+            disabled: Transition::GENTLE,
+            value: Transition::SMOOTH,
+        });
 
         assert_eq!(state.hover.stiffness, 630.0);
         assert_eq!(state.focused.stiffness, 1750.0);
         assert_eq!(state.selected.stiffness, 440.0);
         assert_eq!(state.pressed.stiffness, 15800.0);
         assert_eq!(state.disabled.stiffness, 250.0);
+    }
+
+    #[test]
+    fn retune_changes_physics_but_keeps_motion() {
+        let mut state = ViewAnimationState::uniform(Transition::SMOOTH);
+        state.set_targets(true, false, false, false, false);
+        for _ in 0..3 {
+            state.update(1.0 / 60.0);
+        }
+        let position = state.hover.position();
+        let velocity = state.hover.velocity;
+        assert!(position > 0.0 && position < 1.0, "spring is mid-flight");
+
+        state.retune(StateTransitions {
+            hover: Transition::BOUNCY,
+            ..StateTransitions::uniform(Transition::SMOOTH)
+        });
+
+        assert_eq!(state.hover.stiffness, Transition::BOUNCY.stiffness);
+        assert_eq!(state.hover.damping, Transition::BOUNCY.damping);
+        assert_eq!(state.hover.position(), position);
+        assert_eq!(state.hover.velocity, velocity);
+        assert_eq!(state.focused.stiffness, Transition::SMOOTH.stiffness);
     }
 
     #[test]

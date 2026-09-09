@@ -595,31 +595,26 @@ impl InteractionContext {
 
     /// Initializes animation state for all views with interactive styles.
     ///
-    /// This walks the tree and creates animation state for any view that has
-    /// hover, focused, selected, pressed, or disabled style overrides.
+    /// Walks the tree and creates animation state for every keyed view with
+    /// interactive styles, resolving each spring's transition through
+    /// [`InteractiveStyles::state_transitions`](crate::api::InteractiveStyles::state_transitions)
+    /// with `default_transition` as the ambient fallback. Views already
+    /// tracked are retuned in place when their resolved transitions changed
+    /// (a theme switch, or a rebuild that set a different `.transition()`),
+    /// keeping any spring mid-flight moving.
     pub fn init_animations_from_tree(&mut self, tree: &ViewTree, default_transition: Transition) {
         // Collect new entries first to avoid borrowing conflicts with self.values
         let mut new_entries: Vec<(Cow<'static, str>, ViewAnimationState)> = Vec::new();
 
         tree.for_each_view(|view| {
             if let (Some(key), Some(interactive)) = (view.get_key(), view.interactive_styles()) {
-                let key_cow: Cow<'static, str> = Cow::Owned(key.to_owned());
-                if !self.animations.contains_key(&key_cow) {
-                    new_entries.push((
-                        key_cow,
-                        ViewAnimationState::new(
-                            interactive.hover_transition.unwrap_or(default_transition),
-                            interactive.focused_transition.unwrap_or(default_transition),
-                            interactive
-                                .selected_transition
-                                .unwrap_or(default_transition),
-                            interactive.pressed_transition.unwrap_or(default_transition),
-                            interactive
-                                .disabled_transition
-                                .unwrap_or(default_transition),
-                            interactive.value_transition.unwrap_or(default_transition),
-                        ),
-                    ));
+                let transitions = interactive.state_transitions(default_transition);
+                match self.animations.get_mut(key) {
+                    Some(anim) => anim.retune(transitions),
+                    None => new_entries.push((
+                        Cow::Owned(key.to_owned()),
+                        ViewAnimationState::new(transitions),
+                    )),
                 }
             }
         });

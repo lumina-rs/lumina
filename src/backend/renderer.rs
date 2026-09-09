@@ -418,6 +418,9 @@ pub struct Renderer<'window> {
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
 
+    // Transition for interactive views that don't set their own.
+    default_transition: crate::Transition,
+
     // Text measurer for ViewTree layout in builds without the `text` feature,
     // installed via `set_text_measurer`. Text builds measure with the
     // compositor's internal text renderer instead.
@@ -854,6 +857,7 @@ impl<'window> Renderer<'window> {
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
+            default_transition: crate::Transition::SMOOTH,
             #[cfg(not(feature = "text"))]
             text_measurer: None,
             color_scheme: crate::platform::ColorScheme::detect(),
@@ -1529,6 +1533,24 @@ impl<'window> Renderer<'window> {
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale;
         self.compositor.set_scale_factor(scale);
+    }
+
+    /// Sets the transition for interactive views that don't set their own.
+    ///
+    /// This is the ambient motion of the app: a design language sets it once
+    /// and every hover, press, focus, selection and value spring follows it
+    /// unless a view calls [`View::transition`](crate::View::transition) or a
+    /// per-state variant. Applied at the next
+    /// [`layout_view_tree`](Self::layout_view_tree); views already animating
+    /// are retuned in place. Defaults to [`Transition::SMOOTH`](crate::Transition::SMOOTH).
+    pub fn set_default_transition(&mut self, transition: crate::Transition) {
+        self.default_transition = transition;
+    }
+
+    /// The transition interactive views animate with when they don't set their own.
+    #[must_use]
+    pub fn default_transition(&self) -> crate::Transition {
+        self.default_transition
     }
 
     /// Handles common window events that affect rendering.
@@ -2466,12 +2488,12 @@ impl<'window> Renderer<'window> {
 
         // Auto-initialize animation state for any new interactive views
         self.interaction_state
-            .init_animations_from_tree(tree, crate::Transition::SMOOTH);
+            .init_animations_from_tree(tree, self.default_transition);
 
         // Also initialize for overlay trees (dropdowns, modals, tooltips)
         for overlay in tree.overlays() {
             self.interaction_state
-                .init_animations_from_tree(&overlay.tree, crate::Transition::SMOOTH);
+                .init_animations_from_tree(&overlay.tree, self.default_transition);
         }
 
         // Apply value spring overrides to layout properties (e.g., width_percent)

@@ -192,6 +192,7 @@ pub use api::{
     Signal,
     SignalId,
     SpanStyle,
+    StateTransitions,
     StrokePattern,
     Style,
     StyleOverride,
