@@ -21,6 +21,29 @@ picks up new coverage on the next frame. The `Renderer` variant also
 requests a redraw. This is the right tool when you *know* your scripts:
 a Japanese-only app should just load a Japanese font at startup.
 
+## Default features per family
+
+OpenType features belong to a font: `zero` means the same slashed zero
+everywhere, but a `cv` tag selects a different alternate in every family.
+So defaults are registered per family name, and every run in that family
+is shaped with them unless it sets the same tag itself:
+
+```rust
+// Compositor, Renderer, or TextRenderer — same contract at every level.
+renderer.set_family_default_features(
+    "Inter",
+    FontFeatures::new().slashed_zero().set(b"cv05", 1),
+)?;
+
+// A run opts out per tag; the family's other defaults still apply.
+View::new().text("0O").font_features(FontFeatures::new().disable(b"zero"));
+```
+
+Runs that name no family resolve to the generic sans-serif, so defaults
+registered for the bundled font cover unstyled text too. Registering
+invalidates shaped text the way a font load does; the `Renderer` variant
+also requests a redraw. An empty set removes the family's entry.
+
 ## On-demand fallback (WASM)
 
 When you can't know the scripts in advance — any app with a text field —

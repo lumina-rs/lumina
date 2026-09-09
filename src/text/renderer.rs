@@ -464,6 +464,13 @@ pub struct TextRenderer {
     /// virtual/alias names that fontdb can't resolve, so we can fall back to
     /// `Family::SansSerif` instead.
     known_families: HashSet<String>,
+    /// OpenType features a family is shaped with unless the run sets the
+    /// same tag itself, keyed by family name. Runs that name no family are
+    /// looked up under the generic sans-serif family they resolve to. Set
+    /// via [`set_family_default_features`].
+    ///
+    /// [`set_family_default_features`]: Self::set_family_default_features
+    family_default_features: HashMap<String, crate::api::FontFeatures>,
     /// Monotonic counter bumped on every successful [`load_font_data`] call.
     /// Consumers holding shaped artifacts (the compositor's text instance
     /// cache) compare generations to detect that their cached output was
@@ -591,9 +598,85 @@ impl TextRenderer {
             current_frame: 0,
             cache_stats: BufferCacheStats::default(),
             known_families,
+            family_default_features: HashMap::new(),
             font_generation: 0,
             missing_coverage: BTreeSet::new(),
         }
+    }
+
+    /// Sets the OpenType features every run in `family` is shaped with
+    /// unless the run sets the same tag itself.
+    ///
+    /// Features belong to a font, not to the renderer: a `cv` tag means
+    /// something different in every family, so the defaults are keyed by
+    /// family name. Runs that name no family are matched against the
+    /// generic sans-serif family they resolve to, so defaults for the
+    /// bundled font cover unstyled text too. An empty set removes the entry.
+    ///
+    /// Clears the shaped-buffer cache and bumps [`font_generation`], the same
+    /// invalidation a font load performs; the compositor's wrapper also drops
+    /// its rendered-pixel caches.
+    ///
+    /// [`font_generation`]: Self::font_generation
+    pub fn set_family_default_features(
+        &mut self,
+        family: impl Into<String>,
+        features: crate::api::FontFeatures,
+    ) {
+        let family = family.into();
+        if features.is_empty() {
+            self.family_default_features.remove(&family);
+        } else {
+            self.family_default_features.insert(family, features);
+        }
+        self.clear_buffer_cache();
+        self.font_generation += 1;
+    }
+
+    /// The default features registered for `family`, if any.
+    pub fn family_default_features(&self, family: &str) -> Option<&crate::api::FontFeatures> {
+        self.family_default_features.get(family)
+    }
+
+    /// The family a run shapes in: its own when fontdb knows it, otherwise
+    /// the generic sans-serif family — the same resolution `shape_buffer`
+    /// applies to the run's `Attrs`.
+    fn effective_family<'a>(&'a self, requested: Option<&'a str>) -> &'a str {
+        match requested {
+            Some(family) if self.known_families.contains(family) => family,
+            _ => self.font_system.db().family_name(&Family::SansSerif),
+        }
+    }
+
+    /// The feature list a run is shaped with: the family's defaults, minus
+    /// any tag the run sets itself, followed by the run's own features.
+    fn resolve_font_features(
+        &self,
+        family: &str,
+        run_features: Option<&crate::api::FontFeatures>,
+    ) -> Option<cosmic_text::FontFeatures> {
+        let defaults = self.family_default_features.get(family);
+        let run = run_features.filter(|f| !f.is_empty());
+        if defaults.is_none() && run.is_none() {
+            return None;
+        }
+        let mut resolved = cosmic_text::FontFeatures::new();
+        if let Some(defaults) = defaults {
+            let overridden = |tag: &[u8; 4]| {
+                run.is_some_and(|r| r.as_slice().iter().any(|f| &f.tag == tag))
+            };
+            for f in defaults.as_slice() {
+                if !overridden(&f.tag) {
+                    resolved.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
+                }
+            }
+        }
+        if let Some(run) = run {
+            for f in run.as_slice() {
+                resolved.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
+            }
+        }
+        Some(resolved)
     }
 
     /// Collects every family name fontdb currently knows.
@@ -897,14 +980,9 @@ impl TextRenderer {
             });
         }
 
-        if let Some(features) = run.font_features
-            && !features.is_empty()
-        {
-            let mut cosmic_features = cosmic_text::FontFeatures::new();
-            for f in features.as_slice() {
-                cosmic_features.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
-            }
-            attrs = attrs.font_features(cosmic_features);
+        let family = self.effective_family(run.font_family);
+        if let Some(features) = self.resolve_font_features(family, run.font_features) {
+            attrs = attrs.font_features(features);
         }
 
         buffer.set_text(run.text, &attrs, Shaping::Advanced, None);
@@ -4021,6 +4099,135 @@ mod tests {
         let mut renderer = renderer_with_inter_only();
         let _ = renderer.create_buffer("Hello, world!", 16.0, 20.0);
         assert!(renderer.take_missing_coverage().is_empty());
+    }
+
+    // =========================================================================
+    // Family Default Feature Tests
+    // =========================================================================
+
+    /// The glyph ids `text` shapes to, so tests can see which alternate a
+    /// feature selected without rasterising anything.
+    fn glyph_ids(buffer: &Buffer) -> Vec<u16> {
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id))
+            .collect()
+    }
+
+    fn shape(renderer: &mut TextRenderer, text: &str) -> Vec<u16> {
+        let buffer = renderer.create_buffer(text, 16.0, 20.0);
+        glyph_ids(&buffer)
+    }
+
+    fn shape_with_features(
+        renderer: &mut TextRenderer,
+        text: &str,
+        features: &crate::api::FontFeatures,
+    ) -> Vec<u16> {
+        let buffer = renderer.create_buffer_family_weight_style(
+            text,
+            16.0,
+            20.0,
+            None,
+            None,
+            None,
+            Some(features),
+        );
+        glyph_ids(&buffer)
+    }
+
+    /// A family default reaches runs that name no family: they resolve to the
+    /// generic sans-serif, which is the bundled font.
+    #[test]
+    fn family_default_features_apply_to_unstyled_runs() {
+        let mut renderer = renderer_with_inter_only();
+        let plain = shape(&mut renderer, "0");
+
+        renderer.set_family_default_features(
+            "Inter",
+            crate::api::FontFeatures::new().slashed_zero(),
+        );
+        let slashed = shape(&mut renderer, "0");
+
+        assert_ne!(
+            plain, slashed,
+            "the slashed-zero default must select a different glyph"
+        );
+        assert_eq!(
+            slashed,
+            shape_with_features(
+                &mut renderer,
+                "0",
+                &crate::api::FontFeatures::new().slashed_zero()
+            ),
+            "the default selects the same glyph an explicit feature does"
+        );
+    }
+
+    /// A run's own setting for a tag wins over the family default for it,
+    /// while defaults for other tags still apply.
+    #[test]
+    fn run_features_override_family_defaults_per_tag() {
+        let mut renderer = renderer_with_inter_only();
+        let plain_zero = shape(&mut renderer, "0");
+        let tailed_l = shape_with_features(
+            &mut renderer,
+            "l",
+            &crate::api::FontFeatures::new().set(b"cv05", 1),
+        );
+
+        renderer.set_family_default_features(
+            "Inter",
+            crate::api::FontFeatures::new()
+                .slashed_zero()
+                .set(b"cv05", 1),
+        );
+        let opt_out = crate::api::FontFeatures::new().disable(b"zero");
+        assert_eq!(
+            shape_with_features(&mut renderer, "0", &opt_out),
+            plain_zero,
+            "a run disabling `zero` gets the plain zero back"
+        );
+        assert_eq!(
+            shape_with_features(&mut renderer, "l", &opt_out),
+            tailed_l,
+            "the `cv05` default still applies to that run"
+        );
+    }
+
+    /// Defaults are keyed by family: a different family shapes unchanged.
+    #[test]
+    fn family_default_features_do_not_leak_across_families() {
+        let mut renderer = renderer_with_inter_only();
+        let plain = shape(&mut renderer, "0");
+        renderer.set_family_default_features(
+            "Some Other Face",
+            crate::api::FontFeatures::new().slashed_zero(),
+        );
+        assert_eq!(shape(&mut renderer, "0"), plain);
+    }
+
+    /// Changing defaults invalidates shaped state the way a font load does,
+    /// so cached buffers and downstream instance caches regenerate.
+    #[test]
+    fn set_family_default_features_invalidates_shaped_state() {
+        let mut renderer = renderer_with_inter_only();
+        let generation = renderer.font_generation();
+        let _ = renderer.create_buffer("0", 16.0, 20.0);
+        assert!(!renderer.buffer_cache.is_empty());
+
+        renderer.set_family_default_features(
+            "Inter",
+            crate::api::FontFeatures::new().slashed_zero(),
+        );
+        assert!(renderer.buffer_cache.is_empty());
+        assert_eq!(renderer.font_generation(), generation + 1);
+
+        renderer.set_family_default_features("Inter", crate::api::FontFeatures::new());
+        assert!(
+            renderer.family_default_features("Inter").is_none(),
+            "an empty set removes the entry"
+        );
     }
 
     #[test]

@@ -1876,6 +1876,25 @@ impl<'window> Renderer<'window> {
         Ok(loaded)
     }
 
+    /// Sets the OpenType features every run in `family` is shaped with
+    /// unless the run sets the same tag itself.
+    ///
+    /// See [`Compositor::set_family_default_features`] for the contract.
+    /// Requests a window redraw so text already on screen reshapes.
+    #[cfg(feature = "text")]
+    pub fn set_family_default_features(
+        &mut self,
+        family: impl Into<String>,
+        features: crate::api::FontFeatures,
+    ) -> Result<(), crate::CompositorError> {
+        self.compositor
+            .set_family_default_features(family, features)?;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
     /// Enables on-demand font fallback backed by Google Fonts' CDN.
     ///
     /// From then on, whenever text shapes to `.notdef` (no loaded font

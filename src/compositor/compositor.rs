@@ -9798,11 +9798,41 @@ impl Compositor {
             // generation). Rendered-pixel caches still hold frames drawn with
             // the old coverage — tofu, or fallback glyphs the new font now
             // overrides — so drop them the same way resize() does.
-            self.state.blur_cache.clear();
-            self.content_layer_cache.clear();
-            self.layer_filter_cache.clear();
+            self.drop_rendered_pixel_caches();
         }
         Ok(loaded)
+    }
+
+    /// Sets the OpenType features every run in `family` is shaped with
+    /// unless the run sets the same tag itself.
+    ///
+    /// See [`TextRenderer::set_family_default_features`] for the contract.
+    /// On top of it, this drops the rendered-pixel caches, since frames
+    /// drawn before the change hold the old glyph selection.
+    ///
+    /// Requires the `text` feature.
+    ///
+    /// [`TextRenderer::set_family_default_features`]: crate::text::TextRenderer::set_family_default_features
+    #[cfg(feature = "text")]
+    pub fn set_family_default_features(
+        &mut self,
+        family: impl Into<String>,
+        features: crate::api::FontFeatures,
+    ) -> Result<(), CompositorError> {
+        self.text_renderer_mut()
+            .ok_or(CompositorError::TextNotEnabled)?
+            .set_family_default_features(family, features);
+        self.drop_rendered_pixel_caches();
+        Ok(())
+    }
+
+    /// Drops every cache holding rendered pixels, the way `resize()` does,
+    /// after a change that alters how already-drawn text shapes.
+    #[cfg(feature = "text")]
+    fn drop_rendered_pixel_caches(&mut self) {
+        self.state.blur_cache.clear();
+        self.content_layer_cache.clear();
+        self.layer_filter_cache.clear();
     }
 
     /// Returns a mutable reference to the internal TextRenderer.
