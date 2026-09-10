@@ -20,7 +20,8 @@ use std::collections::HashMap;
 /// physical size of their box. `layout` is the texture bind-group layout, or
 /// `None` when the compositor has no pipeline yet, in which case the pass
 /// only advances the caches' recency clock. Sources that fail to decode are
-/// logged and skipped, and their views render without a texture.
+/// logged and skipped, and their views render without a texture — once,
+/// not once per frame.
 pub(crate) fn resolve_images(
     textures: &mut TextureManager,
     device: &wgpu::Device,
@@ -31,8 +32,11 @@ pub(crate) fn resolve_images(
 ) {
     if let Some(layout) = layout {
         let mut resolved = HashMap::new();
+        // Pixels that landed while the last frame was in flight belong on the
+        // GPU before this frame's views go looking for them.
+        textures.apply_finished_decodes(device, queue, layout);
         for request in tree.collect_raster_image_requests(scale) {
-            match textures.load_raster_cached(
+            if let Some(id) = textures.request_raster(
                 device,
                 queue,
                 layout,
@@ -41,13 +45,7 @@ pub(crate) fn resolve_images(
                 (request.width, request.height),
                 request.fit,
             ) {
-                Ok(id) => {
-                    resolved.insert(request.view_id, id);
-                }
-                Err(e) => tracing::warn!(
-                    view = ?request.view_id,
-                    "raster image decode failed, view renders without it: {e}"
-                ),
+                resolved.insert(request.view_id, id);
             }
         }
         #[cfg(feature = "svg")]

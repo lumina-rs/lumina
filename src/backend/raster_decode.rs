@@ -1,0 +1,576 @@
+//! Decoding raster image sources to the size their box needs, on worker
+//! threads when the host can be woken and inline when it cannot.
+//!
+//! A photograph decodes at its native resolution however small it is drawn:
+//! nothing cheaper exists, because no decoder in the tree can decode to a
+//! size. That cost — 29.6 ms for a 12 MP JPEG (`benches/raster_image.rs`) —
+//! is three dropped frames at 120 Hz, arriving exactly when a gallery
+//! scrolls. So the decode happens on a worker, the view renders without a
+//! texture for a frame or two, and the finished pixels wake the host.
+//!
+//! Waking is the whole reason this is conditional. A host that cannot be
+//! woken would never draw the frame that shows the image, so with no waker
+//! installed every decode runs inline — which is also what keeps headless
+//! rendering single-pass and its goldens deterministic.
+
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use super::textures::{RedrawWaker, TextureError};
+use crate::api::ImageFit;
+
+/// Longest-edge sizes a raster image decodes to, smallest first. A photograph
+/// in a thumbnail grid has no business occupying its native resolution, and a
+/// box that grows by a pixel has no business re-decoding it — the ladder buys
+/// both, at the cost of at most one step of oversampling.
+const RASTER_DECODE_LADDER: &[u32] = &[256, 512, 1024, 2048];
+
+/// Downscale ratio at or above which a box average replaces Lanczos3. Below
+/// it the box is one or two pixels wide and aliases; above it Lanczos3 costs
+/// 4-28x for a shrinking advantage (`benches/raster_image.rs`).
+const BOX_AVERAGE_RATIO: f32 = 1.5;
+
+/// Decodes encoded image bytes to RGBA8, applying the EXIF orientation the
+/// file asks for.
+///
+/// `image::load_from_memory` skips orientation, which leaves every photograph
+/// shot in portrait lying on its side. Going through the decoder costs nothing
+/// measurable (`benches/raster_image.rs`) and is the only way to read the tag.
+pub(crate) fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, TextureError> {
+    use image::ImageDecoder;
+
+    let decode_error = |e: image::ImageError| TextureError::Decode(e.to_string());
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| TextureError::Decode(e.to_string()))?
+        .into_decoder()
+        .map_err(decode_error)?;
+    // A file with no EXIF chunk reports `NoTransforms`; only a malformed one
+    // errors, and a photo that decodes is worth showing unrotated.
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    img.apply_orientation(orientation);
+    Ok(img.into_rgba8())
+}
+
+/// The longest edge `intrinsic` should decode to for a physical `box_size`
+/// under `fit`: the first ladder step that covers what the fit needs, capped
+/// at the image's own longest edge so an image is never scaled up to a step.
+///
+/// A zero-sized box asks for the smallest step rather than nothing — a view
+/// mid-animation or briefly collapsed still resolves, just coarsely.
+pub(crate) fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: ImageFit) -> u32 {
+    let (src_w, src_h) = (intrinsic.0.max(1) as f32, intrinsic.1.max(1) as f32);
+    let (box_w, box_h) = (box_size.0 as f32, box_size.1 as f32);
+    let (fx, fy) = (box_w / src_w, box_h / src_h);
+
+    // Cover crops, so the box is filled by the larger factor; Contain and
+    // ScaleDown letterbox on the smaller. Fill stretches each axis
+    // independently, and undersampling either one is visible.
+    let factor = match fit {
+        ImageFit::Cover | ImageFit::Fill => fx.max(fy),
+        ImageFit::Contain | ImageFit::ScaleDown => fx.min(fy),
+    };
+
+    let longest = src_w.max(src_h);
+    let needed = longest * factor.min(1.0);
+    let step = RASTER_DECODE_LADDER
+        .iter()
+        .copied()
+        .find(|&step| step as f32 >= needed)
+        .unwrap_or(u32::MAX);
+    step.min(longest as u32)
+}
+
+/// Scales `image` so its longest edge is `step`, preserving aspect ratio.
+///
+/// Returns the image untouched when it is already at or below the step, which
+/// is what makes the top of the ladder a native decode rather than an upscale.
+pub(crate) fn downscale_to_step(image: image::RgbaImage, step: u32) -> image::RgbaImage {
+    let (w, h) = image.dimensions();
+    let longest = w.max(h);
+    if step >= longest {
+        return image;
+    }
+    let factor = step as f32 / longest as f32;
+    let target_w = ((w as f32 * factor).round() as u32).max(1);
+    let target_h = ((h as f32 * factor).round() as u32).max(1);
+
+    if longest as f32 / step as f32 >= BOX_AVERAGE_RATIO {
+        image::imageops::thumbnail(&image, target_w, target_h)
+    } else {
+        image::imageops::resize(
+            &image,
+            target_w,
+            target_h,
+            image::imageops::FilterType::Lanczos3,
+        )
+    }
+}
+
+/// Decode workers are cheap next to the images they decode, but a photo
+/// library is not a reason to own the machine. Four is enough to keep a
+/// scroll fed without starving the frame it is feeding.
+const MAX_DECODE_WORKERS: usize = 4;
+
+/// One image to decode, and the box that decides how much of it to keep.
+struct DecodeJob {
+    hash: u64,
+    data: Arc<[u8]>,
+    box_size: (u32, u32),
+    fit: ImageFit,
+}
+
+/// A finished decode, ready to upload.
+pub(crate) struct DecodedRaster {
+    pub hash: u64,
+    /// The ladder step the worker settled on, known only once the image's
+    /// own dimensions were.
+    pub step: u32,
+    pub intrinsic: (u32, u32),
+    pub pixels: image::RgbaImage,
+}
+
+/// What a worker sends back: pixels, or the news that these bytes never
+/// will be pixels.
+enum DecodeOutcome {
+    Ready(Box<DecodedRaster>),
+    Failed { hash: u64, error: String },
+}
+
+/// A pool of decode workers and the bookkeeping that keeps one image from
+/// being decoded twice at once.
+pub(crate) struct RasterDecoder {
+    jobs: Sender<DecodeJob>,
+    finished: Receiver<DecodeOutcome>,
+    /// Decodes handed to a worker and not yet collected. The step is `None`
+    /// until the image's dimensions are known, which is the one request that
+    /// cannot name its own step.
+    in_flight: HashSet<(u64, Option<u32>)>,
+    /// Sources that failed to decode. Without this the resolve pass would
+    /// hand the same doomed bytes to a worker every frame, forever.
+    failed: HashSet<u64>,
+    _workers: Vec<JoinHandle<()>>,
+}
+
+impl RasterDecoder {
+    /// Spawns the pool, or returns `None` on a platform with no threads to
+    /// spawn — web, where decoding stays inline on the one thread there is.
+    ///
+    /// `wake` runs on a worker thread each time a decode finishes.
+    pub(crate) fn new(wake: RedrawWaker) -> Option<Self> {
+        let (jobs, job_rx) = channel::<DecodeJob>();
+        let (done_tx, finished) = channel::<DecodeOutcome>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+
+        let count = std::thread::available_parallelism().map_or(1, |n| {
+            n.get().saturating_sub(1).clamp(1, MAX_DECODE_WORKERS)
+        });
+        let workers: Vec<_> = (0..count)
+            .filter_map(|i| {
+                let jobs = Arc::clone(&job_rx);
+                let done = done_tx.clone();
+                let wake = Arc::clone(&wake);
+                std::thread::Builder::new()
+                    .name(format!("lumina-image-decode-{i}"))
+                    .spawn(move || decode_worker(&jobs, &done, wake.as_ref()))
+                    .inspect_err(|error| {
+                        tracing::debug!("no image decode worker: {error}");
+                    })
+                    .ok()
+            })
+            .collect();
+        if workers.is_empty() {
+            return None;
+        }
+
+        Some(Self {
+            jobs,
+            finished,
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+            _workers: workers,
+        })
+    }
+
+    /// Queues a decode unless this source is already in flight at this step,
+    /// or has already failed. Returns whether anything was queued.
+    ///
+    /// `step` is the ladder step the caller expects, or `None` when the
+    /// image's dimensions are not known yet and the worker has to pick.
+    pub(crate) fn request(
+        &mut self,
+        hash: u64,
+        step: Option<u32>,
+        data: &Arc<[u8]>,
+        box_size: (u32, u32),
+        fit: ImageFit,
+    ) -> bool {
+        if self.failed.contains(&hash) || !self.in_flight.insert((hash, step)) {
+            return false;
+        }
+        let job = DecodeJob {
+            hash,
+            data: Arc::clone(data),
+            box_size,
+            fit,
+        };
+        if self.jobs.send(job).is_err() {
+            // Every worker is gone; nothing will ever complete this.
+            self.in_flight.remove(&(hash, step));
+            self.failed.insert(hash);
+            return false;
+        }
+        true
+    }
+
+    /// Collects every decode that has finished since the last call.
+    pub(crate) fn collect(&mut self) -> Vec<DecodedRaster> {
+        let mut ready = Vec::new();
+        for outcome in self.finished.try_iter() {
+            match outcome {
+                DecodeOutcome::Ready(decoded) => {
+                    self.in_flight.remove(&(decoded.hash, None));
+                    self.in_flight.remove(&(decoded.hash, Some(decoded.step)));
+                    ready.push(*decoded);
+                }
+                DecodeOutcome::Failed { hash, error } => {
+                    self.in_flight.retain(|&(h, _)| h != hash);
+                    self.failed.insert(hash);
+                    tracing::warn!("raster image decode failed, view renders without it: {error}");
+                }
+            }
+        }
+        ready
+    }
+
+    /// Whether this source has already been found undecodable.
+    pub(crate) fn has_failed(&self, hash: u64) -> bool {
+        self.failed.contains(&hash)
+    }
+}
+
+fn decode_worker(
+    jobs: &Mutex<Receiver<DecodeJob>>,
+    done: &Sender<DecodeOutcome>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    loop {
+        // The lock is held only long enough to take a job, never across a
+        // decode, so the workers actually run in parallel.
+        let job = {
+            let Ok(rx) = jobs.lock() else {
+                return; // A worker panicked mid-decode; the pool is done.
+            };
+            match rx.recv() {
+                Ok(job) => job,
+                Err(_) => return, // The manager dropped the sender.
+            }
+        };
+
+        let outcome = match decode_rgba(&job.data) {
+            Ok(image) => {
+                let intrinsic = image.dimensions();
+                let step = ladder_step(intrinsic, job.box_size, job.fit);
+                DecodeOutcome::Ready(Box::new(DecodedRaster {
+                    hash: job.hash,
+                    step,
+                    intrinsic,
+                    pixels: downscale_to_step(image, step),
+                }))
+            }
+            Err(error) => DecodeOutcome::Failed {
+                hash: job.hash,
+                error: error.to_string(),
+            },
+        };
+
+        if done.send(outcome).is_err() {
+            return; // The manager is gone.
+        }
+        wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+
+    // ==================== Decode Pool Tests ====================
+
+    /// A decoder whose waker reports each wake over a channel.
+    fn decoder_with_wake_signal() -> (RasterDecoder, Receiver<()>) {
+        let (woke_tx, woke_rx) = channel();
+        let waker: RedrawWaker = Arc::new(move || {
+            let _ = woke_tx.send(());
+        });
+        (
+            RasterDecoder::new(waker).expect("this platform has threads"),
+            woke_rx,
+        )
+    }
+
+    fn png_bytes(width: u32, height: u32) -> Arc<[u8]> {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(width, height))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .expect("encode png");
+        out.into()
+    }
+
+    /// Waits for one wake, then collects — the decode is only guaranteed to
+    /// be visible after the wake that announces it.
+    fn wait_for_decode(decoder: &mut RasterDecoder, woke: &Receiver<()>) -> Vec<DecodedRaster> {
+        match woke.recv_timeout(Duration::from_secs(10)) {
+            Ok(()) => decoder.collect(),
+            Err(RecvTimeoutError::Timeout) => panic!("decode never woke the host"),
+            Err(RecvTimeoutError::Disconnected) => panic!("the decode pool died"),
+        }
+    }
+
+    /// A decode runs on a worker, wakes the host, and comes back sized to the
+    /// box rather than to the image.
+    #[test]
+    fn decode_lands_sized_and_wakes_the_host() {
+        let (mut decoder, woke) = decoder_with_wake_signal();
+        let data = png_bytes(1024, 768);
+
+        assert!(
+            decoder.request(1, None, &data, (180, 180), ImageFit::Cover),
+            "an unseen source is queued"
+        );
+
+        let ready = wait_for_decode(&mut decoder, &woke);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].hash, 1);
+        assert_eq!(ready[0].intrinsic, (1024, 768));
+        assert_eq!(
+            ready[0].step, 256,
+            "the worker picks the step it decoded to"
+        );
+        assert_eq!(ready[0].pixels.dimensions(), (256, 192));
+    }
+
+    /// Two views of one photograph in a single pass decode it once.
+    #[test]
+    fn a_source_in_flight_is_not_queued_twice() {
+        let (mut decoder, woke) = decoder_with_wake_signal();
+        let data = png_bytes(512, 512);
+
+        assert!(decoder.request(2, None, &data, (180, 180), ImageFit::Cover));
+        assert!(
+            !decoder.request(2, None, &data, (180, 180), ImageFit::Cover),
+            "the second view of the same image waits on the first decode"
+        );
+
+        let ready = wait_for_decode(&mut decoder, &woke);
+        assert_eq!(ready.len(), 1, "one decode, not two");
+
+        // Once collected, the same source can be asked for again — at another
+        // step, which is what a zoom does.
+        assert!(decoder.request(2, Some(512), &data, (512, 512), ImageFit::Cover));
+    }
+
+    /// Bytes that will never decode are attempted once. Retrying them every
+    /// frame would keep a worker busy for as long as the view exists.
+    #[test]
+    fn a_failed_source_is_attempted_once() {
+        let (mut decoder, woke) = decoder_with_wake_signal();
+        let garbage: Arc<[u8]> = Arc::from(&b"this is not an image"[..]);
+
+        assert!(decoder.request(3, None, &garbage, (180, 180), ImageFit::Cover));
+        let ready = wait_for_decode(&mut decoder, &woke);
+        assert!(ready.is_empty(), "a failure yields no pixels");
+        assert!(decoder.has_failed(3));
+        assert!(
+            !decoder.request(3, None, &garbage, (180, 180), ImageFit::Cover),
+            "a known-bad source is never queued again"
+        );
+    }
+
+    /// A failure clears the in-flight mark it was holding, whatever step it
+    /// was recorded under — otherwise a later, valid request for the same
+    /// bytes would be silently swallowed.
+    #[test]
+    fn a_failure_releases_its_in_flight_slot() {
+        let (mut decoder, woke) = decoder_with_wake_signal();
+        let garbage: Arc<[u8]> = Arc::from(&b"still not an image"[..]);
+
+        decoder.request(4, Some(256), &garbage, (180, 180), ImageFit::Cover);
+        wait_for_decode(&mut decoder, &woke);
+        assert!(decoder.in_flight.is_empty(), "nothing is left in flight");
+    }
+
+    // ==================== Decode Ladder Tests ====================
+
+    /// A 12 MP photo in a thumbnail box decodes at the smallest step, which is
+    /// the whole point of the ladder.
+    #[test]
+    fn ladder_step_thumbnails_a_photo() {
+        assert_eq!(ladder_step((4032, 3024), (180, 180), ImageFit::Cover), 256);
+    }
+
+    /// Cover fills the box on the longer factor, Contain on the shorter, so a
+    /// square box over a 4:3 image asks Cover for more pixels than Contain.
+    #[test]
+    fn ladder_step_follows_the_fit_mode() {
+        let cover = ladder_step((4032, 3024), (700, 700), ImageFit::Cover);
+        let contain = ladder_step((4032, 3024), (700, 700), ImageFit::Contain);
+        assert_eq!(cover, 1024, "cover scales until the short edge fills 700");
+        assert_eq!(contain, 1024, "contain scales until the long edge fits 700");
+        assert!(cover >= contain);
+
+        // Widening the box separates them: cover now needs the width filled.
+        let wide_cover = ladder_step((4032, 3024), (2000, 700), ImageFit::Cover);
+        let wide_contain = ladder_step((4032, 3024), (2000, 700), ImageFit::Contain);
+        assert_eq!(wide_cover, 2048);
+        assert_eq!(wide_contain, 1024);
+    }
+
+    /// The step never exceeds the image, so the top of the ladder is a native
+    /// decode rather than an upscale.
+    #[test]
+    fn ladder_step_never_upscales() {
+        assert_eq!(ladder_step((96, 64), (4000, 4000), ImageFit::Cover), 96);
+        assert_eq!(ladder_step((300, 200), (4000, 4000), ImageFit::Cover), 300);
+    }
+
+    /// Physical pixels come in already scaled, so a HiDPI box asks for more.
+    #[test]
+    fn ladder_step_climbs_with_the_box() {
+        let intrinsic = (4032, 3024);
+        assert_eq!(ladder_step(intrinsic, (180, 180), ImageFit::Cover), 256);
+        assert_eq!(ladder_step(intrinsic, (360, 360), ImageFit::Cover), 512);
+        assert_eq!(ladder_step(intrinsic, (1600, 1200), ImageFit::Cover), 2048);
+        assert_eq!(
+            ladder_step(intrinsic, (5000, 5000), ImageFit::Cover),
+            4032,
+            "past the ladder is the image itself"
+        );
+    }
+
+    /// A box that has not been laid out yet still resolves, coarsely.
+    #[test]
+    fn ladder_step_handles_a_zero_box() {
+        assert_eq!(ladder_step((4032, 3024), (0, 0), ImageFit::Cover), 256);
+    }
+
+    /// Two boxes inside one step share a texture; crossing a step does not.
+    ///
+    /// Cover on a 4:3 image asks for a texture 4/3 the width of a square box,
+    /// so the 256 step spans square boxes up to ~192 px rather than 256.
+    #[test]
+    fn ladder_step_is_stable_within_a_step() {
+        let intrinsic = (4032, 3024);
+        let a = ladder_step(intrinsic, (180, 180), ImageFit::Cover);
+        let b = ladder_step(intrinsic, (190, 190), ImageFit::Cover);
+        let c = ladder_step(intrinsic, (200, 200), ImageFit::Cover);
+        assert_eq!(
+            a, b,
+            "a grid that grows within a step re-decodes not at all"
+        );
+        assert_ne!(b, c, "crossing the step asks for the next one");
+    }
+
+    // ==================== Orientation Tests ====================
+
+    /// A JPEG carrying EXIF orientation 6 (rotate 90° clockwise) with `left`
+    /// filling its left half and `right` its right half.
+    fn jpeg_with_orientation_6(left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
+        let mut source = image::RgbImage::new(16, 8);
+        for (x, _y, px) in source.enumerate_pixels_mut() {
+            *px = image::Rgb(if x < 8 { left } else { right });
+        }
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(source)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("encode jpeg");
+
+        // APP1 segment: "Exif\0\0", a little-endian TIFF header, and one IFD
+        // entry — tag 0x0112 (Orientation), type 3 (SHORT), value 6.
+        let app1: [u8; 36] = [
+            0xFF, 0xE1, 0x00, 0x22, // marker, length (everything after the marker)
+            b'E', b'x', b'i', b'f', 0x00, 0x00, //
+            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // TIFF header, IFD0 at +8
+            0x01, 0x00, // one entry
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, //
+            0x00, 0x00, 0x00, 0x00, // no IFD1
+        ];
+        let mut out = Vec::with_capacity(jpeg.len() + app1.len());
+        out.extend_from_slice(&jpeg[..2]); // SOI
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    /// A photo shot in portrait renders upright: the tag transposes the image
+    /// and carries the left half to the top.
+    #[test]
+    fn decode_applies_exif_orientation() {
+        const RED: [u8; 3] = [220, 30, 30];
+        const BLUE: [u8; 3] = [30, 30, 220];
+
+        let decoded = decode_rgba(&jpeg_with_orientation_6(RED, BLUE)).expect("decode");
+        assert_eq!(
+            decoded.dimensions(),
+            (8, 16),
+            "orientation 6 transposes a 16x8 image"
+        );
+
+        let top = decoded.get_pixel(4, 2);
+        let bottom = decoded.get_pixel(4, 13);
+        assert!(
+            top[0] > top[2],
+            "the left half rotates to the top, red first: {top:?}"
+        );
+        assert!(
+            bottom[2] > bottom[0],
+            "the right half rotates to the bottom: {bottom:?}"
+        );
+    }
+
+    /// A file with no EXIF at all still decodes rather than erroring on the
+    /// missing tag.
+    #[test]
+    fn decode_handles_a_file_without_exif() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 3))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        assert_eq!(decode_rgba(&png).expect("decode").dimensions(), (4, 3));
+    }
+
+    // ==================== Downscale Tests ====================
+
+    #[test]
+    fn downscale_preserves_aspect_ratio() {
+        let source = image::RgbaImage::new(4032, 3024);
+        let scaled = downscale_to_step(source, 256);
+        assert_eq!(scaled.dimensions(), (256, 192));
+    }
+
+    #[test]
+    fn downscale_leaves_an_image_at_or_below_the_step_alone() {
+        let source = image::RgbaImage::new(96, 64);
+        let scaled = downscale_to_step(source, 256);
+        assert_eq!(scaled.dimensions(), (96, 64), "no upscale to the step");
+    }
+
+    /// A very wide image scales by its long edge, and the short edge floors at
+    /// one pixel rather than zero — a zero-dimension texture is not creatable.
+    #[test]
+    fn downscale_keeps_a_sliver_one_pixel_tall() {
+        let source = image::RgbaImage::new(4000, 3);
+        let scaled = downscale_to_step(source, 256);
+        assert_eq!(scaled.dimensions(), (256, 1));
+    }
+}

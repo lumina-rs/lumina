@@ -662,6 +662,106 @@ fn raster_cache_sizes_the_decode_to_the_box() {
     );
 }
 
+/// With a redraw waker installed, a decode leaves the frame: the first pass
+/// resolves nothing and queues the work, the waker asks for a frame, and the
+/// pass after that has the texture.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn raster_decode_defers_when_the_host_can_be_woken() {
+    use lumina::{ImageFit, TextureManager};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+
+    let (woke_tx, woke_rx) = channel();
+    textures.set_redraw_waker(std::sync::Arc::new(move || {
+        let _ = woke_tx.send(());
+    }));
+
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(1024, 768))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+    let data: std::sync::Arc<[u8]> = png.into();
+
+    let deferred = textures.request_raster(
+        ctx.device(),
+        ctx.queue(),
+        layout,
+        &data,
+        11,
+        (180, 180),
+        ImageFit::Cover,
+    );
+    assert_eq!(
+        deferred, None,
+        "the first sight of an image queues it rather than decoding in-frame"
+    );
+    assert_eq!(textures.len(), 0, "nothing is uploaded yet");
+
+    woke_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the finished decode must wake the host");
+
+    textures.apply_finished_decodes(ctx.device(), ctx.queue(), layout);
+    let resolved = textures
+        .request_raster(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            &data,
+            11,
+            (180, 180),
+            ImageFit::Cover,
+        )
+        .expect("the pass after the wake has the texture");
+    assert_eq!(
+        textures.dimensions(resolved),
+        Some((256, 192)),
+        "the worker sized the decode to the box"
+    );
+}
+
+/// Without a waker there is no frame to wake for, so decoding stays inline
+/// and one pass is enough — which is what keeps goldens deterministic.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn raster_decode_stays_inline_without_a_waker() {
+    use lumina::{ImageFit, TextureManager};
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+    let data: std::sync::Arc<[u8]> = FIXTURE_PNG.into();
+
+    let resolved = textures.request_raster(
+        ctx.device(),
+        ctx.queue(),
+        layout,
+        &data,
+        12,
+        (96, 64),
+        ImageFit::Cover,
+    );
+    assert!(
+        resolved.is_some(),
+        "with nothing to wake, the first pass must resolve"
+    );
+}
+
 /// Stale raster entries beyond the byte budget are evicted LRU-first;
 /// entries used in the current pass survive even over budget.
 #[test]

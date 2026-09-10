@@ -957,6 +957,15 @@ impl<'window> Renderer<'window> {
     /// [`from_arc_window`](Renderer::from_arc_window). Only needed when using
     /// [`Renderer::new`] directly (e.g., on WASM where you create the window separately).
     pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
+        // A landed image decode has to ask for the frame that shows it.
+        // Web has no worker threads to decode on and no `Send` window to
+        // wake from one, so there it stays inline.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let wake = Arc::clone(&window);
+            self.textures
+                .set_redraw_waker(Arc::new(move || wake.request_redraw()));
+        }
         self.window = Some(window);
         #[cfg(target_arch = "wasm32")]
         self.init_web_ime();
@@ -2790,7 +2799,7 @@ impl Renderer<'static> {
         // it until the view has a backing store (i.e., is visible).
         let visible_size = window.inner_size();
         renderer.resize(visible_size.width, visible_size.height);
-        renderer.window = Some(window.clone());
+        renderer.set_window(Arc::clone(&window));
         Ok((renderer, window))
     }
 
@@ -2834,7 +2843,7 @@ impl Renderer<'static> {
             }
         }
 
-        renderer.window = Some(window);
+        renderer.set_window(window);
         Ok(renderer)
     }
 }

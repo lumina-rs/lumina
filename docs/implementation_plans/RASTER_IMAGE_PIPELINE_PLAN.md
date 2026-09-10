@@ -100,17 +100,19 @@ Orientation applies before the downscale, and the transposing orientations swap 
 
 Sizing the decode removes the VRAM problem and nearly all of the mip cost — a 12 MP JPEG in a thumbnail grid falls from 150 ms to 39 ms — but the decode itself survives, because no decoder in the tree can decode to a size. 29.6 ms of the remaining 39 ms is the full-resolution decode, which is three dropped frames at 120 Hz for every thumbnail that scrolls into view.
 
-The resolve pass becomes asynchronous for sources it has not seen:
+So the resolve pass is asynchronous for sources it has not seen:
 
-- A request whose `(hash, step)` is cached resolves as it does now, in-pass.
-- A request that misses is handed to a small worker pool (`std::thread`, sized to `available_parallelism` capped at 4) which decodes, orients, and downscales to RGBA. The pass marks the key in-flight so repeat frames do not queue it twice.
-- The view renders without a texture until the result lands — which is the existing behaviour for a source that fails to decode, so the placeholder path already exists and already looks like the view's own background.
-- Finished RGBA arrives over a channel. The next resolve pass drains it, uploads and mips on the main thread, and applies the textures. Upload of an already-sized buffer is cheap; only the decode was expensive.
-- A landed decode has to wake a sleeping event loop. `lumina-ui`'s runner already has the mechanism (`AppContext::main_thread_sender`, `app.rs:203`); the engine needs the same wake exposed to the renderer so a non-`lumina-ui` host gets one too.
+- A request whose `(hash, step)` is cached resolves in-pass, as it always did.
+- A request that misses goes to a worker pool (`std::thread`, `available_parallelism` less one, capped at 4) which decodes, orients, and downscales. The pass marks `(hash, step)` in flight, so two views of one photograph decode it once and a repeat frame queues nothing. The step is `None` until an image's dimensions are known — the one request that cannot name its own step, because only the decode reveals it.
+- The view renders without a texture until the pixels land, which is what a view whose source fails to decode has always done: the placeholder is the view's own background.
+- Finished RGBA arrives over a channel. The next pass drains it at the top, uploads and mips on the main thread, and only then looks for this frame's textures. Uploading an already-sized buffer is cheap; the decode was the expensive part.
+- A source that fails is recorded as failed and never queued again. Retrying it every frame would pin a worker for as long as the view exists.
 
-`HeadlessContext::resolve_images` blocks on the pool instead of deferring, so goldens stay deterministic and single-pass.
+**The waker is what makes deferral legal.** A decode that finishes while the host sleeps is invisible until something asks for a frame, so `TextureManager::set_redraw_waker` takes the hook that asks — and its absence is what selects the inline path. `Renderer::set_window` installs one that requests a window redraw, which every winit host gets without wiring anything. A host driving something else installs its own.
 
-Ordering: decode requests are queued in the order collected, which is tree order, so visible-first falls out of the layout without a priority queue.
+That single gate settles the rest by itself. `HeadlessContext` installs no waker, so headless decodes inline in one pass and goldens stay deterministic. Web installs none either — there are no worker threads to decode on and no `Send` window to wake from one. And a platform where the pool cannot spawn drops the waker and falls back permanently, rather than deferring work that will never complete.
+
+Ordering: requests queue in the order collected, which is tree order, so visible-first falls out of the layout without a priority queue.
 
 ---
 
@@ -118,10 +120,12 @@ Ordering: decode requests are queued in the order collected, which is tree order
 
 Public API does not change. `View::raster_image(bytes)` gains the behaviour; no caller edits.
 
-Two internal additions:
+One public addition, for hosts that are not driving a winit window: `TextureManager::set_redraw_waker`, taking a `RedrawWaker`. Every winit host gets one installed by `Renderer::set_window`.
 
-- `RasterImageRequest` gains `width`/`height` in physical pixels, matching `SvgImageRequest`.
-- `TextureManager` gains an intrinsic-dimension memo and the in-flight set, both keyed by content hash.
+Internally:
+
+- `RasterImageRequest` gains `width`/`height` in physical pixels and the fit mode, matching `SvgImageRequest`.
+- `TextureManager` gains an intrinsic-dimension memo keyed by content hash, and owns the decode pool once one is needed.
 
 One ergonomic gap worth closing in the same pass, since it is three lines and the alternative is every caller reaching past the widget: `lumina-ui`'s `image()` widget only accepts a `TextureId` and never got a bytes constructor, so a `raster_image` caller drops to bare `View` and loses the `Role::Image` and `alt` plumbing. Add `image_bytes(Arc<[u8]>)` alongside `image(TextureId)`.
 
@@ -143,7 +147,7 @@ Target size on `RasterImageRequest`, ladder step selection, intrinsic-dimension 
 
 ### Phase 2 — Off-thread decode
 
-Worker pool, in-flight tracking, main-thread upload drain, redraw wake. Headless blocks.
+`backend/raster_decode.rs` holds the pool, the in-flight and failed sets, and the sizing vocabulary the workers share with the manager. `TextureManager::request_raster` defers or decodes inline depending on the waker; `apply_finished_decodes` drains and uploads.
 
 **Exit criteria:** scrolling a 200-thumbnail grid holds frame time under budget on a 120 Hz display, with newly-visible cells filling in within a frame or two rather than stalling the scroll. The 29.6 ms that Phase 1 leaves in the frame for a 12 MP thumbnail leaves it entirely.
 

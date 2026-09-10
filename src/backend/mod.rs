@@ -78,6 +78,7 @@ mod image_resolve;
 pub mod materials;
 pub mod pipelines;
 pub mod polygon_buffer;
+mod raster_decode;
 pub mod readback;
 pub mod render_targets;
 pub mod screenshot;
@@ -122,8 +123,8 @@ pub use style_buffer::{StyleBuffer, StyleError};
 #[cfg(feature = "svg")]
 pub use textures::rasterize_svg_to_straight_alpha;
 pub use textures::{
-    CompressedFormat, StreamingTexture, TextureArray, TextureError, TextureInfo, TextureManager,
-    TextureOptions, TextureStagingBuffer,
+    CompressedFormat, RedrawWaker, StreamingTexture, TextureArray, TextureError, TextureInfo,
+    TextureManager, TextureOptions, TextureStagingBuffer,
 };
 
 // Web-specific exports (only on wasm32)

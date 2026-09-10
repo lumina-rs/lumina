@@ -54,6 +54,7 @@
 
 use std::collections::HashMap;
 
+use super::raster_decode::{RasterDecoder, decode_rgba, downscale_to_step, ladder_step};
 use crate::api::{ImageFit, TextureId};
 
 /// Texture loading and update errors.
@@ -122,6 +123,13 @@ pub enum TextureError {
     BufferMapFailed(String),
 }
 
+/// Hook a host installs so a decode that finishes on a worker thread can ask
+/// for the frame that shows it.
+///
+/// See [`TextureManager::set_redraw_waker`]. Called from a decode worker, so
+/// it must be safe to call from any thread.
+pub type RedrawWaker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// Options for texture creation.
 #[derive(Debug, Clone, Default)]
 pub struct TextureOptions {
@@ -189,6 +197,13 @@ pub struct TextureManager {
     /// before it looks the texture up, and they outlive the textures they
     /// describe — a re-decode needs the dimensions, not the pixels.
     raster_intrinsics: HashMap<u64, (u32, u32)>,
+    /// How to get the host to draw a frame once a deferred decode lands.
+    /// Absent means every decode runs inline — see
+    /// [`raster_decode`](super::raster_decode).
+    raster_waker: Option<RedrawWaker>,
+    /// Spawned on the first decode that would otherwise block, so an app
+    /// that shows no images owns no decode threads.
+    raster_decoder: Option<RasterDecoder>,
     /// Monotonic image-resolve-pass counter, advanced by
     /// [`finish_image_resolve`](Self::finish_image_resolve). Cache hits stamp
     /// their entry with the current value, which is what protects them from
@@ -216,17 +231,6 @@ const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
 /// 48 MB before its mip chain), so this holds a few no-longer-displayed
 /// photos without letting a browsed album pin VRAM forever.
 const RASTER_CACHE_DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
-
-/// Longest-edge sizes a raster image decodes to, smallest first. A photograph
-/// in a thumbnail grid has no business occupying its native resolution, and a
-/// box that grows by a pixel has no business re-decoding it — the ladder buys
-/// both, at the cost of at most one step of oversampling.
-const RASTER_DECODE_LADDER: &[u32] = &[256, 512, 1024, 2048];
-
-/// Downscale ratio at or above which a box average replaces Lanczos3. Below
-/// it the box is one or two pixels wide and aliases; above it Lanczos3 costs
-/// 4-28x for a shrinking advantage (`benches/raster_image.rs`).
-const BOX_AVERAGE_RATIO: f32 = 1.5;
 
 /// A loaded GPU texture with metadata.
 struct ManagedTexture {
@@ -286,6 +290,8 @@ impl TextureManager {
             raster_cache_bytes: 0,
             raster_cache_budget: RASTER_CACHE_DEFAULT_BUDGET,
             raster_intrinsics: HashMap::new(),
+            raster_waker: None,
+            raster_decoder: None,
             image_pass: 0,
         }
     }
@@ -768,6 +774,166 @@ impl TextureManager {
         Ok(id)
     }
 
+    /// Installs the hook that wakes the host when a deferred decode lands,
+    /// which is also what allows decodes to be deferred at all.
+    ///
+    /// With no waker every raster decode runs inline, blocking the frame it
+    /// arrives in: correct, but a 12 MP photo costs three frames at 120 Hz.
+    /// With one, decoding moves to worker threads and the view renders
+    /// without its texture until the pixels land and this hook asks for the
+    /// frame that shows them. It is called from a worker thread.
+    ///
+    /// [`Renderer::set_window`](crate::Renderer::set_window) installs one
+    /// that requests a window redraw; a host that is not driving a winit
+    /// window installs its own.
+    pub fn set_redraw_waker(&mut self, wake: RedrawWaker) {
+        self.raster_waker = Some(wake);
+    }
+
+    /// Resolves a raster source to a texture sized for `box_size`, decoding
+    /// off-thread when a redraw waker is installed.
+    ///
+    /// Returns `None` while a decode is in flight — the view renders without
+    /// a texture for those frames — and also once a source has been found
+    /// undecodable, so doomed bytes are attempted once rather than every
+    /// frame. With no waker installed this blocks and always resolves, which
+    /// is what [`load_raster_cached`](Self::load_raster_cached) does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_raster(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        data: &std::sync::Arc<[u8]>,
+        content_hash: u64,
+        box_size: (u32, u32),
+        fit: ImageFit,
+    ) -> Option<TextureId> {
+        let known = self.raster_intrinsics.get(&content_hash).copied();
+        if let Some(intrinsic) = known {
+            let step = ladder_step(intrinsic, box_size, fit);
+            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step)) {
+                entry.last_used = self.image_pass;
+                return Some(entry.texture);
+            }
+        }
+
+        let Some(wake) = self.raster_waker.clone() else {
+            return self.decode_raster_inline(
+                device,
+                queue,
+                bind_group_layout,
+                data,
+                content_hash,
+                box_size,
+                fit,
+            );
+        };
+
+        if self.raster_decoder.is_none() {
+            let Some(decoder) = RasterDecoder::new(wake) else {
+                // Nothing to decode on. Dropping the waker keeps every later
+                // frame on the inline path without retrying the spawn.
+                self.raster_waker = None;
+                return self.decode_raster_inline(
+                    device,
+                    queue,
+                    bind_group_layout,
+                    data,
+                    content_hash,
+                    box_size,
+                    fit,
+                );
+            };
+            self.raster_decoder = Some(decoder);
+        }
+
+        if let Some(decoder) = self.raster_decoder.as_mut()
+            && !decoder.has_failed(content_hash)
+        {
+            let step = known.map(|intrinsic| ladder_step(intrinsic, box_size, fit));
+            decoder.request(content_hash, step, data, box_size, fit);
+        }
+        None
+    }
+
+    /// Decodes in the calling frame, logging a failure rather than raising it
+    /// — a view whose image will not decode still renders its background.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_raster_inline(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        data: &[u8],
+        content_hash: u64,
+        box_size: (u32, u32),
+        fit: ImageFit,
+    ) -> Option<TextureId> {
+        self.load_raster_cached(
+            device,
+            queue,
+            bind_group_layout,
+            data,
+            content_hash,
+            box_size,
+            fit,
+        )
+        .inspect_err(|error| {
+            tracing::warn!("raster image decode failed, view renders without it: {error}");
+        })
+        .ok()
+    }
+
+    /// Uploads every deferred decode that finished since the last call.
+    ///
+    /// Runs at the top of an image resolve pass, so pixels that landed while
+    /// the last frame was in flight are on the GPU before this frame's views
+    /// look for them.
+    pub fn apply_finished_decodes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+    ) {
+        let Some(decoder) = self.raster_decoder.as_mut() else {
+            return;
+        };
+        for decoded in decoder.collect() {
+            self.raster_intrinsics
+                .insert(decoded.hash, decoded.intrinsic);
+            let (width, height) = decoded.pixels.dimensions();
+            let id = self.load_rgba_with_options(
+                device,
+                queue,
+                bind_group_layout,
+                width,
+                height,
+                &decoded.pixels,
+                Some("Raster image"),
+                TextureOptions { mipmaps: true },
+            );
+            self.insert_raster_entry(decoded.hash, decoded.step, id);
+        }
+    }
+
+    /// Records a freshly uploaded raster texture against its cache budget.
+    fn insert_raster_entry(&mut self, content_hash: u64, step: u32, id: TextureId) {
+        let resident = self
+            .textures
+            .get(&id.0)
+            .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
+        self.raster_cache.insert(
+            (content_hash, step),
+            ImageCacheEntry {
+                texture: id,
+                bytes: resident,
+                last_used: self.image_pass,
+            },
+        );
+        self.raster_cache_bytes += resident;
+    }
+
     /// Decodes an encoded raster image into a mipmapped texture sized to the
     /// box it will be drawn in, cached by content hash and that size.
     ///
@@ -833,19 +999,7 @@ impl TextureManager {
             Some("Raster image"),
             TextureOptions { mipmaps: true },
         );
-        let resident = self
-            .textures
-            .get(&id.0)
-            .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
-        self.raster_cache.insert(
-            (content_hash, step),
-            ImageCacheEntry {
-                texture: id,
-                bytes: resident,
-                last_used: self.image_pass,
-            },
-        );
-        self.raster_cache_bytes += resident;
+        self.insert_raster_entry(content_hash, step, id);
         Ok(id)
     }
 
@@ -1390,86 +1544,6 @@ fn format_bytes_per_pixel(format: wgpu::TextureFormat) -> u32 {
     match format {
         wgpu::TextureFormat::Rgba16Float => 8,
         _ => 4,
-    }
-}
-
-/// Decodes encoded image bytes to RGBA8, applying the EXIF orientation the
-/// file asks for.
-///
-/// `image::load_from_memory` skips orientation, which leaves every photograph
-/// shot in portrait lying on its side. Going through the decoder costs nothing
-/// measurable (`benches/raster_image.rs`) and is the only way to read the tag.
-fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, TextureError> {
-    use image::ImageDecoder;
-
-    let decode_error = |e: image::ImageError| TextureError::Decode(e.to_string());
-    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| TextureError::Decode(e.to_string()))?
-        .into_decoder()
-        .map_err(decode_error)?;
-    // A file with no EXIF chunk reports `NoTransforms`; only a malformed one
-    // errors, and a photo that decodes is worth showing unrotated.
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
-    img.apply_orientation(orientation);
-    Ok(img.into_rgba8())
-}
-
-/// The longest edge `intrinsic` should decode to for a physical `box_size`
-/// under `fit`: the first ladder step that covers what the fit needs, capped
-/// at the image's own longest edge so an image is never scaled up to a step.
-///
-/// A zero-sized box asks for the smallest step rather than nothing — a view
-/// mid-animation or briefly collapsed still resolves, just coarsely.
-fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: ImageFit) -> u32 {
-    let (src_w, src_h) = (intrinsic.0.max(1) as f32, intrinsic.1.max(1) as f32);
-    let (box_w, box_h) = (box_size.0 as f32, box_size.1 as f32);
-    let (fx, fy) = (box_w / src_w, box_h / src_h);
-
-    // Cover crops, so the box is filled by the larger factor; Contain and
-    // ScaleDown letterbox on the smaller. Fill stretches each axis
-    // independently, and undersampling either one is visible.
-    let factor = match fit {
-        ImageFit::Cover | ImageFit::Fill => fx.max(fy),
-        ImageFit::Contain | ImageFit::ScaleDown => fx.min(fy),
-    };
-
-    let longest = src_w.max(src_h);
-    let needed = longest * factor.min(1.0);
-    let step = RASTER_DECODE_LADDER
-        .iter()
-        .copied()
-        .find(|&step| step as f32 >= needed)
-        .unwrap_or(u32::MAX);
-    step.min(longest as u32)
-}
-
-/// Scales `image` so its longest edge is `step`, preserving aspect ratio.
-///
-/// Returns the image untouched when it is already at or below the step, which
-/// is what makes the top of the ladder a native decode rather than an upscale.
-fn downscale_to_step(image: image::RgbaImage, step: u32) -> image::RgbaImage {
-    let (w, h) = image.dimensions();
-    let longest = w.max(h);
-    if step >= longest {
-        return image;
-    }
-    let factor = step as f32 / longest as f32;
-    let target_w = ((w as f32 * factor).round() as u32).max(1);
-    let target_h = ((h as f32 * factor).round() as u32).max(1);
-
-    if longest as f32 / step as f32 >= BOX_AVERAGE_RATIO {
-        image::imageops::thumbnail(&image, target_w, target_h)
-    } else {
-        image::imageops::resize(
-            &image,
-            target_w,
-            target_h,
-            image::imageops::FilterType::Lanczos3,
-        )
     }
 }
 
@@ -2743,173 +2817,6 @@ impl TextureManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ==================== Decode Ladder Tests ====================
-
-    /// A 12 MP photo in a thumbnail box decodes at the smallest step, which is
-    /// the whole point of the ladder.
-    #[test]
-    fn ladder_step_thumbnails_a_photo() {
-        assert_eq!(ladder_step((4032, 3024), (180, 180), ImageFit::Cover), 256);
-    }
-
-    /// Cover fills the box on the longer factor, Contain on the shorter, so a
-    /// square box over a 4:3 image asks Cover for more pixels than Contain.
-    #[test]
-    fn ladder_step_follows_the_fit_mode() {
-        let cover = ladder_step((4032, 3024), (700, 700), ImageFit::Cover);
-        let contain = ladder_step((4032, 3024), (700, 700), ImageFit::Contain);
-        assert_eq!(cover, 1024, "cover scales until the short edge fills 700");
-        assert_eq!(contain, 1024, "contain scales until the long edge fits 700");
-        assert!(cover >= contain);
-
-        // Widening the box separates them: cover now needs the width filled.
-        let wide_cover = ladder_step((4032, 3024), (2000, 700), ImageFit::Cover);
-        let wide_contain = ladder_step((4032, 3024), (2000, 700), ImageFit::Contain);
-        assert_eq!(wide_cover, 2048);
-        assert_eq!(wide_contain, 1024);
-    }
-
-    /// The step never exceeds the image, so the top of the ladder is a native
-    /// decode rather than an upscale.
-    #[test]
-    fn ladder_step_never_upscales() {
-        assert_eq!(ladder_step((96, 64), (4000, 4000), ImageFit::Cover), 96);
-        assert_eq!(ladder_step((300, 200), (4000, 4000), ImageFit::Cover), 300);
-    }
-
-    /// Physical pixels come in already scaled, so a HiDPI box asks for more.
-    #[test]
-    fn ladder_step_climbs_with_the_box() {
-        let intrinsic = (4032, 3024);
-        assert_eq!(ladder_step(intrinsic, (180, 180), ImageFit::Cover), 256);
-        assert_eq!(ladder_step(intrinsic, (360, 360), ImageFit::Cover), 512);
-        assert_eq!(ladder_step(intrinsic, (1600, 1200), ImageFit::Cover), 2048);
-        assert_eq!(
-            ladder_step(intrinsic, (5000, 5000), ImageFit::Cover),
-            4032,
-            "past the ladder is the image itself"
-        );
-    }
-
-    /// A box that has not been laid out yet still resolves, coarsely.
-    #[test]
-    fn ladder_step_handles_a_zero_box() {
-        assert_eq!(ladder_step((4032, 3024), (0, 0), ImageFit::Cover), 256);
-    }
-
-    /// Two boxes inside one step share a texture; crossing a step does not.
-    ///
-    /// Cover on a 4:3 image asks for a texture 4/3 the width of a square box,
-    /// so the 256 step spans square boxes up to ~192 px rather than 256.
-    #[test]
-    fn ladder_step_is_stable_within_a_step() {
-        let intrinsic = (4032, 3024);
-        let a = ladder_step(intrinsic, (180, 180), ImageFit::Cover);
-        let b = ladder_step(intrinsic, (190, 190), ImageFit::Cover);
-        let c = ladder_step(intrinsic, (200, 200), ImageFit::Cover);
-        assert_eq!(
-            a, b,
-            "a grid that grows within a step re-decodes not at all"
-        );
-        assert_ne!(b, c, "crossing the step asks for the next one");
-    }
-
-    // ==================== Orientation Tests ====================
-
-    /// A JPEG carrying EXIF orientation 6 (rotate 90° clockwise) with `left`
-    /// filling its left half and `right` its right half.
-    fn jpeg_with_orientation_6(left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
-        let mut source = image::RgbImage::new(16, 8);
-        for (x, _y, px) in source.enumerate_pixels_mut() {
-            *px = image::Rgb(if x < 8 { left } else { right });
-        }
-        let mut jpeg = Vec::new();
-        image::DynamicImage::ImageRgb8(source)
-            .write_to(
-                &mut std::io::Cursor::new(&mut jpeg),
-                image::ImageFormat::Jpeg,
-            )
-            .expect("encode jpeg");
-
-        // APP1 segment: "Exif\0\0", a little-endian TIFF header, and one IFD
-        // entry — tag 0x0112 (Orientation), type 3 (SHORT), value 6.
-        let app1: [u8; 36] = [
-            0xFF, 0xE1, 0x00, 0x22, // marker, length (everything after the marker)
-            b'E', b'x', b'i', b'f', 0x00, 0x00, //
-            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // TIFF header, IFD0 at +8
-            0x01, 0x00, // one entry
-            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, //
-            0x00, 0x00, 0x00, 0x00, // no IFD1
-        ];
-        let mut out = Vec::with_capacity(jpeg.len() + app1.len());
-        out.extend_from_slice(&jpeg[..2]); // SOI
-        out.extend_from_slice(&app1);
-        out.extend_from_slice(&jpeg[2..]);
-        out
-    }
-
-    /// A photo shot in portrait renders upright: the tag transposes the image
-    /// and carries the left half to the top.
-    #[test]
-    fn decode_applies_exif_orientation() {
-        const RED: [u8; 3] = [220, 30, 30];
-        const BLUE: [u8; 3] = [30, 30, 220];
-
-        let decoded = decode_rgba(&jpeg_with_orientation_6(RED, BLUE)).expect("decode");
-        assert_eq!(
-            decoded.dimensions(),
-            (8, 16),
-            "orientation 6 transposes a 16x8 image"
-        );
-
-        let top = decoded.get_pixel(4, 2);
-        let bottom = decoded.get_pixel(4, 13);
-        assert!(
-            top[0] > top[2],
-            "the left half rotates to the top, red first: {top:?}"
-        );
-        assert!(
-            bottom[2] > bottom[0],
-            "the right half rotates to the bottom: {bottom:?}"
-        );
-    }
-
-    /// A file with no EXIF at all still decodes rather than erroring on the
-    /// missing tag.
-    #[test]
-    fn decode_handles_a_file_without_exif() {
-        let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 3))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .expect("encode png");
-        assert_eq!(decode_rgba(&png).expect("decode").dimensions(), (4, 3));
-    }
-
-    // ==================== Downscale Tests ====================
-
-    #[test]
-    fn downscale_preserves_aspect_ratio() {
-        let source = image::RgbaImage::new(4032, 3024);
-        let scaled = downscale_to_step(source, 256);
-        assert_eq!(scaled.dimensions(), (256, 192));
-    }
-
-    #[test]
-    fn downscale_leaves_an_image_at_or_below_the_step_alone() {
-        let source = image::RgbaImage::new(96, 64);
-        let scaled = downscale_to_step(source, 256);
-        assert_eq!(scaled.dimensions(), (96, 64), "no upscale to the step");
-    }
-
-    /// A very wide image scales by its long edge, and the short edge floors at
-    /// one pixel rather than zero — a zero-dimension texture is not creatable.
-    #[test]
-    fn downscale_keeps_a_sliver_one_pixel_tall() {
-        let source = image::RgbaImage::new(4000, 3);
-        let scaled = downscale_to_step(source, 256);
-        assert_eq!(scaled.dimensions(), (256, 1));
-    }
 
     // ==================== TextureId Tests ====================
 

@@ -252,7 +252,7 @@ pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use backend::rasterize_svg_to_straight_alpha;
 pub use backend::{
     Frame, HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, PresentationMode,
-    Renderer, RendererConfig, Screenshot, ScreenshotError, TextureError, TextureInfo,
+    RedrawWaker, Renderer, RendererConfig, Screenshot, ScreenshotError, TextureError, TextureInfo,
     TextureManager, TextureOptions,
 };
 // Backend re-exports - advanced texture types
