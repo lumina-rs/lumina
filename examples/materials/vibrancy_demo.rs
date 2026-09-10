@@ -434,6 +434,11 @@ impl App for VibrancyApp {
         !self.paused
     }
 
+    // Opts into the runner's F12 inspector (with --features devtools).
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.view_tree.as_ref()
+    }
+
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {

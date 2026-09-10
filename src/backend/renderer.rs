@@ -493,6 +493,24 @@ pub struct Renderer<'window> {
     /// content Lumina will composite.
     pre_render_callbacks:
         Vec<Box<dyn FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer>>>,
+
+    /// Overlay content a developer tool pushed for the next frame, drained by
+    /// [`Frame::present`]. The pulled counterpart is
+    /// [`Frame::overlay_quads`]; this exists because a tool outside the app —
+    /// the [`AppLoop`](crate::app_loop::AppLoop) inspector — has no access to
+    /// the frame chain the app owns through `present()`.
+    #[cfg(feature = "devtools")]
+    devtools_overlay: Option<DevtoolsOverlay>,
+}
+
+/// One frame's pushed developer-tool overlay: drawn above the app's own
+/// content, then discarded. `text` is dropped in builds without the `text`
+/// feature, which have nothing to render it with.
+#[cfg(feature = "devtools")]
+struct DevtoolsOverlay {
+    quads: Vec<Quad>,
+    #[cfg(feature = "text")]
+    text: Vec<crate::layout::PositionedText>,
 }
 
 /// Maximum number of quad instances that can be rendered in a single draw call.
@@ -928,6 +946,8 @@ impl<'window> Renderer<'window> {
             foreign_textures: HashMap::new(),
             next_foreign_id: 1,
             pre_render_callbacks: Vec::new(),
+            #[cfg(feature = "devtools")]
+            devtools_overlay: None,
         })
     }
 
@@ -1489,6 +1509,36 @@ impl<'window> Renderer<'window> {
         F: FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer> + 'static,
     {
         self.pre_render_callbacks.push(Box::new(callback));
+    }
+
+    /// Sets the developer-tool overlay drawn above the next frame's content.
+    ///
+    /// For tooling that lives *outside* the app and so cannot reach the frame
+    /// chain: [`AppLoop`](crate::app_loop::AppLoop) uses it to draw the F12
+    /// inspector over an app that owns its own `frame(..)…present()`. The
+    /// overlay is consumed by the next [`Frame::present`] and applies to that
+    /// frame only, so a tool pushes it every frame it should be visible.
+    /// Inside a frame chain, prefer [`Frame::overlay_quads`].
+    ///
+    /// The quads carry their own [`RenderLayer`](crate::api::quad::RenderLayer),
+    /// so an overlay-layer quad composites above the app's content regardless
+    /// of z.
+    #[cfg(feature = "devtools")]
+    pub fn set_devtools_overlay(
+        &mut self,
+        quads: Vec<Quad>,
+        text: Vec<crate::layout::PositionedText>,
+    ) {
+        // The signature does not change with the `text` feature — a tool
+        // builds the same overlay either way — but without a text engine
+        // there is nothing to render the labels with.
+        #[cfg(not(feature = "text"))]
+        drop(text);
+        self.devtools_overlay = Some(DevtoolsOverlay {
+            quads,
+            #[cfg(feature = "text")]
+            text,
+        });
     }
 
     /// Collects foreign textures that have viewport bounds for compositing.
@@ -3763,6 +3813,28 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
             timestamps.begin_frame(&self.renderer.device, &self.renderer.queue);
+        }
+
+        // Drain any pushed developer-tool overlay into this frame. Done
+        // before the quad selection below so the overlay joins whichever
+        // source that picks, and taken (not copied) so it applies to exactly
+        // one frame — a tool that stops pushing stops being drawn.
+        #[cfg(feature = "devtools")]
+        if let Some(overlay) = self.renderer.devtools_overlay.take() {
+            if !overlay.quads.is_empty() {
+                // A quads-only frame borrows its slice, so there is nothing to
+                // extend: promote it to the owned accumulation first.
+                if self.accumulated_quads.is_none() {
+                    self.accumulated_quads = Some(self.quads.unwrap_or(&[]).to_vec());
+                }
+                if let Some(ref mut accumulated) = self.accumulated_quads {
+                    accumulated.extend(overlay.quads);
+                }
+            }
+            #[cfg(feature = "text")]
+            if !overlay.text.is_empty() {
+                self.renderer.compositor.queue_positioned_text(overlay.text);
+            }
         }
 
         // Get effective quads: the accumulated scene if any tree/quads were

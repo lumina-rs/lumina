@@ -8,10 +8,26 @@
 //! and stops entirely while the window is hidden.
 //!
 //! This is deliberately *not* the widget runner. It knows about GPU frames
-//! and window visibility, not tooltips, scroll physics, or a view tree.
-//! Apps that need those build on lumina-ui; apps embedding the
+//! and window visibility, not tooltips, scroll physics, or laying out a view
+//! tree. Apps that need those build on lumina-ui; apps embedding the
 //! [`Compositor`](crate::Compositor) directly (game engines, OS shells)
 //! keep their own loop and use [`FramePacer`] as a standalone primitive.
+//!
+//! # Inspector
+//!
+//! Built with the `devtools` feature, the runner owns an F12
+//! [`Inspector`](crate::Inspector) overlay: element bounds, padding and
+//! margin on hover, click to select and print. An app opts in by returning
+//! its tree from [`App::view_tree`] — the toggle, the hit-testing, and
+//! drawing the overlay above the app's own frame are all the runner's, so
+//! that one method is the entire integration.
+//!
+//! Selecting an element also logs its full metrics through `tracing`, which
+//! needs a subscriber installed to be visible; the on-screen panel does not.
+//!
+//! ```bash
+//! cargo run --release --features devtools --example backdrop_demo
+//! ```
 //!
 //! # Platform scope
 //!
@@ -84,6 +100,9 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::backend::{RenderError, Renderer};
 use crate::engine::{DecideInputs, FramePacer, Pace};
+use crate::layout::ViewTree;
+#[cfg(feature = "devtools")]
+use crate::tools::Inspector;
 
 /// Errors that end an [`AppLoop::run`] before the window closes normally.
 #[derive(Debug, thiserror::Error)]
@@ -228,10 +247,34 @@ pub trait App {
         false
     }
 
+    /// The view tree this app renders, if it has one.
+    ///
+    /// Returning `Some` is the whole opt-in for runner-level developer
+    /// tooling: with the `devtools` feature on, the runner then owns the
+    /// F12 [`Inspector`](crate::Inspector) — the toggle, hover and click
+    /// hit-testing, and drawing the overlay above the app's own frame —
+    /// and the app writes none of it. The default returns `None`, and
+    /// without `devtools` nothing reads this at all.
+    ///
+    /// The borrow is read-only by construction: layout, animation, and
+    /// widget hit-testing stay the app's job. This runner still does not
+    /// drive a view tree, it only lets a tool look at one.
+    ///
+    /// The overlay also needs the `text` feature — most of what it draws is
+    /// labels — so a `devtools` build without `text` gets the toggle and the
+    /// hit-testing but paints nothing.
+    fn view_tree(&self) -> Option<&ViewTree> {
+        None
+    }
+
     /// Called for every window event. `CursorMoved`, `Resized`, and other
     /// events that affect rendering are already fed to the pacer and
     /// renderer by the runner; this is for application logic (key bindings,
     /// mode toggles). The default does nothing.
+    ///
+    /// An event the inspector consumes (its toggle key, and clicks while it
+    /// is enabled) never reaches here — while you are inspecting, clicks
+    /// select elements rather than driving the app.
     fn on_event(&mut self, _event: &WindowEvent, _cx: &mut EventCx) {}
 
     /// Produces and presents one frame. Return the result of the
@@ -284,12 +327,86 @@ impl AppLoop {
             capture: None,
             pending_capture: capture,
             error: None,
+            #[cfg(feature = "devtools")]
+            inspector: Inspector::new(),
         };
         event_loop.run_app(&mut runner)?;
         match runner.error {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+}
+
+/// One input the inspector might act on, decoded from a window event.
+///
+/// Splitting the rules from the winit decoding keeps them testable without a
+/// window — winit's `KeyEvent` cannot be constructed outside the platform
+/// layer, so a test drives this instead.
+#[cfg(feature = "devtools")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DevtoolsInput {
+    /// A key press, already mapped to lumina's [`Key`](crate::Key).
+    Key(crate::Key),
+    /// The cursor moved, in logical pixels.
+    Hover { x: f32, y: f32 },
+    /// The primary mouse button went down.
+    Click,
+}
+
+/// Applies one input to the inspector, returning whether it was consumed.
+///
+/// Consumed events do not reach the app: the toggle key is the runner's, and
+/// a click while inspecting selects an element instead of driving the app.
+/// Hover never consumes — an app keeps tracking the cursor while the
+/// inspector highlights what is under it.
+#[cfg(feature = "devtools")]
+fn devtools_apply(
+    inspector: &mut Inspector,
+    view_tree: Option<&ViewTree>,
+    input: DevtoolsInput,
+) -> bool {
+    match input {
+        DevtoolsInput::Key(key) => inspector.handle_key(key),
+        DevtoolsInput::Hover { x, y } => {
+            if let Some(tree) = view_tree {
+                inspector.update_hover(x, y, tree);
+            }
+            false
+        }
+        DevtoolsInput::Click => match view_tree {
+            Some(tree) if inspector.is_enabled() => {
+                inspector.handle_click(tree);
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
+/// Decodes a window event into the one input the inspector cares about, if
+/// any. Cursor positions become logical pixels here, the space the view tree
+/// was laid out in.
+#[cfg(feature = "devtools")]
+fn decode_devtools_input(event: &WindowEvent, renderer: &Renderer) -> Option<DevtoolsInput> {
+    use winit::keyboard::PhysicalKey;
+    match event {
+        WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+            match event.physical_key {
+                PhysicalKey::Code(code) => Some(DevtoolsInput::Key(code.into())),
+                PhysicalKey::Unidentified(_) => None,
+            }
+        }
+        WindowEvent::CursorMoved { position, .. } => {
+            let (x, y) = renderer.to_logical(position.x as f32, position.y as f32);
+            Some(DevtoolsInput::Hover { x, y })
+        }
+        WindowEvent::MouseInput {
+            state,
+            button: winit::event::MouseButton::Left,
+            ..
+        } if state.is_pressed() => Some(DevtoolsInput::Click),
+        _ => None,
     }
 }
 
@@ -323,6 +440,10 @@ struct Runner<A: App> {
     pending_capture: Option<CaptureRequest>,
     /// Set if renderer init or a capture fails; surfaced from `run`.
     error: Option<AppLoopError>,
+    /// The F12 overlay. Inert until the app exposes a tree through
+    /// [`App::view_tree`] and the user presses the toggle.
+    #[cfg(feature = "devtools")]
+    inspector: Inspector,
 }
 
 impl<A: App> Runner<A> {
@@ -440,6 +561,19 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let (Some(renderer), Some(pacer)) = (self.renderer.as_mut(), self.pacer.as_mut()) else {
             return;
         };
+
+        // Developer tooling sees input first: it owns its toggle key, and
+        // while it is enabled a click selects rather than clicks through.
+        #[cfg(feature = "devtools")]
+        if let Some(input) = decode_devtools_input(&event, renderer)
+            && devtools_apply(&mut self.inspector, self.app.view_tree(), input)
+        {
+            // The overlay changed, and nothing else about the frame did —
+            // the pacer would otherwise idle right through it.
+            pacer.activity().request_frame();
+            return;
+        }
+
         let mut exit = false;
         let mut frame_requested = false;
         let mut cx = EventCx {
@@ -491,6 +625,21 @@ impl<A: App> Runner<A> {
             (time - self.last_time).max(0.0)
         };
         self.last_time = time;
+
+        // The app owns its frame chain through `present()`, so the overlay
+        // is pushed into the renderer beforehand rather than appended after:
+        // `present` drains it above the app's own content. Re-pushed every
+        // frame — one frame, one overlay.
+        #[cfg(all(feature = "devtools", feature = "text"))]
+        if self.inspector.is_enabled()
+            && let Some(tree) = self.app.view_tree()
+        {
+            let (w, h) = renderer.size();
+            if let Some(measurer) = renderer.compositor_mut().text_renderer_mut() {
+                let overlay = self.inspector.render_overlay(tree, w, h, measurer);
+                renderer.set_devtools_overlay(overlay.quads, overlay.text);
+            }
+        }
 
         let (width, height) = renderer.size();
         let mut frame = FrameCx {
@@ -607,6 +756,127 @@ mod tests {
         assert_eq!(std::fs::read(&request.path).unwrap(), b"png-bytes");
         assert!(!dir.join("frame.png.partial").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "devtools")]
+    mod devtools {
+        use super::super::{DevtoolsInput, devtools_apply};
+        use crate::api::{Color, View};
+        use crate::layout::ViewTree;
+        use crate::tools::Inspector;
+        use crate::{Key, api::shortcuts};
+
+        /// A one-view tree, laid out, so hit-testing has something to hit.
+        fn tree() -> ViewTree {
+            let root = View::new().with_style(|s| {
+                s.width(200.0)
+                    .height(100.0)
+                    .background(Color::srgb(0.2, 0.4, 0.8))
+            });
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(200.0, 100.0).expect("layout");
+            tree
+        }
+
+        #[test]
+        fn the_toggle_key_is_consumed_and_flips_the_inspector() {
+            let mut inspector = Inspector::new();
+            assert!(!inspector.is_enabled());
+
+            let tree = tree();
+            assert!(devtools_apply(
+                &mut inspector,
+                Some(&tree),
+                DevtoolsInput::Key(Key::F12)
+            ));
+            assert!(inspector.is_enabled());
+            assert!(devtools_apply(
+                &mut inspector,
+                Some(&tree),
+                DevtoolsInput::Key(Key::F12)
+            ));
+            assert!(!inspector.is_enabled());
+        }
+
+        #[test]
+        fn the_toggle_works_without_a_tree() {
+            // Nothing to inspect yet is not a reason to swallow the toggle:
+            // an app builds its tree in on_ready, after the first events.
+            let mut inspector = Inspector::new();
+            assert!(devtools_apply(
+                &mut inspector,
+                None,
+                DevtoolsInput::Key(Key::F12)
+            ));
+            assert!(inspector.is_enabled());
+        }
+
+        #[test]
+        fn other_keys_pass_through_to_the_app() {
+            let mut inspector = Inspector::new();
+            let tree = tree();
+            for key in [Key::Escape, Key::Space, shortcuts::Key::Q] {
+                assert!(
+                    !devtools_apply(&mut inspector, Some(&tree), DevtoolsInput::Key(key)),
+                    "{key:?} must reach the app"
+                );
+            }
+            assert!(!inspector.is_enabled());
+        }
+
+        #[test]
+        fn hover_never_consumes() {
+            let mut inspector = Inspector::new();
+            let tree = tree();
+            let hover = DevtoolsInput::Hover { x: 10.0, y: 10.0 };
+            // Disabled and enabled alike: the app keeps tracking the cursor.
+            assert!(!devtools_apply(&mut inspector, Some(&tree), hover));
+            devtools_apply(&mut inspector, Some(&tree), DevtoolsInput::Key(Key::F12));
+            assert!(!devtools_apply(&mut inspector, Some(&tree), hover));
+            assert!(!devtools_apply(&mut inspector, None, hover));
+        }
+
+        #[test]
+        fn clicks_reach_the_app_until_the_inspector_is_enabled() {
+            let mut inspector = Inspector::new();
+            let tree = tree();
+            assert!(!devtools_apply(
+                &mut inspector,
+                Some(&tree),
+                DevtoolsInput::Click
+            ));
+
+            devtools_apply(&mut inspector, Some(&tree), DevtoolsInput::Key(Key::F12));
+            assert!(
+                devtools_apply(&mut inspector, Some(&tree), DevtoolsInput::Click),
+                "a click while inspecting selects an element instead"
+            );
+        }
+
+        #[test]
+        fn an_enabled_inspector_with_no_tree_still_passes_clicks() {
+            let mut inspector = Inspector::new();
+            devtools_apply(&mut inspector, None, DevtoolsInput::Key(Key::F12));
+            assert!(inspector.is_enabled());
+            assert!(!devtools_apply(&mut inspector, None, DevtoolsInput::Click));
+        }
+
+        #[test]
+        fn hovering_an_element_selects_it_on_click() {
+            let mut inspector = Inspector::new();
+            let tree = tree();
+            devtools_apply(&mut inspector, Some(&tree), DevtoolsInput::Key(Key::F12));
+            devtools_apply(
+                &mut inspector,
+                Some(&tree),
+                DevtoolsInput::Hover { x: 100.0, y: 50.0 },
+            );
+            devtools_apply(&mut inspector, Some(&tree), DevtoolsInput::Click);
+            assert!(
+                inspector.inspect_selected(&tree).is_some(),
+                "the click should have selected the hovered view"
+            );
+        }
     }
 
     #[test]
