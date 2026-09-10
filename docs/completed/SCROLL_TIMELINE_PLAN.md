@@ -574,3 +574,8 @@ four-dot navigation outside the scroller that fills by `ScrollSource::Key` sub-r
 build counter in the corner shows the page rebuilds zero times while scrolling — with the
 scrollbars hidden, because a scroll_view's bar fade runs through a signal and rebuilds the
 tree on every tick it is fading (a pre-existing lumina-ui behaviour, not a timeline cost).
+The page also sets `cache_content(false)`: a cached scroll container's texture is blitted
+onto the scene after the main pass, so fixed chrome that overlaps the container (the dot
+navigation) paints beneath it whatever its `z_index`. That is a compositor ordering gap —
+groups sorted after a cached container should composite above its blit — and is the one
+place the cache's "indistinguishable from fresh" invariant is currently visible.
