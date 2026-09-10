@@ -30,6 +30,10 @@
    133 ≈ pure). Full-fidelity backdrop gamma needs a gamma-aware downsample blit or
    full-res buffers. Also: per-region `downsample_factor` does not re-size the
    globally allocated blur targets — pre-existing, discovered while measuring.
+   *Resolved by `BACKDROP_CONFIG_SEMANTICS_PLAN.md`:* the field is `capture_scale`, it
+   sizes the region pool per frame, and `capture_scale(1.0)` is the full-fidelity route
+   (a ramped backdrop sets it). At scales below 1 the capture blit still minifies through
+   the hardware sampler in linear light.
 5. **Verification instrument that works:** 50%-coverage stripe fields (16px stripes,
    σ ≫ period) give position-independent space readouts (linear 188 / gamma 128
    encoded). Edge-midpoint probes don't — the blurred profile sits ~2px off the

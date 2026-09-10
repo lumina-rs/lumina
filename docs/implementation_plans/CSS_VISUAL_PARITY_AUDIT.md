@@ -77,7 +77,7 @@ text-appearance stack (§5). The gaps are concentrated, not diffuse.
 | **`filter: blur()` (content)** | ❌ | — | only *backdrop* blur exists; plan §5 |
 | `filter: brightness/contrast/saturate/grayscale/sepia/hue-rotate/invert` | ❌ | — | designed not built (`POST_PROCESSING_FILTERS_PLAN`, Phase 1) |
 | `Style::filter()` per-element | ❌ | — | needs the keystone layer (§1) |
-| `backdrop-filter: blur` | ✅ | `compositor/config.rs`, `backdrop_subpass.rs` | Gaussian/Kawase/DualFilter |
+| `backdrop-filter: blur` | ✅ | `compositor/config.rs`, `backdrop_subpass.rs`, `pipelines/blur_plan.rs` | `blur_radius` is the Gaussian-equivalent σ for every algorithm (Kawase/DualFilter planned to it, calibrated); viewport edge duplicated like `edgeMode`; `docs/reference/BACKDROP.md` |
 | Backdrop vibrancy / adaptive / displacement / glass | ✅➕ | `config.rs` `AdaptiveVibrancyConfig`, presets | beyond CSS `backdrop-filter` |
 | Multiple blur algorithms + selectable filter space | ✅➕ | `pipelines/{blur,kawase,dual_filter}.rs`, `config.filter_space` (`BlendSpace`) | gamma mode = browser blur |
 | Gamma-sRGB compositing opt-in (browser parity) | ✅➕ | `RendererConfig::css_compat_colors()`, `BlendSpace::of_format` | gel body reads browser (96,136,211) |

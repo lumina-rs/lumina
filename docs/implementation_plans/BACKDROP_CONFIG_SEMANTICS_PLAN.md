@@ -1,7 +1,59 @@
 # Backdrop Config Semantics — Implementation Plan
 
-**Status:** PROPOSED (design of record, not started).
+**Status:** ✅ IMPLEMENTED, changes A, B and C (lumina `backdrop-semantics` branch, 2026-09-10).
 **Date:** 2026-09-10.
+
+> **As-built deltas from the plan below:**
+> - **DualFilter variance model.** The plan's `0.75·o²(4ⁿ−1) + 1.25·o²(4ⁿ−1)/3 + 1.25·o²`
+>   was 3× too large and the wrong shape: the pipeline's level 0 is the *source* size and
+>   only deeper levels halve. The shipped model sums, per pass, the tap variance
+>   (`0.5·o²` downsample, `1.25·o²` upsample) plus each tap's bilinear straddle at the
+>   phase it lands on (`dual_filter_model_variance`). Measured per-level scales at unit
+>   offset: 1.004, 1.000, 0.980, 0.960, 0.960, 0.96 (levels 1–6; deep levels lose tail
+>   mass to 8-bit storage). `DUAL_FILTER_VARIANCE_SCALE = 0.98`. Kawase measured 1.000,
+>   0.997, 1.001, 0.997, 0.999, 1.002, 0.993, 0.999 — the closed form is exact, so
+>   `KAWASE_VARIANCE_SCALE = 1.0`.
+> - **Bar variance.** The calibration fits subtract the *discrete* bar variance
+>   `(N² − 1)/12`, not `N²/12`; the 0.083 texel² difference made one-pass Kawase read 21% low.
+> - **No offset stretch.** The plan let DualFilter's offset run to 2.0 past its deepest
+>   chain. Any offset past unit skips source texels in the 5-tap downsample and the blur
+>   turns blocky (visible as 30-px bands on `blur_radii`'s largest panel), so offsets stay
+>   in `(0, 1]` and the pyramid deepens instead: `MAX_MIP_LEVELS` 5 → 6, reaching
+>   σ ≈ 38 slot texels (76 logical at the default capture). Past that the plan clamps at
+>   six levels, unit offset, with a once-per-process warning. `DUAL_FILTER_MAX_OFFSET` does
+>   not exist.
+> - **Edge duplication (not in the plan).** A padded box clamped by the viewport left
+>   transparent black beyond its copy in the slot. Large blurs on regions flush with an
+>   edge pulled it in: darkening, and at deep pyramid levels a copy only a few texels tall
+>   lost most of its taps to it, hollowing the kernel into a sharp core — `blur(50)` on a
+>   full-height region fitted σ 33 with the scene showing through. `ExpandedRect::copy_rect`
+>   extends the blit past a clamped right or bottom edge by the lost padding; the blit's
+>   clamp-to-edge sampler duplicates the scene's edge into that strip and the slot's own
+>   edge clamp carries it further (CSS `edgeMode: duplicate`). Left and top edges already
+>   start at the slot's edge. Test: `a_region_flush_with_the_viewport_edge_keeps_its_sigma`.
+> - **Gaussian goldens were Kawase renders.** `PipelineSet::rich()` has no Gaussian
+>   pipeline, so `BlurAlgorithm::Gaussian` in the test harness fell back to Kawase. The
+>   harness prewarms `rich().with(Pipeline::Blur)`; apps on `standard()`/`rich()` still fall
+>   back, which under C is the same σ. `dual_filter_diverges_from_kawase` (premise: the
+>   algorithms look different) became `every_algorithm_lands_on_the_same_sigma_and_kawase_
+>   escalates_past_its_reach`: within 8/255 on > 99% of pixels, never byte-identical,
+>   and `blur(25)` at capture 0.5 escalates (identical bytes).
+> - **Measured, end to end** (`render_with_backdrop`, decoded to linear): `blur(8)` fits
+>   7.96–8.12 for all three algorithms at capture 0.5 and 1.0; `blur(6)` fits 6.04 on a
+>   120-px and a 1000-px region alike; `blur(50)` at the viewport edge fits 49.2 (DualFilter)
+>   and 49.5 (Gaussian). Planner fits at the pipeline level: Kawase σ 1.5–11 within 1%,
+>   DualFilter σ 3–30 within 3.5%.
+> - **Goldens, per family.** *A (rename):* `vibrant_dark`, `liquid_glass`,
+>   `liquid_glass_v2_static` — multiply → overlay remap, mean luminance kept.
+>   *B (placement):* every backdrop golden — blur strength no longer depends on region
+>   size; 1-LSB frame-wide diffs from the 0.78 → 1.0 strength mix rounding. *C (sigma):*
+>   every Kawase/DualFilter golden gets the blur its radius names — old Kawase at radius 15
+>   was σ ≈ 6, now 15; `blur_kawase`, `blur_gaussian` and `blur_dual_filter` are visually
+>   alike; `blur_radii` is monotone (its second panel used to be sharper than its first);
+>   `zero_blur_radius` loses the single-pass haze it had at radius 0. *C (edge):*
+>   `backdrop_at_edge`, `blur_radii`, `multiple_regions`, `glass_regular*`,
+>   `liquid_glass_*`, `filtered_*`, `progressive_toolbar` (right edge only) — no darkening
+>   toward the viewport edge.
 **Consumer:** every `Style::backdrop` and `BackdropConfig` user. Triggered by the progressive
 blur work (`docs/completed/PROGRESSIVE_BLUR_PLAN.md`): its sharp end exposed the capture
 resolution, its calibration exposed that `blur_radius` means a different size per algorithm,
