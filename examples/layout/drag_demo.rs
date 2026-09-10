@@ -295,6 +295,11 @@ impl App for DragApp {
         true
     }
 
+    // Opts into the runner's F12 inspector (with --features devtools).
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.view_tree.as_ref()
+    }
+
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         // Q quits; Escape is left to the ViewTree, which uses it to cancel an
         // active drag.

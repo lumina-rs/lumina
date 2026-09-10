@@ -120,6 +120,16 @@ build, launch, capture, kill — and falls back to an OS screenshot for
 examples with hand-rolled loops. The capture is the app's own swapchain
 readback, so it is exact on Wayland, X11, and macOS alike.
 
+Built with `devtools`, the runner also owns the **F12 inspector**: an app
+opts in by returning its tree from `App::view_tree()` (default `None`) and
+the runner does the rest — the toggle, hover/click hit-testing, and drawing
+the overlay above the app's own frame. Because the app owns its frame chain
+through `present()`, the overlay is *pushed* into the renderer beforehand
+(`Renderer::set_devtools_overlay`, drained by `Frame::present`) rather than
+appended; inside a frame chain `Frame::overlay_quads` is still the way. Needs
+the `text` feature too — most of the overlay is labels. Run it with
+`cargo run --release --features devtools --example backdrop_demo`.
+
 `AppLoop` is native-only. It does not fit apps that drive the `Compositor`
 directly (they own their loop and adopt `FramePacer` via
 `observe_window_event`/`observe_frame_result`/`decide`), and the web target

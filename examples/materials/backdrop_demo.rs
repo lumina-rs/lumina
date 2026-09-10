@@ -33,9 +33,6 @@ use lumina::{
     AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, View, ViewTree,
 };
 
-#[cfg(feature = "devtools")]
-use lumina::{Inspector, Key};
-
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -52,9 +49,6 @@ struct BackdropApp {
     /// ViewTree is the single source of truth for foreground panel layout.
     /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
     view_tree: Option<ViewTree>,
-    /// Inspector for debugging layout (only available with devtools feature)
-    #[cfg(feature = "devtools")]
-    inspector: Inspector,
     #[allow(dead_code)]
     mouse_pos: (f32, f32),
 }
@@ -68,8 +62,6 @@ impl BackdropApp {
             blur_radius: 16.0,
             blur_enabled: true,
             view_tree: None,
-            #[cfg(feature = "devtools")]
-            inspector: Inspector::new(),
             mouse_pos: (0.0, 0.0),
         }
     }
@@ -245,18 +237,6 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
     tree
 }
 
-#[cfg(feature = "devtools")]
-fn keycode_to_key(keycode: KeyCode) -> Option<Key> {
-    match keycode {
-        KeyCode::F12 => Some(Key::F12),
-        KeyCode::F11 => Some(Key::F11),
-        KeyCode::F5 => Some(Key::F5),
-        KeyCode::Escape => Some(Key::Escape),
-        KeyCode::Space => Some(Key::Space),
-        _ => None,
-    }
-}
-
 impl App for BackdropApp {
     fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
         // Configure global backdrop settings.
@@ -295,30 +275,15 @@ impl App for BackdropApp {
         true
     }
 
+    // The whole inspector integration: the runner owns F12, hit-testing and
+    // the overlay.
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.view_tree.as_ref()
+    }
+
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                // Try inspector first (F12).
-                #[cfg(feature = "devtools")]
-                if let PhysicalKey::Code(keycode) = event.physical_key
-                    && let Some(key) = keycode_to_key(keycode)
-                {
-                    let was_enabled = self.inspector.is_enabled();
-                    if self.inspector.handle_key(key) {
-                        if self.inspector.is_enabled() != was_enabled {
-                            println!(
-                                "Inspector: {}",
-                                if self.inspector.is_enabled() {
-                                    "ENABLED - hover to highlight, click to select"
-                                } else {
-                                    "DISABLED"
-                                }
-                            );
-                        }
-                        return;
-                    }
-                }
-
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
                         cx.exit();
@@ -358,37 +323,6 @@ impl App for BackdropApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = cx.renderer.to_logical(position.x as f32, position.y as f32);
                 self.mouse_pos = (x, y);
-
-                #[cfg(feature = "devtools")]
-                if let Some(view_tree) = &self.view_tree {
-                    self.inspector.update_hover(x, y, view_tree);
-                }
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if state.is_pressed() && *button == winit::event::MouseButton::Left {
-                    #[cfg(feature = "devtools")]
-                    if self.inspector.is_enabled()
-                        && let Some(view_tree) = &self.view_tree
-                    {
-                        self.inspector.handle_click(view_tree);
-                        if let Some(data) = self.inspector.inspect_selected(view_tree) {
-                            println!("--- Selected: {} ---", data.display_label);
-                            println!(
-                                "  Position: ({:.0}, {:.0})  Size: {:.0}×{:.0}",
-                                data.bounds.x, data.bounds.y, data.bounds.width, data.bounds.height
-                            );
-                            if data.padding.iter().any(|&p| p > 0.0) {
-                                println!(
-                                    "  Padding: [{:.0}, {:.0}, {:.0}, {:.0}]",
-                                    data.padding[0],
-                                    data.padding[1],
-                                    data.padding[2],
-                                    data.padding[3]
-                                );
-                            }
-                        }
-                    }
-                }
             }
             WindowEvent::Resized(_) => {
                 self.rebuild_view_tree(cx.renderer);
@@ -415,24 +349,6 @@ impl App for BackdropApp {
             .as_ref()
             .map(|tree| tree.generate_quads())
             .unwrap_or_default();
-
-        // Add inspector overlay (quads + text) if enabled.
-        #[cfg(feature = "devtools")]
-        let foreground = {
-            let mut fg = foreground;
-            if let Some(view_tree) = &self.view_tree {
-                let text_measurer = frame.renderer.compositor_mut().text_renderer_mut().unwrap();
-                let overlay =
-                    self.inspector
-                        .render_overlay(view_tree, width, height, text_measurer);
-                fg.extend(overlay.quads);
-                frame
-                    .renderer
-                    .compositor_mut()
-                    .queue_positioned_text(overlay.text.to_vec());
-            }
-            fg
-        };
 
         // Combine background and foreground — auto-backdrop detection sees
         // the backdrop flag on foreground quads and applies blur.
