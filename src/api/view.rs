@@ -965,9 +965,15 @@ impl View {
     /// Unlike [`image`](Self::image), which needs a [`TextureId`] minted by
     /// the renderer, the view carries the bytes and the engine owns the
     /// texture: the image resolve pass decodes and uploads them once, cached
-    /// by content, so rebuilding a view with the same bytes never re-decodes.
-    /// The texture carries mipmaps and is placed by `image_fit`, so a photo
-    /// far larger than its box renders without shimmer.
+    /// by content and size, so rebuilding a view with the same bytes never
+    /// re-decodes. The texture carries mipmaps and is placed by `image_fit`,
+    /// so a photo far larger than its box renders without shimmer.
+    ///
+    /// The decode is sized to the laid-out box, rounded up to a coarse ladder
+    /// — 256, 512, 1024, 2048, native, by longest edge — so a 12 MP photo in a
+    /// thumbnail grid costs a thumbnail's memory, and growing the box a little
+    /// does not decode it again. EXIF orientation is applied, so a photo shot
+    /// in portrait renders upright.
     ///
     /// Requires the post-layout image resolve pass: `Renderer::resolve_images`
     /// in windowed apps, `HeadlessContext::resolve_images` in headless

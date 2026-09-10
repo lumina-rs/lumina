@@ -536,11 +536,28 @@ fn raster_cache_reuses_texture_for_equal_content() {
         .texture_bind_group_layout()
         .expect("compositor initialized");
 
+    let box_native = ((96, 64), lumina::ImageFit::Cover);
     let first = textures
-        .load_raster_cached(ctx.device(), ctx.queue(), layout, FIXTURE_PNG, 1)
+        .load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            FIXTURE_PNG,
+            1,
+            box_native.0,
+            box_native.1,
+        )
         .expect("decode png");
     let again = textures
-        .load_raster_cached(ctx.device(), ctx.queue(), layout, FIXTURE_PNG, 1)
+        .load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            FIXTURE_PNG,
+            1,
+            box_native.0,
+            box_native.1,
+        )
         .expect("cache hit");
     assert_eq!(first, again, "same content hash must reuse the texture");
     assert_eq!(textures.len(), 1, "a cache hit uploads nothing");
@@ -551,10 +568,98 @@ fn raster_cache_reuses_texture_for_equal_content() {
     );
 
     let other = textures
-        .load_raster_cached(ctx.device(), ctx.queue(), layout, FIXTURE_WEBP, 2)
+        .load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            FIXTURE_WEBP,
+            2,
+            box_native.0,
+            box_native.1,
+        )
         .expect("decode webp — the explicit decoder list must include it");
     assert_ne!(first, other, "different content decodes its own texture");
     assert_eq!(textures.dimensions(other), Some((96, 64)));
+}
+
+/// A photograph far larger than its box uploads a texture sized to the box,
+/// not to the photograph — and a second, larger box gets its own texture
+/// rather than replacing the first.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn raster_cache_sizes_the_decode_to_the_box() {
+    use lumina::{ImageFit, TextureManager};
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+
+    // 1024×768 is large enough to sit above the ladder's first two steps.
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(1024, 768))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+
+    let thumbnail = textures
+        .load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            &png,
+            7,
+            (180, 180),
+            ImageFit::Cover,
+        )
+        .expect("decode at thumbnail size");
+    assert_eq!(
+        textures.dimensions(thumbnail),
+        Some((256, 192)),
+        "a 1024px image in a 180px box decodes at the 256 step"
+    );
+
+    let again = textures
+        .load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            &png,
+            7,
+            (190, 190),
+            ImageFit::Cover,
+        )
+        .expect("cache hit");
+    assert_eq!(
+        thumbnail, again,
+        "a box that grows within a step reuses the texture"
+    );
+    assert_eq!(textures.len(), 1, "a cache hit uploads nothing");
+
+    let full = textures
+        .load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            &png,
+            7,
+            (1024, 768),
+            ImageFit::Cover,
+        )
+        .expect("decode at native size");
+    assert_eq!(
+        textures.dimensions(full),
+        Some((1024, 768)),
+        "a box at native size gets the whole image"
+    );
+    assert_ne!(thumbnail, full, "each step is its own texture");
+    assert!(
+        textures.dimensions(thumbnail).is_some(),
+        "the coarse texture survives so a zoom can refine progressively"
+    );
 }
 
 /// Stale raster entries beyond the byte budget are evicted LRU-first;
@@ -577,8 +682,16 @@ fn raster_cache_evicts_stale_lru_within_budget() {
     textures.set_raster_cache_budget(40_000);
 
     let load = |t: &mut TextureManager, bytes: &[u8], hash: u64| {
-        t.load_raster_cached(ctx.device(), ctx.queue(), layout, bytes, hash)
-            .expect("decode")
+        t.load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            bytes,
+            hash,
+            (96, 64),
+            lumina::ImageFit::Cover,
+        )
+        .expect("decode")
     };
 
     // Pass 1: only the PNG exists — under budget, survives.

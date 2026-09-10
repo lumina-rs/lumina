@@ -8,8 +8,8 @@
 #![allow(clippy::type_complexity)]
 
 use crate::api::{
-    ContinuousAnimation, ForeignTextureId, Quad, RasterImageSource, Style, SvgImageSource, View,
-    ViewId,
+    ContinuousAnimation, ForeignTextureId, ImageFit, Quad, RasterImageSource, Style,
+    SvgImageSource, View, ViewId,
 };
 
 use super::interaction_state::InteractionContext;
@@ -301,10 +301,9 @@ pub struct SvgImageRequest {
 
 /// A request to decode a view's raster image source.
 ///
-/// Produced by [`ViewTree::collect_raster_image_requests`]. Carries no size:
-/// a bitmap decodes once regardless of layout, and `image_fit` places it at
-/// display time. The image resolve pass decodes each request (or hits its
-/// content cache) and writes the textures back via
+/// Produced by [`ViewTree::collect_raster_image_requests`]. The image resolve
+/// pass decodes each request to the size its box needs (or hits its content
+/// cache) and writes the textures back via
 /// [`ViewTree::apply_image_textures`].
 #[derive(Debug, Clone)]
 pub struct RasterImageRequest {
@@ -312,32 +311,45 @@ pub struct RasterImageRequest {
     pub view_id: ViewId,
     /// The encoded image to decode.
     pub source: RasterImageSource,
+    /// Width of the view's box in physical pixels.
+    pub width: u32,
+    /// Height of the view's box in physical pixels.
+    pub height: u32,
+    /// How the texture maps to that box, which decides how much of the image
+    /// has to survive the downscale.
+    pub fit: ImageFit,
 }
 
 impl ViewTree {
     /// Collects one decode request per view that has a raster image source,
     /// from the main tree, every overlay tree, and both screens of an
     /// in-flight [`ScreenTransition`](super::ScreenTransition).
-    pub fn collect_raster_image_requests(&self) -> Vec<RasterImageRequest> {
+    pub fn collect_raster_image_requests(&self, scale: f32) -> Vec<RasterImageRequest> {
         let mut requests = Vec::new();
-        self.collect_raster_image_requests_into(&mut requests);
+        self.collect_raster_image_requests_into(scale, &mut requests);
         requests
     }
 
-    fn collect_raster_image_requests_into(&self, requests: &mut Vec<RasterImageRequest>) {
+    fn collect_raster_image_requests_into(
+        &self,
+        scale: f32,
+        requests: &mut Vec<RasterImageRequest>,
+    ) {
         if self.has_root_node() {
-            collect_raster_requests_recursive(self.root(), requests);
+            collect_raster_requests_recursive(self, self.root(), 1.0, scale, requests);
         }
         for layer in self.overlays() {
-            layer.tree.collect_raster_image_requests_into(requests);
+            layer
+                .tree
+                .collect_raster_image_requests_into(scale, requests);
         }
         if let Some(screens) = self.screen_transition.as_deref() {
             screens
                 .outgoing
-                .collect_raster_image_requests_into(requests);
+                .collect_raster_image_requests_into(scale, requests);
             screens
                 .incoming
-                .collect_raster_image_requests_into(requests);
+                .collect_raster_image_requests_into(scale, requests);
         }
     }
 
@@ -444,15 +456,37 @@ fn collect_svg_requests_recursive(
     }
 }
 
-fn collect_raster_requests_recursive(view: &View, requests: &mut Vec<RasterImageRequest>) {
+fn collect_raster_requests_recursive(
+    tree: &ViewTree,
+    view: &View,
+    accumulated_scale: f32,
+    dpi_scale: f32,
+    requests: &mut Vec<RasterImageRequest>,
+) {
     if let Some(source) = view.raster_image.as_ref() {
+        // A view with no layout node yet still decodes, at the smallest step:
+        // an image that never resolves is worse than one that resolves coarse
+        // and sharpens on the next pass.
+        let (width, height) = tree
+            .get_node_for_view(view.id())
+            .and_then(|node| tree.get_layout(node).ok())
+            .map_or((0, 0), |layout| {
+                (
+                    (layout.size.width * accumulated_scale * dpi_scale).round() as u32,
+                    (layout.size.height * accumulated_scale * dpi_scale).round() as u32,
+                )
+            });
         requests.push(RasterImageRequest {
             view_id: view.id(),
             source: source.clone(),
+            width,
+            height,
+            fit: view.style.image_fit,
         });
     }
+    let child_scale = accumulated_scale * view.style.subtree_scale;
     for child in &view.children {
-        collect_raster_requests_recursive(child, requests);
+        collect_raster_requests_recursive(tree, child, child_scale, dpi_scale, requests);
     }
 }
 
@@ -2863,7 +2897,7 @@ mod image_source_tests {
             Transition::SMOOTH,
         ));
 
-        let requests = tree.collect_raster_image_requests();
+        let requests = tree.collect_raster_image_requests(1.0);
         assert_eq!(requests.len(), 4, "main, overlay, and both screens");
         assert!(requests.iter().all(|r| &*r.source.data == PNG_BYTES));
         assert!(tree.collect_svg_image_requests(1.0).is_empty());
@@ -2878,7 +2912,7 @@ mod image_source_tests {
         let mut tree = ViewTree::new(root).expect("tree");
         tree.compute_layout(200.0, 200.0).expect("layout");
 
-        let raster = tree.collect_raster_image_requests();
+        let raster = tree.collect_raster_image_requests(1.0);
         let svg = tree.collect_svg_image_requests(1.0);
         assert_eq!((raster.len(), svg.len()), (1, 1));
         let mut resolved = HashMap::new();

@@ -54,7 +54,7 @@
 
 use std::collections::HashMap;
 
-use crate::api::TextureId;
+use crate::api::{ImageFit, TextureId};
 
 /// Texture loading and update errors.
 #[derive(Debug, thiserror::Error)]
@@ -179,11 +179,16 @@ pub struct TextureManager {
     /// size-independent, so one mipmapped texture serves every display size.
     /// Bounded by [`raster_cache_budget`](Self::set_raster_cache_budget)
     /// under the same stale-only LRU rule as `svg_cache`.
-    raster_cache: HashMap<u64, ImageCacheEntry>,
+    raster_cache: HashMap<(u64, u32), ImageCacheEntry>,
     /// GPU bytes, mip chains included, currently resident in `raster_cache`.
     raster_cache_bytes: u64,
     /// Eviction threshold for `raster_cache` in bytes.
     raster_cache_budget: u64,
+    /// Intrinsic pixel dimensions per raster content hash, learned from the
+    /// first decode. They are what lets a later pass pick the ladder step
+    /// before it looks the texture up, and they outlive the textures they
+    /// describe — a re-decode needs the dimensions, not the pixels.
+    raster_intrinsics: HashMap<u64, (u32, u32)>,
     /// Monotonic image-resolve-pass counter, advanced by
     /// [`finish_image_resolve`](Self::finish_image_resolve). Cache hits stamp
     /// their entry with the current value, which is what protects them from
@@ -211,6 +216,17 @@ const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
 /// 48 MB before its mip chain), so this holds a few no-longer-displayed
 /// photos without letting a browsed album pin VRAM forever.
 const RASTER_CACHE_DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
+
+/// Longest-edge sizes a raster image decodes to, smallest first. A photograph
+/// in a thumbnail grid has no business occupying its native resolution, and a
+/// box that grows by a pixel has no business re-decoding it — the ladder buys
+/// both, at the cost of at most one step of oversampling.
+const RASTER_DECODE_LADDER: &[u32] = &[256, 512, 1024, 2048];
+
+/// Downscale ratio at or above which a box average replaces Lanczos3. Below
+/// it the box is one or two pixels wide and aliases; above it Lanczos3 costs
+/// 4-28x for a shrinking advantage (`benches/raster_image.rs`).
+const BOX_AVERAGE_RATIO: f32 = 1.5;
 
 /// A loaded GPU texture with metadata.
 struct ManagedTexture {
@@ -269,6 +285,7 @@ impl TextureManager {
             raster_cache: HashMap::new(),
             raster_cache_bytes: 0,
             raster_cache_budget: RASTER_CACHE_DEFAULT_BUDGET,
+            raster_intrinsics: HashMap::new(),
             image_pass: 0,
         }
     }
@@ -330,9 +347,7 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let img =
-            image::load_from_memory(bytes).map_err(|e| TextureError::Decode(e.to_string()))?;
-        let rgba = img.to_rgba8();
+        let rgba = decode_rgba(bytes)?;
         let (width, height) = rgba.dimensions();
 
         Ok(self.load_rgba_with_options(
@@ -392,9 +407,7 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let img =
-            image::load_from_memory(bytes).map_err(|e| TextureError::Decode(e.to_string()))?;
-        let rgba = img.to_rgba8();
+        let rgba = decode_rgba(bytes)?;
         let (width, height) = rgba.dimensions();
 
         Ok(self.load_rgba_with_options(
@@ -755,13 +768,21 @@ impl TextureManager {
         Ok(id)
     }
 
-    /// Decodes an encoded raster image into a mipmapped texture, cached by
-    /// content hash.
+    /// Decodes an encoded raster image into a mipmapped texture sized to the
+    /// box it will be drawn in, cached by content hash and that size.
     ///
-    /// The first call for a `content_hash` decodes and uploads; later calls
-    /// return the existing [`TextureId`], so per-frame resolve passes are
-    /// cheap once an image has been shown. Mipmaps are always generated: a
-    /// photo lands far larger than its display box, and minifying it without
+    /// `box_size` is the view's laid-out box in physical pixels and `fit` how
+    /// the texture maps to it. Together with the image's own dimensions they
+    /// pick a step on a fixed ladder — 256, 512, 1024, 2048, native — and the
+    /// image decodes and downscales to it, so a photograph in a thumbnail
+    /// grid costs a thumbnail's memory rather than a photograph's. Steps are
+    /// coarse on purpose: a box that grows by a pixel keeps its texture, and
+    /// only crossing a step decodes again.
+    ///
+    /// The first call for a `(content_hash, step)` decodes and uploads; later
+    /// calls return the existing [`TextureId`], so per-frame resolve passes
+    /// are cheap once an image has been shown. Mipmaps are always generated:
+    /// the step above the box is up to twice its size, and minifying without
     /// them shimmers. Entries that fall out of use are evicted once the cache
     /// exceeds its byte budget — see
     /// [`finish_image_resolve`](Self::finish_image_resolve).
@@ -774,6 +795,7 @@ impl TextureManager {
     ///
     /// Returns [`TextureError::Decode`] if the bytes are not an image in an
     /// enabled format.
+    #[allow(clippy::too_many_arguments)]
     pub fn load_raster_cached(
         &mut self,
         device: &wgpu::Device,
@@ -781,25 +803,42 @@ impl TextureManager {
         bind_group_layout: &wgpu::BindGroupLayout,
         bytes: &[u8],
         content_hash: u64,
+        box_size: (u32, u32),
+        fit: ImageFit,
     ) -> Result<TextureId, TextureError> {
-        if let Some(entry) = self.raster_cache.get_mut(&content_hash) {
-            entry.last_used = self.image_pass;
-            return Ok(entry.texture);
+        // Intrinsics from an earlier decode name the step before the lookup;
+        // without them the step is unknowable and the decode has to happen.
+        if let Some(&intrinsic) = self.raster_intrinsics.get(&content_hash) {
+            let step = ladder_step(intrinsic, box_size, fit);
+            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step)) {
+                entry.last_used = self.image_pass;
+                return Ok(entry.texture);
+            }
         }
-        let id = self.load_image_with_options(
+
+        let decoded = decode_rgba(bytes)?;
+        let intrinsic = decoded.dimensions();
+        self.raster_intrinsics.insert(content_hash, intrinsic);
+        let step = ladder_step(intrinsic, box_size, fit);
+        let sized = downscale_to_step(decoded, step);
+        let (width, height) = sized.dimensions();
+
+        let id = self.load_rgba_with_options(
             device,
             queue,
             bind_group_layout,
-            bytes,
+            width,
+            height,
+            &sized,
             Some("Raster image"),
             TextureOptions { mipmaps: true },
-        )?;
+        );
         let resident = self
             .textures
             .get(&id.0)
             .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
         self.raster_cache.insert(
-            content_hash,
+            (content_hash, step),
             ImageCacheEntry {
                 texture: id,
                 bytes: resident,
@@ -838,6 +877,15 @@ impl TextureManager {
             &mut self.textures,
             &mut self.bind_groups,
         );
+        // The memo deliberately outlives the textures it describes, so a
+        // re-decode still knows its step. Left alone it would grow with every
+        // image a long browse ever touched, so it is swept once it has drifted
+        // well past the cache — rarely, and never on the frames that matter.
+        if self.raster_intrinsics.len() > self.raster_cache.len() * 4 + 256 {
+            let live: std::collections::HashSet<u64> =
+                self.raster_cache.keys().map(|&(hash, _)| hash).collect();
+            self.raster_intrinsics.retain(|hash, _| live.contains(hash));
+        }
         self.image_pass += 1;
     }
 
@@ -1345,7 +1393,91 @@ fn format_bytes_per_pixel(format: wgpu::TextureFormat) -> u32 {
     }
 }
 
+/// Decodes encoded image bytes to RGBA8, applying the EXIF orientation the
+/// file asks for.
+///
+/// `image::load_from_memory` skips orientation, which leaves every photograph
+/// shot in portrait lying on its side. Going through the decoder costs nothing
+/// measurable (`benches/raster_image.rs`) and is the only way to read the tag.
+fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, TextureError> {
+    use image::ImageDecoder;
+
+    let decode_error = |e: image::ImageError| TextureError::Decode(e.to_string());
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| TextureError::Decode(e.to_string()))?
+        .into_decoder()
+        .map_err(decode_error)?;
+    // A file with no EXIF chunk reports `NoTransforms`; only a malformed one
+    // errors, and a photo that decodes is worth showing unrotated.
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    img.apply_orientation(orientation);
+    Ok(img.into_rgba8())
+}
+
+/// The longest edge `intrinsic` should decode to for a physical `box_size`
+/// under `fit`: the first ladder step that covers what the fit needs, capped
+/// at the image's own longest edge so an image is never scaled up to a step.
+///
+/// A zero-sized box asks for the smallest step rather than nothing — a view
+/// mid-animation or briefly collapsed still resolves, just coarsely.
+fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: ImageFit) -> u32 {
+    let (src_w, src_h) = (intrinsic.0.max(1) as f32, intrinsic.1.max(1) as f32);
+    let (box_w, box_h) = (box_size.0 as f32, box_size.1 as f32);
+    let (fx, fy) = (box_w / src_w, box_h / src_h);
+
+    // Cover crops, so the box is filled by the larger factor; Contain and
+    // ScaleDown letterbox on the smaller. Fill stretches each axis
+    // independently, and undersampling either one is visible.
+    let factor = match fit {
+        ImageFit::Cover | ImageFit::Fill => fx.max(fy),
+        ImageFit::Contain | ImageFit::ScaleDown => fx.min(fy),
+    };
+
+    let longest = src_w.max(src_h);
+    let needed = longest * factor.min(1.0);
+    let step = RASTER_DECODE_LADDER
+        .iter()
+        .copied()
+        .find(|&step| step as f32 >= needed)
+        .unwrap_or(u32::MAX);
+    step.min(longest as u32)
+}
+
+/// Scales `image` so its longest edge is `step`, preserving aspect ratio.
+///
+/// Returns the image untouched when it is already at or below the step, which
+/// is what makes the top of the ladder a native decode rather than an upscale.
+fn downscale_to_step(image: image::RgbaImage, step: u32) -> image::RgbaImage {
+    let (w, h) = image.dimensions();
+    let longest = w.max(h);
+    if step >= longest {
+        return image;
+    }
+    let factor = step as f32 / longest as f32;
+    let target_w = ((w as f32 * factor).round() as u32).max(1);
+    let target_h = ((h as f32 * factor).round() as u32).max(1);
+
+    if longest as f32 / step as f32 >= BOX_AVERAGE_RATIO {
+        image::imageops::thumbnail(&image, target_w, target_h)
+    } else {
+        image::imageops::resize(
+            &image,
+            target_w,
+            target_h,
+            image::imageops::FilterType::Lanczos3,
+        )
+    }
+}
+
 /// Generates mipmaps for a texture using CPU-side image resizing.
+///
+/// Every level is exactly a halving, so the box average `thumbnail` performs
+/// is a 2x2 mean — the filter the hardware would use, without the ringing a
+/// windowed sinc adds at that ratio, and 3.1x cheaper (`benches/raster_image.rs`).
 fn generate_mipmaps(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
@@ -1354,7 +1486,7 @@ fn generate_mipmaps(
     base_pixels: &[u8],
     mip_levels: u32,
 ) {
-    use image::{RgbaImage, imageops::FilterType};
+    use image::RgbaImage;
 
     let Some(mut current) = RgbaImage::from_raw(width, height, base_pixels.to_vec()) else {
         return; // Invalid pixel data, skip mipmap generation
@@ -1364,7 +1496,7 @@ fn generate_mipmaps(
         let new_width = (current.width() / 2).max(1);
         let new_height = (current.height() / 2).max(1);
 
-        current = image::imageops::resize(&current, new_width, new_height, FilterType::Lanczos3);
+        current = image::imageops::thumbnail(&current, new_width, new_height);
 
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -2304,6 +2436,10 @@ fn generate_mipmaps_f16(
     mip_levels: u32,
 ) {
     let _span = tracing::debug_span!("generate_mipmaps_f16", width, height, mip_levels).entered();
+    // Lanczos3 where the SDR chain box-averages: `imageops::thumbnail` clamps
+    // its output to the subpixel's declared range, which for f32 is 0..1, so
+    // it would flatten every HDR highlight. `resize` accumulates in f32 and
+    // writes back unclamped.
     use image::{ImageBuffer, Rgba, imageops::FilterType};
 
     let Some(mut current) =
@@ -2607,6 +2743,173 @@ impl TextureManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ==================== Decode Ladder Tests ====================
+
+    /// A 12 MP photo in a thumbnail box decodes at the smallest step, which is
+    /// the whole point of the ladder.
+    #[test]
+    fn ladder_step_thumbnails_a_photo() {
+        assert_eq!(ladder_step((4032, 3024), (180, 180), ImageFit::Cover), 256);
+    }
+
+    /// Cover fills the box on the longer factor, Contain on the shorter, so a
+    /// square box over a 4:3 image asks Cover for more pixels than Contain.
+    #[test]
+    fn ladder_step_follows_the_fit_mode() {
+        let cover = ladder_step((4032, 3024), (700, 700), ImageFit::Cover);
+        let contain = ladder_step((4032, 3024), (700, 700), ImageFit::Contain);
+        assert_eq!(cover, 1024, "cover scales until the short edge fills 700");
+        assert_eq!(contain, 1024, "contain scales until the long edge fits 700");
+        assert!(cover >= contain);
+
+        // Widening the box separates them: cover now needs the width filled.
+        let wide_cover = ladder_step((4032, 3024), (2000, 700), ImageFit::Cover);
+        let wide_contain = ladder_step((4032, 3024), (2000, 700), ImageFit::Contain);
+        assert_eq!(wide_cover, 2048);
+        assert_eq!(wide_contain, 1024);
+    }
+
+    /// The step never exceeds the image, so the top of the ladder is a native
+    /// decode rather than an upscale.
+    #[test]
+    fn ladder_step_never_upscales() {
+        assert_eq!(ladder_step((96, 64), (4000, 4000), ImageFit::Cover), 96);
+        assert_eq!(ladder_step((300, 200), (4000, 4000), ImageFit::Cover), 300);
+    }
+
+    /// Physical pixels come in already scaled, so a HiDPI box asks for more.
+    #[test]
+    fn ladder_step_climbs_with_the_box() {
+        let intrinsic = (4032, 3024);
+        assert_eq!(ladder_step(intrinsic, (180, 180), ImageFit::Cover), 256);
+        assert_eq!(ladder_step(intrinsic, (360, 360), ImageFit::Cover), 512);
+        assert_eq!(ladder_step(intrinsic, (1600, 1200), ImageFit::Cover), 2048);
+        assert_eq!(
+            ladder_step(intrinsic, (5000, 5000), ImageFit::Cover),
+            4032,
+            "past the ladder is the image itself"
+        );
+    }
+
+    /// A box that has not been laid out yet still resolves, coarsely.
+    #[test]
+    fn ladder_step_handles_a_zero_box() {
+        assert_eq!(ladder_step((4032, 3024), (0, 0), ImageFit::Cover), 256);
+    }
+
+    /// Two boxes inside one step share a texture; crossing a step does not.
+    ///
+    /// Cover on a 4:3 image asks for a texture 4/3 the width of a square box,
+    /// so the 256 step spans square boxes up to ~192 px rather than 256.
+    #[test]
+    fn ladder_step_is_stable_within_a_step() {
+        let intrinsic = (4032, 3024);
+        let a = ladder_step(intrinsic, (180, 180), ImageFit::Cover);
+        let b = ladder_step(intrinsic, (190, 190), ImageFit::Cover);
+        let c = ladder_step(intrinsic, (200, 200), ImageFit::Cover);
+        assert_eq!(
+            a, b,
+            "a grid that grows within a step re-decodes not at all"
+        );
+        assert_ne!(b, c, "crossing the step asks for the next one");
+    }
+
+    // ==================== Orientation Tests ====================
+
+    /// A JPEG carrying EXIF orientation 6 (rotate 90° clockwise) with `left`
+    /// filling its left half and `right` its right half.
+    fn jpeg_with_orientation_6(left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
+        let mut source = image::RgbImage::new(16, 8);
+        for (x, _y, px) in source.enumerate_pixels_mut() {
+            *px = image::Rgb(if x < 8 { left } else { right });
+        }
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(source)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("encode jpeg");
+
+        // APP1 segment: "Exif\0\0", a little-endian TIFF header, and one IFD
+        // entry — tag 0x0112 (Orientation), type 3 (SHORT), value 6.
+        let app1: [u8; 36] = [
+            0xFF, 0xE1, 0x00, 0x22, // marker, length (everything after the marker)
+            b'E', b'x', b'i', b'f', 0x00, 0x00, //
+            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // TIFF header, IFD0 at +8
+            0x01, 0x00, // one entry
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, //
+            0x00, 0x00, 0x00, 0x00, // no IFD1
+        ];
+        let mut out = Vec::with_capacity(jpeg.len() + app1.len());
+        out.extend_from_slice(&jpeg[..2]); // SOI
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    /// A photo shot in portrait renders upright: the tag transposes the image
+    /// and carries the left half to the top.
+    #[test]
+    fn decode_applies_exif_orientation() {
+        const RED: [u8; 3] = [220, 30, 30];
+        const BLUE: [u8; 3] = [30, 30, 220];
+
+        let decoded = decode_rgba(&jpeg_with_orientation_6(RED, BLUE)).expect("decode");
+        assert_eq!(
+            decoded.dimensions(),
+            (8, 16),
+            "orientation 6 transposes a 16x8 image"
+        );
+
+        let top = decoded.get_pixel(4, 2);
+        let bottom = decoded.get_pixel(4, 13);
+        assert!(
+            top[0] > top[2],
+            "the left half rotates to the top, red first: {top:?}"
+        );
+        assert!(
+            bottom[2] > bottom[0],
+            "the right half rotates to the bottom: {bottom:?}"
+        );
+    }
+
+    /// A file with no EXIF at all still decodes rather than erroring on the
+    /// missing tag.
+    #[test]
+    fn decode_handles_a_file_without_exif() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 3))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        assert_eq!(decode_rgba(&png).expect("decode").dimensions(), (4, 3));
+    }
+
+    // ==================== Downscale Tests ====================
+
+    #[test]
+    fn downscale_preserves_aspect_ratio() {
+        let source = image::RgbaImage::new(4032, 3024);
+        let scaled = downscale_to_step(source, 256);
+        assert_eq!(scaled.dimensions(), (256, 192));
+    }
+
+    #[test]
+    fn downscale_leaves_an_image_at_or_below_the_step_alone() {
+        let source = image::RgbaImage::new(96, 64);
+        let scaled = downscale_to_step(source, 256);
+        assert_eq!(scaled.dimensions(), (96, 64), "no upscale to the step");
+    }
+
+    /// A very wide image scales by its long edge, and the short edge floors at
+    /// one pixel rather than zero — a zero-dimension texture is not creatable.
+    #[test]
+    fn downscale_keeps_a_sliver_one_pixel_tall() {
+        let source = image::RgbaImage::new(4000, 3);
+        let scaled = downscale_to_step(source, 256);
+        assert_eq!(scaled.dimensions(), (256, 1));
+    }
 
     // ==================== TextureId Tests ====================
 

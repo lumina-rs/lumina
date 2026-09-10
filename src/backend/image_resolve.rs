@@ -15,8 +15,9 @@ use std::collections::HashMap;
 
 /// Resolves every image source in `tree` to a texture and applies it.
 ///
-/// `scale` is the DPI factor SVG sources rasterize at; raster sources decode
-/// once at their native size. `layout` is the texture bind-group layout, or
+/// `scale` is the DPI factor both source kinds size against: SVG sources
+/// rasterize at it, raster sources pick their decode ladder step from the
+/// physical size of their box. `layout` is the texture bind-group layout, or
 /// `None` when the compositor has no pipeline yet, in which case the pass
 /// only advances the caches' recency clock. Sources that fail to decode are
 /// logged and skipped, and their views render without a texture.
@@ -30,13 +31,15 @@ pub(crate) fn resolve_images(
 ) {
     if let Some(layout) = layout {
         let mut resolved = HashMap::new();
-        for request in tree.collect_raster_image_requests() {
+        for request in tree.collect_raster_image_requests(scale) {
             match textures.load_raster_cached(
                 device,
                 queue,
                 layout,
                 &request.source.data,
                 request.source.hash,
+                (request.width, request.height),
+                request.fit,
             ) {
                 Ok(id) => {
                     resolved.insert(request.view_id, id);
@@ -67,8 +70,6 @@ pub(crate) fn resolve_images(
                 ),
             }
         }
-        #[cfg(not(feature = "svg"))]
-        let _ = scale;
         tree.apply_image_textures(&resolved);
     }
     textures.finish_image_resolve();

@@ -67,7 +67,9 @@ The intrinsic dimensions the first two steps need come free from the first decod
 
 The 1.5 threshold is where the alternative stops being affordable rather than where it stops being better. Lanczos3 costs 4–28× a box average for the ratios this ladder produces — 1484 ms against 53 ms downscaling 50 MP to 256 px — and its advantage shrinks as the ratio grows, because a box average at a high ratio is already averaging most of the source. Near 1.0 the reverse holds, so that is where it earns its cost.
 
-The ladder is what keeps the cache stable. Keying on the exact laid-out size the way SVG does is affordable when rasterization is cheap; here a one-pixel window resize would re-decode a photograph. Five steps mean a resize drag re-decodes at most a few times, and a gallery whose thumbnails grow from 180 px to 240 px re-decodes not at all.
+The ladder is what keeps the cache stable. Keying on the exact laid-out size the way SVG does is affordable when rasterization is cheap; here a one-pixel window resize would re-decode a photograph. Five steps mean a resize drag re-decodes at most four times, whatever distance it covers.
+
+A step spans less box than its own width suggests when the fit and the aspect disagree: `Cover` on a 4:3 photo in a square box asks for a texture 4/3 as wide as the box, so the 256 step covers square thumbnails up to about 192 px. That is a narrower band than the 2× spacing implies, and it is the reason the spacing should not get finer.
 
 The cache key becomes `(content hash, ladder step)`. Zooming past a step requests the next one up and the coarser texture stays resident until evicted, which gives progressive refinement for free: the viewer shows the 1024 px version immediately and sharpens when the 2048 px decode lands.
 
