@@ -180,6 +180,9 @@ mod mip_pyramid;
 #[path = "visual/backdrop_progressive.rs"]
 mod backdrop_progressive;
 
+#[path = "visual/blur_plan.rs"]
+mod blur_plan;
+
 #[path = "visual/grid.rs"]
 mod grid;
 

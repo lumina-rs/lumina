@@ -968,17 +968,27 @@ impl ExpandedRect {
         }
     }
 
-    /// Returns the source rect for blitting from the scene texture.
-    ///
-    /// This is in UV coordinates (0-1 range) relative to the full scene texture.
+    /// The box the blit copies, in logical pixels: the padded box, extended
+    /// past a viewport edge that clamped it so the copy still carries its
+    /// full padding there. The scene has nothing beyond its edge; the blit's
+    /// clamp-to-edge sampler duplicates the edge row or column into that
+    /// strip, so a blur near the viewport edge sees the edge extended rather
+    /// than transparent black bleeding in and hollowing out its kernel. A
+    /// left or top edge needs no strip: the copy starts at the slot's edge,
+    /// which the blur's own clamp-to-edge sampling duplicates.
+    pub fn copy_rect(&self) -> [f32; 4] {
+        let [ex, ey, _, _] = self.expanded;
+        let right = self.original[0] + self.original[2] + self.padding;
+        let bottom = self.original[1] + self.original[3] + self.padding;
+        [ex, ey, right - ex, bottom - ey]
+    }
+
+    /// The scene UV rect the blit samples for [`copy_rect`](Self::copy_rect);
+    /// it runs past 1.0 where the copy extends beyond the scene.
     pub fn source_uv_rect(&self, scene_size: (f32, f32)) -> [f32; 4] {
         let (sw, sh) = scene_size;
-        [
-            self.expanded[0] / sw,
-            self.expanded[1] / sh,
-            self.expanded[2] / sw,
-            self.expanded[3] / sh,
-        ]
+        let [cx, cy, cw, ch] = self.copy_rect();
+        [cx / sw, cy / sh, cw / sw, ch / sh]
     }
 
     /// Places this padded box in a blur slot at `texel_scale` slot texels per
@@ -1002,8 +1012,9 @@ impl ExpandedRect {
         }
         let pad_left = self.original[0] - self.expanded[0];
         let pad_top = self.original[1] - self.expanded[1];
+        let [_, _, cw, ch] = self.copy_rect();
         PlacedRegion {
-            dest_rect: [0.0, 0.0, ew * texel_scale, eh * texel_scale],
+            dest_rect: [0.0, 0.0, cw * texel_scale, ch * texel_scale],
             texel_scale,
             uv_offset: [pad_left * texel_scale / sw, pad_top * texel_scale / sh],
             uv_scale: [
@@ -1021,7 +1032,9 @@ impl ExpandedRect {
 /// [`composite_uv_rect`](Self::composite_uv_rect).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedRegion {
-    /// The padded box's rect in slot pixels: `[0, 0, w, h]`.
+    /// The copy's rect in slot pixels, `[0, 0, w, h]`: the padded box plus
+    /// any edge-duplicating strip ([`ExpandedRect::copy_rect`]); the part
+    /// past the slot is clipped.
     pub dest_rect: [f32; 4],
     /// Slot texels per logical pixel, after any reduction to fit.
     pub texel_scale: f32,
@@ -1216,9 +1229,28 @@ mod tests {
         // 404×304 logical at 1.0 does not fit 200×150; the scale drops to fit.
         let placed = expanded.place(1.0, (200, 150));
         assert!(placed.texel_scale < 1.0);
-        assert!(placed.dest_rect[2] <= 200.0 && placed.dest_rect[3] <= 150.0);
+        let uv = placed.composite_uv_rect();
+        assert!(uv[0] + uv[2] <= 1.0 + 1e-6 && uv[1] + uv[3] <= 1.0 + 1e-6);
         // The element still occupies the same fraction of the placed box.
         assert!((placed.uv_scale[0] * 200.0 / placed.texel_scale - 400.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn clamped_edges_extend_the_copy_by_the_lost_padding() {
+        // Flush with the right and bottom edges, σ 20 → padding 62: the
+        // padded box is clamped there and the copy runs past the scene by
+        // the padding, so the blit's clamp-to-edge sampler duplicates the
+        // edge into the slot instead of leaving transparent black.
+        let expanded = ExpandedRect::new([700.0, 500.0, 100.0, 100.0], 20.0, (800.0, 600.0));
+        assert_eq!(expanded.expanded, [638.0, 438.0, 162.0, 162.0]);
+        assert_eq!(expanded.copy_rect(), [638.0, 438.0, 224.0, 224.0]);
+        let uv = expanded.source_uv_rect((800.0, 600.0));
+        assert!(uv[0] + uv[2] > 1.0 && uv[1] + uv[3] > 1.0);
+        let placed = expanded.place(1.0, (800, 600));
+        assert_eq!(placed.dest_rect, [0.0, 0.0, 224.0, 224.0]);
+        // A box the viewport did not clamp copies exactly itself.
+        let inner = ExpandedRect::new([100.0, 100.0, 200.0, 150.0], 20.0, (800.0, 600.0));
+        assert_eq!(inner.copy_rect(), inner.expanded);
     }
 
     #[test]

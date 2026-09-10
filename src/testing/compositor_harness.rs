@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
-use crate::backend::pipelines::PipelineSet;
+use crate::backend::pipelines::{Pipeline, PipelineSet};
 use crate::compositor::{
     BackdropRegion, Compositor, CompositorError, FeedbackConfig, InstanceBackdropRequest,
     InstanceRenderRequest,
@@ -171,11 +171,13 @@ impl CompositorTestHarness {
 
         let ctx = HeadlessContext::new(config).await?;
 
-        // Rich pipeline set so the Material pipeline exists for backdrop blur.
+        // The rich set carries the Material pipeline for backdrop blur; the
+        // Gaussian pipeline joins it so a test naming an algorithm renders
+        // with that algorithm rather than the Kawase fallback.
         let builder = Compositor::builder()
             .size(width, height)
             .scale(1.0) // Tests use scale factor 1.0 for predictable results
-            .prewarm(PipelineSet::rich())
+            .prewarm(PipelineSet::rich().with(Pipeline::Blur))
             .max_backdrop_regions(max_backdrop_regions);
         #[cfg(feature = "text")]
         let builder = if enable_text {
@@ -851,11 +853,10 @@ impl CompositorTestHarness {
 
         let ctx = HeadlessContext::new(config).await?;
 
-        // Use rich pipeline set with feedback enabled
         let compositor = Compositor::builder()
             .size(width, height)
             .scale(1.0)
-            .prewarm(PipelineSet::rich())
+            .prewarm(PipelineSet::rich().with(Pipeline::Blur))
             .max_backdrop_regions(16)
             .with_feedback()
             .build(ctx.device_arc(), ctx.queue_arc(), format)?;

@@ -3,6 +3,7 @@
 //! Each pipeline handles a specific rendering task:
 //! - `sdf`: Signed Distance Field rendering for shapes
 //! - `blur`: Gaussian blur for backdrop blur effects
+//! - `blur_plan`: sigma → pass count and offset scale for Kawase and DualFilter
 //! - `kawase`: Kawase blur for fast, high-quality backdrop blur (~7× faster)
 //! - `dual_filter`: DualFilter blur for ultra-fast large-radius blur (~14× faster)
 //! - `mip_pyramid`: mip-chain downsample + per-pixel LOD resolve for progressive blur
@@ -33,6 +34,7 @@
 
 mod blit;
 mod blur;
+mod blur_plan;
 mod color_matrix;
 mod drop_shadow;
 mod dual_filter;
@@ -59,6 +61,12 @@ pub use blit::{
     MaskedBlitPipeline, PremultCompositeParams, PremultCompositePipeline,
 };
 pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
+pub use blur_plan::{
+    BlurPlan, DUAL_FILTER_MAX_LEVELS, DUAL_FILTER_VARIANCE_SCALE, DualFilterPlan,
+    KAWASE_MAX_ITERATIONS, KAWASE_VARIANCE_SCALE, KawasePlan, dual_filter_model_variance,
+    dual_filter_plan, dual_filter_variance, kawase_model_variance, kawase_plan, kawase_variance,
+    plan,
+};
 pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
 pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};
 pub use dual_filter::{DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};

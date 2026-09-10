@@ -18,16 +18,16 @@ use crate::backend::pipelines::Pipeline;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum BlurAlgorithm {
-    /// Classic Gaussian blur with separable passes.
-    /// Highest quality, highest cost. Best for small radii (σ < 8).
+    /// Classic Gaussian blur with separable passes: exact, O(σ) taps per
+    /// pixel, the reference the others are calibrated against.
     Gaussian = 1,
-    /// Kawase blur using iterative box filtering.
-    /// ~7× faster than Gaussian with near-identical results.
-    /// Best for most use cases.
+    /// Kawase blur, up to eight 5-tap passes with an offset scale planned to
+    /// land on the requested σ. Reaches about 12 slot texels, then escalates
+    /// to DualFilter.
     #[default]
     Kawase = 0,
-    /// Dual-filter blur (downsample then upsample chain).
-    /// ~14× faster than Gaussian. Best for very large blur radii.
+    /// Dual-filter blur, a downsample/upsample pyramid up to five levels deep
+    /// with a planned tap offset. The cheapest large blur.
     DualFilter = 2,
 }
 
@@ -284,12 +284,12 @@ impl AdaptiveVibrancyConfig {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackdropConfig {
     // === Blur Settings ===
-    /// Blur strength. Interpretation depends on algorithm:
-    /// - Gaussian: sigma value (0.0-50.0)
-    /// - Kawase: iteration count derived from this (maps to visual equivalence)
-    /// - DualFilter: number of levels derived from this
+    /// Gaussian-equivalent σ of the blur in logical pixels, whichever
+    /// algorithm runs it: Kawase and DualFilter plan their passes to land on
+    /// this σ (see `backend::pipelines::blur_plan`). With a [`ramp`](Self::ramp)
+    /// it is the σ at ramp value 1.
     ///
-    /// Default: 20.0
+    /// Default: 10.0
     pub blur_radius: f32,
 
     /// Density of this region's capture: the scene behind it is copied into
@@ -308,7 +308,9 @@ pub struct BackdropConfig {
     /// value 1. Default: `None` — a uniform blur.
     pub ramp: Option<crate::api::BlurRamp>,
 
-    /// Blur algorithm to use.
+    /// The algorithm preferred for the blur — a performance choice, not a
+    /// look: every algorithm produces `blur_radius`. Kawase escalates to
+    /// DualFilter when σ is beyond its reach at this capture scale.
     /// Default: Kawase
     pub algorithm: BlurAlgorithm,
 

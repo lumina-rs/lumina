@@ -34,11 +34,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, DualFilterPipeline, FeedbackPassParams, KawasePipeline,
-};
+use crate::backend::pipelines::{BlitCopyParams, FeedbackPassParams};
 use crate::compositor::Compositor;
-use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::error::CompositorError;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::state::BlurCacheEntry;
@@ -1154,114 +1151,22 @@ impl Compositor {
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
                 let (blur_width, blur_height) = pool.size();
-                let blur_a = pool.blur_a_view(region_index);
-                let blur_b = pool.blur_b_view(region_index);
-
-                // Helper closure to apply Kawase blur
-                let apply_kawase =
-                    |encoder: &mut wgpu::CommandEncoder,
-                     resources: &crate::compositor::resources::CompositorResources|
-                     -> bool {
-                        if let Some(ref kawase_pipeline) = resources.kawase_pipeline {
-                            let iterations = KawasePipeline::radius_to_iterations(*radius);
-                            kawase_pipeline.encode_blur_isolated(
-                                encoder,
-                                device,
-                                blur_a,
-                                blur_b,
-                                blur_width,
-                                blur_height,
-                                iterations,
-                                *filter_space,
-                            )
-                        } else {
-                            tracing::warn!("No Kawase pipeline available — backdrop blur disabled");
-                            true // No blur applied, result stays in A
-                        }
-                    };
-
-                let result_in_a = if let Some(progressive) = progressive {
-                    super::backdrop_subpass::pyramid_blur(
-                        resources,
-                        encoder,
-                        device,
-                        region_index,
-                        blur_a,
-                        blur_b,
-                        blur_width,
-                        blur_height,
-                        *radius,
-                        progressive,
-                        *filter_space,
-                    )
-                } else {
-                    match algorithm {
-                        BlurAlgorithm::Gaussian => {
-                            if let Some(ref blur_pipeline) = resources.blur_pipeline {
-                                blur_pipeline.encode_horizontal_pass(
-                                    encoder,
-                                    device,
-                                    &BlurPassParams {
-                                        source: blur_a,
-                                        target: blur_b,
-                                        width: blur_width,
-                                        height: blur_height,
-                                        sigma: *radius * *texel_scale,
-                                        filter_space: *filter_space,
-                                    },
-                                );
-                                blur_pipeline.encode_vertical_pass(
-                                    encoder,
-                                    device,
-                                    &BlurPassParams {
-                                        source: blur_b,
-                                        target: blur_a,
-                                        width: blur_width,
-                                        height: blur_height,
-                                        sigma: *radius * *texel_scale,
-                                        filter_space: *filter_space,
-                                    },
-                                );
-                                true // Gaussian result ends in A (H: A→B, V: B→A)
-                            } else {
-                                // Fall back to Kawase
-                                tracing::debug!(
-                                    "Gaussian blur pipeline not available, falling back to Kawase"
-                                );
-                                apply_kawase(encoder, resources)
-                            }
-                        }
-                        BlurAlgorithm::Kawase => apply_kawase(encoder, resources),
-                        BlurAlgorithm::DualFilter => {
-                            // DualFilter blurs the region's scene copy (in blur_a)
-                            // into its own per-region mip pyramid and writes the
-                            // result to blur_b. Falls back to Kawase if the
-                            // DualFilter pipeline is absent or its pyramid can't be
-                            // built for this region's size.
-                            let blurred = resources.dual_filter_pipeline.as_ref().is_some_and(
-                                |dual_filter| {
-                                    let levels = DualFilterPipeline::radius_to_levels(*radius);
-                                    dual_filter.encode_blur_isolated(
-                                        encoder,
-                                        device,
-                                        region_index,
-                                        blur_a,
-                                        blur_b,
-                                        blur_width,
-                                        blur_height,
-                                        levels,
-                                        *filter_space,
-                                    )
-                                },
-                            );
-                            if blurred {
-                                false // result written to blur_b
-                            } else {
-                                apply_kawase(encoder, resources)
-                            }
-                        }
-                    }
-                };
+                let result_in_a = super::backdrop_subpass::blur_region(
+                    resources,
+                    encoder,
+                    device,
+                    &super::backdrop_subpass::BlurRegionParams {
+                        region_slot: region_index,
+                        blur_a: pool.blur_a_view(region_index),
+                        blur_b: pool.blur_b_view(region_index),
+                        blur_w: blur_width,
+                        blur_h: blur_height,
+                        sigma_slot: *radius * *texel_scale,
+                        preference: *algorithm,
+                        progressive: progressive.as_ref(),
+                        filter_space: *filter_space,
+                    },
+                );
 
                 // Track which buffer has the result for this region
                 self.state

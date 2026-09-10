@@ -192,75 +192,71 @@ fn golden_blur_dual_filter() {
     );
 }
 
-/// Guards against DualFilter silently falling back to Kawase.
+/// Every algorithm lands on the same σ, and each one actually runs.
 ///
-/// DualFilter was unreachable for a long time — both blur dispatch sites routed
-/// `BlurAlgorithm::DualFilter` to the Kawase path, so selecting it produced
-/// Kawase output. The golden for `blur_dual_filter` can't catch a regression of
-/// that on its own (a fallback would just reproduce the Kawase blur the golden
-/// might happen to tolerate). This renders the *same* scene with each algorithm
-/// and asserts the pyramid blur is meaningfully different from the iterative
-/// one — i.e. DualFilter is actually running.
+/// The same scene is rendered with Kawase, DualFilter and Gaussian at a radius
+/// inside Kawase's reach: the frames must agree closely (the planners target
+/// one σ) yet not be bit-identical (a silent fallback to one pipeline would
+/// reproduce it exactly). Past Kawase's reach the plan escalates to DualFilter,
+/// so those two frames are the same bytes.
 #[test]
 #[ignore = "requires GPU backend"]
-fn dual_filter_diverges_from_kawase() {
+fn every_algorithm_lands_on_the_same_sigma_and_kawase_escalates_past_its_reach() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     let background = create_backdrop_background();
     let foreground: Vec<QuadInstance> = vec![];
-    let region = |algorithm| {
-        [BackdropRegion::new(
+    let mut render = |algorithm, blur_radius| {
+        let region = [BackdropRegion::new(
             100.0,
             75.0,
             200.0,
             150.0,
             BackdropConfig {
-                blur_radius: 25.0,
+                blur_radius,
                 algorithm,
                 ..BackdropConfig::default()
             },
         )
-        .with_corner_radius(16.0)]
+        .with_corner_radius(16.0)];
+        harness
+            .render_with_backdrop(&background, &region, &foreground, wgpu::Color::WHITE)
+            .expect("render failed")
     };
+    let differing = |a: &[u8], b: &[u8], tolerance: i16| {
+        assert_eq!(a.len(), b.len(), "frame sizes must match");
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .filter(|(k, d)| (0..3).any(|c| (k[c] as i16 - d[c] as i16).abs() > tolerance))
+            .count()
+    };
+    let total = (400 * 300) as f32;
 
-    let kawase = harness
-        .render_with_backdrop(
-            &background,
-            &region(BlurAlgorithm::Kawase),
-            &foreground,
-            wgpu::Color::WHITE,
-        )
-        .expect("Kawase render failed");
-    let dual_filter = harness
-        .render_with_backdrop(
-            &background,
-            &region(BlurAlgorithm::DualFilter),
-            &foreground,
-            wgpu::Color::WHITE,
-        )
-        .expect("DualFilter render failed");
+    let kawase = render(BlurAlgorithm::Kawase, 16.0);
+    let dual_filter = render(BlurAlgorithm::DualFilter, 16.0);
+    let gaussian = render(BlurAlgorithm::Gaussian, 16.0);
+    for (name, other) in [("DualFilter", &dual_filter), ("Gaussian", &gaussian)] {
+        assert!(
+            differing(&kawase, other, 0) > 0,
+            "{name} rendered the same bytes as Kawase; its pipeline did not run"
+        );
+        let percent = differing(&kawase, other, 8) as f32 / total * 100.0;
+        assert!(
+            percent < 1.0,
+            "{name} differs from Kawase by more than 8/255 on {percent:.2}% of pixels; \
+             the planners disagree on σ"
+        );
+    }
 
-    assert_eq!(kawase.len(), dual_filter.len(), "frame sizes must match");
-    let differing = kawase
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(dual_filter.as_chunks::<4>().0)
-        .filter(|(k, d)| {
-            // Compare RGB with a small tolerance so trivial rounding doesn't count.
-            (0..3).any(|c| (k[c] as i16 - d[c] as i16).abs() > 8)
-        })
-        .count();
-    let total = kawase.len() / 4;
-    let percent = differing as f32 / total as f32 * 100.0;
-
-    // The two algorithms produce visibly different blurs over the region; if
-    // DualFilter silently fell back to Kawase the frames would be identical.
-    assert!(
-        percent > 2.0,
-        "DualFilter output is within {percent:.2}% of Kawase — it is likely \
-         falling back to Kawase instead of running the pyramid blur"
+    let kawase = render(BlurAlgorithm::Kawase, 25.0);
+    let dual_filter = render(BlurAlgorithm::DualFilter, 25.0);
+    assert_eq!(
+        differing(&kawase, &dual_filter, 0),
+        0,
+        "blur(25) is past Kawase's eight iterations at capture 0.5; the plan should escalate"
     );
 }
 

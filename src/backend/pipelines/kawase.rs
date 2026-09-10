@@ -253,17 +253,17 @@ impl KawasePipeline {
         blur_b: &wgpu::TextureView,
         width: u32,
         height: u32,
-        iterations: u32,
+        plan: super::KawasePlan,
         filter_space: crate::backend::BlendSpace,
     ) -> bool {
-        let iterations = iterations.max(1);
+        let iterations = plan.iterations.clamp(1, super::KAWASE_MAX_ITERATIONS);
         let mut result_in_a = false;
 
         let texel_size = [1.0 / width as f32, 1.0 / height as f32];
 
         for i in 0..iterations {
-            // Offset increases each iteration: 0.5, 1.5, 2.5, 3.5, ...
-            let offset = i as f32 + 0.5;
+            // Offsets grow 0.5, 1.5, 2.5, … per pass, scaled by the plan.
+            let offset = plan.offset_scale * (i as f32 + 0.5);
 
             let uniforms = KawaseUniforms {
                 texel_size,
@@ -356,16 +356,6 @@ impl KawasePipeline {
         result_in_a
     }
 
-    /// Converts a blur radius (sigma-like value) to iteration count.
-    ///
-    /// This provides visual equivalence with Gaussian blur for easier migration.
-    /// The mapping is approximate but produces similar visual results.
-    pub fn radius_to_iterations(radius: f32) -> u32 {
-        // Empirical mapping: radius/5 gives similar blur spread
-        // Clamped to reasonable range
-        (radius / 5.0).round().clamp(1.0, 8.0) as u32
-    }
-
     /// Returns a reference to the standard render pipeline.
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
@@ -409,7 +399,7 @@ impl KawasePipeline {
     ///     blur_b,
     ///     width,
     ///     height,
-    ///     iterations,
+    ///     plan,
     ///     filter_space,
     ///     &stencil_view,
     ///     1, // reference value
@@ -620,8 +610,8 @@ impl KawasePipeline {
 ///     blur_b,
 ///     width,
 ///     height,
-///     4,
-///     true,
+///     KawasePlan { iterations: 4, offset_scale: 1.0 },
+///     BlendSpace::Linear,
 ///     &stencil_view,
 ///     1,
 /// );
@@ -707,12 +697,12 @@ impl KawaseStencilPipeline {
         blur_b: &wgpu::TextureView,
         width: u32,
         height: u32,
-        iterations: u32,
+        plan: super::KawasePlan,
         filter_space: crate::backend::BlendSpace,
         stencil_view: &wgpu::TextureView,
         stencil_reference: u32,
     ) -> bool {
-        let iterations = iterations.max(1);
+        let iterations = plan.iterations.clamp(1, super::KAWASE_MAX_ITERATIONS);
         let mut result_in_a = false;
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -728,7 +718,7 @@ impl KawaseStencilPipeline {
         let texel_size = [1.0 / width as f32, 1.0 / height as f32];
 
         for i in 0..iterations {
-            let offset = i as f32 + 0.5;
+            let offset = plan.offset_scale * (i as f32 + 0.5);
 
             let uniforms = KawaseUniforms {
                 texel_size,
@@ -932,47 +922,5 @@ mod tests {
         let zeroed: KawaseUniforms = bytemuck::Zeroable::zeroed();
         assert_eq!(zeroed.texel_size, [0.0, 0.0]);
         assert_eq!(zeroed.offset, 0.0);
-    }
-
-    #[test]
-    fn radius_to_iterations_mapping() {
-        // Small radius
-        assert_eq!(KawasePipeline::radius_to_iterations(5.0), 1);
-        // Medium radius
-        assert_eq!(KawasePipeline::radius_to_iterations(20.0), 4);
-        // Large radius
-        assert_eq!(KawasePipeline::radius_to_iterations(40.0), 8);
-        // Very large radius (clamped)
-        assert_eq!(KawasePipeline::radius_to_iterations(100.0), 8);
-    }
-
-    #[test]
-    fn radius_to_iterations_minimum() {
-        // Very small radius still gives at least 1 iteration
-        assert_eq!(KawasePipeline::radius_to_iterations(0.0), 1);
-        assert_eq!(KawasePipeline::radius_to_iterations(1.0), 1);
-        assert_eq!(KawasePipeline::radius_to_iterations(2.5), 1);
-    }
-
-    #[test]
-    fn radius_to_iterations_boundary_values() {
-        // Test boundary between iteration counts
-        assert_eq!(KawasePipeline::radius_to_iterations(7.5), 2);
-        assert_eq!(KawasePipeline::radius_to_iterations(12.5), 3);
-        assert_eq!(KawasePipeline::radius_to_iterations(17.5), 4);
-    }
-
-    #[test]
-    fn radius_to_iterations_clamped_maximum() {
-        // Very large values are clamped to 8
-        assert_eq!(KawasePipeline::radius_to_iterations(50.0), 8);
-        assert_eq!(KawasePipeline::radius_to_iterations(1000.0), 8);
-        assert_eq!(KawasePipeline::radius_to_iterations(f32::MAX), 8);
-    }
-
-    #[test]
-    fn radius_to_iterations_negative_clamped() {
-        // Negative radius should clamp to minimum
-        assert_eq!(KawasePipeline::radius_to_iterations(-5.0), 1);
     }
 }

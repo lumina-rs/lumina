@@ -33,9 +33,10 @@ use wgpu::util::DeviceExt;
 
 use super::sdf::StencilCompare;
 
-/// Maximum number of mip levels for DualFilter blur.
-/// 5 levels covers blur radii up to ~60σ equivalent.
-pub const MAX_MIP_LEVELS: usize = 5;
+/// Deepest DualFilter pyramid. Six levels at unit offset reach σ ≈ 38 slot
+/// texels; the planner never stretches the offset past unit, since taps
+/// wider than that skip source texels and the blur turns blocky.
+pub const MAX_MIP_LEVELS: usize = 6;
 
 /// Uniform data passed to the DualFilter blur shader.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -417,10 +418,10 @@ impl DualFilterPipeline {
         target: &wgpu::TextureView,
         width: u32,
         height: u32,
-        levels: u32,
+        plan: super::DualFilterPlan,
         filter_space: crate::backend::BlendSpace,
     ) -> bool {
-        let levels = (levels.max(1) as usize).min(MAX_MIP_LEVELS);
+        let levels = (plan.levels.max(1) as usize).min(MAX_MIP_LEVELS);
         self.ensure_pyramid(device, region_slot, width, height, levels);
 
         let pyramids = self.pyramids.borrow();
@@ -429,7 +430,7 @@ impl DualFilterPipeline {
             return false;
         }
 
-        let offset = 1.0;
+        let offset = plan.offset;
 
         // Downsample phase: source -> mip[0], then mip[i] -> mip[i + 1].
         let m0 = &pyramid.levels[0];
@@ -570,16 +571,6 @@ impl DualFilterPipeline {
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
-    }
-
-    /// Converts a blur radius (sigma-like value) to mip level count.
-    ///
-    /// This provides visual equivalence with other blur algorithms.
-    /// Each level adds approximately 2σ of blur.
-    pub fn radius_to_levels(radius: f32) -> u32 {
-        // Empirical mapping: radius/10 gives similar blur spread
-        // Clamped to 1-5 levels
-        (radius / 10.0).ceil().clamp(1.0, MAX_MIP_LEVELS as f32) as u32
     }
 
     /// Creates a stencil-enabled pipeline variant for the final output.
@@ -937,17 +928,5 @@ mod tests {
     fn dual_filter_uniforms_size() {
         // Verify uniform struct is 16 bytes (4 x f32)
         assert_eq!(std::mem::size_of::<DualFilterUniforms>(), 16);
-    }
-
-    #[test]
-    fn radius_to_levels_mapping() {
-        // Small radius
-        assert_eq!(DualFilterPipeline::radius_to_levels(5.0), 1);
-        // Medium radius
-        assert_eq!(DualFilterPipeline::radius_to_levels(20.0), 2);
-        // Large radius
-        assert_eq!(DualFilterPipeline::radius_to_levels(40.0), 4);
-        // Very large radius (clamped)
-        assert_eq!(DualFilterPipeline::radius_to_levels(100.0), 5);
     }
 }
