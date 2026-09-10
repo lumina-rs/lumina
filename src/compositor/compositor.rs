@@ -4153,6 +4153,89 @@ impl Compositor {
         self.layer_filter_cache.take_stats()
     }
 
+    /// Blits the cached textures of the scroll containers in `keys` into the
+    /// scene at their visible windows. Cache entries own their target via
+    /// Arc, so both fresh and cached containers have a live texture to blit
+    /// from; a key without a `ScrollContainerInfo` this frame is skipped.
+    #[allow(clippy::too_many_arguments)]
+    fn blit_scroll_containers<'k>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        scene_view: &wgpu::TextureView,
+        keys: impl Iterator<Item = &'k String>,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+        scale: f32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        for key in keys {
+            if let Some(entry) = self.content_layer_cache.get(key)
+                && let Some(ref rtt) = entry.target
+                && let Some(resources) = self.resources.as_ref()
+            {
+                // The blit destination is the container's visible window —
+                // bounds intersected with ancestor clips, carried on the
+                // ScrollContainerInfo (emitted every frame, including when
+                // the subtree was skipped). Group clip rects can't serve
+                // here: for cached containers they are the overscan-expanded
+                // coverage window, not the visible one.
+                let info = scroll_containers.iter().find(|sc| sc.key == *key);
+
+                if let Some(info) = info {
+                    let [cx, cy, cw, ch] = info.clip;
+                    let px = cx * scale;
+                    let py = cy * scale;
+                    let pw = cw * scale;
+                    let ph = ch * scale;
+
+                    // The source window comes from the *entry's* recorded
+                    // state — canonical offset and coverage — not this
+                    // frame's geometry: on blit-served frames the current
+                    // offset differs from the canonical one, and the moving
+                    // source rect is exactly how scrolling is served without
+                    // re-rendering. Freshly rendered frames have a zero
+                    // delta and reproduce the plain texture-space crop.
+                    let src = entry.blit_source_window(
+                        info.offset,
+                        [px, py, pw, ph],
+                        (info.bounds[0], info.bounds[1]),
+                        scale,
+                    );
+
+                    resources.blit_pipeline.encode_positioned(
+                        encoder,
+                        device,
+                        &crate::backend::pipelines::BlitPositionedParams {
+                            // The RTT rendered over a transparent clear, so
+                            // its antialiased fringes hold premultiplied
+                            // color; blitting them as straight alpha weights
+                            // the fringe by alpha twice and darkens it
+                            // against the scene. Un-premultiply in the blit
+                            // so cached content composites exactly like a
+                            // direct render.
+                            source_premultiplied: true,
+                            source: &rtt.view,
+                            target: scene_view,
+                            source_rect: [
+                                src[0] / rtt.width as f32,
+                                src[1] / rtt.height as f32,
+                                src[2] / rtt.width as f32,
+                                src[3] / rtt.height as f32,
+                            ],
+                            dest_rect: [px, py, pw, ph],
+                            viewport_size: [width as f32, height as f32],
+                            opacity: 1.0,
+                            corner_radii: [0.0; 4],
+                            clear: false,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Renders clipped quad groups with scissor rect and stencil shape support.
     ///
     /// Each [`ClippedQuadGroup`](crate::ClippedQuadGroup) is rendered with its clip state:
@@ -4279,17 +4362,25 @@ impl Compositor {
         // k + 1) — how a lifted quad or filter layer paints *over* lower-z
         // text. All empty in the common case of nothing lifted above text:
         // every phase keeps the exact structure this path always had.
+        let container_z: Vec<f32> = scroll_containers.iter().map(|sc| sc.z).collect();
         #[cfg(feature = "text")]
         let phase_cuts = compute_phase_cuts(
             &self.state.queued_text,
             groups,
+            &container_z,
             num_screen_layers,
             has_shared_phase,
             num_overlays,
         );
         #[cfg(not(feature = "text"))]
         let phase_cuts = PhaseCuts {
-            main: Vec::new(),
+            main: super::z_band::compute_cuts(
+                container_z.iter().copied(),
+                groups
+                    .iter()
+                    .filter(|g| super::clip_planning::is_main_phase_group(g))
+                    .flat_map(|g| g.quads.iter().map(|q| q.position[2])),
+            ),
             screen: Vec::new(),
             shared: Vec::new(),
             overlay: Vec::new(),
@@ -5583,74 +5674,27 @@ impl Compositor {
             resources.blit_pipeline.clear_bind_group_cache();
         }
 
-        // Phase 0c: Blit scroll container textures into the scene texture
-        // over the main tree at their final screen positions. Cache entries own
-        // their target via Arc, so both fresh and cached containers have a live
-        // texture to blit from.
-        for key in &scroll_keys {
-            if let Some(entry) = self.content_layer_cache.get(key)
-                && let Some(ref rtt) = entry.target
-                && let Some(resources) = self.resources.as_ref()
-            {
-                // The blit destination is the container's visible window —
-                // bounds intersected with ancestor clips, carried on the
-                // ScrollContainerInfo (emitted every frame, including when
-                // the subtree was skipped). Group clip rects can't serve
-                // here: for cached containers they are the overscan-expanded
-                // coverage window, not the visible one.
-                let info = scroll_containers.iter().find(|sc| sc.key == *key);
-
-                if let Some(info) = info {
-                    let [cx, cy, cw, ch] = info.clip;
-                    let px = cx * scale;
-                    let py = cy * scale;
-                    let pw = cw * scale;
-                    let ph = ch * scale;
-
-                    // The source window comes from the *entry's* recorded
-                    // state — canonical offset and coverage — not this
-                    // frame's geometry: on blit-served frames the current
-                    // offset differs from the canonical one, and the moving
-                    // source rect is exactly how scrolling is served without
-                    // re-rendering. Freshly rendered frames have a zero
-                    // delta and reproduce the plain texture-space crop.
-                    let src = entry.blit_source_window(
-                        info.offset,
-                        [px, py, pw, ph],
-                        (info.bounds[0], info.bounds[1]),
-                        scale,
-                    );
-
-                    resources.blit_pipeline.encode_positioned(
-                        encoder,
-                        &device,
-                        &crate::backend::pipelines::BlitPositionedParams {
-                            // The RTT rendered over a transparent clear, so
-                            // its antialiased fringes hold premultiplied
-                            // color; blitting them as straight alpha weights
-                            // the fringe by alpha twice and darkens it
-                            // against the scene. Un-premultiply in the blit
-                            // so cached content composites exactly like a
-                            // direct render.
-                            source_premultiplied: true,
-                            source: &rtt.view,
-                            target: &scene_view,
-                            source_rect: [
-                                src[0] / rtt.width as f32,
-                                src[1] / rtt.height as f32,
-                                src[2] / rtt.width as f32,
-                                src[3] / rtt.height as f32,
-                            ],
-                            dest_rect: [px, py, pw, ph],
-                            viewport_size: [width as f32, height as f32],
-                            opacity: 1.0,
-                            corner_radii: [0.0; 4],
-                            clear: false,
-                        },
-                    );
-                }
-            }
-        }
+        // Phase 0c: Blit each scroll container's texture into the scene in
+        // the z-band its view falls in — band 0 here, the rest inside the
+        // upper-band loop below — so main content lifted above a container
+        // paints over its blit and content at or below its z stays beneath.
+        let container_band = |key: &str| -> u32 {
+            scroll_containers
+                .iter()
+                .find(|sc| sc.key == key)
+                .map(|sc| super::z_band::band_of(&phase_cuts.main, sc.z))
+                .unwrap_or(0)
+        };
+        self.blit_scroll_containers(
+            encoder,
+            &device,
+            &scene_view,
+            scroll_keys.iter().filter(|key| container_band(key) == 0),
+            scroll_containers,
+            scale,
+            width,
+            height,
+        )?;
         self.draw_clipped_text_phase(
             &device,
             encoder,
@@ -5688,6 +5732,18 @@ impl Compositor {
                         && gr.scroll_container_key.is_none()
                         && gr.z_band == band_marker
                 },
+            )?;
+            self.blit_scroll_containers(
+                encoder,
+                &device,
+                &scene_view,
+                scroll_keys
+                    .iter()
+                    .filter(|key| container_band(key) == band_marker),
+                scroll_containers,
+                scale,
+                width,
+                height,
             )?;
             self.draw_clipped_text_phase(
                 &device,

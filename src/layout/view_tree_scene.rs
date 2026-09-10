@@ -1167,6 +1167,7 @@ fn generate_clipped_scene_recursive(
                     .get_scroll_offset_interpolated(view.id(), alpha)
                     .unwrap_or((0.0, 0.0)),
                 overscan: cached_container_overscan_margins.unwrap_or([0.0; 4]),
+                z: effective_z,
             });
 
             // If this container has a valid cache, skip its entire subtree.
@@ -1201,6 +1202,7 @@ fn generate_clipped_scene_recursive(
                         inner_x,
                         inner_y,
                         inner_scale,
+                        effective_z,
                         inner_clip,
                         apply_transform,
                         alpha,
@@ -1478,6 +1480,7 @@ fn collect_descendant_scroll_containers(
     parent_x: f32,
     parent_y: f32,
     accumulated_scale: f32,
+    parent_z: f32,
     clip: Option<[f32; 4]>,
     apply_transform: bool,
     alpha: f32,
@@ -1524,6 +1527,7 @@ fn collect_descendant_scroll_containers(
     let tx = effective_style.translation[0] * combined_scale;
     let ty = effective_style.translation[1] * combined_scale;
     let (x, y) = (x + tx, y + ty);
+    let effective_z = parent_z + effective_style.z_index;
 
     if view.style.overflow == Overflow::Scroll
         && view.style.cache_scroll_content
@@ -1543,6 +1547,7 @@ fn collect_descendant_scroll_containers(
                 (width, height),
                 alpha,
             ),
+            z: effective_z,
         });
         if cached_scroll_keys.contains(key.as_ref()) {
             return;
@@ -1576,6 +1581,7 @@ fn collect_descendant_scroll_containers(
             child_x,
             child_y,
             child_scale,
+            effective_z,
             child_clip,
             apply_transform,
             alpha,

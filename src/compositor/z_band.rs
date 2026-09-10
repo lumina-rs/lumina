@@ -28,7 +28,10 @@
 /// A scene whose quads never rise above its text z values (the common case)
 /// returns no cuts — one band, byte-identical phase structure to the
 /// unbanded renderer.
-#[cfg(feature = "text")]
+///
+/// `text_z` is the stream of cut candidates: text z values, and in the main
+/// phase also the z of each cached scroll container, whose blit must sit
+/// beneath anything lifted above it.
 pub(crate) fn compute_cuts(
     text_z: impl Iterator<Item = f32>,
     quad_z: impl Iterator<Item = f32>,

@@ -107,6 +107,7 @@ fn clipped_backdrop_scroll_single_panel() {
         clip: [0.0, 0.0, w, h],
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
+        z: 0.0,
     }];
 
     let pixels = harness
@@ -185,6 +186,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
         clip: bounds,
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
+        z: 0.0,
     }];
 
     let text = PositionedText {

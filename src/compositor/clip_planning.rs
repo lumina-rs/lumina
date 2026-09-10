@@ -489,10 +489,20 @@ impl ClippedTextPlan {
 /// `render_clipped_quads` exactly: overlay and screen text is selected by z
 /// range regardless of scroll key (those partitions run before the scroll
 /// one), scroll text is the below-overlay, out-of-band remainder.
+/// A group of the main phase: not routed to an overlay, screen layer, shared
+/// element, or scroll container.
+pub(super) fn is_main_phase_group(g: &crate::layout::ClippedQuadGroup) -> bool {
+    g.overlay_index.is_none()
+        && g.screen_layer.is_none()
+        && !g.shared_element
+        && g.scroll_container_key.is_none()
+}
+
 #[cfg(feature = "text")]
 pub(super) fn compute_phase_cuts(
     queued_text: &[crate::compositor::state::QueuedText],
     groups: &[crate::layout::ClippedQuadGroup],
+    container_z: &[f32],
     num_screen_layers: usize,
     has_shared_phase: bool,
     num_overlays: usize,
@@ -524,14 +534,12 @@ pub(super) fn compute_phase_cuts(
             .map(|t| t.z_index)
     }
 
+    // A cached scroll container's blit is banded like text: main content
+    // lifted above the container's z must paint after it.
     let main = super::z_band::compute_cuts(
-        text_z_where(queued_text, |t| is_main_phase_text(t, has_shared_phase)),
-        quad_z_where(groups, |g| {
-            g.overlay_index.is_none()
-                && g.screen_layer.is_none()
-                && !g.shared_element
-                && g.scroll_container_key.is_none()
-        }),
+        text_z_where(queued_text, |t| is_main_phase_text(t, has_shared_phase))
+            .chain(container_z.iter().copied()),
+        quad_z_where(groups, is_main_phase_group),
     );
 
     let screen = (0..num_screen_layers)
@@ -644,6 +652,39 @@ pub(super) fn hash_filtered_text(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "text")]
+    mod container_cuts {
+        use crate::api::{Color, Quad, Style};
+        use crate::layout::ClippedQuadGroup;
+
+        fn main_group(z: f32) -> ClippedQuadGroup {
+            ClippedQuadGroup {
+                quads: vec![Quad {
+                    position: [0.0, 0.0, z],
+                    size: [10.0, 10.0],
+                    style: Style::new().background(Color::WHITE),
+                    render_layer: Default::default(),
+                    camera: None,
+                }],
+                ..Default::default()
+            }
+        }
+
+        #[test]
+        fn a_container_below_a_lifted_quad_cuts_the_main_phase() {
+            let groups = [main_group(0.0), main_group(1.0)];
+            let cuts = super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, 0);
+            assert_eq!(cuts.main, vec![0.0]);
+        }
+
+        #[test]
+        fn a_container_with_nothing_above_it_adds_no_cut() {
+            let groups = [main_group(0.0)];
+            let cuts = super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, 0);
+            assert!(cuts.main.is_empty());
+        }
+    }
+
     // --- Alpha mask coalescing tests ---
 
     fn make_mask(

@@ -266,6 +266,7 @@ fn lifted_quad_occludes_text_inside_scroll_container() {
         clip: [0.0, 0.0, 160.0, 90.0],
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
+        z: 0.0,
     }];
 
     let pixels = harness
@@ -277,6 +278,97 @@ fn lifted_quad_occludes_text_inside_scroll_container() {
         glyphs, 0,
         "quad at z 1 inside the scroll container must occlude the container's \
          text at z 0, but {glyphs} bright glyph pixels are visible"
+    );
+}
+
+/// The scene for the main-vs-container contract: a cached scroll container
+/// filled red, and a green main-tree quad at `cover_z` overlapping its
+/// right half. Returns the pixels.
+fn render_cover_over_container(cover_z: f32) -> Vec<u8> {
+    use lumina::api::{Quad, Style};
+    use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let quad = |x: f32, w: f32, z: f32, color: Color| Quad {
+        position: [x, 0.0, z],
+        size: [w, H as f32],
+        style: Style::new().background(color),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let groups = vec![
+        ClippedQuadGroup {
+            quads: vec![quad(0.0, W as f32, 0.0, Color::rgb(10, 10, 10))],
+            ..Default::default()
+        },
+        ClippedQuadGroup {
+            clip_rect: Some([0.0, 0.0, 160.0, H as f32]),
+            quads: vec![quad(0.0, 160.0, 0.0, Color::rgb(220, 30, 30))],
+            scroll_container_key: Some("scroller".to_string()),
+            ..Default::default()
+        },
+        ClippedQuadGroup {
+            quads: vec![quad(80.0, 100.0, cover_z, Color::rgb(30, 200, 30))],
+            ..Default::default()
+        },
+    ];
+    let infos = vec![ScrollContainerInfo {
+        key: "scroller".to_string(),
+        bounds: [0.0, 0.0, 160.0, H as f32],
+        clip: [0.0, 0.0, 160.0, H as f32],
+        offset: (0.0, 0.0),
+        overscan: [0.0; 4],
+        z: 0.0,
+    }];
+
+    harness
+        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &infos, true)
+        .expect("render container scene")
+}
+
+/// Counts pixels in the overlap of the cover and the container that are
+/// the cover's green.
+fn green_overlap_pixels(pixels: &[u8]) -> usize {
+    let mut count = 0;
+    for y in 4..(H - 4) {
+        for x in 84..156 {
+            let [r, g, b, _] = pixel_at(pixels, x, y, W).expect("in bounds");
+            if g > 150 && r < 80 && b < 80 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// A main-tree quad lifted above a cached scroll container's z must paint
+/// over the container's blit — the blit sits in the container's own z-band,
+/// not unconditionally over everything.
+#[test]
+#[ignore = "requires GPU backend"]
+fn lifted_quad_paints_over_cached_scroll_container() {
+    let pixels = render_cover_over_container(1.0);
+    let green = green_overlap_pixels(&pixels);
+    let overlap = (72 * (H - 8)) as usize;
+    assert_eq!(
+        green, overlap,
+        "quad at z 1 must cover the container at z 0, but only {green} of \
+         {overlap} overlap pixels are the cover's green"
+    );
+}
+
+/// A main-tree quad at the container's own z stays beneath the blit: ties go
+/// to the container, as they always did.
+#[test]
+#[ignore = "requires GPU backend"]
+fn same_z_quad_stays_beneath_cached_scroll_container() {
+    let pixels = render_cover_over_container(0.0);
+    let green = green_overlap_pixels(&pixels);
+    assert_eq!(
+        green, 0,
+        "quad at the container's z must stay beneath its blit, but {green} \
+         overlap pixels are the cover's green"
     );
 }
 

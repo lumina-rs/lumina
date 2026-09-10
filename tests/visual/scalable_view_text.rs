@@ -162,6 +162,7 @@ fn golden_view_text_scalable_in_scroll_rtt() {
         clip: bounds,
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
+        z: 0.0,
     }];
 
     let mut text = label("Scrolled + sharp", Some(scroll_key), true);

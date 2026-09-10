@@ -258,6 +258,12 @@ pub struct ScrollContainerInfo {
     /// the current offset. The RTT texture covers `bounds` grown by these,
     /// and the content-layer entry records them as its coverage.
     pub overscan: [f32; 4],
+    /// The container view's effective z (ancestors' `z_index` accumulated
+    /// with its own) at scene-generation time. The compositor blits the
+    /// container's texture in the z-band this value falls in, so main-tree
+    /// content lifted above the container paints over the blit and content
+    /// at or below its z stays beneath it.
+    pub z: f32,
 }
 
 /// A group of quads sharing a clip region.
