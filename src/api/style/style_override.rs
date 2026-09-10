@@ -81,6 +81,9 @@ pub struct StyleOverride {
     /// Subtree scale override.
     /// When animated, smoothly interpolates the cascading scale factor.
     pub subtree_scale: Option<f32>,
+    /// Subtree opacity override: dims the view, its text, and every
+    /// descendant. See [`Style::subtree_opacity`](super::Style::subtree_opacity).
+    pub subtree_opacity: Option<f32>,
 
     // === Text Properties ===
     /// Text color override for this view's text content.
@@ -141,6 +144,7 @@ impl StyleOverride {
             skew_x: None,
             translation: None,
             subtree_scale: None,
+            subtree_opacity: None,
             text_color: None,
             brightness: None,
             saturation: None,
@@ -302,6 +306,15 @@ impl StyleOverride {
         self
     }
 
+    /// Sets the subtree opacity override: the whole element fades, text and
+    /// descendants included, unlike the background-only
+    /// [`opacity`](Self::opacity).
+    #[inline]
+    pub const fn subtree_opacity(mut self, opacity: f32) -> Self {
+        self.subtree_opacity = Some(opacity);
+        self
+    }
+
     /// Sets text color override.
     ///
     /// Changes the text color for this view's text content during
@@ -419,6 +432,84 @@ impl StyleOverride {
         self
     }
 
+    /// The absolute animatable fields of `style`, as an override that
+    /// reproduces them — the "return to the built style" target for a
+    /// keyframe stop that leaves a field out.
+    ///
+    /// Relative overrides (`opacity`, `brightness`, `saturation`) scale the
+    /// built value rather than replace it, and `width_percent` is layout, so
+    /// none of those are captured; nor is a gradient or text colour the
+    /// built style lacks.
+    pub fn from_style(style: &super::Style) -> Self {
+        let (border_width, border_color) = style.border_top.unwrap_or((0.0, Color::TRANSPARENT));
+        Self {
+            background: Some(style.background),
+            border_width: Some(border_width),
+            border_color: Some(border_color),
+            box_shadows: Some(style.box_shadows.clone()),
+            filter: Some(style.filter.clone()),
+            inline_gradient: style.inline_gradient.clone(),
+            corner_radii: Some(style.corner_radii),
+            scale_3d: Some(style.scale_3d),
+            rotation: Some(style.rotation),
+            rotation_3d: Some(style.rotation_3d),
+            skew_x: Some(style.skew_x),
+            translation: Some(style.translation),
+            subtree_scale: Some(style.subtree_scale),
+            subtree_opacity: Some(style.subtree_opacity),
+            text_color: style.text_color,
+            brightness: None,
+            saturation: None,
+            opacity: None,
+            backdrop_blur: Some(if style.backdrop {
+                style.backdrop_blur
+            } else {
+                0.0
+            }),
+            width_percent: None,
+            outline_width: Some(style.outline_width),
+            outline_color: Some(style.outline_color),
+            outline_offset: Some(style.outline_offset),
+        }
+    }
+
+    /// This override with every unset field taken from `fallback`.
+    pub fn or(mut self, fallback: &Self) -> Self {
+        macro_rules! fill {
+            ($($field:ident),* $(,)?) => {
+                $(if self.$field.is_none() {
+                    self.$field = fallback.$field.clone();
+                })*
+            };
+        }
+        fill!(
+            background,
+            border_width,
+            border_color,
+            box_shadows,
+            filter,
+            inline_gradient,
+            corner_radii,
+            scale_3d,
+            rotation,
+            rotation_3d,
+            skew_x,
+            translation,
+            subtree_scale,
+            subtree_opacity,
+            text_color,
+            brightness,
+            saturation,
+            opacity,
+            backdrop_blur,
+            width_percent,
+            outline_width,
+            outline_color,
+            outline_offset,
+        );
+        self
+    }
+
     /// Returns whether any property is set.
     #[inline]
     pub fn is_empty(&self) -> bool {
@@ -435,6 +526,7 @@ impl StyleOverride {
             && self.skew_x.is_none()
             && self.translation.is_none()
             && self.subtree_scale.is_none()
+            && self.subtree_opacity.is_none()
             && self.text_color.is_none()
             && self.brightness.is_none()
             && self.saturation.is_none()

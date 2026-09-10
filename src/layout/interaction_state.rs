@@ -112,6 +112,13 @@ pub struct InteractionContext {
     /// Keyed by stable view key. Values are arbitrary f32 (typically 0.0–1.0).
     values: HashMap<Cow<'static, str>, f32>,
 
+    /// Scroll-timeline progress per driven view (by stable key), 0..1,
+    /// written by [`drive_scroll_timelines`](Self::drive_scroll_timelines)
+    /// each frame and read back by
+    /// [`ViewTree::compute_effective_style`](super::ViewTree) when the view
+    /// carries scroll keyframes.
+    scroll_progress: HashMap<Cow<'static, str>, f32>,
+
     /// Current frame time in seconds, set before quad generation.
     /// Used by [`ContinuousAnimation`](crate::api::view::ContinuousAnimation) evaluation.
     time: f32,
@@ -159,6 +166,7 @@ impl InteractionContext {
             drag_over: None,
             cursor_override: None,
             values: HashMap::new(),
+            scroll_progress: HashMap::new(),
             time: 0.0,
             state_changed: false,
         }
@@ -179,6 +187,7 @@ impl InteractionContext {
         self.timers.clear();
         self.drag_over = None;
         self.cursor_override = None;
+        self.scroll_progress.clear();
         self.state_changed = true;
     }
 
@@ -398,6 +407,47 @@ impl InteractionContext {
     }
 
     // =========================================================================
+    // Scroll Progress
+    // =========================================================================
+
+    /// Records a view's scroll-timeline progress. Returns true when it
+    /// changed; a change also marks the frame's state as changed, so cached
+    /// scroll content re-renders on the frame a driven view moves.
+    pub fn set_scroll_progress(&mut self, key: &str, progress: f32) -> bool {
+        match self.scroll_progress.get_mut(key) {
+            Some(current) if *current == progress => false,
+            Some(current) => {
+                *current = progress;
+                self.state_changed = true;
+                true
+            }
+            None => {
+                self.scroll_progress
+                    .insert(Cow::Owned(key.to_owned()), progress);
+                self.state_changed = true;
+                true
+            }
+        }
+    }
+
+    /// Forgets a view's scroll-timeline progress, returning true if there
+    /// was one. Its keyframes stop applying: a timeline whose container is
+    /// gone renders the built style, as an inactive CSS timeline does.
+    pub fn clear_scroll_progress(&mut self, key: &str) -> bool {
+        let removed = self.scroll_progress.remove(key).is_some();
+        self.state_changed |= removed;
+        removed
+    }
+
+    /// The scroll-timeline progress last evaluated for `key`, 0..1. `None`
+    /// for a view without a timeline or whose timeline found no scroll
+    /// container.
+    #[must_use]
+    pub fn scroll_progress(&self, key: &str) -> Option<f32> {
+        self.scroll_progress.get(key).copied()
+    }
+
+    // =========================================================================
     // Selected State
     // =========================================================================
 
@@ -606,6 +656,8 @@ impl InteractionContext {
         self.animations
             .retain(|key, _| tree.presence_key_alive(key));
         self.presence.retain(|key, _| tree.presence_key_alive(key));
+        self.scroll_progress
+            .retain(|key, _| tree.presence_key_alive(key));
     }
 
     /// Initializes animation state for all views with interactive styles.

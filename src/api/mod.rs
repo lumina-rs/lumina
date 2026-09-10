@@ -33,6 +33,7 @@ mod platform_output;
 mod quad;
 mod rotation3d;
 mod safe_area;
+mod scroll_timeline;
 mod shape;
 pub mod shortcuts;
 mod state;
@@ -80,6 +81,10 @@ pub use platform_output::PlatformOutput;
 pub use quad::{OUTLINE_Z_LIFT, Quad};
 pub use rotation3d::Rotation3D;
 pub use safe_area::SafeAreaInsets;
+pub use scroll_timeline::{
+    ScrollKeyframes, ScrollSource, ScrollTimeline, TimelineAxis, TimelineGeometry, TimelineKind,
+    ViewRange,
+};
 pub use shape::{
     CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, CalloutConfig, CapStyle, DeferredShape, Edge,

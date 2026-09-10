@@ -45,6 +45,7 @@ mod presence;
 pub(crate) mod scene_cache;
 mod screen_transition;
 mod scroll;
+mod scroll_timeline;
 mod shared_element;
 pub(crate) mod style_convert;
 pub(crate) mod taffy_layout;

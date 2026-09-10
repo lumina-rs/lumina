@@ -204,6 +204,9 @@ mod transform_origin;
 #[path = "visual/filter_over_backdrop.rs"]
 mod filter_over_backdrop;
 
+#[path = "visual/scroll_timeline.rs"]
+mod scroll_timeline;
+
 #[cfg(feature = "hdr")]
 #[path = "visual/bloom.rs"]
 mod bloom;

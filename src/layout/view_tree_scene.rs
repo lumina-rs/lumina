@@ -777,14 +777,17 @@ fn generate_clipped_scene_recursive(
         (base_x, base_y, base_width, base_height, 1.0, 1.0)
     };
 
-    // Combine the whole-tree RenderTransform opacity with the accumulated
-    // per-node NodeTransform opacity. Every emit site below (background, borders,
-    // outline, text) reads `opacity_mult`, so this single fold dims the node and
-    // — via the cascaded `accumulated_opacity` passed to children — its subtree.
-    let opacity_mult = opacity_mult * accumulated_opacity;
-
     // --- Effective style (ONCE, was 1-4x) ---
     let mut effective_style = tree.compute_effective_style(view, state);
+
+    // Combine the whole-tree RenderTransform opacity with the accumulated
+    // per-node NodeTransform opacity and this node's style-level subtree
+    // opacity. Every emit site below (background, borders, outline, text)
+    // reads `opacity_mult`, so this single fold dims the node and — via
+    // `child_opacity` passed to children — its subtree. `accumulated_opacity`
+    // itself stays the incoming value: it keys this node's own cache fragment.
+    let child_opacity = accumulated_opacity * effective_style.subtree_opacity;
+    let opacity_mult = opacity_mult * child_opacity;
 
     if let Some(ref animation) = view.animation {
         apply_continuous_animation(&mut effective_style, animation, state.time());
@@ -1333,7 +1336,7 @@ fn generate_clipped_scene_recursive(
                 scroll_key: child_scroll_key,
                 apply_transform,
                 alpha,
-                accumulated_opacity,
+                accumulated_opacity: child_opacity,
                 fade_capture: match fade_capture {
                     FadeCapture::None => FadeCapture::None,
                     FadeCapture::LiftRoot | FadeCapture::Inside => FadeCapture::Inside,

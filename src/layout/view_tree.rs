@@ -343,7 +343,11 @@ pub struct ViewTree {
     // === Scene Fragment Cache ===
     /// Caches the scene output (quads + text) of keyed subtrees across frames.
     /// Clean subtrees reuse cached output, skipping full subtree traversal.
-    scene_cache: super::scene_cache::SceneCache,
+    pub(super) scene_cache: super::scene_cache::SceneCache,
+
+    /// Views carrying a scroll timeline or scroll keyframes, rebuilt with
+    /// `key_to_id`, so the per-frame timeline drive touches only them.
+    pub(super) scroll_timeline_views: Vec<ViewId>,
 
     /// Number of views in the current tree that have a `ContinuousAnimation`.
     ///
@@ -501,6 +505,7 @@ impl ViewTree {
             rebuild_counter: 0,
             layout_synced_at: None,
             scene_cache: super::scene_cache::SceneCache::new(),
+            scroll_timeline_views: Vec::new(),
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
             presence_ghosts: Vec::new(),
@@ -605,6 +610,7 @@ impl ViewTree {
         for (key, id) in keys {
             self.key_to_id.insert(key, id);
         }
+        self.reindex_scroll_timelines();
 
         // Phase 5b: Populate view_paths — maps every ViewId in the tree to
         // its path (a sequence of child indices) from self.root. Gives
@@ -1090,6 +1096,7 @@ impl ViewTree {
                 self.key_to_id.insert(k, id);
             }
         }
+        self.reindex_scroll_timelines();
 
         // 11b. Heal transient pointer state. Step 6 invalidated every ViewId
         //      in the replaced subtree; captured_view / pointer_down_view / an
@@ -1786,6 +1793,7 @@ impl ViewTree {
         for (key, id) in keys {
             self.key_to_id.insert(key, id);
         }
+        self.reindex_scroll_timelines();
 
         Ok(())
     }
@@ -3529,6 +3537,15 @@ impl ViewTree {
         state: &super::InteractionContext,
     ) -> Style {
         let mut style = view.style.clone();
+
+        // Scroll keyframes sit at the lowest precedence: a hover highlight
+        // still wins on a parallax card.
+        if let Some(frames) = view.scroll_keyframes.as_deref()
+            && let Some(key) = view.get_key()
+            && let Some(t) = state.scroll_progress(key)
+        {
+            style = frames.apply(&style, t);
+        }
 
         // If view has interactive styles and a stable key, look up animation from external state
         if let Some(interactive) = &view.interactive

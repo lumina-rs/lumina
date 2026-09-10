@@ -531,11 +531,13 @@ fn generate_clipped_text_recursive(
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + view.style.z_index;
 
-    // Compute per-view translation from effective style (matches quad pipeline)
-    let translation = if let Some(state) = state {
-        tree.compute_effective_style(view, state).translation
+    // Per-view translation and subtree opacity from the effective style
+    // (matches the quad pipeline).
+    let (translation, subtree_opacity) = if let Some(state) = state {
+        let effective = tree.compute_effective_style(view, state);
+        (effective.translation, effective.subtree_opacity)
     } else {
-        view.style.translation
+        (view.style.translation, view.style.subtree_opacity)
     };
 
     // Get render transform scale for translation (matches quad pipeline: tx = translation * scale)
@@ -589,7 +591,9 @@ fn generate_clipped_text_recursive(
     };
 
     // Combine whole-tree RenderTransform opacity with the accumulated per-node
-    // NodeTransform opacity (applied to text color below, cascaded to children).
+    // NodeTransform opacity and this node's subtree opacity (applied to text
+    // color below, cascaded to children).
+    let accumulated_opacity = accumulated_opacity * subtree_opacity;
     let opacity_mult = opacity_mult * accumulated_opacity;
 
     // Determine clip rect for children (in transformed space, includes translation)

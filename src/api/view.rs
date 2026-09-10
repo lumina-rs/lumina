@@ -8,6 +8,7 @@ use crate::api::events::{
     Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent,
 };
 use crate::api::ime::ImeEvent;
+use crate::api::scroll_timeline::{ScrollKeyframes, ScrollTimeline};
 use crate::api::style::StyleOverride;
 use crate::api::text_content::{
     DEFAULT_LINE_HEIGHT_RATIO, FontFeatures, FontStyle, FontWeight, TextAlign, TextContent,
@@ -538,6 +539,14 @@ pub struct View {
     /// bubbling. Set by [`hit_testable`](Self::hit_testable).
     pub(crate) hit_testable: bool,
 
+    /// Scroll progress source, evaluated by the tree after layout each frame.
+    /// Boxed: most views carry none.
+    pub(crate) scroll_timeline: Option<Box<ScrollTimeline>>,
+
+    /// Style stops interpolated by this view's scroll progress. Set without a
+    /// timeline, they follow [`ScrollTimeline::scroll`].
+    pub(crate) scroll_keyframes: Option<Box<ScrollKeyframes>>,
+
     /// Continuous animation for this view (None for most views to save memory).
     /// Evaluated during quad generation each frame without view rebuilds.
     pub(crate) animation: Option<ContinuousAnimation>,
@@ -646,6 +655,8 @@ impl View {
             collection_tag: false,
             presence: None,
             hit_testable: false,
+            scroll_timeline: None,
+            scroll_keyframes: None,
         }
     }
 
@@ -719,6 +730,8 @@ impl View {
         self.raster_image = None;
         self.collection_tag = false;
         self.presence = None;
+        self.scroll_timeline = None;
+        self.scroll_keyframes = None;
     }
 
     // === Direct Style Shortcuts ===
@@ -1356,6 +1369,55 @@ impl View {
     pub fn hit_testable(mut self) -> Self {
         self.hit_testable = true;
         self
+    }
+
+    /// Drives this view's style from scroll position instead of time.
+    ///
+    /// The tree evaluates the timeline once per frame after layout and
+    /// interpolates the view's [`scroll_keyframes`](Self::scroll_keyframes)
+    /// by the result; no rebuild runs while the page scrolls. The progress
+    /// is also readable through
+    /// [`InteractionContext::scroll_progress`](crate::layout::InteractionContext::scroll_progress)
+    /// by this view's key, for chrome such as a dot navigation that mirrors
+    /// page progress.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // A hero that recedes and blurs over the first quarter of the page.
+    /// View::new()
+    ///     .raster_image(hero)
+    ///     .scroll_timeline(ScrollTimeline::scroll().source(ScrollSource::Root).range(0.0, 0.25))
+    ///     .scroll_style(StyleOverride::new().subtree_scale(0.85))
+    /// ```
+    pub fn scroll_timeline(mut self, timeline: ScrollTimeline) -> Self {
+        self.scroll_timeline = Some(Box::new(timeline));
+        self
+    }
+
+    /// Style stops interpolated by this view's scroll progress; see
+    /// [`ScrollKeyframes`] for the interpolation rule. Without a
+    /// [`scroll_timeline`](Self::scroll_timeline) the stops follow the nearest
+    /// scroll ancestor's vertical progress.
+    pub fn scroll_keyframes(
+        mut self,
+        frames: impl IntoIterator<Item = (f32, StyleOverride)>,
+    ) -> Self {
+        self.scroll_keyframes = Some(Box::new(ScrollKeyframes::new(frames)));
+        self
+    }
+
+    /// Two-stop sugar for [`scroll_keyframes`](Self::scroll_keyframes): the
+    /// built style at progress 0, `at_end` at progress 1.
+    pub fn scroll_style(mut self, at_end: StyleOverride) -> Self {
+        self.scroll_keyframes = Some(Box::new(ScrollKeyframes::to(at_end)));
+        self
+    }
+
+    /// True when the tree must evaluate scroll progress for this view.
+    #[inline]
+    pub(crate) fn has_scroll_timeline(&self) -> bool {
+        self.scroll_timeline.is_some() || self.scroll_keyframes.is_some()
     }
 
     /// Returns true if this view has a scroll handler.

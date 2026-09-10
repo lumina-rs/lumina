@@ -298,6 +298,16 @@ pub struct Style {
     /// canvas container and all content scales around the layout origin.
     pub subtree_scale: f32,
 
+    /// Opacity of this view and everything beneath it, composing
+    /// multiplicatively through the tree like CSS `opacity`.
+    ///
+    /// Unlike [`opacity`](Self::opacity), which dims only the background,
+    /// this reaches borders, shadows, outlines, text, and every descendant.
+    /// Each primitive is dimmed on its own, so overlapping translucent
+    /// descendants blend individually rather than as one flattened surface.
+    /// Defaults to `1.0`.
+    pub subtree_opacity: f32,
+
     // === Text Properties ===
     /// Default text color for this view's text content.
     /// When set, overrides TextContent.color during rendering.
@@ -629,6 +639,7 @@ impl Style {
             transform_origin: [0.5, 0.5], // Center by default
             translation: [0.0, 0.0],
             subtree_scale: 1.0,
+            subtree_opacity: 1.0,
             // Text defaults
             text_color: None,
             // 3D transform defaults
@@ -1880,6 +1891,16 @@ impl Style {
         self
     }
 
+    /// Sets the opacity of this view and its whole subtree.
+    ///
+    /// See [`subtree_opacity`](Self::subtree_opacity) for how it differs from
+    /// the background-only [`opacity`](Self::opacity).
+    #[inline]
+    pub const fn subtree_opacity(mut self, opacity: f32) -> Self {
+        self.subtree_opacity = opacity;
+        self
+    }
+
     /// Sets the default text color for this view's text content.
     ///
     /// When set, this overrides the TextContent.color during rendering.
@@ -2734,6 +2755,9 @@ impl Style {
         if let Some(ss) = override_style.subtree_scale {
             result.subtree_scale = lerp_f32(result.subtree_scale, ss, t);
         }
+        if let Some(so) = override_style.subtree_opacity {
+            result.subtree_opacity = lerp_f32(result.subtree_opacity, so, t);
+        }
 
         // Text color. Without a base color there is nothing to lerp from:
         // the override applies once the transition has left rest, and at
@@ -2955,6 +2979,7 @@ impl Style {
         self.translation[0].to_bits().hash(&mut hasher);
         self.translation[1].to_bits().hash(&mut hasher);
         self.subtree_scale.to_bits().hash(&mut hasher);
+        self.subtree_opacity.to_bits().hash(&mut hasher);
 
         // Text color
         match &self.text_color {

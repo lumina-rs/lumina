@@ -1,6 +1,7 @@
 # Scroll Timeline — Implementation Plan
 
-**Status:** PROPOSED (design of record, not started).
+**Status:** COMPLETE on `scroll-timeline` (2026-09-10) — engine, runner, tests, and example
+landed; see §12 for how the build differs from the design below.
 **Date:** 2026-09-10.
 **Consumer:** the lumina-ui iPhone-Duo capability demo (sections whose copy fades and rises
 as they enter the viewport, a hero that scales and blurs as the page scrolls past it, a dot
@@ -473,3 +474,103 @@ screenshot per milestone.
   — the "write a per-node value each frame, no rebuild" precedent.
 - CSS Scroll-driven Animations, W3C Working Draft — `scroll()`, `view()`,
   `animation-range` semantics matched in §6.
+
+---
+
+## 12. As built (2026-09-10)
+
+The design above is the record of intent; this section records where the code differs and
+why, verified against the branch as merged.
+
+**Names.** The axis enum is `TimelineAxis`, not `ScrollAxis`: lumina-ui already exports a
+`ScrollAxis` (`Vertical | Horizontal | Both`) for its controllers, and a timeline has no
+`Both`. Keyframes are a type, `ScrollKeyframes` (`new`, `to`, `frames`, `apply`), so the
+sort, the `width_percent` rejection, and the interpolation live in one place with their
+tests; `View::scroll_keyframes` and `scroll_style` construct it. Both fields on `View` are
+`Option<Box<_>>` — most views carry neither.
+
+**D9 was unnecessary.** `ViewTree::assign_auto_keys` keys every view without one, not only
+interactive views (the inventory's claim was stale). A timeline-bearing view therefore
+already has a stable key; `is_interactive()` is untouched and hit-test bubbling is
+unchanged.
+
+**Keyframe rule (D3 revised).** "A field absent from the later stop holds its earlier
+value" made the plan's own Duo caption inert: `[(0, opacity 0 + translation 32), (1, ∅)]`
+never returned to the built style, which the driven-versus-baked golden caught on its first
+run. As built, a field a stop leaves out reads as the *built style's* value:
+`from = base.apply_override(k_i, 1)`, `to = k_{i+1}.or(&StyleOverride::from_style(base))`,
+`from.apply_override(&to, u)`. `StyleOverride::from_style` captures the absolute animatable
+fields; the relative ones (`opacity`, `brightness`, `saturation`) scale the built value and
+hold once set, which the rustdoc says.
+
+**Missing primitive: `subtree_opacity`.** `Style::opacity` and `StyleOverride::opacity`
+multiply the *background alpha* only (`quad.rs`, `style.rs` `apply_override`); group fade
+existed solely as the runtime `NodeTransform.opacity` / `accumulated_opacity` cascade. A
+caption's text could not fade through any style path, so the headline use case had no
+primitive. Added `Style::subtree_opacity` and `StyleOverride::subtree_opacity`, mirroring
+`subtree_scale`: lerped in `apply_override`, hashed, folded into `opacity_mult` for the
+node's own primitives and into the children's `accumulated_opacity` in the clipped scene
+walk (`view_tree_scene.rs`) and the clipped text walk (`view_tree_text.rs`). The fold reads
+the *effective* style, so hover and scroll overrides cascade. Each primitive is dimmed on its
+own (the non-lifted path); flattening a fading subtree into a `FadeLayer` remains the
+`NodeTransform` route. The legacy `generate_animated_quads` / `generate_positioned_text`
+paths do not fold node opacity today and were left as they are.
+
+**Observed while there, not fixed:** the child recursion in every walk reads
+`view.style.subtree_scale` (the built style), so a `subtree_scale` in a hover or scroll
+override does not cascade to descendants. The example scales the hero with `scale()`, which
+transforms the node's own quad, and the rustdoc for `scroll_style` shows the same.
+
+**Geometry.** `ViewTree::get_bounds` folds every ancestor's current scroll translate into a
+descendant's rect and finds the view by searching the whole tree. The driver has its own
+`bounds_along_path` (same frame, O(depth) along `view_paths`) and derives the content-space
+edge as *visible edge + the translate that actually moved the element*, decided by whether
+the offset node is a proper ancestor (`is_proper_ancestor` on paths). That makes the
+content child driving itself (§9) exact without a special case. The offset node is the
+viewport if it holds a `scroll_offsets` entry, else the first direct child that does; an
+untouched container has no entry and reads as scroll 0.
+
+**Source resolution prefers a container that can scroll (D5 revised).** lumina-ui's runner
+wraps every app root in an `Overflow::Scroll` viewport (`app-scroll-viewport`, for keyboard
+reveal) whose content fits the window. With D5 as written, `Root` resolved to it and every
+page-progress timeline read 0 — found on the example's first run. As built, `Nearest` and
+`Root` consider only scroll ancestors whose content exceeds their extent on the timeline's
+axis (`scrolls_along`), falling back to the plain nearest/farthest when none can, so an
+unmeasured page still reads 0 rather than going inactive.
+
+**Inactive timelines.** A source that resolves to no live container (no scroll ancestor, a
+`Key` that is gone) clears the view's progress (`InteractionContext::clear_scroll_progress`)
+so its keyframes stop applying and the built style renders — an inactive CSS timeline.
+
+**Facade.** `drive_scroll_timelines` lives on `InteractionContext` (like
+`update_presence_animations`), iterating the main tree and every overlay tree; lumina-ui
+calls it at frame step 17 after `drive_bounds`. There is no separate overlay call: overlay
+trees are driven by the same facade.
+
+**Index.** `scroll_timeline_views` is rebuilt wherever `key_to_id` is repopulated
+(`build_layout_tree`, `patch_subtree`, `rebuild_layout_tree_with_text`) by a full walk; the
+walk is a pointer chase over the tree and the list is short.
+
+**Tests.** 28 engine unit tests (`api::scroll_timeline`, `layout::scroll_timeline`) cover
+§6 for every `ViewRange`, insets, sub-ranges, easing, the container-with-nothing-to-scroll
+case, keyframe interpolation and clamping, the omitted-field rule, `width_percent`
+rejection, resolution against a laid-out tree, the content child driving itself, keyed and
+horizontal sources, a view with no scroll ancestor, precedence below hover, `state_changed`
+discipline, and survival across a rebuild with pruning. Goldens in
+`tests/golden/scroll_timeline/`: `view_entry_midway` (asserted byte-identical to the same
+tree with the interpolated style baked in — acceptance criterion 1), `scroll_root_quarter`,
+`hover_wins_over_keyframes`. The content-layer cache criterion (7) is covered at the
+`state_changed` level by the unit tests; a fragment-level assertion needs a stats surface the
+cache does not expose.
+
+**Example.** `lumina-ui/examples/scroll_story.rs` with its scene in
+`src/example_scenes/scroll_story.rs` (smoke-tested): a gradient hero that shrinks and fades
+over the first quarter of the page (the plan's progressive blur is left out: layer filters
+inside a scroll container are dropped by the layer-target renderer, the deferred slice 5 of
+`FILTER_OVER_BACKDROP`); a title that lifts away; three
+sections entering with `ViewRange::Entry` over 70% of their passage; a horizontal card row
+whose cards drift and dim across the *carousel* (`Nearest` inside a nested scroller); and a
+four-dot navigation outside the scroller that fills by `ScrollSource::Key` sub-ranges. A
+build counter in the corner shows the page rebuilds zero times while scrolling — with the
+scrollbars hidden, because a scroll_view's bar fade runs through a signal and rebuilds the
+tree on every tick it is fading (a pre-existing lumina-ui behaviour, not a timeline cost).
