@@ -353,6 +353,47 @@ pub struct PartitionedQuads<'a> {
 /// assert_eq!(partitioned.background.len(), 1);
 /// assert_eq!(partitioned.foreground.len(), 1);
 /// assert_eq!(partitioned.overlay.len(), 1);
+/// A ramped backdrop blur, resolved against the region's blur target.
+///
+/// Built once per region per frame from the region's [`BackdropConfig::ramp`]
+/// and its [`ExpandedRect`], so both render paths hand the pyramid resolve
+/// the same geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgressiveBackdrop {
+    /// Where the blur ramps from sharp to soft, in fractions of the region.
+    pub ramp: crate::api::BlurRamp,
+    /// The region's box inside the blur target, `[u, v, w, h]` in `0..1`.
+    pub element_uv: [f32; 4],
+    /// Gaussian-equivalent σ at ramp value 1, in blur-target pixels.
+    pub sigma_pool: f32,
+}
+
+impl ProgressiveBackdrop {
+    /// The resolve geometry for a region whose padded box `expanded` is
+    /// stretched over a `pool_size` blur target.
+    ///
+    /// The blit stretches the expanded rect over the whole target, so a σ
+    /// given in logical pixels becomes `σ · sqrt(sx · sy)` target pixels —
+    /// the geometric mean of the two axes' stretch, the same isotropic
+    /// approximation the uniform blur passes make when they take the logical
+    /// radius as their kernel width.
+    pub fn for_region(
+        ramp: crate::api::BlurRamp,
+        radius_logical: f32,
+        expanded: &crate::compositor::region_blur_pool::ExpandedRect,
+        pool_size: (u32, u32),
+    ) -> Self {
+        let [_, _, ew, eh] = expanded.expanded;
+        let sx = pool_size.0 as f32 / ew.max(1.0);
+        let sy = pool_size.1 as f32 / eh.max(1.0);
+        Self {
+            ramp,
+            element_uv: expanded.composite_uv_rect(),
+            sigma_pool: radius_logical.max(0.0) * (sx * sy).sqrt(),
+        }
+    }
+}
+
 /// ```
 pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
     let mut background = Vec::new();
@@ -399,6 +440,25 @@ pub fn regions_from_quads(quads: &[QuadInstance], config: BackdropConfig) -> Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn progressive_backdrop_maps_the_region_into_the_stretched_target() {
+        use crate::compositor::region_blur_pool::ExpandedRect;
+        // A 100×50 region with σ 4 pads by ceil(12) + 2 = 14 per side inside a
+        // roomy viewport, so the expanded rect is 128×78.
+        let expanded = ExpandedRect::new([100.0, 100.0, 100.0, 50.0], 4.0, (1000.0, 1000.0));
+        assert_eq!(expanded.expanded, [86.0, 86.0, 128.0, 78.0]);
+        let p = super::ProgressiveBackdrop::for_region(
+            crate::api::BlurRamp::vertical(),
+            4.0,
+            &expanded,
+            (256, 156),
+        );
+        // The target is exactly twice the expanded rect on both axes.
+        assert!((p.sigma_pool - 8.0).abs() < 1e-4, "{}", p.sigma_pool);
+        assert_eq!(p.element_uv, expanded.composite_uv_rect());
+        assert!((p.element_uv[0] - 14.0 / 128.0).abs() < 1e-6);
+        assert!((p.element_uv[2] - 100.0 / 128.0).abs() < 1e-6);
+    }
     use super::*;
 
     #[test]

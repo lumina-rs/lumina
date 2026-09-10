@@ -139,6 +139,7 @@ struct QuadMaterial {
     adaptive_temporal_blend: f32,
     adaptive_blend_mode: u32,              // VibrancyBlendMode as u32
     _pad_backdrop_ext_a: f32, _pad_backdrop_ext_b: f32, _pad_backdrop_ext_c: f32,
+    backdrop_ramp: vec4<f32>,              // progressive-blur ramp params (flags bit4/bit5)
 }
 
 // Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).

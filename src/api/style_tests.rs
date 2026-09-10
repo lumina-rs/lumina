@@ -2084,6 +2084,17 @@ fn empty_style_paints_nothing() {
 }
 
 #[test]
+fn backdrop_alone_paints() {
+    assert!(Style::new().backdrop(8.0).paints());
+    assert!(
+        Style::new()
+            .backdrop(8.0)
+            .backdrop_ramp(crate::api::BlurRamp::vertical())
+            .paints()
+    );
+}
+
+#[test]
 fn image_texture_alone_paints() {
     let style = Style::new().texture(TextureId(3), 1.0);
     assert!(style.shows_texture());

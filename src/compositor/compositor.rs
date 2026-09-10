@@ -611,6 +611,7 @@ impl Compositor {
                 layer_filter_color: None,
                 layer_filter_shadow: None,
                 layer_filter_pyramid: None,
+                backdrop_pyramid: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -806,6 +807,7 @@ impl Compositor {
                 layer_filter_color: None,
                 layer_filter_shadow: None,
                 layer_filter_pyramid: None,
+                backdrop_pyramid: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -954,6 +956,13 @@ impl Compositor {
                     if resources.color_matrix_pipeline.is_none() {
                         resources.color_matrix_pipeline =
                             Some(ColorMatrixPipeline::new(device, format));
+                    }
+                }
+                Pipeline::MipPyramid => {
+                    if resources.backdrop_pyramid.is_none() {
+                        resources.backdrop_pyramid = Some(
+                            crate::backend::pipelines::MipPyramidPipeline::new(device, format),
+                        );
                     }
                 }
                 #[cfg(feature = "text-sdf")]
@@ -1135,6 +1144,7 @@ impl Compositor {
             layer_filter_color: None,
             layer_filter_shadow: None,
             layer_filter_pyramid: None,
+            backdrop_pyramid: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1696,6 +1706,7 @@ impl Compositor {
             layer_filter_color: None,
             layer_filter_shadow: None,
             layer_filter_pyramid: None,
+            backdrop_pyramid: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),

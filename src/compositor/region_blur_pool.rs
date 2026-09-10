@@ -167,21 +167,42 @@ fn round_capacity_to_bucket(capacity: usize) -> usize {
     }
 }
 
-/// A pooled texture array pair (blur_a and blur_b arrays with their views).
-#[allow(dead_code)] // format is stored for potential future validation
-struct PooledTextureArrayPair {
-    blur_a_array: wgpu::Texture,
-    blur_b_array: wgpu::Texture,
-    blur_a_views: Vec<wgpu::TextureView>,
-    blur_b_views: Vec<wgpu::TextureView>,
+/// A pooled texture array pair: the blur A and B arrays with their views.
+///
+/// Array A carries `mip_levels` levels so a ramped region can build its
+/// pyramid in place; B is always single-level — the resolve writes its base.
+pub struct PooledTextureArrayPair {
+    blur_a: ArrayTextures,
+    blur_b: ArrayTextures,
     width: u32,
     height: u32,
     capacity: usize,
     format: wgpu::TextureFormat,
+    mip_levels: u32,
 }
 
-/// Key for texture array pool: (bucket_width, bucket_height, format, bucket_capacity).
-type ArrayPoolKey = (u32, u32, wgpu::TextureFormat, usize);
+impl PooledTextureArrayPair {
+    fn key(&self) -> ArrayPoolKey {
+        ArrayPoolKey {
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            capacity: self.capacity,
+            mip_levels: self.mip_levels,
+        }
+    }
+}
+
+/// Key for the texture array pool: bucketed size, format, bucketed capacity,
+/// and A's mip count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ArrayPoolKey {
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    capacity: usize,
+    mip_levels: u32,
+}
 
 /// A pool of texture array pairs for reuse across window resizes.
 ///
@@ -211,10 +232,8 @@ impl TextureArrayPool {
         Self::new(DEFAULT_MAX_BUCKETS)
     }
 
-    /// Acquires a texture array pair from the pool or creates a new one.
-    ///
-    /// Returns (blur_a_array, blur_b_array, blur_a_views, blur_b_views, actual_width, actual_height, actual_capacity).
-    #[allow(clippy::type_complexity)]
+    /// Acquires a texture array pair from the pool or creates a new one, at
+    /// bucket-rounded size and capacity, with `mip_levels` levels on array A.
     pub fn acquire(
         &mut self,
         device: &wgpu::Device,
@@ -222,19 +241,22 @@ impl TextureArrayPool {
         height: u32,
         capacity: usize,
         format: wgpu::TextureFormat,
-    ) -> (
-        wgpu::Texture,
-        wgpu::Texture,
-        Vec<wgpu::TextureView>,
-        Vec<wgpu::TextureView>,
-        u32,
-        u32,
-        usize,
-    ) {
+        mip_levels: u32,
+    ) -> PooledTextureArrayPair {
         let bucket_w = round_to_bucket(width);
         let bucket_h = round_to_bucket(height);
         let bucket_cap = round_capacity_to_bucket(capacity);
-        let key: ArrayPoolKey = (bucket_w, bucket_h, format, bucket_cap);
+        let mip_levels = mip_levels.clamp(
+            1,
+            crate::backend::textures::calculate_mip_levels(bucket_w, bucket_h),
+        );
+        let key = ArrayPoolKey {
+            width: bucket_w,
+            height: bucket_h,
+            format,
+            capacity: bucket_cap,
+            mip_levels,
+        };
 
         // Update LRU order
         self.touch_bucket(key);
@@ -247,73 +269,39 @@ impl TextureArrayPool {
             if self.available[idx].1.is_empty() {
                 self.available.remove(idx);
             }
-            return (
-                pooled.blur_a_array,
-                pooled.blur_b_array,
-                pooled.blur_a_views,
-                pooled.blur_b_views,
-                pooled.width,
-                pooled.height,
-                pooled.capacity,
-            );
+            return pooled;
         }
 
-        // Create new texture arrays at bucket sizes
-        let (blur_a_array, blur_a_views) = create_texture_array(
-            device,
-            bucket_w,
-            bucket_h,
-            bucket_cap,
+        PooledTextureArrayPair {
+            blur_a: create_texture_array(
+                device,
+                bucket_w,
+                bucket_h,
+                bucket_cap,
+                mip_levels,
+                format,
+                "Region Blur A",
+            ),
+            blur_b: create_texture_array(
+                device,
+                bucket_w,
+                bucket_h,
+                bucket_cap,
+                1,
+                format,
+                "Region Blur B",
+            ),
+            width: bucket_w,
+            height: bucket_h,
+            capacity: bucket_cap,
             format,
-            "Region Blur A",
-        );
-        let (blur_b_array, blur_b_views) = create_texture_array(
-            device,
-            bucket_w,
-            bucket_h,
-            bucket_cap,
-            format,
-            "Region Blur B",
-        );
-
-        (
-            blur_a_array,
-            blur_b_array,
-            blur_a_views,
-            blur_b_views,
-            bucket_w,
-            bucket_h,
-            bucket_cap,
-        )
+            mip_levels,
+        }
     }
 
     /// Returns a texture array pair to the pool for future reuse.
-    #[allow(clippy::too_many_arguments)]
-    pub fn release(
-        &mut self,
-        blur_a_array: wgpu::Texture,
-        blur_b_array: wgpu::Texture,
-        blur_a_views: Vec<wgpu::TextureView>,
-        blur_b_views: Vec<wgpu::TextureView>,
-        width: u32,
-        height: u32,
-        capacity: usize,
-        format: wgpu::TextureFormat,
-    ) {
-        let key: ArrayPoolKey = (width, height, format, capacity);
-
-        let pooled = PooledTextureArrayPair {
-            blur_a_array,
-            blur_b_array,
-            blur_a_views,
-            blur_b_views,
-            width,
-            height,
-            capacity,
-            format,
-        };
-
-        // Find or create bucket
+    pub fn release(&mut self, pooled: PooledTextureArrayPair) {
+        let key = pooled.key();
         if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
             self.available[idx].1.push(pooled);
         } else {
@@ -362,15 +350,31 @@ impl Default for TextureArrayPool {
     }
 }
 
-/// Creates a texture array with per-layer views.
+/// One blur texture array and the views the passes need of it.
+struct ArrayTextures {
+    /// Kept alive alongside its views, which reference it.
+    #[allow(dead_code)]
+    texture: wgpu::Texture,
+    /// Per-layer base-level views — the attachments and sources of every
+    /// single-level pass, and the only views a one-level array has.
+    base_views: Vec<wgpu::TextureView>,
+    /// Per-layer, per-level views (`level_views[layer][level]`); one entry
+    /// per layer on a single-level array.
+    level_views: Vec<Vec<wgpu::TextureView>>,
+    /// Per-layer views over every level, for a pyramid resolve to sample.
+    full_views: Vec<wgpu::TextureView>,
+}
+
+/// Creates a texture array with per-layer views, `mip_levels` deep.
 fn create_texture_array(
     device: &wgpu::Device,
     width: u32,
     height: u32,
     layers: usize,
+    mip_levels: u32,
     format: wgpu::TextureFormat,
     label: &str,
-) -> (wgpu::Texture, Vec<wgpu::TextureView>) {
+) -> ArrayTextures {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -378,7 +382,7 @@ fn create_texture_array(
             height: height.max(1),
             depth_or_array_layers: layers as u32,
         },
-        mip_level_count: 1,
+        mip_level_count: mip_levels.max(1),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -389,24 +393,39 @@ fn create_texture_array(
         view_formats: &[],
     });
 
-    // Create per-layer views (each as a standard 2D view for compatibility with existing pipelines)
-    let views: Vec<wgpu::TextureView> = (0..layers)
-        .map(|i| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some(&format!("{} Layer {}", label, i)),
-                format: Some(format),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                usage: None,
-                aspect: wgpu::TextureAspect::All,
-                base_mip_level: 0,
-                mip_level_count: Some(1),
-                base_array_layer: i as u32,
-                array_layer_count: Some(1),
-            })
+    // Every view is a plain 2D view of one layer, so the existing single-texture
+    // pipelines bind them unchanged.
+    let layer_view = |layer: usize, base_mip_level: u32, mip_level_count: Option<u32>| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(&format!("{label} Layer {layer} Mip {base_mip_level}")),
+            format: Some(format),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            usage: None,
+            aspect: wgpu::TextureAspect::All,
+            base_mip_level,
+            mip_level_count,
+            base_array_layer: layer as u32,
+            array_layer_count: Some(1),
+        })
+    };
+    let level_views: Vec<Vec<wgpu::TextureView>> = (0..layers)
+        .map(|layer| {
+            (0..mip_levels.max(1))
+                .map(|level| layer_view(layer, level, Some(1)))
+                .collect()
         })
         .collect();
+    let base_views = level_views.iter().map(|levels| levels[0].clone()).collect();
+    let full_views = (0..layers)
+        .map(|layer| layer_view(layer, 0, None))
+        .collect();
 
-    (texture, views)
+    ArrayTextures {
+        texture,
+        base_views,
+        level_views,
+        full_views,
+    }
 }
 
 // ============================================================================
@@ -430,14 +449,10 @@ fn create_texture_array(
 /// history textures that store the previous frame's composited output per region.
 /// History textures are created on-demand only for regions that need temporal blending.
 pub struct RegionBlurPool {
-    /// Texture array for blur pass A (all regions)
-    blur_a_array: wgpu::Texture,
-    /// Texture array for blur pass B (all regions)
-    blur_b_array: wgpu::Texture,
-    /// Per-layer views for blur_a (one per region)
-    blur_a_views: Vec<wgpu::TextureView>,
-    /// Per-layer views for blur_b (one per region)
-    blur_b_views: Vec<wgpu::TextureView>,
+    /// Blur pass A for every region, `mip_levels` deep.
+    blur_a: ArrayTextures,
+    /// Blur pass B for every region, single-level.
+    blur_b: ArrayTextures,
     /// Maximum number of regions (array layer count, may be bucket-rounded)
     capacity: usize,
     /// Requested capacity before bucket rounding
@@ -452,6 +467,8 @@ pub struct RegionBlurPool {
     requested_height: u32,
     /// Texture format
     format: wgpu::TextureFormat,
+    /// Mip levels on array A: `1` until a ramped region asks for a pyramid.
+    mip_levels: u32,
     /// Texture array pool for reuse across resizes
     pool: TextureArrayPool,
 
@@ -484,38 +501,25 @@ impl RegionBlurPool {
     ) -> Self {
         let requested_capacity = clamp_max_regions(max_regions);
         let mut pool = TextureArrayPool::with_default_capacity();
-
-        let (
-            blur_a_array,
-            blur_b_array,
-            blur_a_views,
-            blur_b_views,
-            actual_w,
-            actual_h,
-            actual_cap,
-        ) = pool.acquire(device, width, height, requested_capacity, format);
-
-        // Initialize history vectors with None (created on-demand)
-        let history_textures = vec![None; actual_cap];
-        let history_views = vec![None; actual_cap];
-        let history_valid = vec![false; actual_cap];
+        let pair = pool.acquire(device, width, height, requested_capacity, format, 1);
+        let capacity = pair.capacity;
 
         Self {
-            blur_a_array,
-            blur_b_array,
-            blur_a_views,
-            blur_b_views,
-            capacity: actual_cap,
+            width: pair.width,
+            height: pair.height,
+            capacity,
+            mip_levels: pair.mip_levels,
+            blur_a: pair.blur_a,
+            blur_b: pair.blur_b,
             requested_capacity,
-            width: actual_w,
-            height: actual_h,
             requested_width: width,
             requested_height: height,
             format,
             pool,
-            history_textures,
-            history_views,
-            history_valid,
+            // History textures are created on demand.
+            history_textures: vec![None; capacity],
+            history_views: vec![None; capacity],
+            history_valid: vec![false; capacity],
         }
     }
 
@@ -528,95 +532,82 @@ impl RegionBlurPool {
         if width == self.requested_width && height == self.requested_height {
             return;
         }
+        self.requested_width = width;
+        self.requested_height = height;
+        self.reacquire(device, self.mip_levels);
+    }
 
-        if width == 0 || height == 0 {
+    /// Gives array A at least `mip_levels` levels so ramped regions can build
+    /// their pyramids in place. Returns whether the arrays were swapped; the
+    /// pool never shrinks its chain again, so after the first ramped frame
+    /// this is a no-op.
+    pub fn ensure_mip_levels(&mut self, device: &wgpu::Device, mip_levels: u32) -> bool {
+        if mip_levels <= self.mip_levels {
+            return false;
+        }
+        self.reacquire(device, mip_levels);
+        true
+    }
+
+    /// Swaps in arrays for the requested size at `mip_levels`, returning the
+    /// old pair to the pool. A swap only happens when the bucket or the mip
+    /// count actually changes; history textures are dropped either way
+    /// because they were sized for the old arrays.
+    fn reacquire(&mut self, device: &wgpu::Device, mip_levels: u32) {
+        let new_key = (
+            round_to_bucket(self.requested_width),
+            round_to_bucket(self.requested_height),
+            round_capacity_to_bucket(self.requested_capacity),
+            mip_levels,
+        );
+        if new_key == (self.width, self.height, self.capacity, self.mip_levels) {
             return;
         }
 
-        // Check if new size maps to same bucket (optimization: avoid swap if same bucket)
-        let new_bucket = (
-            round_to_bucket(width),
-            round_to_bucket(height),
-            round_capacity_to_bucket(self.requested_capacity),
+        let mut pair = self.pool.acquire(
+            device,
+            self.requested_width,
+            self.requested_height,
+            self.requested_capacity,
+            self.format,
+            mip_levels,
         );
-        let old_bucket = (self.width, self.height, self.capacity);
+        std::mem::swap(&mut self.blur_a, &mut pair.blur_a);
+        std::mem::swap(&mut self.blur_b, &mut pair.blur_b);
+        std::mem::swap(&mut self.width, &mut pair.width);
+        std::mem::swap(&mut self.height, &mut pair.height);
+        std::mem::swap(&mut self.capacity, &mut pair.capacity);
+        std::mem::swap(&mut self.mip_levels, &mut pair.mip_levels);
+        // `pair` now holds the old arrays under their own key.
+        self.pool.release(pair);
 
-        self.requested_width = width;
-        self.requested_height = height;
+        self.history_textures = vec![None; self.capacity];
+        self.history_views = vec![None; self.capacity];
+        self.history_valid = vec![false; self.capacity];
+    }
 
-        // Only swap if bucket changed
-        if new_bucket != old_bucket {
-            // Return old arrays to pool
-            let old_blur_a = std::mem::replace(
-                &mut self.blur_a_array,
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("placeholder"),
-                    size: wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                }),
-            );
-            let old_blur_b = std::mem::replace(
-                &mut self.blur_b_array,
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("placeholder"),
-                    size: wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                }),
-            );
-            let old_blur_a_views = std::mem::take(&mut self.blur_a_views);
-            let old_blur_b_views = std::mem::take(&mut self.blur_b_views);
-            let old_w = self.width;
-            let old_h = self.height;
-            let old_cap = self.capacity;
+    /// Mip levels on array A.
+    #[inline]
+    pub fn mip_levels(&self) -> u32 {
+        self.mip_levels
+    }
 
-            self.pool.release(
-                old_blur_a,
-                old_blur_b,
-                old_blur_a_views,
-                old_blur_b_views,
-                old_w,
-                old_h,
-                old_cap,
-                self.format,
-            );
-
-            // Acquire new arrays from pool
-            let (blur_a, blur_b, views_a, views_b, actual_w, actual_h, actual_cap) = self
-                .pool
-                .acquire(device, width, height, self.requested_capacity, self.format);
-
-            self.blur_a_array = blur_a;
-            self.blur_b_array = blur_b;
-            self.blur_a_views = views_a;
-            self.blur_b_views = views_b;
-            self.width = actual_w;
-            self.height = actual_h;
-            self.capacity = actual_cap;
-
-            // Invalidate and resize history vectors
-            // History textures are dropped (recreated on-demand at new size)
-            self.history_textures = vec![None; actual_cap];
-            self.history_views = vec![None; actual_cap];
-            self.history_valid = vec![false; actual_cap];
+    /// Array A's mip pyramid for one region, or `None` until
+    /// [`ensure_mip_levels`](Self::ensure_mip_levels) has given the pool a
+    /// chain.
+    pub fn blur_a_pyramid(
+        &self,
+        index: usize,
+    ) -> Option<crate::backend::pipelines::PyramidTarget<'_>> {
+        if self.mip_levels <= 1 || index >= self.capacity {
+            return None;
         }
+        Some(crate::backend::pipelines::PyramidTarget {
+            view: &self.blur_a.full_views[index],
+            level_views: &self.blur_a.level_views[index],
+            width: self.width,
+            height: self.height,
+        })
     }
 
     /// Returns the blur_a view for a specific region index.
@@ -625,7 +616,7 @@ impl RegionBlurPool {
     /// Panics if `index >= capacity`.
     #[inline]
     pub fn blur_a_view(&self, index: usize) -> &wgpu::TextureView {
-        &self.blur_a_views[index]
+        &self.blur_a.base_views[index]
     }
 
     /// Returns the blur_b view for a specific region index.
@@ -634,7 +625,7 @@ impl RegionBlurPool {
     /// Panics if `index >= capacity`.
     #[inline]
     pub fn blur_b_view(&self, index: usize) -> &wgpu::TextureView {
-        &self.blur_b_views[index]
+        &self.blur_b.base_views[index]
     }
 
     /// Returns the maximum number of regions this pool can handle.
@@ -1398,9 +1389,14 @@ mod tests {
     fn texture_array_pool_lru_eviction() {
         let mut pool = TextureArrayPool::new(2);
 
-        let key1: ArrayPoolKey = (64, 64, wgpu::TextureFormat::Bgra8Unorm, 4);
-        let key2: ArrayPoolKey = (128, 128, wgpu::TextureFormat::Bgra8Unorm, 4);
-        let key3: ArrayPoolKey = (192, 192, wgpu::TextureFormat::Bgra8Unorm, 4);
+        let key = |size: u32| ArrayPoolKey {
+            width: size,
+            height: size,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            capacity: 4,
+            mip_levels: 1,
+        };
+        let (key1, key2, key3) = (key(64), key(128), key(192));
 
         pool.touch_bucket(key1);
         pool.touch_bucket(key2);
@@ -1418,8 +1414,15 @@ mod tests {
     fn texture_array_pool_clear() {
         let mut pool = TextureArrayPool::new(4);
 
-        pool.touch_bucket((64, 64, wgpu::TextureFormat::Bgra8Unorm, 4));
-        pool.touch_bucket((128, 128, wgpu::TextureFormat::Bgra8Unorm, 8));
+        for (size, capacity) in [(64, 4), (128, 8)] {
+            pool.touch_bucket(ArrayPoolKey {
+                width: size,
+                height: size,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                capacity,
+                mip_levels: 1,
+            });
+        }
         assert_eq!(pool.lru_order.len(), 2);
 
         pool.clear();

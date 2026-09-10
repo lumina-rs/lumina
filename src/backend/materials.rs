@@ -511,6 +511,11 @@ pub struct QuadMaterial {
     pub adaptive_blend_mode: u32,
     /// Padding for GPU alignment — keeps total size a multiple of 16.
     pub _pad_backdrop_ext: [f32; 3],
+    /// Progressive-blur ramp for the backdrop (valid when flags bit 4 is
+    /// set): `[from.x, from.y, to.x, to.y]` for a linear ramp, or
+    /// `[center.x, center.y, inner, outer]` when bit 5 marks it radial.
+    /// Carried for `BackdropConfig::from_material`; the shader never reads it.
+    pub backdrop_ramp: [f32; 4],
 }
 
 /// Backdrop flag bits carried on [`QuadMaterial::backdrop_flags`].
@@ -528,6 +533,10 @@ pub mod backdrop_flags {
     pub const BLUE_NOISE: u32 = 1 << 1;
     /// `BackdropConfig::reduced_transparency`.
     pub const REDUCED_TRANSPARENCY: u32 = 1 << 2;
+    /// `BackdropConfig::ramp` is set; `QuadMaterial::backdrop_ramp` holds it.
+    pub const RAMP: u32 = 1 << 4;
+    /// The ramp is radial (centre, inner, outer) rather than linear (from, to).
+    pub const RAMP_RADIAL: u32 = 1 << 5;
     /// `BackdropConfig::adaptive.is_some()`.
     pub const ADAPTIVE: u32 = 1 << 3;
 }
@@ -562,8 +571,8 @@ impl Default for QuadMaterial {
 /// + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
 /// + 16 (blur dispatch: algorithm/downsample/flags/layer)
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
-/// + 16 (adaptive blend mode + pad) = 528
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 528;
+/// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 544;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -794,6 +803,7 @@ impl QuadMaterial {
         adaptive_temporal_blend: 0.0,
         adaptive_blend_mode: 0,
         _pad_backdrop_ext: [0.0; 3],
+        backdrop_ramp: [0.0; 4],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -930,6 +940,9 @@ impl QuadMaterial {
         self.backdrop_layer.hash(&mut hasher);
         for c in &self.backdrop_solid_fallback {
             c.to_bits().hash(&mut hasher);
+        }
+        for v in &self.backdrop_ramp {
+            v.to_bits().hash(&mut hasher);
         }
         self.adaptive_sample_radius.to_bits().hash(&mut hasher);
         self.adaptive_vibrancy_boost.to_bits().hash(&mut hasher);
@@ -1270,6 +1283,21 @@ impl Material {
             self.inner.adaptive_border_blend = 0.0;
             self.inner.adaptive_temporal_blend = 0.0;
             self.inner.adaptive_blend_mode = 0;
+        }
+        match config.ramp {
+            Some(crate::api::BlurRamp::Linear { from, to }) => {
+                flags |= backdrop_flags::RAMP;
+                self.inner.backdrop_ramp = [from[0], from[1], to[0], to[1]];
+            }
+            Some(crate::api::BlurRamp::Radial {
+                center,
+                inner,
+                outer,
+            }) => {
+                flags |= backdrop_flags::RAMP | backdrop_flags::RAMP_RADIAL;
+                self.inner.backdrop_ramp = [center[0], center[1], inner, outer];
+            }
+            None => self.inner.backdrop_ramp = [0.0; 4],
         }
         self.inner.backdrop_flags = flags;
         // Copy displacement settings from config
@@ -2739,8 +2767,8 @@ mod tests {
         // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
         // + 16 (blur dispatch: algorithm/downsample/flags/layer)
         // + 16 (solid fallback) + 16 (adaptive scalars)
-        // + 16 (adaptive blend mode + pad) = 528
-        assert_eq!(size, 528, "QuadMaterial size changed unexpectedly");
+        // + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
+        assert_eq!(size, 544, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2901,8 +2929,11 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, adaptive_blend_mode), 512);
         assert_eq!(offset_of!(QuadMaterial, _pad_backdrop_ext), 516);
 
-        // Final size check (33 rows × 16 bytes = 528 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 528);
+        // Row 33: backdrop_ramp (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_ramp), 528);
+
+        // Final size check (34 rows × 16 bytes = 544 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 544);
     }
 
     #[test]

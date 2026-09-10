@@ -584,8 +584,11 @@ impl Quad {
         // Add backdrop blur if enabled
         if self.style.backdrop {
             use crate::compositor::BackdropConfig;
-            mat =
-                mat.backdrop_blur(BackdropConfig::default().blur_radius(self.style.backdrop_blur));
+            let mut config = BackdropConfig::default().blur_radius(self.style.backdrop_blur);
+            if let Some(ramp) = self.style.backdrop_ramp {
+                config = config.ramp(ramp);
+            }
+            mat = mat.backdrop_blur(config);
         }
 
         mat

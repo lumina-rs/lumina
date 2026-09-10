@@ -207,6 +207,25 @@ impl Compositor {
             // Source UV rect for blitting from scene
             let source_uv = expanded.source_uv_rect((logical_width, logical_height));
 
+            // A ramped region resolves its blur against the pool target; the
+            // resolve geometry depends on that target's size.
+            let pool_size = self
+                .resources
+                .as_ref()
+                .and_then(|r| r.region_blur_pool.as_ref())
+                .map(|pool| pool.size());
+            let progressive = match (config.ramp, pool_size) {
+                (Some(ramp), Some(size)) => Some(
+                    crate::compositor::backdrop::ProgressiveBackdrop::for_region(
+                        ramp,
+                        config.blur_radius,
+                        &expanded,
+                        size,
+                    ),
+                ),
+                _ => None,
+            };
+
             // Blit scene region to blur target
             steps.push(RenderStep {
                 label: "Backdrop: Blit region to blur",
@@ -238,6 +257,7 @@ impl Compositor {
                     algorithm: config.algorithm,
                     radius: config.blur_radius,
                     filter_space: config.filter_space,
+                    progressive,
                 }),
                 load_op: LoadOp::Load,
             });

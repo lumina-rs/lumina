@@ -369,6 +369,13 @@ pub(crate) fn run_backdrop_sub_pass(
     if regions.is_empty() {
         return Ok(());
     }
+    if regions.iter().any(|r| r.config.ramp.is_some()) {
+        resources.ensure_backdrop_pyramid(device);
+        if let Some(pool) = resources.region_blur_pool.as_mut() {
+            let (w, h) = pool.size();
+            pool.ensure_mip_levels(device, crate::backend::pipelines::pyramid_levels(w, h));
+        }
+    }
     if regions.len() != indices.len() {
         return Err(CompositorError::RenderFailed(format!(
             "run_backdrop_sub_pass: {} regions vs {} indices — caller must \
@@ -498,60 +505,16 @@ fn encode_one_region(
     // (and for Kawase/DualFilter) we fall through to Kawase. The
     // result-in-A/result-in-B distinction matters because the composite
     // samples the texture that the blur ended up in.
-    let result_in_a = match config.algorithm {
-        BlurAlgorithm::Gaussian => {
-            if let Some(ref blur_pipeline) = resources.blur_pipeline {
-                blur_pipeline.encode_horizontal_pass(
-                    encoder,
-                    device,
-                    &BlurPassParams {
-                        source: &blur_a_view,
-                        target: &blur_b_view,
-                        width: blur_w,
-                        height: blur_h,
-                        sigma: config.blur_radius,
-                        filter_space: config.filter_space,
-                    },
-                );
-                blur_pipeline.encode_vertical_pass(
-                    encoder,
-                    device,
-                    &BlurPassParams {
-                        source: &blur_b_view,
-                        target: &blur_a_view,
-                        width: blur_w,
-                        height: blur_h,
-                        sigma: config.blur_radius,
-                        filter_space: config.filter_space,
-                    },
-                );
-                true // H: A→B, V: B→A → result in A
-            } else {
-                kawase_fallback(
-                    resources,
-                    encoder,
-                    device,
-                    &blur_a_view,
-                    &blur_b_view,
-                    blur_w,
-                    blur_h,
-                    config.blur_radius,
-                    config.filter_space,
-                )
-            }
-        }
-        BlurAlgorithm::Kawase => kawase_fallback(
-            resources,
-            encoder,
-            device,
-            &blur_a_view,
-            &blur_b_view,
-            blur_w,
-            blur_h,
+    let progressive = config.ramp.map(|ramp| {
+        crate::compositor::backdrop::ProgressiveBackdrop::for_region(
+            ramp,
             config.blur_radius,
-            config.filter_space,
-        ),
-        BlurAlgorithm::DualFilter => dual_filter_blur(
+            &expanded,
+            (blur_w, blur_h),
+        )
+    });
+    let result_in_a = if let Some(progressive) = progressive {
+        pyramid_blur(
             resources,
             encoder,
             device,
@@ -561,8 +524,76 @@ fn encode_one_region(
             blur_w,
             blur_h,
             config.blur_radius,
+            &progressive,
             config.filter_space,
-        ),
+        )
+    } else {
+        match config.algorithm {
+            BlurAlgorithm::Gaussian => {
+                if let Some(ref blur_pipeline) = resources.blur_pipeline {
+                    blur_pipeline.encode_horizontal_pass(
+                        encoder,
+                        device,
+                        &BlurPassParams {
+                            source: &blur_a_view,
+                            target: &blur_b_view,
+                            width: blur_w,
+                            height: blur_h,
+                            sigma: config.blur_radius,
+                            filter_space: config.filter_space,
+                        },
+                    );
+                    blur_pipeline.encode_vertical_pass(
+                        encoder,
+                        device,
+                        &BlurPassParams {
+                            source: &blur_b_view,
+                            target: &blur_a_view,
+                            width: blur_w,
+                            height: blur_h,
+                            sigma: config.blur_radius,
+                            filter_space: config.filter_space,
+                        },
+                    );
+                    true // H: A→B, V: B→A → result in A
+                } else {
+                    kawase_fallback(
+                        resources,
+                        encoder,
+                        device,
+                        &blur_a_view,
+                        &blur_b_view,
+                        blur_w,
+                        blur_h,
+                        config.blur_radius,
+                        config.filter_space,
+                    )
+                }
+            }
+            BlurAlgorithm::Kawase => kawase_fallback(
+                resources,
+                encoder,
+                device,
+                &blur_a_view,
+                &blur_b_view,
+                blur_w,
+                blur_h,
+                config.blur_radius,
+                config.filter_space,
+            ),
+            BlurAlgorithm::DualFilter => dual_filter_blur(
+                resources,
+                encoder,
+                device,
+                region_pool_index,
+                &blur_a_view,
+                &blur_b_view,
+                blur_w,
+                blur_h,
+                config.blur_radius,
+                config.filter_space,
+            ),
+        }
     };
 
     // ----- Pass 3: Composite blurred region into the target ----------------
@@ -660,6 +691,66 @@ fn kawase_fallback(
         );
         true // Result stays in A (the unblurred copy from pass 1)
     }
+}
+
+/// Blurs one region's scene copy (in `blur_a`) through the pool's mip chain,
+/// resolving a per-pixel level of detail from `progressive`'s ramp into
+/// `blur_b`, and returns whether the result lives in A (it does not). Falls
+/// back to a uniform Kawase blur at `radius` when the pyramid pipeline or the
+/// pool's mip chain is missing — both are ensured by the callers before the
+/// passes, so the fallback is a safety net, logged at debug level.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pyramid_blur(
+    resources: &CompositorResources,
+    encoder: &mut wgpu::CommandEncoder,
+    device: &wgpu::Device,
+    region_slot: usize,
+    blur_a: &wgpu::TextureView,
+    blur_b: &wgpu::TextureView,
+    blur_w: u32,
+    blur_h: u32,
+    radius: f32,
+    progressive: &crate::compositor::backdrop::ProgressiveBackdrop,
+    filter_space: crate::backend::BlendSpace,
+) -> bool {
+    let source = resources
+        .region_blur_pool
+        .as_ref()
+        .and_then(|pool| pool.blur_a_pyramid(region_slot));
+    if let (Some(pyramid), Some(source)) = (resources.backdrop_pyramid.as_ref(), source) {
+        pyramid.encode_downsample_chain(encoder, device, source, filter_space);
+        let [u, v, w, h] = progressive.element_uv;
+        pyramid.encode_resolve(
+            encoder,
+            device,
+            &crate::backend::pipelines::PyramidResolveParams {
+                source,
+                target: blur_b,
+                ramp: progressive.ramp,
+                element_origin: [u * blur_w as f32, v * blur_h as f32],
+                element_size: [w * blur_w as f32, h * blur_h as f32],
+                sigma_px: progressive.sigma_pool,
+                variance_scale: crate::backend::pipelines::PYRAMID_VARIANCE_SCALE,
+                filter_space,
+            },
+        );
+        return false;
+    }
+    tracing::debug!(
+        region_slot,
+        "ramped backdrop without a pyramid pipeline or mip chain; blurring uniformly"
+    );
+    kawase_fallback(
+        resources,
+        encoder,
+        device,
+        blur_a,
+        blur_b,
+        blur_w,
+        blur_h,
+        radius,
+        filter_space,
+    )
 }
 
 /// Encodes a DualFilter pyramid blur for one region and returns whether the

@@ -1282,6 +1282,11 @@ pub struct CompositorResources {
     /// render format, beside `layer_filter_shadow`.
     pub layer_filter_pyramid: Option<MipPyramidPipeline>,
 
+    /// Mip-pyramid passes for a ramped backdrop region, at the region blur
+    /// pool's format (which can differ from the layer-filter render format).
+    /// Built by the `MipPyramid` pre-warm or on first ramped region.
+    pub backdrop_pyramid: Option<MipPyramidPipeline>,
+
     /// Pool of render-format targets for the isolation arm. An
     /// [`IsolatedLayer`](crate::layout::IsolatedLayer) sum needs two exact-size
     /// targets: one scratch the layers flatten into one at a time, and one
@@ -1438,6 +1443,20 @@ impl CompositorResources {
         })
     }
 
+    /// The backdrop pyramid pipeline, created on first ramped region at the
+    /// region blur pool's format. Prewarming via
+    /// [`Pipeline::MipPyramid`](crate::backend::pipelines::Pipeline::MipPyramid)
+    /// avoids the first-use hitch.
+    pub fn ensure_backdrop_pyramid(&mut self, device: &wgpu::Device) -> &MipPyramidPipeline {
+        let format = self
+            .region_blur_pool
+            .as_ref()
+            .map(|pool| pool.format())
+            .unwrap_or_else(|| self.sdf_pipeline.surface_format());
+        self.backdrop_pyramid
+            .get_or_insert_with(|| MipPyramidPipeline::new(device, format))
+    }
+
     /// Backdrop regions this frame can actually blur and composite.
     ///
     /// A region needs both a blur workspace in the pool *and* a uniform slot in
@@ -1515,6 +1534,7 @@ impl CompositorResources {
             Pipeline::VibrantText => self.vibrant_text_pipeline.is_some(),
             Pipeline::Feedback => self.feedback_pipeline.is_some(),
             Pipeline::ColorMatrix => self.color_matrix_pipeline.is_some(),
+            Pipeline::MipPyramid => self.backdrop_pyramid.is_some(),
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText => self.sdf_text_pipeline.is_some(),
         }

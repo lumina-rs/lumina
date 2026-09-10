@@ -1240,6 +1240,8 @@ pub struct BlurCacheEntry {
     /// Blit source rect (UV coordinates) used to sample the scene.
     /// Invalidated if the region moves, since the source area changes.
     pub source_rect: [f32; 4],
+    /// The ramp the result was resolved with, if any.
+    pub progressive: Option<crate::compositor::backdrop::ProgressiveBackdrop>,
 }
 
 // ---------------------------------------------------------------------------

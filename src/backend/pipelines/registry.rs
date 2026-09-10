@@ -49,6 +49,8 @@ pub enum Pipeline {
     Feedback,
     /// Colour-matrix post-processing filter (brightness, grayscale, sepia, hue-rotate, …).
     ColorMatrix,
+    /// Mip-pyramid progressive blur (downsample chain + per-pixel LOD resolve).
+    MipPyramid,
     /// SDF text rendering (resolution-independent).
     #[cfg(feature = "text-sdf")]
     SdfText,
@@ -69,6 +71,7 @@ impl Pipeline {
             Pipeline::Blit,
             Pipeline::Feedback,
             Pipeline::ColorMatrix,
+            Pipeline::MipPyramid,
             #[cfg(feature = "text-sdf")]
             Pipeline::SdfText,
         ]
@@ -387,8 +390,9 @@ mod tests {
         assert!(set.contains(Pipeline::Blit));
         assert!(set.contains(Pipeline::Feedback));
         assert!(set.contains(Pipeline::ColorMatrix));
+        assert!(set.contains(Pipeline::MipPyramid));
         #[cfg(not(feature = "text-sdf"))]
-        assert_eq!(set.len(), 11);
+        assert_eq!(set.len(), 12);
     }
 
     #[test]

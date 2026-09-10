@@ -1283,9 +1283,12 @@ pub(super) fn inject_interaction_effects(
             }
         }
         if style.backdrop {
-            m = m.backdrop_blur(
-                crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur),
-            );
+            let mut config =
+                crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur);
+            if let Some(ramp) = style.backdrop_ramp {
+                config = config.ramp(ramp);
+            }
+            m = m.backdrop_blur(config);
         }
         m
     };

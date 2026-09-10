@@ -247,6 +247,9 @@ pub enum Effect {
         radius: f32,
         /// Whether to use linear color space for blur calculations.
         filter_space: crate::backend::BlendSpace,
+        /// A ramped blur: the mip pyramid replaces `algorithm`, resolved at a
+        /// per-pixel level of detail across the region.
+        progressive: Option<crate::compositor::backdrop::ProgressiveBackdrop>,
     },
     /// Apply feedback transform (zoom, rotation, warp, fade).
     ///

@@ -297,6 +297,13 @@ pub struct BackdropConfig {
     /// Range: 0.125-1.0. Default: 0.5
     pub downsample_factor: f32,
 
+    /// Where across the region the blur ramps from sharp to `blur_radius`
+    /// (the iOS-style progressive scrim under a toolbar). When set, the
+    /// region blurs through a mip pyramid resolved per pixel instead of
+    /// `algorithm`, and `blur_radius` is the Gaussian-equivalent σ at ramp
+    /// value 1. Default: `None` — a uniform blur.
+    pub ramp: Option<crate::api::BlurRamp>,
+
     /// Blur algorithm to use.
     /// Default: Kawase
     pub algorithm: BlurAlgorithm,
@@ -473,6 +480,7 @@ impl Default for BackdropConfig {
         Self {
             blur_radius: 10.0,
             downsample_factor: 0.5,
+            ramp: None,
             algorithm: BlurAlgorithm::Kawase,
             vibrancy: 1.0,
             brightness: 0.0,
@@ -763,6 +771,14 @@ impl BackdropConfig {
         self
     }
 
+    /// Ramps the blur from sharp to `blur_radius` across the region — see
+    /// [`ramp`](Self::ramp). `BlurRamp::vertical()` is the toolbar scrim:
+    /// sharp along the bottom edge, fully blurred along the top.
+    pub fn ramp(mut self, ramp: crate::api::BlurRamp) -> Self {
+        self.ramp = Some(ramp);
+        self
+    }
+
     /// Sets the vibrancy (selective saturation boost).
     ///
     /// Unlike simple saturation, vibrancy boosts muted colors more than
@@ -917,12 +933,17 @@ impl BackdropConfig {
         // Always need Blit for texture copy operations
         required.push(Pipeline::Blit);
 
-        // Blur pipeline based on algorithm (if blur is enabled)
+        // Blur pipeline based on algorithm (if blur is enabled); a ramped
+        // blur runs the mip pyramid instead of the algorithm.
         if self.blur_radius > 0.0 {
-            match self.algorithm {
-                BlurAlgorithm::Gaussian => required.push(Pipeline::Blur),
-                BlurAlgorithm::Kawase => required.push(Pipeline::Kawase),
-                BlurAlgorithm::DualFilter => required.push(Pipeline::DualFilter),
+            if self.ramp.is_some() {
+                required.push(Pipeline::MipPyramid);
+            } else {
+                match self.algorithm {
+                    BlurAlgorithm::Gaussian => required.push(Pipeline::Blur),
+                    BlurAlgorithm::Kawase => required.push(Pipeline::Kawase),
+                    BlurAlgorithm::DualFilter => required.push(Pipeline::DualFilter),
+                }
             }
         }
 
@@ -1061,9 +1082,18 @@ impl BackdropConfig {
         } else {
             Self::default().downsample_factor
         };
+        let ramp = (material.backdrop_flags & backdrop_flags::RAMP != 0).then(|| {
+            let [a, b, c, d] = material.backdrop_ramp;
+            if material.backdrop_flags & backdrop_flags::RAMP_RADIAL != 0 {
+                crate::api::BlurRamp::radial([a, b], c, d)
+            } else {
+                crate::api::BlurRamp::linear([a, b], [c, d])
+            }
+        });
         Self {
             blur_radius: material.backdrop_blur_radius,
             downsample_factor,
+            ramp,
             algorithm: BlurAlgorithm::from_u32(material.backdrop_algorithm),
             vibrancy: material.backdrop_vibrancy,
             brightness: material.backdrop_brightness,
@@ -1300,6 +1330,42 @@ mod tests {
         let cfg = BackdropConfig::from_material(&qm);
         assert_eq!(cfg.algorithm, BlurAlgorithm::Kawase);
         assert!((cfg.downsample_factor - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ramp_round_trips_through_the_material() {
+        use crate::api::BlurRamp;
+        for ramp in [
+            BlurRamp::vertical(),
+            BlurRamp::linear([0.1, 0.2], [0.9, 0.7]),
+            BlurRamp::radial([0.5, 0.4], 0.1, 0.8),
+        ] {
+            let config = BackdropConfig::default().blur_radius(12.0).ramp(ramp);
+            let material = crate::backend::materials::Material::new()
+                .backdrop_blur(config)
+                .build()
+                .expect("material builds");
+            let back = BackdropConfig::from_material(&material);
+            assert_eq!(back.ramp, Some(ramp));
+            assert!((back.blur_radius - 12.0).abs() < 1e-6);
+        }
+        let plain = crate::backend::materials::Material::new()
+            .backdrop_blur(BackdropConfig::default())
+            .build()
+            .expect("material builds");
+        assert_eq!(BackdropConfig::from_material(&plain).ramp, None);
+    }
+
+    #[test]
+    fn a_ramped_config_requires_the_pyramid_pipeline() {
+        let ramped = BackdropConfig::default().ramp(crate::api::BlurRamp::vertical());
+        assert!(ramped.required_pipelines().contains(&Pipeline::MipPyramid));
+        assert!(!ramped.required_pipelines().contains(&Pipeline::Kawase));
+        assert!(
+            !BackdropConfig::default()
+                .required_pipelines()
+                .contains(&Pipeline::MipPyramid)
+        );
     }
 
     #[test]

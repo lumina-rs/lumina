@@ -222,6 +222,7 @@ impl Compositor {
                 algorithm,
                 radius,
                 filter_space,
+                progressive,
             }) = &step.effect
             else {
                 continue;
@@ -245,6 +246,7 @@ impl Compositor {
             let params_match = entry.algorithm == *algorithm
                 && (entry.radius - *radius).abs() < f32::EPSILON
                 && entry.filter_space == *filter_space
+                && entry.progressive == *progressive
                 && entry.source_rect == source_rect;
 
             if !params_match {
@@ -1111,6 +1113,7 @@ impl Compositor {
                 algorithm,
                 radius,
                 filter_space,
+                progressive,
             } => {
                 // Extract region index from source (must be a RegionBlur target)
                 let region_index = match source {
@@ -1158,7 +1161,21 @@ impl Compositor {
                         }
                     };
 
-                let result_in_a =
+                let result_in_a = if let Some(progressive) = progressive {
+                    super::backdrop_subpass::pyramid_blur(
+                        resources,
+                        encoder,
+                        device,
+                        region_index,
+                        blur_a,
+                        blur_b,
+                        blur_width,
+                        blur_height,
+                        *radius,
+                        progressive,
+                        *filter_space,
+                    )
+                } else {
                     match algorithm {
                         BlurAlgorithm::Gaussian => {
                             if let Some(ref blur_pipeline) = resources.blur_pipeline {
@@ -1224,7 +1241,8 @@ impl Compositor {
                                 apply_kawase(encoder, resources)
                             }
                         }
-                    };
+                    }
+                };
 
                 // Track which buffer has the result for this region
                 self.state
@@ -1245,6 +1263,7 @@ impl Compositor {
                         radius: *radius,
                         filter_space: *filter_space,
                         source_rect: cache_source_rect,
+                        progressive: *progressive,
                     },
                 );
             }
@@ -1602,6 +1621,7 @@ mod tests {
                     algorithm: BlurAlgorithm::Kawase,
                     radius: blur_radius,
                     filter_space: crate::backend::BlendSpace::Srgb,
+                    progressive: None,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1743,6 +1763,7 @@ mod tests {
                     algorithm: BlurAlgorithm::Kawase,
                     radius: 50.0, // Large blur radius
                     filter_space: crate::backend::BlendSpace::Srgb,
+                    progressive: None,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1790,6 +1811,7 @@ mod tests {
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 10.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
+                        progressive: None,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -1921,6 +1943,7 @@ mod tests {
                     algorithm: BlurAlgorithm::Kawase,
                     radius: 10.0,
                     filter_space: crate::backend::BlendSpace::Srgb,
+                    progressive: None,
                 }),
                 load_op: LoadOp::Load,
             };
@@ -1999,6 +2022,7 @@ mod tests {
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
+                        progressive: None,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2035,6 +2059,7 @@ mod tests {
             radius,
             filter_space,
             source_rect,
+            progressive: None,
         }
     }
 
@@ -2175,6 +2200,7 @@ mod tests {
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
+                        progressive: None,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2207,6 +2233,7 @@ mod tests {
                         algorithm: BlurAlgorithm::Kawase,
                         radius: 20.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
+                        progressive: None,
                     }),
                     load_op: LoadOp::Load,
                 },

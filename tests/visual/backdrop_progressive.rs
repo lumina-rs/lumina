@@ -1,0 +1,195 @@
+//! Progressive (ramped) backdrop blur — `BackdropConfig::ramp` through both
+//! render paths: the render-plan executor (`render_with_backdrop`) and the
+//! clipped-groups sub-pass (`render_clipped_groups`).
+//!
+//! The scene is a comb of thin vertical stripes; a region with a vertical
+//! ramp sits over it. Along the region's bottom edge the ramp reads 0, so the
+//! stripes under it keep their contrast; along the top edge it reads 1, so they
+//! flatten. The relationship assertions pin that, and a golden pins the bytes.
+
+use lumina::api::{BlurRamp, Color, Quad};
+use lumina::backend::buffers::QuadInstance;
+use lumina::backend::materials::Material;
+use lumina::compositor::{BackdropConfig, BackdropRegion};
+use lumina::layout::ClippedQuadGroup;
+use lumina::testing::CompositorTestHarness;
+
+const W: u32 = 240;
+const H: u32 = 200;
+/// Stripe period in px: 4 dark, 4 light.
+const PERIOD: u32 = 8;
+/// The region: full width, the middle band of the scene.
+const REGION: [f32; 4] = [0.0, 40.0, W as f32, 120.0];
+const SIGMA: f32 = 10.0;
+
+fn region_config() -> BackdropConfig {
+    // No tint or vibrancy: the test measures the blur alone.
+    BackdropConfig::default()
+        .blur_radius(SIGMA)
+        .ramp(BlurRamp::vertical())
+        .tint(Color::TRANSPARENT)
+        .vibrancy(1.0)
+}
+
+fn stripes_instances() -> Vec<QuadInstance> {
+    let mut quads = vec![
+        QuadInstance::new()
+            .at(0.0, 0.0)
+            .size(W as f32, H as f32)
+            .color(Color::srgb(0.12, 0.12, 0.16)),
+    ];
+    for x in (0..W).step_by(PERIOD as usize) {
+        quads.push(
+            QuadInstance::new()
+                .at(x as f32, 0.0)
+                .size(PERIOD as f32 / 2.0, H as f32)
+                .color(Color::srgb(0.92, 0.92, 0.96)),
+        );
+    }
+    quads
+}
+
+fn stripes_quads() -> Vec<Quad> {
+    let mut quads = vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .z(0.0)
+            .size(W as f32, H as f32)
+            .color(Color::srgb(0.12, 0.12, 0.16)),
+    ];
+    for x in (0..W).step_by(PERIOD as usize) {
+        quads.push(
+            Quad::new()
+                .at(x as f32, 0.0)
+                .z(0.0)
+                .size(PERIOD as f32 / 2.0, H as f32)
+                .color(Color::srgb(0.92, 0.92, 0.96)),
+        );
+    }
+    quads
+}
+
+/// Peak-to-trough luminance across one row, over the middle third of the
+/// width (clear of any edge effects).
+fn row_contrast(buf: &[u8], y: u32) -> f32 {
+    let lum = |x: u32| {
+        let i = ((y * W + x) * 4) as usize;
+        0.2126 * buf[i] as f32 + 0.7152 * buf[i + 1] as f32 + 0.0722 * buf[i + 2] as f32
+    };
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for x in W / 3..2 * W / 3 {
+        let l = lum(x);
+        lo = lo.min(l);
+        hi = hi.max(l);
+    }
+    hi - lo
+}
+
+/// Rows just inside the region's bottom edge stay as crisp as the untouched
+/// scene; rows just inside its top edge are flattened; contrast never rises
+/// going up.
+fn assert_ramp_shape(buf: &[u8], label: &str) {
+    let [_, ry, _, rh] = REGION;
+    let (top, bottom) = (ry as u32, (ry + rh) as u32);
+    let outside = row_contrast(buf, bottom + 12);
+    let sharp_end = row_contrast(buf, bottom - 3);
+    let soft_end = row_contrast(buf, top + 3);
+    println!("{label}: outside {outside:.1}, sharp end {sharp_end:.1}, soft end {soft_end:.1}");
+    assert!(
+        outside > 150.0,
+        "{label}: the scene itself should be high contrast"
+    );
+    assert!(
+        sharp_end > outside * 0.9,
+        "{label}: the ramp's sharp end should keep the stripes ({sharp_end:.1} vs {outside:.1})"
+    );
+    assert!(
+        soft_end < outside * 0.15,
+        "{label}: the ramp's soft end should flatten the stripes ({soft_end:.1})"
+    );
+    let mut previous = f32::MAX;
+    for y in (top + 3..bottom - 3).rev().step_by(8) {
+        let c = row_contrast(buf, y);
+        assert!(
+            c <= previous + 4.0,
+            "{label}: contrast rose going up the ramp at y={y}: {c:.1} after {previous:.1}"
+        );
+        previous = c;
+    }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn ramped_backdrop_blurs_toward_the_top_through_the_render_plan() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let [x, y, w, h] = REGION;
+    let regions = [BackdropRegion::new(x, y, w, h, region_config())];
+    let pixels = harness
+        .render_with_backdrop(&stripes_instances(), &regions, &[], wgpu::Color::BLACK)
+        .expect("render");
+    assert_ramp_shape(&pixels, "render plan");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn ramped_backdrop_blurs_toward_the_top_through_the_clipped_sub_pass() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let [x, y, w, h] = REGION;
+    let glass = Quad::new()
+        .at(x, y)
+        .z(1.0)
+        .size(w, h)
+        .with_material(Material::new().backdrop_blur(region_config()));
+    let groups = [
+        ClippedQuadGroup {
+            quads: stripes_quads(),
+            ..Default::default()
+        },
+        ClippedQuadGroup {
+            quads: vec![glass],
+            ..Default::default()
+        },
+    ];
+    let pixels = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("render");
+    assert_ramp_shape(&pixels, "clipped sub-pass");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_progressive_toolbar() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
+        .expect("create harness")
+        .with_blur_criterion();
+    let [x, y, w, h] = REGION;
+    // A frosted toolbar band: the default white tint over a ramped blur, with
+    // a hairline at its bottom edge the way a real bar draws one.
+    let regions = [BackdropRegion::new(
+        x,
+        y,
+        w,
+        h,
+        BackdropConfig::default()
+            .blur_radius(SIGMA)
+            .ramp(BlurRamp::vertical()),
+    )];
+    let foreground = [QuadInstance::new()
+        .at(x, y + h - 1.0)
+        .size(w, 1.0)
+        .color(Color::srgba(1.0, 1.0, 1.0, 0.6))];
+    let result = harness
+        .render_backdrop_and_compare(
+            "backdrop/progressive_toolbar",
+            &stripes_instances(),
+            &regions,
+            &foreground,
+            wgpu::Color::BLACK,
+        )
+        .expect("render");
+    assert!(
+        result.matches,
+        "progressive toolbar regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}

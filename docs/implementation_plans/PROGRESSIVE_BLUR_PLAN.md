@@ -1,7 +1,6 @@
 # Progressive Blur — Implementation Plan
 
-**Status:** Phases 1–3 and 5 IMPLEMENTED (branch `progressive-blur`, 2026-09-10). Phase 4
-(backdrop ramp) remains gated as written.
+**Status:** IMPLEMENTED, all phases (branch `progressive-blur`, 2026-09-10).
 **Date:** 2026-09-10.
 
 > **As-built deltas from the plan below:**
@@ -25,6 +24,21 @@
 >   itself fits 1.98 / 3.94 / 7.90 / 15.8 / 31.4 on the same bar. Test tolerance is 5%.
 > - The resolve uniform block carries `variance_scale` so the calibration test can drive
 >   the model at `1.0` and measure; the compositor always passes the constant.
+> - **Phase 4 as built.** The ramp lives on `BackdropConfig` (not `BackdropRegion`), because
+>   a style's backdrop reaches the region through the synthesised `QuadMaterial` and
+>   `BackdropConfig::from_material`; `QuadMaterial` grew a `backdrop_ramp: vec4` (528 → 544
+>   bytes, WGSL mirror included) with two flag bits for "ramp set" / "radial". The region
+>   pool's array A gains a mip chain on the first ramped region (`ensure_mip_levels`, a
+>   pool-key swap like a resize; B stays single-level) and the arrays are never shrunk
+>   back. Both dispatch sites — the clipped sub-pass and the render-plan executor — share
+>   one `pyramid_blur` helper; the plan carries a `ProgressiveBackdrop` (ramp, region UV box
+>   inside the target, σ in target pixels) so the executor needs no geometry of its own, and
+>   the blur cache compares it. σ is converted to target pixels by the geometric mean of
+>   the two axes' stretch, the same isotropic approximation the uniform passes make.
+>   `Pipeline::MipPyramid` prewarms the backdrop pyramid; otherwise it is built on first use.
+> - **Adjacent fix.** `Style::paints()` ignored `backdrop`, so a view carrying only a
+>   backdrop filter emitted no quad and the example's transparent toolbar drew nothing. A
+>   backdrop now counts as painting, matching CSS `backdrop-filter` on a transparent box.
 **Consumer:** the fold-transition blur in the lumina-ui iPhone-Duo capability demo (a live UI
 subtree whose blur ramps from sharp to soft across a moving line), and the iOS-style
 progressive blur under toolbars and tab bars that sit over scrolling content.
@@ -344,7 +358,7 @@ Goldens in `tests/visual/layer_filter.rs`: `layer_filter/progressive_blur_vertic
 (gradient bar plus text, vertical ramp), `layer_filter/progressive_blur_radial`, and a
 cache test asserting a static ramp hits on the second frame while a changed ramp misses.
 
-### Phase 4 — Backdrop ramp (toolbar case) — NOT STARTED
+### Phase 4 — Backdrop ramp (toolbar case)
 
 `BackdropRegion` gains `ramp: Option<BlurRamp>` (builder `with_ramp`). In
 `region_blur_pool.rs`, when a ramp is set the region's A/B textures are acquired with

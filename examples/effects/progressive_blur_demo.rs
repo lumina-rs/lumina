@@ -11,12 +11,15 @@
 //!     .child(content)
 //! ```
 //!
-//! Three cards:
-//! - **Under a toolbar** — content dissolves toward its top edge, the iOS-style
-//!   scrim without a gradient mask.
+//! Four cards:
+//! - **Content ramp** — the element's own content dissolves toward its top
+//!   edge (`Style::filter`).
 //! - **Fold line** — a linear ramp whose boundary sweeps across the content,
 //!   the wipe a folding screen plays as one display hands off to the other.
 //! - **Focus ring** — a radial ramp, sharp in the middle and soft outside.
+//! - **Toolbar** — a bar over the content blurs what is *behind* it with a
+//!   ramp (`Style::backdrop` + `backdrop_ramp`), the iOS scrim: sharp at the
+//!   bar's bottom edge so the content reads right up to it, soft at the top.
 //!
 //! Controls:
 //! - Q/Escape: Quit
@@ -91,7 +94,7 @@ fn content(theme: &Theme) -> View {
     column
 }
 
-fn card(theme: &Theme, label: &str, ramp: BlurRamp) -> View {
+fn card(theme: &Theme, label: &str, body: View) -> View {
     View::new()
         .with_style(|s| {
             s.background(theme.card)
@@ -109,11 +112,44 @@ fn card(theme: &Theme, label: &str, ramp: BlurRamp) -> View {
                 .text_color(theme.label),
         )
         .child(
-            View::new().with_style(|s| s.flex_grow(1.0).center()).child(
-                View::new()
-                    .with_style(move |s| s.filter(Filter::progressive_blur(SIGMA, ramp)))
-                    .child(content(theme)),
-            ),
+            View::new()
+                .with_style(|s| s.flex_grow(1.0).center())
+                .child(body),
+        )
+}
+
+/// The content under a progressive blur of its own pixels.
+fn content_ramp(theme: &Theme, ramp: BlurRamp) -> View {
+    View::new()
+        .with_style(move |s| s.filter(Filter::progressive_blur(SIGMA, ramp)))
+        .child(content(theme))
+}
+
+/// The content with a toolbar band over its top: the band has no colour of
+/// its own and blurs what is behind it, sharp along its bottom edge.
+fn toolbar_over_content(theme: &Theme) -> View {
+    const BAR: f32 = 64.0;
+    View::new()
+        .with_style(|s| s.size(CONTENT, CONTENT))
+        .child(content(theme))
+        .child(
+            View::new()
+                .with_style(|s| {
+                    s.absolute()
+                        .top(0.0)
+                        .left(0.0)
+                        .size(CONTENT, BAR)
+                        .corner_radius(12.0)
+                        .backdrop(SIGMA)
+                        .backdrop_ramp(BlurRamp::vertical())
+                })
+                .child(
+                    View::new()
+                        .with_style(|s| s.absolute().right(12.0).top(10.0))
+                        .text("Toolbar")
+                        .font_size(15.0)
+                        .text_color(theme.ink),
+                ),
         )
 }
 
@@ -136,14 +172,23 @@ fn build_ui(theme: &Theme, t: f32) -> View {
         })
         .child(card(
             theme,
-            "Under a toolbar — vertical()",
-            BlurRamp::vertical(),
+            "Content ramp — filter, vertical()",
+            content_ramp(theme, BlurRamp::vertical()),
         ))
-        .child(card(theme, "Fold line — linear(), animated", fold_ramp(t)))
+        .child(card(
+            theme,
+            "Fold line — linear(), animated",
+            content_ramp(theme, fold_ramp(t)),
+        ))
         .child(card(
             theme,
             "Focus ring — radial()",
-            BlurRamp::radial([0.5, 0.5], 0.15, 0.7),
+            content_ramp(theme, BlurRamp::radial([0.5, 0.5], 0.15, 0.7)),
+        ))
+        .child(card(
+            theme,
+            "Toolbar — backdrop_ramp()",
+            toolbar_over_content(theme),
         ))
 }
 
@@ -199,7 +244,7 @@ impl App for ProgressiveBlurApp {
 fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Progressive Blur")
-        .size(900, 420)
+        .size(1180, 420)
         .run(ProgressiveBlurApp {
             theme: Theme::dark(),
             elapsed: 0.0,

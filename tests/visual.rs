@@ -177,6 +177,9 @@ mod layer_filter;
 #[path = "visual/mip_pyramid.rs"]
 mod mip_pyramid;
 
+#[path = "visual/backdrop_progressive.rs"]
+mod backdrop_progressive;
+
 #[path = "visual/grid.rs"]
 mod grid;
 

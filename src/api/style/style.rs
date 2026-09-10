@@ -259,6 +259,9 @@ pub struct Style {
 
     /// Whether to apply backdrop blur effect
     pub backdrop: bool,
+    /// Where the backdrop blur ramps from sharp to `backdrop_blur` across the
+    /// element; `None` blurs uniformly.
+    pub backdrop_ramp: Option<BlurRamp>,
     /// Backdrop blur amount
     pub backdrop_blur: f32,
 
@@ -617,6 +620,7 @@ impl Style {
             overflow: Overflow::Visible,
             cache_scroll_content: false,
             backdrop: false,
+            backdrop_ramp: None,
             backdrop_blur: 0.0,
             // Transform defaults
             z_index: 0.0,
@@ -1496,11 +1500,14 @@ impl Style {
     }
 
     /// Whether this style draws anything of its own: a fill (background,
-    /// gradient, material, or image texture) or a border. A view whose style
+    /// gradient, material, or image texture), a border, or a backdrop filter
+    /// (which paints the blurred scene behind the element, as CSS
+    /// `backdrop-filter` does on a transparent box). A view whose style
     /// paints nothing emits no quad, whatever its size.
     #[inline]
     pub fn paints(&self) -> bool {
         self.background.a > 0.0
+            || self.backdrop
             || self.has_visible_border()
             || self.material_id > 0
             || self.inline_material.is_some()
@@ -1721,6 +1728,15 @@ impl Style {
     pub const fn backdrop(mut self, blur: f32) -> Self {
         self.backdrop = true;
         self.backdrop_blur = blur;
+        self
+    }
+
+    /// Ramps the backdrop blur from sharp to the [`backdrop`](Self::backdrop)
+    /// radius across the element — `BlurRamp::vertical()` is the iOS-style
+    /// scrim under a toolbar, sharp at its bottom edge and soft at its top.
+    /// Has no effect without `backdrop`.
+    pub const fn backdrop_ramp(mut self, ramp: BlurRamp) -> Self {
+        self.backdrop_ramp = Some(ramp);
         self
     }
 
@@ -2926,6 +2942,9 @@ impl Style {
         self.opacity.to_bits().hash(&mut hasher);
         self.backdrop.hash(&mut hasher);
         self.backdrop_blur.to_bits().hash(&mut hasher);
+        if let Some(ramp) = &self.backdrop_ramp {
+            ramp.hash_params(&mut hasher);
+        }
 
         // Transform fields
         self.z_index.to_bits().hash(&mut hasher);
