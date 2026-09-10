@@ -30,17 +30,21 @@ fn region_config() -> BackdropConfig {
 }
 
 fn stripes_instances() -> Vec<QuadInstance> {
+    stripes_instances_with_period(PERIOD)
+}
+
+fn stripes_instances_with_period(period: u32) -> Vec<QuadInstance> {
     let mut quads = vec![
         QuadInstance::new()
             .at(0.0, 0.0)
             .size(W as f32, H as f32)
             .color(Color::srgb(0.12, 0.12, 0.16)),
     ];
-    for x in (0..W).step_by(PERIOD as usize) {
+    for x in (0..W).step_by(period as usize) {
         quads.push(
             QuadInstance::new()
                 .at(x as f32, 0.0)
-                .size(PERIOD as f32 / 2.0, H as f32)
+                .size(period as f32 / 2.0, H as f32)
                 .color(Color::srgb(0.92, 0.92, 0.96)),
         );
     }
@@ -189,5 +193,38 @@ fn golden_progressive_toolbar() {
         result.matches,
         "progressive toolbar regressed: {:.2}% of pixels differ",
         result.diff_percentage()
+    );
+}
+
+/// A ramp captures at full density, so its sharp end resolves detail a
+/// half-density capture cannot: two-pixel stripes keep their contrast at the
+/// region's sharp edge.
+#[test]
+#[ignore = "requires GPU backend"]
+fn ramped_backdrop_keeps_two_pixel_stripes_sharp_at_its_sharp_end() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let [x, y, w, h] = REGION;
+    let config = region_config();
+    assert_eq!(config.capture_scale, 1.0, "a ramp captures at full density");
+    let regions = [BackdropRegion::new(x, y, w, h, config)];
+    let pixels = harness
+        .render_with_backdrop(
+            &stripes_instances_with_period(4),
+            &regions,
+            &[],
+            wgpu::Color::BLACK,
+        )
+        .expect("render");
+    let bottom = (y + h) as u32;
+    let outside = row_contrast(&pixels, bottom + 12);
+    let sharp_end = row_contrast(&pixels, bottom - 2);
+    println!("4-px stripes: outside {outside:.1}, sharp end {sharp_end:.1}");
+    assert!(
+        outside > 150.0,
+        "the 4-px comb itself should be high contrast"
+    );
+    assert!(
+        sharp_end >= outside * 0.98,
+        "the sharp end should keep 2-px stripes crisp ({sharp_end:.1} vs {outside:.1})"
     );
 }

@@ -180,7 +180,7 @@ impl Compositor {
             .as_ref()
             .and_then(|r| super::backdrop_subpass::slot_placement(r, scale).ok())
             .unwrap_or(crate::compositor::region_blur_pool::SlotPlacement {
-                texel_scale: scale,
+                scale_factor: scale,
                 slot: (width, height),
             });
 
@@ -218,7 +218,7 @@ impl Compositor {
 
             // Source UV rect for blitting from scene
             let source_uv = expanded.source_uv_rect((logical_width, logical_height));
-            let placed = placement.place(&expanded);
+            let placed = placement.place(&expanded, config.capture_scale);
             let progressive = config.ramp.map(|ramp| {
                 crate::compositor::backdrop::ProgressiveBackdrop::for_region(
                     ramp,

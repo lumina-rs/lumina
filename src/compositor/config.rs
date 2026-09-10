@@ -292,10 +292,14 @@ pub struct BackdropConfig {
     /// Default: 20.0
     pub blur_radius: f32,
 
-    /// Downsample factor for blur (0.5 = half size, 0.25 = quarter).
-    /// Lower values improve performance but reduce quality.
+    /// Density of this region's capture: the scene behind it is copied into
+    /// the blur slot at `capture_scale` texels per physical pixel, and every
+    /// blur pass runs at that density. `0.5` blurs a quarter of the pixels a
+    /// full capture would and is plenty for a uniform blur; a ramped blur's
+    /// sharp end is only as sharp as the capture, so [`ramp`](Self::ramp) sets
+    /// `1.0`. The pool sizes its slots to the frame's largest request.
     /// Range: 0.125-1.0. Default: 0.5
-    pub downsample_factor: f32,
+    pub capture_scale: f32,
 
     /// Where across the region the blur ramps from sharp to `blur_radius`
     /// (the iOS-style progressive scrim under a toolbar). When set, the
@@ -479,7 +483,7 @@ impl Default for BackdropConfig {
     fn default() -> Self {
         Self {
             blur_radius: 10.0,
-            downsample_factor: 0.5,
+            capture_scale: 0.5,
             ramp: None,
             algorithm: BlurAlgorithm::Kawase,
             vibrancy: 1.0,
@@ -780,6 +784,8 @@ impl BackdropConfig {
     /// sharp along the bottom edge, fully blurred along the top.
     pub fn ramp(mut self, ramp: crate::api::BlurRamp) -> Self {
         self.ramp = Some(ramp);
+        // The sharp end of a ramp reads the capture as it is.
+        self.capture_scale = 1.0;
         self
     }
 
@@ -858,17 +864,15 @@ impl BackdropConfig {
         self
     }
 
-    /// Sets the downsample factor for blur performance.
-    ///
-    /// Lower values improve performance but reduce quality.
-    /// Range: 0.125-1.0. 0.5 = half resolution (default).
+    /// Sets the capture density; see [`capture_scale`](Self::capture_scale).
+    /// Clamped to `[0.125, 1.0]`.
     ///
     /// # Example
     /// ```ignore
-    /// let config = BackdropConfig::default().downsample_factor(0.25);
+    /// let config = BackdropConfig::default().capture_scale(0.25);
     /// ```
-    pub fn downsample_factor(mut self, factor: f32) -> Self {
-        self.downsample_factor = factor;
+    pub fn capture_scale(mut self, scale: f32) -> Self {
+        self.capture_scale = scale.clamp(0.125, 1.0);
         self
     }
 
@@ -1096,13 +1100,13 @@ impl BackdropConfig {
     /// let config = BackdropConfig::from_material(&material);
     /// ```
     pub fn from_material(material: &crate::backend::materials::QuadMaterial) -> Self {
-        // Downsample: 0.0 is the zero-init sentinel meaning "never
+        // Capture scale: 0.0 is the zero-init sentinel meaning "never
         // explicitly set" — fall back to the library default (0.5) so a
         // freshly-defaulted QuadMaterial round-trips cleanly.
-        let downsample_factor = if material.backdrop_downsample_factor > 0.0 {
-            material.backdrop_downsample_factor
+        let capture_scale = if material.backdrop_capture_scale > 0.0 {
+            material.backdrop_capture_scale
         } else {
-            Self::default().downsample_factor
+            Self::default().capture_scale
         };
         let ramp = (material.backdrop_flags & backdrop_flags::RAMP != 0).then(|| {
             let [a, b, c, d] = material.backdrop_ramp;
@@ -1114,7 +1118,7 @@ impl BackdropConfig {
         });
         Self {
             blur_radius: material.backdrop_blur_radius,
-            downsample_factor,
+            capture_scale,
             ramp,
             algorithm: BlurAlgorithm::from_u32(material.backdrop_algorithm),
             vibrancy: material.backdrop_vibrancy,
@@ -1236,10 +1240,10 @@ mod tests {
             BlurAlgorithm::Gaussian,
             BlurAlgorithm::DualFilter,
         ] {
-            for downsample in [0.125, 0.25, 0.5, 1.0] {
+            for capture in [0.125, 0.25, 0.5, 1.0] {
                 let input = BackdropConfig {
                     algorithm,
-                    downsample_factor: downsample,
+                    capture_scale: capture,
                     blur_radius: 24.0,
                     vibrancy: 1.2,
                     brightness: 0.1,
@@ -1252,10 +1256,10 @@ mod tests {
                     "algorithm did not round-trip for {algorithm:?}"
                 );
                 assert!(
-                    (output.downsample_factor - downsample).abs() < 1e-6,
-                    "downsample did not round-trip: {} != {}",
-                    output.downsample_factor,
-                    downsample
+                    (output.capture_scale - capture).abs() < 1e-6,
+                    "capture scale did not round-trip: {} != {}",
+                    output.capture_scale,
+                    capture
                 );
             }
         }
@@ -1350,7 +1354,7 @@ mod tests {
         let qm = crate::backend::materials::QuadMaterial::DEFAULT;
         let cfg = BackdropConfig::from_material(&qm);
         assert_eq!(cfg.algorithm, BlurAlgorithm::Kawase);
-        assert!((cfg.downsample_factor - 0.5).abs() < 1e-6);
+        assert!((cfg.capture_scale - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1378,6 +1382,22 @@ mod tests {
     }
 
     #[test]
+    fn a_ramp_captures_at_full_density_and_the_scale_clamps() {
+        let ramped = BackdropConfig::default().ramp(crate::api::BlurRamp::vertical());
+        assert_eq!(ramped.capture_scale, 1.0);
+        // A caller may still trade the sharp end for speed afterwards.
+        assert_eq!(ramped.capture_scale(0.5).capture_scale, 0.5);
+        assert_eq!(
+            BackdropConfig::default().capture_scale(0.01).capture_scale,
+            0.125
+        );
+        assert_eq!(
+            BackdropConfig::default().capture_scale(3.0).capture_scale,
+            1.0
+        );
+    }
+
+    #[test]
     fn a_ramped_config_requires_the_pyramid_pipeline() {
         let ramped = BackdropConfig::default().ramp(crate::api::BlurRamp::vertical());
         assert!(ramped.required_pipelines().contains(&Pipeline::MipPyramid));
@@ -1394,7 +1414,7 @@ mod tests {
         let config = BackdropConfig::default();
         assert_eq!(config.algorithm, BlurAlgorithm::Kawase);
         assert!((config.blur_radius - 10.0).abs() < 0.001);
-        assert!((config.downsample_factor - 0.5).abs() < 0.001);
+        assert!((config.capture_scale - 0.5).abs() < 0.001);
         assert!((config.vibrancy - 1.0).abs() < 0.001);
         assert!((config.brightness - 0.0).abs() < 0.001);
         assert!((config.noise_intensity - 0.0).abs() < 0.001);

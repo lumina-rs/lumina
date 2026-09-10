@@ -264,7 +264,7 @@ impl App for BackdropApp {
             .compositor_mut()
             .set_backdrop_config(lumina::compositor::BackdropConfig {
                 blur_radius: self.blur_radius,
-                downsample_factor: 0.5,
+                capture_scale: 0.5,
                 effect_strength: 0.9,
                 ..Default::default()
             });

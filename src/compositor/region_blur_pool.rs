@@ -523,18 +523,19 @@ impl RegionBlurPool {
         }
     }
 
-    /// Resizes all blur targets.
+    /// Resizes all blur targets and returns whether the arrays were swapped.
     ///
-    /// Call this when the window is resized. Old texture arrays are returned to
-    /// an internal pool for potential reuse. If the new size maps to the same
-    /// bucket as the current size (within 64 pixels), this is a no-op.
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    /// Called when the window is resized and every frame the regions' largest
+    /// capture scale changes. Old texture arrays are returned to an internal
+    /// pool for potential reuse; a size in the current 64-pixel bucket is a
+    /// no-op.
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
         if width == self.requested_width && height == self.requested_height {
-            return;
+            return false;
         }
         self.requested_width = width;
         self.requested_height = height;
-        self.reacquire(device, self.mip_levels);
+        self.reacquire(device, self.mip_levels)
     }
 
     /// Gives array A at least `mip_levels` levels so ramped regions can build
@@ -545,15 +546,14 @@ impl RegionBlurPool {
         if mip_levels <= self.mip_levels {
             return false;
         }
-        self.reacquire(device, mip_levels);
-        true
+        self.reacquire(device, mip_levels)
     }
 
     /// Swaps in arrays for the requested size at `mip_levels`, returning the
     /// old pair to the pool. A swap only happens when the bucket or the mip
     /// count actually changes; history textures are dropped either way
     /// because they were sized for the old arrays.
-    fn reacquire(&mut self, device: &wgpu::Device, mip_levels: u32) {
+    fn reacquire(&mut self, device: &wgpu::Device, mip_levels: u32) -> bool {
         let new_key = (
             round_to_bucket(self.requested_width),
             round_to_bucket(self.requested_height),
@@ -561,7 +561,7 @@ impl RegionBlurPool {
             mip_levels,
         );
         if new_key == (self.width, self.height, self.capacity, self.mip_levels) {
-            return;
+            return false;
         }
 
         let mut pair = self.pool.acquire(
@@ -584,6 +584,7 @@ impl RegionBlurPool {
         self.history_textures = vec![None; self.capacity];
         self.history_views = vec![None; self.capacity];
         self.history_valid = vec![false; self.capacity];
+        true
     }
 
     /// Mip levels on array A.
@@ -1088,20 +1089,33 @@ impl PlacedRegion {
 }
 
 /// How this frame's regions are placed in the blur pool: the slot size and
-/// the capture density every region shares.
+/// the display scale a region's own capture scale multiplies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlotPlacement {
-    /// Slot texels per logical pixel: `scale_factor × capture_scale`.
-    pub texel_scale: f32,
+    /// Physical pixels per logical pixel.
+    pub scale_factor: f32,
     /// The pool's slot size in texels.
     pub slot: (u32, u32),
 }
 
 impl SlotPlacement {
-    /// Places `expanded` in the slot at this frame's density.
-    pub fn place(&self, expanded: &ExpandedRect) -> PlacedRegion {
-        expanded.place(self.texel_scale, self.slot)
+    /// Places `expanded` in the slot at `capture_scale` texels per physical
+    /// pixel — the region's [`BackdropConfig::capture_scale`].
+    ///
+    /// [`BackdropConfig::capture_scale`]: crate::compositor::BackdropConfig::capture_scale
+    pub fn place(&self, expanded: &ExpandedRect, capture_scale: f32) -> PlacedRegion {
+        expanded.place(self.scale_factor * capture_scale, self.slot)
     }
+}
+
+/// The slot size that holds any region of a `physical` scene captured at
+/// `capture_scale`: the whole scene at that density, so every padded box fits.
+pub fn slot_size_for(physical: (u32, u32), capture_scale: f32) -> (u32, u32) {
+    let scale = capture_scale.clamp(0.125, 1.0);
+    (
+        ((physical.0 as f32 * scale).ceil() as u32).max(1),
+        ((physical.1 as f32 * scale).ceil() as u32).max(1),
+    )
 }
 
 #[cfg(test)]

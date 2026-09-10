@@ -129,7 +129,7 @@ struct QuadMaterial {
     // this struct's byte layout matches `QuadMaterial` — the shader never
     // reads these fields).
     backdrop_algorithm: u32,               // 0 = Kawase, 1 = Gaussian, 2 = DualFilter
-    backdrop_downsample_factor: f32,       // 0.0 sentinel = use library default
+    backdrop_capture_scale: f32,           // 0.0 sentinel = use library default
     backdrop_flags: u32,                   // bit0 noise_stable, bit1 blue_noise, bit2 reduced_transparency, bit3 adaptive
     backdrop_layer: u32,                   // backdrop stacking layer
     backdrop_solid_fallback: vec4<f32>,    // reduced-transparency fallback color

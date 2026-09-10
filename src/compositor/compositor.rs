@@ -325,13 +325,7 @@ impl Compositor {
             let rtt_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_rtt");
 
             // Render targets for backdrop blur
-            let render_targets = RenderTargetManager::new(
-                &device,
-                width,
-                height,
-                surface_format,
-                state.backdrop_config.downsample_factor,
-            );
+            let render_targets = RenderTargetManager::new(&device, width, height, surface_format);
 
             // Optional pipelines based on prewarm set
             let blur_pipeline = if set.contains(Pipeline::Blur) {
@@ -399,7 +393,10 @@ impl Compositor {
             // creation time avoids mid-frame lazy init skew with the
             // current viewport (see: pool dims vs physical_size).
             let region_blur_pool = if material_pipeline.is_some() {
-                let (blur_w, blur_h) = render_targets.blur_size();
+                let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+                    (width, height),
+                    state.backdrop_config.capture_scale,
+                );
                 Some(RegionBlurPool::new(
                     &device,
                     state.max_backdrop_regions,
@@ -746,13 +743,7 @@ impl Compositor {
             );
             let rtt_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_rtt");
 
-            let render_targets = RenderTargetManager::new(
-                device,
-                width,
-                height,
-                format,
-                self.state.backdrop_config.downsample_factor,
-            );
+            let render_targets = RenderTargetManager::new(device, width, height, format);
 
             let materials = MaterialCache::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -907,7 +898,11 @@ impl Compositor {
                         // render paths never see a material pipeline without
                         // a matching pool.
                         if resources.region_blur_pool.is_none() {
-                            let (blur_w, blur_h) = resources.render_targets.blur_size();
+                            let (blur_w, blur_h) =
+                                crate::compositor::region_blur_pool::slot_size_for(
+                                    self.state.physical_size,
+                                    self.state.backdrop_config.capture_scale,
+                                );
                             resources.region_blur_pool =
                                 Some(RegionBlurPool::new(device, regions, blur_w, blur_h, format));
                         }
@@ -1059,13 +1054,7 @@ impl Compositor {
             InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
         let rtt_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(
-            &device,
-            width,
-            height,
-            format,
-            state.backdrop_config.downsample_factor,
-        );
+        let render_targets = RenderTargetManager::new(&device, width, height, format);
 
         // Initialize optional pipelines (all available for game engine integration)
         let blur_pipeline = Some(BlurPipeline::new(&device, format));
@@ -1082,7 +1071,10 @@ impl Compositor {
         // Material pipeline is always created here, so the region blur
         // pool must be too — they're paired.
         let region_blur_pool = {
-            let (blur_w, blur_h) = render_targets.blur_size();
+            let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+                (width, height),
+                state.backdrop_config.capture_scale,
+            );
             Some(RegionBlurPool::new(
                 &device,
                 state.max_backdrop_regions,
@@ -1633,13 +1625,7 @@ impl Compositor {
         );
         let rtt_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(
-            device,
-            width,
-            height,
-            surface_format,
-            self.state.backdrop_config.downsample_factor,
-        );
+        let render_targets = RenderTargetManager::new(device, width, height, surface_format);
 
         let materials = MaterialCache::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -1665,7 +1651,10 @@ impl Compositor {
         // Material pipeline is always created here, so the region blur
         // pool must be too — they're paired.
         let region_blur_pool = {
-            let (blur_w, blur_h) = render_targets.blur_size();
+            let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+                (width, height),
+                self.state.backdrop_config.capture_scale,
+            );
             Some(RegionBlurPool::new(
                 device,
                 self.state.max_backdrop_regions,
@@ -1789,9 +1778,13 @@ impl Compositor {
             resources.scene_frame_bind_group = resources
                 .sdf_pipeline
                 .create_frame_bind_group_with_scene(device, &resources.render_targets.scene.view);
-            // Resize region blur pool to match new blur target dimensions
+            // Resize the region blur pool for the new scene; a frame with a
+            // larger capture scale re-fits it before capturing.
             if let Some(ref mut pool) = resources.region_blur_pool {
-                let (blur_w, blur_h) = resources.render_targets.blur_size();
+                let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+                    (width, height),
+                    self.state.backdrop_config.capture_scale,
+                );
                 pool.resize(device, blur_w, blur_h);
             }
         }
@@ -2029,7 +2022,10 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        let (blur_w, blur_h) = resources.render_targets.blur_size();
+        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+            self.state.physical_size,
+            self.state.backdrop_config.capture_scale,
+        );
 
         resources.region_blur_pool = Some(RegionBlurPool::new(
             device,
@@ -5061,6 +5057,29 @@ impl Compositor {
         // on every call (queue.write_buffer is immediate but render passes are
         // deferred). Calling it more than once per frame would invalidate earlier
         // sub-passes' indices.
+        // Fit the blur pool to this frame's regions before their placement is
+        // baked into the material uniforms below.
+        {
+            let frame_regions: Vec<_> = group_ranges
+                .iter()
+                .flat_map(|gr| gr.strata.iter())
+                .flat_map(|s| s.backdrop_regions.iter().cloned())
+                .collect();
+            if !frame_regions.is_empty()
+                && let Some(device) = self.state.stored_device.clone()
+                && let Some(resources) = self.resources.as_mut()
+                && crate::compositor::render::backdrop_subpass::prepare_pool_for_regions(
+                    resources,
+                    &device,
+                    &frame_regions,
+                    self.state.backdrop_config.capture_scale,
+                    self.state.physical_size,
+                )
+            {
+                self.state.blur_cache.clear();
+            }
+        }
+
         // Count total backdrop regions before borrowing resources.
         let requested_backdrop_regions: usize = group_ranges
             .iter()

@@ -487,10 +487,10 @@ pub struct QuadMaterial {
     // layout assertions include them purely so Rust/WGSL sizes match.
     /// Blur algorithm (`BlurAlgorithm as u32`). `0` = Kawase (default).
     pub backdrop_algorithm: u32,
-    /// Downsample factor for blur passes. `0.0` is the sentinel for
-    /// "use the library default" (0.5); non-zero stores the explicit
-    /// `BackdropConfig::downsample_factor`.
-    pub backdrop_downsample_factor: f32,
+    /// Capture density for the blur slot. `0.0` is the sentinel for "use
+    /// the library default" (0.5); non-zero stores the explicit
+    /// `BackdropConfig::capture_scale`.
+    pub backdrop_capture_scale: f32,
     /// Backdrop boolean flags, bit-packed: bit 0 = `noise_stable`,
     /// bit 1 = `blue_noise`, bit 2 = `reduced_transparency`,
     /// bit 3 = adaptive vibrancy enabled (`adaptive.is_some()`).
@@ -522,7 +522,7 @@ pub struct QuadMaterial {
 ///
 /// Bit values are chosen so that an all-zero flags word decodes to the
 /// library-default `BackdropConfig` — the same sentinel principle as
-/// `backdrop_downsample_factor`'s `0.0` (see
+/// `backdrop_capture_scale`'s `0.0` (see
 /// `from_default_material_reads_library_defaults`). That is why the
 /// noise-stability bit is stored *inverted*: `noise_stable` defaults to
 /// `true`, so the bit records the non-default state.
@@ -571,7 +571,7 @@ impl Default for QuadMaterial {
 /// 336 (base, after collapsing the old 48-byte shadow block to a 16-byte
 /// (offset, count) range) + 16 (shadow mode: caustic params + pad)
 /// + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
-/// + 16 (blur dispatch: algorithm/downsample/flags/layer)
+/// + 16 (blur dispatch: algorithm/capture scale/flags/layer)
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
 /// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
 pub const QUAD_MATERIAL_WGSL_SIZE: usize = 544;
@@ -793,9 +793,9 @@ impl QuadMaterial {
         reveal_color: [0.0; 4],
 
         // Blur dispatch — 0 encodes "use library defaults" on read-back
-        // (Kawase algorithm, 0.5 downsample factor).
+        // (Kawase algorithm, 0.5 capture scale).
         backdrop_algorithm: 0,
-        backdrop_downsample_factor: 0.0,
+        backdrop_capture_scale: 0.0,
         backdrop_flags: 0,
         backdrop_layer: 0,
         backdrop_solid_fallback: [0.0; 4],
@@ -930,11 +930,11 @@ impl QuadMaterial {
             c.to_bits().hash(&mut hasher);
         }
 
-        // Blur dispatch (algorithm/downsample change blur output even when
+        // Blur dispatch (algorithm/capture scale change blur output even when
         // every other field is identical, so they must participate in the
         // content hash or MaterialCache will dedupe distinct configurations).
         self.backdrop_algorithm.hash(&mut hasher);
-        self.backdrop_downsample_factor.to_bits().hash(&mut hasher);
+        self.backdrop_capture_scale.to_bits().hash(&mut hasher);
         // Backdrop dispatch extension — same rationale: noise character,
         // layering, reduced-transparency fallback, and adaptive vibrancy
         // all change the composited output.
@@ -1259,7 +1259,7 @@ impl Material {
         // `BackdropConfig::from_material` can round-trip them. The shader
         // never reads these.
         self.inner.backdrop_algorithm = config.algorithm as u32;
-        self.inner.backdrop_downsample_factor = config.downsample_factor;
+        self.inner.backdrop_capture_scale = config.capture_scale;
         let mut flags = 0;
         if !config.noise_stable {
             flags |= backdrop_flags::NOISE_UNSTABLE;
@@ -2757,7 +2757,7 @@ mod tests {
         // 336 (base; shadow block collapsed to a 16-byte range)
         // + 16 (caustic shadow mode) + 16 (ripple_count)
         // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
-        // + 16 (blur dispatch: algorithm/downsample/flags/layer)
+        // + 16 (blur dispatch: algorithm/capture scale/flags/layer)
         // + 16 (solid fallback) + 16 (adaptive scalars)
         // + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
         assert_eq!(size, 544, "QuadMaterial size changed unexpectedly");
@@ -2902,9 +2902,9 @@ mod tests {
         // Row 28: reveal_color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, reveal_color), 448);
 
-        // Row 29: backdrop_algorithm + backdrop_downsample_factor + flags + layer (16 bytes)
+        // Row 29: backdrop_algorithm + backdrop_capture_scale + flags + layer (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 464);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_downsample_factor), 468);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_capture_scale), 468);
         assert_eq!(offset_of!(QuadMaterial, backdrop_flags), 472);
         assert_eq!(offset_of!(QuadMaterial, backdrop_layer), 476);
 

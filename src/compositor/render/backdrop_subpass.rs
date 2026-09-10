@@ -189,8 +189,7 @@ impl RttCoordinateTransform {
     }
 }
 
-/// This frame's slot placement: the pool's slot size and the capture density
-/// (`scale_factor × the render targets' capture scale`).
+/// This frame's slot placement: the pool's slot size and the display scale.
 pub(crate) fn slot_placement(
     resources: &CompositorResources,
     scale_factor: f32,
@@ -200,9 +199,41 @@ pub(crate) fn slot_placement(
         .as_ref()
         .ok_or(CompositorError::NotInitialized)?;
     Ok(SlotPlacement {
-        texel_scale: scale_factor * resources.render_targets.downsample_factor(),
+        scale_factor,
         slot: pool.size(),
     })
+}
+
+/// Fits the blur pool to this frame's regions before anything is captured:
+/// slots sized for the largest capture scale over a `scene_physical` scene,
+/// and a mip chain plus the pyramid pipeline when any region is ramped.
+/// Returns whether the pool's arrays were swapped, which invalidates every
+/// cached blur result.
+pub(crate) fn prepare_pool_for_regions(
+    resources: &mut CompositorResources,
+    device: &wgpu::Device,
+    regions: &[BackdropRegion],
+    default_capture_scale: f32,
+    scene_physical: (u32, u32),
+) -> bool {
+    let capture = regions
+        .iter()
+        .map(|r| r.config.capture_scale)
+        .fold(default_capture_scale, f32::max);
+    let ramped = regions.iter().any(|r| r.config.ramp.is_some());
+    if ramped {
+        resources.ensure_backdrop_pyramid(device);
+    }
+    let Some(pool) = resources.region_blur_pool.as_mut() else {
+        return false;
+    };
+    let (w, h) = crate::compositor::region_blur_pool::slot_size_for(scene_physical, capture);
+    let mut swapped = pool.resize(device, w, h);
+    if ramped {
+        let (w, h) = pool.size();
+        swapped |= pool.ensure_mip_levels(device, crate::backend::pipelines::pyramid_levels(w, h));
+    }
+    swapped
 }
 
 /// Builds a [`MaterialUniforms`] for one backdrop region.
@@ -239,7 +270,7 @@ pub(crate) fn build_material_uniforms(
         config.blur_radius,
         logical_size,
     );
-    let placed = placement.place(&expanded);
+    let placed = placement.place(&expanded, config.capture_scale);
     let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, &placed);
 
     // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
@@ -387,13 +418,6 @@ pub(crate) fn run_backdrop_sub_pass(
     if regions.is_empty() {
         return Ok(());
     }
-    if regions.iter().any(|r| r.config.ramp.is_some()) {
-        resources.ensure_backdrop_pyramid(device);
-        if let Some(pool) = resources.region_blur_pool.as_mut() {
-            let (w, h) = pool.size();
-            pool.ensure_mip_levels(device, crate::backend::pipelines::pyramid_levels(w, h));
-        }
-    }
     if regions.len() != indices.len() {
         return Err(CompositorError::RenderFailed(format!(
             "run_backdrop_sub_pass: {} regions vs {} indices — caller must \
@@ -474,7 +498,7 @@ fn encode_one_region(
     let aabb = region.aabb();
     let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
     let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, logical_size);
-    let placed = placement.place(&expanded);
+    let placed = placement.place(&expanded, config.capture_scale);
 
     // Source UV rect in [0, 1] of the source texture (the scene). Since both
     // the rendered scene and this UV calculation use the *logical* viewport

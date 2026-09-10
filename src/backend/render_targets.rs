@@ -291,7 +291,7 @@ type PoolKey = (u32, u32, wgpu::TextureFormat);
 /// ```
 pub struct TexturePool {
     /// Available textures organized by size bucket.
-    /// Each bucket can hold multiple textures (e.g., scene + blur_a + blur_b).
+    /// Each bucket can hold multiple textures.
     available: Vec<(PoolKey, Vec<PooledTexture>)>,
     /// LRU order of bucket keys (most recently used at front).
     lru_order: VecDeque<PoolKey>,
@@ -615,11 +615,7 @@ pub struct RenderTargetManager {
     /// Full-resolution scene target (for capturing the scene before blur)
     pub scene: RenderTarget,
     /// Downsampled target for blur horizontal pass (1/2 or 1/4 size)
-    pub blur_a: RenderTarget,
-    /// Downsampled target for blur vertical pass (ping-pong)
-    pub blur_b: RenderTarget,
-    /// The downsample factor (0.5 = half size, 0.25 = quarter size)
-    downsample_factor: f32,
+
     /// Current requested width (not bucket-rounded)
     width: u32,
     /// Current requested height (not bucket-rounded)
@@ -642,41 +638,18 @@ impl RenderTargetManager {
     /// * `width` - Initial width in pixels
     /// * `height` - Initial height in pixels
     /// * `format` - The texture format to use
-    /// * `downsample_factor` - Factor for blur targets (0.5 = half, 0.25 = quarter)
     pub fn new(
         device: &wgpu::Device,
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-        downsample_factor: f32,
     ) -> Self {
         let mut pool = TexturePool::with_default_capacity();
 
         let scene = pool.acquire(device, width, height, format, Some("Scene Target"));
 
-        let blur_width = ((width as f32 * downsample_factor).ceil() as u32).max(1);
-        let blur_height = ((height as f32 * downsample_factor).ceil() as u32).max(1);
-
-        let blur_a = pool.acquire(
-            device,
-            blur_width,
-            blur_height,
-            format,
-            Some("Blur Target A"),
-        );
-        let blur_b = pool.acquire(
-            device,
-            blur_width,
-            blur_height,
-            format,
-            Some("Blur Target B"),
-        );
-
         Self {
             scene,
-            blur_a,
-            blur_b,
-            downsample_factor,
             width,
             height,
             format,
@@ -704,11 +677,6 @@ impl RenderTargetManager {
         let new_scene_bucket = (round_to_bucket(width), round_to_bucket(height));
         let old_scene_bucket = (self.scene.width, self.scene.height);
 
-        let blur_width = ((width as f32 * self.downsample_factor).ceil() as u32).max(1);
-        let blur_height = ((height as f32 * self.downsample_factor).ceil() as u32).max(1);
-        let new_blur_bucket = (round_to_bucket(blur_width), round_to_bucket(blur_height));
-        let old_blur_bucket = (self.blur_a.width, self.blur_a.height);
-
         self.width = width;
         self.height = height;
 
@@ -720,32 +688,6 @@ impl RenderTargetManager {
                     .acquire(device, width, height, self.format, Some("Scene Target")),
             );
             self.pool.release(old_scene);
-        }
-
-        // Only swap blur targets if bucket changed
-        if new_blur_bucket != old_blur_bucket {
-            let old_blur_a = std::mem::replace(
-                &mut self.blur_a,
-                self.pool.acquire(
-                    device,
-                    blur_width,
-                    blur_height,
-                    self.format,
-                    Some("Blur Target A"),
-                ),
-            );
-            let old_blur_b = std::mem::replace(
-                &mut self.blur_b,
-                self.pool.acquire(
-                    device,
-                    blur_width,
-                    blur_height,
-                    self.format,
-                    Some("Blur Target B"),
-                ),
-            );
-            self.pool.release(old_blur_a);
-            self.pool.release(old_blur_b);
         }
 
         // Resize depth/stencil buffer if it exists and dimensions changed.
@@ -781,18 +723,6 @@ impl RenderTargetManager {
     #[inline]
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    /// Returns the downsampled dimensions used for blur.
-    #[inline]
-    pub fn blur_size(&self) -> (u32, u32) {
-        (self.blur_a.width, self.blur_a.height)
-    }
-
-    /// Returns the downsample factor.
-    #[inline]
-    pub fn downsample_factor(&self) -> f32 {
-        self.downsample_factor
     }
 
     /// Returns the number of textures currently in the pool.

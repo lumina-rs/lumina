@@ -1604,31 +1604,29 @@ impl Compositor {
     /// to avoid artifacts when multiple regions have different blur configurations.
     ///
     /// This is the internal implementation that works with pre-converted QuadInstances.
-    /// Readies the pyramid pipeline and the pool's mip chain when any of
-    /// `regions` carries a ramp. Swapping the pool's arrays discards every
-    /// cached blur result, so the blur cache is cleared with it.
-    fn prepare_progressive_backdrops(
-        &mut self,
-        regions: &[BackdropRegion],
-    ) -> Result<(), CompositorError> {
-        if !regions.iter().any(|r| r.config.ramp.is_some()) {
-            return Ok(());
-        }
+    /// Fits the blur pool to this frame's regions (slot size for the largest
+    /// capture scale, a mip chain and the pyramid pipeline when any region is
+    /// ramped). Swapping the pool's arrays discards every cached blur result,
+    /// so the blur cache is cleared with it.
+    fn prepare_backdrop_pool(&mut self, regions: &[BackdropRegion]) -> Result<(), CompositorError> {
         let device = self
             .state
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
+        let default_capture = self.state.backdrop_config.capture_scale;
+        let physical = self.state.physical_size;
         let resources = self
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        resources.ensure_backdrop_pyramid(&device);
-        let swapped = resources.region_blur_pool.as_mut().is_some_and(|pool| {
-            let (w, h) = pool.size();
-            pool.ensure_mip_levels(&device, crate::backend::pipelines::pyramid_levels(w, h))
-        });
-        if swapped {
+        if backdrop_subpass::prepare_pool_for_regions(
+            resources,
+            &device,
+            regions,
+            default_capture,
+            physical,
+        ) {
             self.state.blur_cache.clear();
         }
         Ok(())
@@ -2000,6 +1998,11 @@ impl Compositor {
         // =========================================================================
         // Prepare material uniforms for all regions (must complete before execution)
         // =========================================================================
+        // The pool must fit this frame's regions before their placement is
+        // computed (the uniforms and the plan bake the slot size into it) and
+        // before any cached blur result is trusted (a swapped pool holds none).
+        self.prepare_backdrop_pool(regions)?;
+
         let expanded_rects: Vec<_> = regions
             .iter()
             .map(|region| {
@@ -2024,7 +2027,8 @@ impl Compositor {
         };
         let placed_rects: Vec<_> = expanded_rects
             .iter()
-            .map(|expanded| placement.place(expanded))
+            .zip(regions)
+            .map(|(expanded, region)| placement.place(expanded, region.config.capture_scale))
             .collect();
 
         // Calculate position-dependent data for each region.
@@ -2176,12 +2180,6 @@ impl Compositor {
                 }
             }
         }
-
-        // A ramped region needs the pyramid pipeline and a mip chain on the
-        // pool before the plan is built (the plan bakes the pool's size into
-        // the resolve geometry) and before any cached blur result is trusted
-        // (a swapped pool holds none).
-        self.prepare_progressive_backdrops(regions)?;
 
         // =========================================================================
         // Build and execute render plan (with caching)
