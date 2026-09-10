@@ -575,3 +575,10 @@ required-features = ["testing"]
 [[test]]
 name = "performance"
 required-features = ["testing"]
+
+# Stage-by-stage CPU cost of the raster image path. Prints a table rather than
+# asserting; `harness = false` because the question is where the time goes, not
+# whether a threshold held.
+[[bench]]
+name = "raster_image"
+harness = false

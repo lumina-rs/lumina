@@ -2,7 +2,7 @@
 
 > **Status:** PROPOSED
 >
-> **Problem:** `View::raster_image` decodes every bitmap at its native resolution, builds its mip chain with CPU Lanczos3, and uploads the result — all synchronously inside the frame that first sees it. One 12 MP photo costs ~65 MB of VRAM and several hundred milliseconds of main-thread work. Applications that show many photos at once — a gallery grid, a contact sheet, a media browser — cannot be built on this path, and camera photos render sideways.
+> **Problem:** `View::raster_image` decodes every bitmap at its native resolution, builds its mip chain with CPU Lanczos3, and uploads the result — all synchronously inside the frame that first sees it. One 12 MP photo costs 65 MB of VRAM and 150 ms of main-thread work; a 50 MP export costs 268 MB and 670 ms. Applications that show many photos at once — a gallery grid, a contact sheet, a media browser — cannot be built on this path, and camera photos render sideways.
 >
 > **Solution:** Size the decode to the box the image is laid out in, honour EXIF orientation, and move decode and mip generation off the main thread. The public API does not change: `View::raster_image(bytes)` keeps its signature and becomes smaller, faster, and correct on photographs.
 
@@ -28,11 +28,24 @@ The cache keys on a content hash of the bytes alone, with an LRU budget of 64 MB
 
 **2. The eviction budget cannot protect against the visible set.** `evict_stale_images` only considers entries with `last_used < pass` — anything drawn this frame is pinned, correctly, because evicting it would re-decode it next frame. So the budget is soft by design, and a grid of 40 native-resolution photos holds ~2.6 GB resident with nothing eligible to evict. The budget does not fail loudly; it stops applying.
 
-**3. Decode and mip generation run inside the frame.** Both happen in the resolve pass between layout and submit. The mip chain is the larger half: level 1 alone is a Lanczos3 resample of a 12 MP image on the CPU. Scrolling a gallery makes every newly-visible thumbnail a dropped frame.
+**3. Decode and mip generation run inside the frame.** Both happen in the resolve pass between layout and submit, and the mip chain is the larger half by a factor of four:
 
-**4. EXIF orientation is ignored.** `image::load_from_memory` does not apply it, so any photo shot in portrait on a phone displays rotated.
+| | decode → RGBA | mip chain | total, in frame | resident |
+|---|---|---|---|---|
+| 1 MP JPEG | 2.3 ms | 9.2 ms | 11.5 ms | 5.5 MB |
+| 12 MP JPEG | 29.6 ms | 120.3 ms | 149.8 ms | 65.0 MB |
+| 12 MP PNG | 62.4 ms | 119.7 ms | 182.1 ms | 65.0 MB |
+| 50 MP JPEG | 123.6 ms | 545.2 ms | 668.9 ms | 268.4 MB |
 
-Costs 1–3 compound in exactly the case a gallery creates: many images, each small on screen, each arriving during a scroll.
+Scrolling a gallery makes every newly-visible thumbnail a dropped frame, and at 12 MP it drops eighteen of them at 120 Hz.
+
+**4. The mip filter is the wrong one.** `generate_mipmaps` resamples each level with Lanczos3, but every level of a mip chain is exactly a halving, where a box average is a 2×2 mean — the textbook mip filter, and what a GPU generates for itself. Lanczos3 at a ratio of exactly 2 buys ringing, not detail, and costs 3.1× as much: 39.5 ms against 120.3 ms for a 12 MP base, 162 ms against 545 ms at 50 MP.
+
+**5. EXIF orientation is ignored.** `image::load_from_memory` does not apply it, so any photo shot in portrait on a phone displays rotated. Reading and applying it costs nothing measurable — the difference sits inside run-to-run noise at every fixture size.
+
+Costs 1–4 compound in exactly the case a gallery creates: many images, each small on screen, each arriving during a scroll.
+
+All figures come from `benches/raster_image.rs`, median of 3–7 runs on deterministic photo-like fixtures.
 
 ---
 
@@ -46,20 +59,29 @@ The SVG path already solves the shape of this problem. `collect_svg_image_reques
 
 `load_raster_cached` then:
 
-1. Reads the source's intrinsic dimensions from the header via `ImageReader::into_dimensions` — cheap, no pixel decode — and memoizes them by content hash.
-2. Derives the scale factor the fit mode implies: `max(box_w/src_w, box_h/src_h)` for `Cover`, `min(..)` for `Contain`/`ScaleDown`, clamped to ≤ 1.0. `Fill` uses the per-axis factors independently.
-3. Rounds up to the next step on a fixed ladder — **256, 512, 1024, 2048, native** — and decodes at that step.
-4. Downscales with `DynamicImage::thumbnail` when the ratio is ≥ 2× (a box average: cheap, and every source pixel contributes), and `resize(Lanczos3)` when it is closer than that, where a box filter would alias.
+1. Derives the scale factor the fit mode implies: `max(box_w/src_w, box_h/src_h)` for `Cover`, `min(..)` for `Contain`/`ScaleDown`, clamped to ≤ 1.0.
+2. Rounds up to the next step on a fixed ladder — **256, 512, 1024, 2048, native** — where a step names the longest edge of the resulting texture.
+3. Decodes, then downscales to that step with a box average (`imageops::thumbnail`), or with `resize(Lanczos3)` when the ratio is under 1.5, where dropping to a one-or-two-pixel box would alias.
+
+The intrinsic dimensions the first two steps need come free from the first decode and are memoized by content hash, so every later frame picks the step before it touches the cache. Reading them from the header first would let the very first decode pick its own step, which would matter if the decoder could decode to a size — zune-jpeg cannot, so the first decode is full-size either way and the header read would buy nothing.
+
+The 1.5 threshold is where the alternative stops being affordable rather than where it stops being better. Lanczos3 costs 4–28× a box average for the ratios this ladder produces — 1484 ms against 53 ms downscaling 50 MP to 256 px — and its advantage shrinks as the ratio grows, because a box average at a high ratio is already averaging most of the source. Near 1.0 the reverse holds, so that is where it earns its cost.
 
 The ladder is what keeps the cache stable. Keying on the exact laid-out size the way SVG does is affordable when rasterization is cheap; here a one-pixel window resize would re-decode a photograph. Five steps mean a resize drag re-decodes at most a few times, and a gallery whose thumbnails grow from 180 px to 240 px re-decodes not at all.
 
 The cache key becomes `(content hash, ladder step)`. Zooming past a step requests the next one up and the coarser texture stays resident until evicted, which gives progressive refinement for free: the viewer shows the 1024 px version immediately and sharpens when the 2048 px decode lands.
 
-Mipmaps stay on. A 256 px texture drawn into a 180 px box still needs them, and generating four levels from a 256 px base is not a cost worth reasoning about.
+Mipmaps stay on. A 256 px texture drawn into a 180 px box still needs them, and generating a chain from a 256 px base costs 0.5 ms.
 
 Downscaling operates on sRGB-encoded channel values, which is the same space `generate_mipmaps` already resamples in. Linearizing both is a real improvement and a separate change; doing it on one and not the other would be worse than doing neither.
 
-### 2. EXIF orientation
+### 2. Build mip chains with a box average
+
+`generate_mipmaps` halves with Lanczos3. Every level is exactly a 2× reduction, so a box average is a 2×2 mean — what the hardware would generate, without the ringing a windowed-sinc kernel introduces at that ratio. It is also 3.1× cheaper.
+
+This is one line and it stands on its own: every mipmapped texture the engine uploads gets cheaper, whether or not the rest of this plan lands.
+
+### 3. EXIF orientation
 
 Decoding through a decoder rather than `load_from_memory` makes the orientation available:
 
@@ -72,9 +94,9 @@ img.apply_orientation(orientation);                // images/dynimage.rs:1161
 
 Orientation applies before the downscale, and the transposing orientations swap the intrinsic dimensions used to pick the ladder step — a portrait photo must be measured portrait.
 
-### 3. Decode off the main thread
+### 4. Decode off the main thread
 
-Sizing the decode removes the VRAM problem and most of the mip cost, but a 12 MP JPEG still has to be decoded once before it can be downscaled, and that stays in the hundreds of milliseconds. In a gallery that cost arrives during a scroll, which is the worst possible moment.
+Sizing the decode removes the VRAM problem and nearly all of the mip cost — a 12 MP JPEG in a thumbnail grid falls from 150 ms to 39 ms — but the decode itself survives, because no decoder in the tree can decode to a size. 29.6 ms of the remaining 39 ms is the full-resolution decode, which is three dropped frames at 120 Hz for every thumbnail that scrolls into view.
 
 The resolve pass becomes asynchronous for sources it has not seen:
 
@@ -101,7 +123,7 @@ Two internal additions:
 
 One ergonomic gap worth closing in the same pass, since it is three lines and the alternative is every caller reaching past the widget: `lumina-ui`'s `image()` widget only accepts a `TextureId` and never got a bytes constructor, so a `raster_image` caller drops to bare `View` and loses the `Role::Image` and `alt` plumbing. Add `image_bytes(Arc<[u8]>)` alongside `image(TextureId)`.
 
-One caveat this plan does not fix: `View::raster_image` hashes the full byte slice on every call (`api/view.rs:622`), and views are rebuilt. A 5 MB JPEG costs a few milliseconds per rebuild that no cache can avoid, because the hash *is* the cache key. Letting `RasterImageSource` be constructed once and cloned into the view would fix it, and is worth doing if the benchmark in Phase 0 says it matters.
+One caveat this plan does not fix: `View::raster_image` hashes the full byte slice on every call (`api/view.rs:622`), and views are rebuilt. Measured, it is not worth an API change — 0.15 ms for a 1.2 MB JPEG, and 2.9 ms only for a 24.8 MB PNG, a size at which the decode it guards costs twenty times as much. Letting `RasterImageSource` be built once and cloned into the view remains the fix if a caller ever holds bitmaps large enough to feel it.
 
 ---
 
@@ -109,21 +131,19 @@ One caveat this plan does not fix: `View::raster_image` hashes the full byte sli
 
 ### Phase 0 — Measure
 
-Bench decode, orientation, downscale, and mip generation separately, at 1 MP / 12 MP / 50 MP, on JPEG and PNG. Bench `View::raster_image`'s content hash at the same sizes.
+`benches/raster_image.rs` times each stage separately at 1 MP / 12 MP / 50 MP on JPEG and PNG, against deterministic photo-like fixtures it generates once. Every figure in this document comes from it, and it is where a change to the ladder, the downscale filter, or the mip filter gets checked.
 
-**Exit criteria:** real numbers for every estimate in this document, committed as a bench under `benches/`. If mip generation is not the larger half of the in-frame cost, Phase 2's design changes.
+### Phase 1 — Sized decode, box-average mips, orientation
 
-### Phase 1 — Sized decode and orientation
+Target size on `RasterImageRequest`, ladder step selection, intrinsic-dimension memo, `(hash, step)` cache key, box-average mip generation, EXIF orientation. Still synchronous.
 
-Target size on `RasterImageRequest`, ladder step selection, header-dimension memo, `(hash, step)` cache key, EXIF orientation. Still synchronous.
-
-**Exit criteria:** a 12 MP photo in a 180 px box uploads a 256 px texture; a grid of 40 such photos holds ~10 MB rather than ~2.6 GB; a portrait phone photo renders upright; the existing image goldens are unchanged where the box was already near native size.
+**Exit criteria:** a 12 MP photo in a 180 px box uploads a 256 px texture in 39 ms rather than a 4032 px one in 150 ms; a grid of 40 such photos holds ~10 MB rather than ~2.6 GB; a portrait phone photo renders upright; the existing image goldens are unchanged where the box was already near native size.
 
 ### Phase 2 — Off-thread decode
 
 Worker pool, in-flight tracking, main-thread upload drain, redraw wake. Headless blocks.
 
-**Exit criteria:** scrolling a 200-thumbnail grid holds frame time under budget on a 120 Hz display, with newly-visible cells filling in within a frame or two rather than stalling the scroll.
+**Exit criteria:** scrolling a 200-thumbnail grid holds frame time under budget on a 120 Hz display, with newly-visible cells filling in within a frame or two rather than stalling the scroll. The 29.6 ms that Phase 1 leaves in the frame for a 12 MP thumbnail leaves it entirely.
 
 ### Phase 3 — Widget surface
 
@@ -136,6 +156,7 @@ Worker pool, in-flight tracking, main-thread upload drain, redraw wake. Headless
 ## Testing
 
 - **Goldens, both harnesses.** A photo at native size, at half size, and at thumbnail size; each of the eight EXIF orientations; `Cover` and `Contain` at a non-matching aspect. The headless and windowed hosts run the same resolve pass, so both see the same textures.
+- **Expect the mip filter to move pixels.** Every existing golden that minifies a mipmapped texture shifts slightly when levels stop being Lanczos3. The diffs are the point of the change and should be inspected rather than blanket-regenerated: a level built by 2×2 mean is softer than one built by a windowed sinc, and anywhere that reads as a *loss* of detail rather than a loss of ringing is worth stopping on.
 - **Unit.** Ladder step selection across fit modes, aspect ratios, and DPI scales, including the transposing-orientation dimension swap. Cache identity: same bytes at two sizes are two entries; same bytes at two sizes inside one step are one.
 - **Eviction.** Resident bytes fall when a large image's view leaves the tree; a visible set inside the budget never evicts.
 - **Concurrency.** A decode landing after its view is gone applies to nothing and does not leak; the same source requested twice in one pass queues one decode.
@@ -155,7 +176,7 @@ This plan deliberately stops at the engine boundary. An image viewer with a gall
 
 ## Open questions
 
-1. **Ladder shape.** Five steps at 2× spacing is a guess informed by nothing yet. If Phase 0 shows decode dominating, wider spacing decodes less often at the cost of more VRAM; if upload dominates, the reverse. Revisit with numbers.
+1. **Ladder shape.** Decode dominates and does not vary with the step chosen — 29.6 ms of a 12 MP thumbnail's 38.9 ms, identical at every step — so spacing barely moves the cost of a decode that happens, and moves the number of decodes that happen a great deal. That argues for coarser spacing than 2×, not finer. Left at 2× until a zoom-heavy viewer says otherwise, since the top of the ladder is where a wrong guess is expensive: 2048 costs 66 ms of resampling on top of the decode, against 9 ms at 256.
 2. **Explicit size override.** Some cases know better than the layout — a viewer that wants the native decode preloaded so a zoom does not pop. Leaving it out for now; the progressive-refinement behaviour may make it unnecessary, and an unused knob is worse than a missing one.
 3. **Animated sources.** GIF and animated WebP currently decode to their first frame and this plan does not change that. Deciding whether Lumina animates them is a separate question from how it sizes them.
 4. **Budget default.** 64 MB was chosen against native-resolution photos. Once decodes are sized to their boxes the number probably wants to come down, and it becomes meaningful rather than routinely exceeded.
