@@ -824,7 +824,7 @@ voice; no as-built code or test backs them — treat each as unknown until verif
 4. **DualFilter pyramid for large σ (§5.8 decision table).** The separable Gaussian is exact
    but O(σ) taps per pixel. The premultiplied pyramid now exists — `Filter::ProgressiveBlur`
    builds a mip chain on the layer target and resolves it per pixel
-   (`pipelines/mip_pyramid.rs`, `PROGRESSIVE_BLUR_PLAN.md`); a uniform-σ fast path is that
+   (`pipelines/mip_pyramid.rs`, `docs/completed/PROGRESSIVE_BLUR_PLAN.md`); a uniform-σ fast path is that
    resolve with a degenerate ramp, not yet wired to `Blur`. Performance, not correctness.
 
 **Unvalidated design claims (verify before relying on them):**

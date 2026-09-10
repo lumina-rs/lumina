@@ -1,6 +1,6 @@
 # Progressive Blur — Implementation Plan
 
-**Status:** IMPLEMENTED, all phases (branch `progressive-blur`, 2026-09-10).
+**Status:** ✅ IMPLEMENTED, all phases (merged to `main` 2026-09-10).
 **Date:** 2026-09-10.
 
 > **As-built deltas from the plan below:**
