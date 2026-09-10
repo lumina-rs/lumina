@@ -238,7 +238,7 @@ pub(crate) fn build_material_uniforms(
     let composite_uv = expanded.composite_uv_rect();
 
     let mut uniform = MaterialUniforms::from_config(
-        config.tint.into(),
+        config.effect_strength,
         config.vibrancy,
         config.brightness,
         config.noise_intensity,
@@ -274,7 +274,7 @@ pub(crate) fn build_material_uniforms(
     uniform.vertex_count = vc as f32;
     uniform.rotation = region.rotation;
     uniform.glass_fill_color = config.glass_fill_color.into();
-    uniform.glass_tint_color = config.glass_tint_color.into();
+    uniform.tint = config.tint.into();
 
     uniform
 }

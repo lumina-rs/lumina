@@ -54,8 +54,8 @@
 //     sampled content behind the glass.
 
 struct MaterialUniforms {
-    // Tint color multiplied with texture sample
-    tint: vec4<f32>,
+    // x = effect strength: mix of the processed blur over the raw blur.
+    effect: vec4<f32>,
     // Source UV rect: (x, y, width, height)
     source_rect: vec4<f32>,
     // Material properties
@@ -107,9 +107,8 @@ struct MaterialUniforms {
     // Glass fill color (blended over blurred backdrop before processing).
     // Alpha controls blend strength. Default (0,0,0,0) = no fill.
     glass_fill_color: vec4<f32>,
-    // Glass tint overlay color (applied after all processing).
-    // Alpha controls blend strength. Default (0,0,0,0) = no tint overlay.
-    glass_tint_color: vec4<f32>,
+    // Tint laid over the finished blur; alpha is the overlay's opacity.
+    tint: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -1602,25 +1601,18 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(apply_brightness(color.rgb, brightness), color.a);
     }
 
-    // Apply tint to RGB channels
-    color = vec4(color.rgb * uniforms.tint.rgb, color.a);
-
     // Apply noise for anti-banding (always in sRGB)
     if noise_intensity > 0.001 {
         color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise, use_blue_noise), color.a);
     }
 
-    // Mix between raw blur and processed blur based on tint.a (glass effect intensity).
-    // tint.a=0.78 → 78% processed + 22% raw blur. This controls how strongly material
-    // effects (brightness, vibrancy, tint color) are applied WITHOUT letting sharp
-    // unblurred scene content bleed through (which alpha blending would cause).
-    var final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
+    // Effect strength mixes the processed blur over the raw blur — never over
+    // the sharp scene, which alpha blending would let bleed through.
+    var final_rgb = mix(raw_blur, color.rgb, uniforms.effect.x);
 
-    // Apply glass tint color overlay (user-facing .glass_tint() color).
-    // Applied after effect intensity mix so it composites on top of the
-    // fully-processed glass surface, matching Apple's tint behavior.
-    if uniforms.glass_tint_color.a > 0.001 {
-        final_rgb = mix(final_rgb, uniforms.glass_tint_color.rgb, uniforms.glass_tint_color.a);
+    // The tint lies over the finished surface, matching Apple's `.tint`.
+    if uniforms.tint.a > 0.001 {
+        final_rgb = mix(final_rgb, uniforms.tint.rgb, uniforms.tint.a);
     }
 
     return vec4<f32>(final_rgb, mask_alpha);
@@ -1635,13 +1627,12 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Sample texture and apply tint RGB
-    var color = textureSample(source_texture, source_sampler, in.uv);
-    let raw_blur = color.rgb;
-    color = vec4(color.rgb * uniforms.tint.rgb, color.a);
-
-    // Mix raw blur and tinted version based on tint.a (no sharp scene bleed)
-    let final_rgb = mix(raw_blur, color.rgb, uniforms.tint.a);
+    // No processing to weight: the copy is the raw blur under the tint.
+    let color = textureSample(source_texture, source_sampler, in.uv);
+    var final_rgb = color.rgb;
+    if uniforms.tint.a > 0.001 {
+        final_rgb = mix(final_rgb, uniforms.tint.rgb, uniforms.tint.a);
+    }
     return vec4<f32>(final_rgb, mask_alpha);
 }
 
@@ -1672,6 +1663,7 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Sample current frame
     var color = textureSample(source_texture, source_sampler, in.uv);
+    let raw_blur = color.rgb;
 
     // Samples arrive linear (the textures are sRGB-format); gamma mode
     // encodes so the ops below run on encoded values.
@@ -1710,8 +1702,12 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(mix(color.rgb, previous.rgb, temporal_blend), color.a);
     }
 
-    // Apply tint
-    color = color * uniforms.tint;
+    // Effect strength and tint carry the same meaning as in fs_composite;
+    // output alpha is coverage and stays untouched.
+    color = vec4(mix(raw_blur, color.rgb, uniforms.effect.x), color.a);
+    if uniforms.tint.a > 0.001 {
+        color = vec4(mix(color.rgb, uniforms.tint.rgb, uniforms.tint.a), color.a);
+    }
 
     // Apply noise for anti-banding
     if noise_intensity > 0.001 {

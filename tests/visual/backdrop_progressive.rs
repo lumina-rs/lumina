@@ -22,13 +22,11 @@ const PERIOD: u32 = 8;
 const REGION: [f32; 4] = [0.0, 40.0, W as f32, 120.0];
 const SIGMA: f32 = 10.0;
 
+/// The default config is a pure blur, so the test measures the blur alone.
 fn region_config() -> BackdropConfig {
-    // No tint or vibrancy: the test measures the blur alone.
     BackdropConfig::default()
         .blur_radius(SIGMA)
         .ramp(BlurRamp::vertical())
-        .tint(Color::TRANSPARENT)
-        .vibrancy(1.0)
 }
 
 fn stripes_instances() -> Vec<QuadInstance> {

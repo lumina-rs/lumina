@@ -257,7 +257,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
                 blur_radius: 16.0,
                 vibrancy: 1.2,
                 brightness: -0.25,
-                tint: Color::srgba(0.05, 0.05, 0.08, 0.92),
+                effect_strength: 0.92,
+                tint: Color::srgba(0.05, 0.05, 0.08, 0.87),
                 noise_intensity: 0.03,
                 ..Default::default()
             },
@@ -274,7 +275,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig {
                 blur_radius: 16.0,
                 brightness: -0.3,
-                tint: Color::srgba(0.02, 0.08, 0.12, 0.9),
+                effect_strength: 0.9,
+                tint: Color::srgba(0.02, 0.08, 0.12, 0.84),
                 ..Default::default()
             },
         )
@@ -287,7 +289,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig {
                 blur_radius: 16.0,
                 brightness: -0.3,
-                tint: Color::srgba(0.1, 0.02, 0.08, 0.9),
+                effect_strength: 0.9,
+                tint: Color::srgba(0.1, 0.02, 0.08, 0.86),
                 ..Default::default()
             },
         )
@@ -473,7 +476,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig {
                 blur_radius: 6.0,
                 vibrancy: 1.2,
-                tint: Color::srgba(0.0, 0.0, 0.0, 0.0),
+                effect_strength: 0.0,
                 ..Default::default()
             },
         )
@@ -490,7 +493,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig {
                 blur_radius: 12.0,
                 vibrancy: 1.2,
-                tint: Color::srgba(0.1, 0.3, 0.5, 0.5),
+                effect_strength: 0.5,
+                tint: Color::srgba(0.1, 0.3, 0.5, 0.37),
                 ..Default::default()
             },
         )
@@ -575,7 +579,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             BackdropConfig {
                 blur_radius: 30.0,
                 vibrancy: 0.9,
-                tint: Color::srgba(0.85, 0.92, 0.98, 0.7),
+                effect_strength: 0.7,
+                tint: Color::srgba(0.85, 0.92, 0.98, 0.06),
                 noise_intensity: 0.04,
                 ..Default::default()
             },

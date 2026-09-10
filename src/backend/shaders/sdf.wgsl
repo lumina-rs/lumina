@@ -111,7 +111,7 @@ struct QuadMaterial {
     displacement_edge_strength: f32,  // edge refraction (0.0 = use center)
     // Glass fill & tint (Liquid Glass presets)
     backdrop_glass_fill_color: vec4<f32>,  // blended over blur before processing
-    backdrop_glass_tint_color: vec4<f32>,  // overlay after all processing
+    backdrop_effect: vec4<f32>,            // x = effect strength (flags bit 6)
 
     // Interaction ripple (Material Design ink splash)
     ripple_count: u32,                     // 0-3, 0 = disabled

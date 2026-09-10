@@ -1193,10 +1193,7 @@ fn golden_blur_stripes() {
             .color(Color::srgb(0.0, 0.0, 1.0)),
     ];
 
-    // Blur with full opacity to clearly show blur effect
-    let config = BackdropConfig::default()
-        .blur_radius(20.0) // Default blur radius
-        .tint(Color::WHITE); // Full opacity
+    let config = BackdropConfig::default().blur_radius(20.0);
 
     let regions = [BackdropRegion::new_rounded(
         100.0, 75.0, 200.0, 150.0, [0.0; 4], config,
@@ -1293,11 +1290,10 @@ fn golden_liquid_glass_no_displacement() {
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // MINIMAL material: just blur, no vibrancy/brightness to skip material path
-    let mut config = BackdropConfig::default()
+    let config = BackdropConfig::default()
         .blur_radius(40.0)
         .vibrancy(1.0) // neutral
         .brightness(0.0); // neutral - this should trigger simple blit path
-    config.tint = Color::WHITE;
     let material = Material::new().backdrop_blur(config).build().unwrap();
     let mat_id = harness
         .materials_mut()

@@ -2094,7 +2094,7 @@ impl Compositor {
                         composite_corner_radii.push(physical_corner_radii);
 
                         let mut uniform = MaterialUniforms::from_config(
-                            config.tint.into(),
+                            config.effect_strength,
                             config.vibrancy,
                             config.brightness,
                             config.noise_intensity,
@@ -2134,7 +2134,7 @@ impl Compositor {
                         uniform.rotation = region.rotation;
                         uniform.vertex_count = vc as f32;
                         uniform.glass_fill_color = config.glass_fill_color.into();
-                        uniform.glass_tint_color = config.glass_tint_color.into();
+                        uniform.tint = config.tint.into();
                         uniform
                     })
                     .collect();

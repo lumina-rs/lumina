@@ -42,8 +42,9 @@ const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 160 bytes padded to 256
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct MaterialUniforms {
-    /// Tint color multiplied with texture sample
-    pub tint: [f32; 4],
+    /// `x` = effect strength: how much of the processed blur (vibrancy,
+    /// brightness, noise) is mixed over the raw blur. The rest is padding.
+    pub effect: [f32; 4],
     /// Source UV rect: (x, y, width, height)
     pub source_rect: [f32; 4],
     /// Material properties:
@@ -104,15 +105,15 @@ pub struct MaterialUniforms {
     /// Glass fill color [r, g, b, a]. Blended over blurred backdrop before processing.
     /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
     pub glass_fill_color: [f32; 4],
-    /// Glass tint overlay color [r, g, b, a]. Applied after all processing.
-    /// Alpha controls blend strength. Default [0,0,0,0] = no tint overlay.
-    pub glass_tint_color: [f32; 4],
+    /// Tint overlay [r, g, b, a] laid over the finished blur; alpha is the
+    /// overlay's opacity. Default [0,0,0,0] = no tint.
+    pub tint: [f32; 4],
 }
 
 impl Default for MaterialUniforms {
     fn default() -> Self {
         Self {
-            tint: [1.0, 1.0, 1.0, 1.0],
+            effect: [1.0, 0.0, 0.0, 0.0],
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [1.0, 0.0, 0.0, 3.0], // vibrancy=1, brightness=0, noise=0, flags=3 (linear+stable)
             screen_offset: [0.0, 0.0],
@@ -127,7 +128,7 @@ impl Default for MaterialUniforms {
             rotation: 0.0,
             _pad2: [0.0; 2],
             glass_fill_color: [0.0; 4],
-            glass_tint_color: [0.0; 4],
+            tint: [0.0; 4],
         }
     }
 }
@@ -137,7 +138,7 @@ impl MaterialUniforms {
     ///
     /// # Arguments
     ///
-    /// * `tint` - RGBA tint color
+    /// * `effect_strength` - How much of the processing reaches the output (0.0-1.0)
     /// * `vibrancy` - Vibrancy adjustment (0.0-2.0, 1.0 = neutral)
     /// * `brightness` - Brightness offset (-1.0 = black, 0.0 = neutral, +1.0 = 2x; multiplicative)
     /// * `noise_intensity` - Dithering intensity (0.0-0.15)
@@ -147,7 +148,7 @@ impl MaterialUniforms {
     /// * `time` - Current time for animated noise offset
     #[allow(clippy::too_many_arguments)]
     pub fn from_config(
-        tint: [f32; 4],
+        effect_strength: f32,
         vibrancy: f32,
         brightness: f32,
         noise_intensity: f32,
@@ -168,7 +169,7 @@ impl MaterialUniforms {
         }
 
         Self {
-            tint,
+            effect: [effect_strength, 0.0, 0.0, 0.0],
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [vibrancy, brightness, noise_intensity, flags],
             screen_offset: [time.sin() * 0.5 + 0.5, time.cos() * 0.5 + 0.5],
@@ -183,7 +184,7 @@ impl MaterialUniforms {
             rotation: 0.0,
             _pad2: [0.0; 2],
             glass_fill_color: [0.0; 4],
-            glass_tint_color: [0.0; 4],
+            tint: [0.0; 4],
         }
     }
 
@@ -268,8 +269,8 @@ pub struct MaterialCompositeParams<'a> {
     pub viewport_width: u32,
     /// Viewport height in physical pixels (required for scissor rect validation).
     pub viewport_height: u32,
-    /// Tint color multiplied with source texture.
-    pub tint: [f32; 4],
+    /// How much of the processing reaches the output (0.0-1.0).
+    pub effect_strength: f32,
     /// Whether to clear the target before compositing.
     pub clear: bool,
     /// Vibrancy adjustment (0.0-2.0, 1.0 = neutral).
@@ -1065,7 +1066,7 @@ impl MaterialPipeline {
         params: &MaterialCompositeParams<'_>,
     ) {
         let mut uniforms = MaterialUniforms::from_config(
-            params.tint,
+            params.effect_strength,
             params.vibrancy,
             params.brightness,
             params.noise_intensity,
@@ -1161,7 +1162,7 @@ impl MaterialPipeline {
         source_rect: [f32; 4],
     ) {
         let mut uniforms = MaterialUniforms::from_config(
-            params.tint,
+            params.effect_strength,
             params.vibrancy,
             params.brightness,
             params.noise_intensity,
@@ -1268,7 +1269,7 @@ impl MaterialPipeline {
 
         // Update material uniforms
         let mut uniforms = MaterialUniforms::from_config(
-            base.tint,
+            base.effect_strength,
             base.vibrancy,
             base.brightness,
             base.noise_intensity,
@@ -1372,7 +1373,7 @@ impl MaterialPipeline {
 
         // Update material uniforms
         let mut uniforms = MaterialUniforms::from_config(
-            base.tint,
+            base.effect_strength,
             base.vibrancy,
             base.brightness,
             base.noise_intensity,
@@ -2007,7 +2008,8 @@ mod tests {
     #[test]
     fn material_uniforms_default() {
         let uniforms = MaterialUniforms::default();
-        assert_eq!(uniforms.tint, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(uniforms.effect, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(uniforms.tint, [0.0; 4]);
         assert_eq!(uniforms.source_rect, [0.0, 0.0, 1.0, 1.0]);
         // vibrancy=1, brightness=0, noise=0, flags=3
         assert!((uniforms.material[0] - 1.0).abs() < 0.001);
@@ -2027,7 +2029,7 @@ mod tests {
     #[test]
     fn material_uniforms_from_config() {
         let uniforms = MaterialUniforms::from_config(
-            [1.0, 0.5, 0.0, 0.8],
+            0.8,
             1.4,
             -0.1,
             0.025,
@@ -2036,7 +2038,7 @@ mod tests {
             false,                              // blue_noise
             0.5,
         );
-        assert_eq!(uniforms.tint, [1.0, 0.5, 0.0, 0.8]);
+        assert_eq!(uniforms.effect, [0.8, 0.0, 0.0, 0.0]);
         assert!((uniforms.material[0] - 1.4).abs() < 0.001); // vibrancy
         assert!((uniforms.material[1] - -0.1).abs() < 0.001); // brightness
         assert!((uniforms.material[2] - 0.025).abs() < 0.001); // noise
@@ -2046,7 +2048,7 @@ mod tests {
     #[test]
     fn material_uniforms_blue_noise_flag() {
         let uniforms = MaterialUniforms::from_config(
-            [1.0, 1.0, 1.0, 1.0],
+            1.0,
             1.0,
             0.0,
             0.03,

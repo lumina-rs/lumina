@@ -64,7 +64,6 @@ fn backdrop_stripe_mix(algorithm: BlurAlgorithm, filter_space: BlendSpace) -> u8
         blur_radius: 24.0,
         algorithm,
         filter_space,
-        tint: Color::TRANSPARENT,
         vibrancy: 1.0,
         brightness: 0.0,
         noise_intensity: 0.0,

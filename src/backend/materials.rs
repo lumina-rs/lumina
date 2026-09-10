@@ -345,7 +345,8 @@ pub struct QuadMaterial {
     pub backdrop_noise: f32,
     /// Padding for GPU alignment (3 floats to complete vec4).
     pub _pad7: [f32; 3],
-    /// Backdrop tint color [r, g, b, a].
+    /// Tint laid over the finished backdrop blur [r, g, b, a]; alpha is the
+    /// overlay's opacity, 0 = no tint.
     pub backdrop_tint: [f32; 4],
 
     // === Optical Material Effects ===
@@ -445,11 +446,10 @@ pub struct QuadMaterial {
     /// Provides the semi-opaque base for glass opacity control.
     /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
     pub backdrop_glass_fill_color: [f32; 4],
-    /// Glass tint overlay color [r, g, b, a] applied after all processing.
-    /// This is the user-facing tint (Apple's `.tint(.blue)`), separate from
-    /// the existing `backdrop_tint` which controls effect intensity.
-    /// Alpha controls blend strength. Default [0,0,0,0] = no tint overlay.
-    pub backdrop_glass_tint_color: [f32; 4],
+    /// `x` = `BackdropConfig::effect_strength`, valid when flags bit 6 is
+    /// set; the rest is padding. Carried for `from_material`; the shader
+    /// never reads it.
+    pub backdrop_effect: [f32; 4],
 
     // === Interaction Ripple (Material Design ink splash) ===
     /// Number of active ripples (0–3). 0 = disabled.
@@ -537,6 +537,8 @@ pub mod backdrop_flags {
     pub const RAMP: u32 = 1 << 4;
     /// The ramp is radial (centre, inner, outer) rather than linear (from, to).
     pub const RAMP_RADIAL: u32 = 1 << 5;
+    /// `QuadMaterial::backdrop_effect[0]` holds `BackdropConfig::effect_strength`.
+    pub const EFFECT_STRENGTH_SET: u32 = 1 << 6;
     /// `BackdropConfig::adaptive.is_some()`.
     pub const ADAPTIVE: u32 = 1 << 3;
 }
@@ -776,7 +778,7 @@ impl QuadMaterial {
         displacement_ior: 1.5, // Glass-like when enabled
         displacement_edge_strength: 0.0,
         backdrop_glass_fill_color: [0.0; 4],
-        backdrop_glass_tint_color: [0.0; 4],
+        backdrop_effect: [0.0; 4],
 
         // Ripple disabled by default
         ripple_count: 0,
@@ -901,7 +903,7 @@ impl QuadMaterial {
         for c in &self.backdrop_glass_fill_color {
             c.to_bits().hash(&mut hasher);
         }
-        for c in &self.backdrop_glass_tint_color {
+        for c in &self.backdrop_effect {
             c.to_bits().hash(&mut hasher);
         }
 
@@ -1299,6 +1301,7 @@ impl Material {
             }
             None => self.inner.backdrop_ramp = [0.0; 4],
         }
+        flags |= backdrop_flags::EFFECT_STRENGTH_SET;
         self.inner.backdrop_flags = flags;
         // Copy displacement settings from config
         self.inner.displacement_shape = config.displacement_shape;
@@ -1306,7 +1309,7 @@ impl Material {
         self.inner.displacement_edge_strength = config.displacement_edge_strength;
         self.inner.displacement_ior = config.displacement_ior;
         self.inner.backdrop_glass_fill_color = config.glass_fill_color.into();
-        self.inner.backdrop_glass_tint_color = config.glass_tint_color.into();
+        self.inner.backdrop_effect = [config.effect_strength, 0.0, 0.0, 0.0];
         // Copy corner smoothing from config, but only if explicitly set (non-zero)
         // This allows .corner_smoothing(0.6).backdrop_blur(config) to work
         if config.corner_smoothing > 0.0 {
@@ -1322,24 +1325,6 @@ impl Material {
                  BackdropConfig.corner_smoothing = 0.6 for G2+ continuous corners."
             );
         }
-        self
-    }
-
-    /// Enables backdrop blur with simple vibrancy and tint.
-    ///
-    /// Convenience method that uses default blur radius (24.0) and brightness (0.0).
-    /// For full control, use [`backdrop_blur`](Self::backdrop_blur) with a `BackdropConfig`.
-    ///
-    /// # Arguments
-    /// * `vibrancy` - Vibrancy multiplier (1.0 = neutral, higher = more saturated)
-    /// * `tint` - Tint color to overlay on the blurred background
-    pub fn backdrop_blur_simple(mut self, vibrancy: f32, tint: Color) -> Self {
-        self.inner.backdrop_blur_enabled = 1;
-        self.inner.backdrop_blur_radius = 24.0;
-        self.inner.backdrop_vibrancy = vibrancy;
-        self.inner.backdrop_brightness = 0.0;
-        self.inner.backdrop_noise = 0.0;
-        self.inner.backdrop_tint = tint.into();
         self
     }
 
@@ -1784,7 +1769,7 @@ impl Material {
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
         backdrop.glass_fill_color = Color::linear(1.0, 1.0, 1.0, 0.72);
-        backdrop.tint = Color::WHITE.with_alpha(0.85);
+        backdrop.effect_strength = 0.85;
 
         Self::new()
             .corner_smoothing(0.6)
@@ -1816,7 +1801,7 @@ impl Material {
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
         backdrop.glass_fill_color = Color::linear(0.18, 0.18, 0.20, 0.82);
-        backdrop.tint = Color::WHITE.with_alpha(0.85);
+        backdrop.effect_strength = 0.85;
 
         Self::new()
             .corner_smoothing(0.6)
@@ -1848,7 +1833,7 @@ impl Material {
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
         backdrop.glass_fill_color = Color::linear(1.0, 1.0, 1.0, 0.06);
-        backdrop.tint = Color::WHITE.with_alpha(0.25);
+        backdrop.effect_strength = 0.25;
 
         Self::new()
             .corner_smoothing(0.6)
@@ -1873,7 +1858,7 @@ impl Material {
     /// Material::glass_regular().glass_tint(Color::linear(0.2, 0.4, 0.9, 0.3))
     /// ```
     pub fn glass_tint(mut self, color: Color) -> Self {
-        self.inner.backdrop_glass_tint_color = color.into();
+        self.inner.backdrop_tint = color.into();
         self
     }
 
@@ -2699,13 +2684,20 @@ mod tests {
     #[test]
     fn test_material_builder_backdrop_blur() {
         let mat = Material::new()
-            .backdrop_blur_simple(1.2, Color::WHITE.with_alpha(0.8))
+            .backdrop_blur(
+                crate::compositor::BackdropConfig::default()
+                    .blur_radius(24.0)
+                    .vibrancy(1.2)
+                    .effect_strength(0.8),
+            )
             .build()
             .unwrap();
 
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.backdrop_vibrancy, 1.2);
-        assert_eq!(mat.backdrop_blur_radius, 24.0); // default
+        assert_eq!(mat.backdrop_blur_radius, 24.0);
+        assert_eq!(mat.backdrop_effect[0], 0.8);
+        assert_ne!(mat.backdrop_flags & backdrop_flags::EFFECT_STRENGTH_SET, 0);
         assert!(!mat.is_empty());
     }
 
@@ -2715,7 +2707,7 @@ mod tests {
         let mat = Material::new()
             .border(1.0, Color::WHITE)
             .gradient(RED, BLUE, 45.0)
-            .backdrop_blur_simple(1.0, Color::WHITE.with_alpha(0.5))
+            .backdrop_blur(crate::compositor::BackdropConfig::default().effect_strength(0.5))
             .skew(0.1, 0.0)
             .distortion(0.05)
             .build()
@@ -2885,8 +2877,8 @@ mod tests {
         // Row 20: glass fill color (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 320);
 
-        // Row 21: glass tint color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_tint_color), 336);
+        // Row 21: backdrop effect strength (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_effect), 336);
 
         // Row 22: ripple_count + _pad (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, ripple_count), 352);
@@ -3076,7 +3068,7 @@ mod tests {
     fn test_material_builder_optical_composable() {
         // All optical effects should be composable with existing effects
         let mat = Material::new()
-            .backdrop_blur_simple(1.1, Color::WHITE.with_alpha(0.3))
+            .backdrop_blur(crate::compositor::BackdropConfig::default().vibrancy(1.1))
             .specular(0.6, 12.0)
             .light_position(0.5, 0.0)
             .surface_effect(SurfaceEffect::Static, 0.08)
@@ -3241,7 +3233,7 @@ mod tests {
     fn test_material_displacement_composable() {
         // Displacement should work with all other effects
         let mat = Material::new()
-            .backdrop_blur_simple(1.1, Color::WHITE.with_alpha(0.2))
+            .backdrop_blur(crate::compositor::BackdropConfig::default().vibrancy(1.1))
             .displacement(DisplacementShape::ConvexLens, 0.12, 0.06, 1.45)
             .corner_smoothing(0.6)
             .specular(0.3, 12.0)

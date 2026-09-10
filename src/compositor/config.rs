@@ -319,9 +319,12 @@ pub struct BackdropConfig {
     /// Range: -1.0 to 1.0. 0.0 = neutral. Default: 0.0
     pub brightness: f32,
 
-    /// Tint color applied after blur (premultiplied alpha).
-    /// Default: white at 78% opacity
-    pub tint: Color,
+    /// How much of the material processing (vibrancy, brightness, noise)
+    /// reaches the output: `1.0` applies it fully, `0.0` shows the raw blur.
+    /// Mixing against the raw blur rather than the sharp scene keeps a
+    /// weakened effect from letting unblurred content bleed through.
+    /// Range: 0.0-1.0. Default: 1.0
+    pub effect_strength: f32,
 
     // === Noise/Grain ===
     /// Noise grain intensity for anti-banding.
@@ -466,13 +469,10 @@ pub struct BackdropConfig {
     /// Alpha controls blend strength. Default: transparent (disabled).
     pub glass_fill_color: Color,
 
-    /// Glass tint overlay color applied after all material processing.
-    ///
-    /// This is the user-facing tint (like Apple's `.tint(.blue)`), separate
-    /// from the existing `tint` field which controls effect intensity.
-    ///
-    /// Alpha controls blend strength. Default: transparent (disabled).
-    pub glass_tint_color: Color,
+    /// Tint laid over the finished blur, the way Apple's `.tint(.blue)`
+    /// colours a material. Alpha is the overlay's opacity.
+    /// Default: transparent (no tint).
+    pub tint: Color,
 }
 
 impl Default for BackdropConfig {
@@ -484,7 +484,7 @@ impl Default for BackdropConfig {
             algorithm: BlurAlgorithm::Kawase,
             vibrancy: 1.0,
             brightness: 0.0,
-            tint: Color::linear(1.0, 1.0, 1.0, 0.78),
+            effect_strength: 1.0,
             noise_intensity: 0.0,
             noise_stable: true,
             blue_noise: false,
@@ -499,7 +499,7 @@ impl Default for BackdropConfig {
             displacement_ior: 1.5,
             corner_smoothing: 0.0,
             glass_fill_color: Color::TRANSPARENT,
-            glass_tint_color: Color::TRANSPARENT,
+            tint: Color::TRANSPARENT,
         }
     }
 }
@@ -546,7 +546,7 @@ impl BackdropConfig {
             blur_radius: 20.0,
             vibrancy: 1.8,
             brightness: 0.05,
-            tint: Color::linear(1.0, 1.0, 1.0, 0.72),
+            effect_strength: 0.72,
             noise_intensity: 0.025,
             ..Default::default()
         }
@@ -561,7 +561,9 @@ impl BackdropConfig {
             blur_radius: 20.0,
             vibrancy: 1.6,
             brightness: -0.15,
-            tint: Color::linear(0.15, 0.15, 0.15, 0.85),
+            effect_strength: 0.85,
+            // The darkening that used to ride the effect mix as a 0.15 multiply.
+            tint: Color::linear(0.0, 0.0, 0.0, 0.72),
             noise_intensity: 0.03,
             ..Default::default()
         }
@@ -576,7 +578,7 @@ impl BackdropConfig {
             blur_radius: 30.0,
             vibrancy: 1.3,
             brightness: 0.0,
-            tint: Color::linear(1.0, 1.0, 1.0, 0.4),
+            effect_strength: 0.4,
             noise_intensity: 0.02,
             ..Default::default()
         }
@@ -591,7 +593,9 @@ impl BackdropConfig {
             blur_radius: 40.0,
             vibrancy: 1.5,
             brightness: -0.05,
-            tint: Color::linear(0.9, 0.9, 0.92, 0.9),
+            effect_strength: 0.9,
+            // The faint cool darkening that used to ride the effect mix.
+            tint: Color::linear(0.0, 0.0, 0.2, 0.09),
             noise_intensity: 0.035,
             ..Default::default()
         }
@@ -814,15 +818,30 @@ impl BackdropConfig {
         self
     }
 
-    /// Sets the tint color applied after blur.
+    /// Lays `color` over the finished blur; its alpha is the overlay's opacity.
     ///
     /// # Example
     /// ```ignore
     /// let config = BackdropConfig::default()
-    ///     .tint(Color::linear(1.0, 1.0, 1.0, 0.7));
+    ///     .tint(Color::linear(0.2, 0.4, 0.9, 0.3));
     /// ```
     pub fn tint(mut self, color: Color) -> Self {
         self.tint = color;
+        self
+    }
+
+    /// Sets how much of the material processing reaches the output; see
+    /// [`effect_strength`](Self::effect_strength). Clamped to `[0, 1]`.
+    pub fn effect_strength(mut self, strength: f32) -> Self {
+        self.effect_strength = strength.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Blends `color` over the blurred backdrop before any processing — the
+    /// semi-opaque body of a glass material; see
+    /// [`glass_fill_color`](Self::glass_fill_color).
+    pub fn glass_fill(mut self, color: Color) -> Self {
+        self.glass_fill_color = color;
         self
     }
 
@@ -909,14 +928,16 @@ impl BackdropConfig {
 
     /// Returns whether this configuration requires the material composite pipeline.
     ///
-    /// Material effects include non-default vibrancy, brightness, noise, or displacement.
-    /// When false, a simple blit is sufficient for compositing.
+    /// Material effects are non-default vibrancy, brightness, noise, displacement,
+    /// a glass fill, or a tint. When false the blur composites through a plain blit.
     #[inline]
     pub fn has_material_effects(&self) -> bool {
         (self.vibrancy - 1.0).abs() > 0.001
             || self.brightness.abs() > 0.001
             || self.noise_intensity > 0.001
             || self.displacement_shape > 0
+            || self.glass_fill_color.a > 0.001
+            || self.tint.a > 0.001
     }
 
     /// Returns the pipelines required to render this backdrop configuration.
@@ -948,12 +969,7 @@ impl BackdropConfig {
         }
 
         // Material pipeline needed for post-blur processing effects
-        let needs_material = self.vibrancy != 1.0
-            || self.brightness != 0.0
-            || self.noise_intensity > 0.0
-            || self.tint.a < 1.0; // Non-opaque tint requires material compositing
-
-        if needs_material {
+        if self.has_material_effects() {
             required.push(Pipeline::Material);
         }
 
@@ -988,19 +1004,19 @@ impl BackdropConfig {
         // Check for standard presets
         let is_frosted = (self.vibrancy - 1.8).abs() < 0.01
             && (self.brightness - 0.05).abs() < 0.01
-            && (self.tint.a - 0.72).abs() < 0.01;
+            && (self.effect_strength - 0.72).abs() < 0.01;
 
         let is_vibrant_dark = (self.vibrancy - 1.6).abs() < 0.01
             && (self.brightness - (-0.15)).abs() < 0.01
-            && (self.tint.a - 0.85).abs() < 0.01;
+            && (self.effect_strength - 0.85).abs() < 0.01;
 
         let is_ultra_thin = (self.vibrancy - 1.3).abs() < 0.01
             && (self.blur_radius - 30.0).abs() < 0.01
-            && (self.tint.a - 0.4).abs() < 0.01;
+            && (self.effect_strength - 0.4).abs() < 0.01;
 
         let is_thick = (self.vibrancy - 1.5).abs() < 0.01
             && (self.blur_radius - 40.0).abs() < 0.01
-            && (self.tint.a - 0.9).abs() < 0.01;
+            && (self.effect_strength - 0.9).abs() < 0.01;
 
         if is_frosted {
             "frosted_glass()"
@@ -1043,7 +1059,13 @@ impl BackdropConfig {
             self.vibrancy = material.backdrop_vibrancy;
         }
 
-        // Override tint if material has a non-default value (default is transparent)
+        // Override the effect strength when the material carries one (the
+        // flag, not a magic zero, says so — a strength of 0 is a real value).
+        if material.backdrop_flags & backdrop_flags::EFFECT_STRENGTH_SET != 0 {
+            self.effect_strength = material.backdrop_effect[0];
+        }
+
+        // Override the tint when the material has one (transparent = none).
         let tint = Color::linear(
             material.backdrop_tint[0],
             material.backdrop_tint[1],
@@ -1098,12 +1120,6 @@ impl BackdropConfig {
             vibrancy: material.backdrop_vibrancy,
             brightness: material.backdrop_brightness,
             noise_intensity: material.backdrop_noise,
-            tint: Color::linear(
-                material.backdrop_tint[0],
-                material.backdrop_tint[1],
-                material.backdrop_tint[2],
-                material.backdrop_tint[3],
-            ),
             displacement_shape: material.displacement_shape,
             displacement_strength: material.displacement_strength,
             displacement_edge_strength: material.displacement_edge_strength,
@@ -1115,12 +1131,17 @@ impl BackdropConfig {
                 material.backdrop_glass_fill_color[2],
                 material.backdrop_glass_fill_color[3],
             ),
-            glass_tint_color: Color::linear(
-                material.backdrop_glass_tint_color[0],
-                material.backdrop_glass_tint_color[1],
-                material.backdrop_glass_tint_color[2],
-                material.backdrop_glass_tint_color[3],
+            tint: Color::linear(
+                material.backdrop_tint[0],
+                material.backdrop_tint[1],
+                material.backdrop_tint[2],
+                material.backdrop_tint[3],
             ),
+            effect_strength: if material.backdrop_flags & backdrop_flags::EFFECT_STRENGTH_SET != 0 {
+                material.backdrop_effect[0]
+            } else {
+                Self::default().effect_strength
+            },
             noise_stable: material.backdrop_flags & backdrop_flags::NOISE_UNSTABLE == 0,
             blue_noise: material.backdrop_flags & backdrop_flags::BLUE_NOISE != 0,
             reduced_transparency: material.backdrop_flags & backdrop_flags::REDUCED_TRANSPARENCY
@@ -1403,8 +1424,8 @@ mod tests {
         let pipelines = config.required_pipelines();
         assert!(pipelines.contains(&Pipeline::Blit));
         assert!(pipelines.contains(&Pipeline::Kawase));
-        // Default has non-opaque tint (0.78 alpha), so needs Material
-        assert!(pipelines.contains(&Pipeline::Material));
+        // The default is a pure blur: no material processing to composite.
+        assert!(!pipelines.contains(&Pipeline::Material));
     }
 
     #[test]
@@ -1446,7 +1467,6 @@ mod tests {
             vibrancy: 1.0,
             brightness: 0.0,
             noise_intensity: 0.0,
-            tint: Color::linear(1.0, 1.0, 1.0, 1.0), // Opaque tint
             ..Default::default()
         };
         let pipelines = config.required_pipelines();
