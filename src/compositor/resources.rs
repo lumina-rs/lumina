@@ -344,10 +344,6 @@ impl AlphaMaskTarget {
             height,
         }
     }
-
-    fn fits(&self, width: u32, height: u32) -> bool {
-        self.width >= width && self.height >= height
-    }
 }
 
 /// Pool of reusable texture pairs for alpha mask rendering.
@@ -399,7 +395,15 @@ impl AlphaMaskTargetPool {
         (Self::next_power_of_2(width), Self::next_power_of_2(height))
     }
 
-    /// Acquires a target pair for the given dimensions.
+    /// Acquires a target pair for the given dimensions, sized exactly
+    /// [`texture_dims_for`](Self::texture_dims_for).
+    ///
+    /// Only a pooled target of that exact size is reused. A merely larger
+    /// one would do for the pixels, but the backdrop uniform prep addressed
+    /// the texture through `texture_dims_for` before this call, so handing
+    /// back a bigger leftover (a dropdown's mask, say) makes the composite
+    /// land at the wrong scale. Distinct sizes accumulate one target each,
+    /// bounded by the power-of-two buckets up to the viewport.
     ///
     /// Returns the index into active targets, or `None` if the limit is reached.
     pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
@@ -416,7 +420,7 @@ impl AlphaMaskTargetPool {
         let target = if let Some(idx) = self
             .available
             .iter()
-            .position(|t| t.fits(target_width, target_height))
+            .position(|t| t.width == target_width && t.height == target_height)
         {
             self.available.swap_remove(idx)
         } else {
@@ -1612,6 +1616,39 @@ mod tests {
         pool.reset();
         assert_eq!(pool.active.len(), 0);
         assert_eq!(pool.available.len(), 0);
+    }
+
+    /// A pooled target larger than the request must not be reused: the
+    /// backdrop uniform prep sizes its transform by `texture_dims_for` before
+    /// acquiring, so a bigger leftover would composite at the wrong scale
+    /// (the workshop's dropdown mask, then a small panel mask, tripped the
+    /// size assertion in the layer-target path).
+    #[test]
+    fn alpha_mask_pool_reuses_exact_bucket_only() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+
+        let large = pool.acquire(device, 500, 250).expect("large target");
+        assert_eq!((pool.get(large).width, pool.get(large).height), (512, 256));
+        pool.reset();
+
+        let small = pool.acquire(device, 128, 64).expect("small target");
+        assert_eq!(
+            (pool.get(small).width, pool.get(small).height),
+            AlphaMaskTargetPool::texture_dims_for(128, 64),
+            "a larger pooled target must not stand in for a smaller bucket"
+        );
+        assert_eq!(pool.available.len(), 1, "the large target stays pooled");
+        pool.reset();
+
+        let again = pool.acquire(device, 100, 60).expect("same bucket");
+        assert_eq!((pool.get(again).width, pool.get(again).height), (128, 64));
+        assert_eq!(
+            pool.available.len(),
+            1,
+            "the exact bucket is reused, not recreated"
+        );
     }
 
     // =========================================================================
