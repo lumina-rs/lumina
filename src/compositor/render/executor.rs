@@ -82,6 +82,9 @@ pub(crate) struct ExecutionContext<'a> {
     /// The cached plan may have stale source_rect values, so we pass fresh
     /// values here indexed by region index.
     pub blit_source_rects: Vec<[f32; 4]>,
+    /// Per-region destination rect in the blur slot, indexed by region: where
+    /// the scene copy lands at 1:1.
+    pub blit_dest_rects: Vec<[f32; 4]>,
     /// Dynamic physical rects for material composite (scissor position).
     ///
     /// The cached plan may have stale physical_rect values if regions moved.
@@ -223,6 +226,7 @@ impl Compositor {
                 radius,
                 filter_space,
                 progressive,
+                texel_scale,
             }) = &step.effect
             else {
                 continue;
@@ -247,6 +251,7 @@ impl Compositor {
                 && (entry.radius - *radius).abs() < f32::EPSILON
                 && entry.filter_space == *filter_space
                 && entry.progressive == *progressive
+                && (entry.texel_scale - *texel_scale).abs() < f32::EPSILON
                 && entry.source_rect == source_rect;
 
             if !params_match {
@@ -1090,6 +1095,18 @@ impl Compositor {
                     _ => *source_rect,
                 };
 
+                // A region capture is placed 1:1 inside its blur slot, so the
+                // copy's viewport is the slot, not the frame.
+                let (dest_rect, viewport) = match step_target {
+                    RenderTarget::RegionBlur { region, .. } => {
+                        let pool = resources
+                            .region_blur_pool
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        (ctx.blit_dest_rects.get(*region).copied(), pool.size())
+                    }
+                    _ => (None, (width, height)),
+                };
                 let clear = matches!(load_op, LoadOp::Clear(_));
                 resources.blit_pipeline.encode_copy_isolated(
                     encoder,
@@ -1098,13 +1115,14 @@ impl Compositor {
                     &BlitCopyParams {
                         source: &source_view,
                         target,
-                        viewport_width: width,
-                        viewport_height: height,
+                        viewport_width: viewport.0,
+                        viewport_height: viewport.1,
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear,
                         scissor_rect,
                         source_rect: effective_source_rect,
                         corner_radii: [0.0; 4],
+                        dest_rect,
                     },
                 );
             }
@@ -1114,6 +1132,7 @@ impl Compositor {
                 radius,
                 filter_space,
                 progressive,
+                texel_scale,
             } => {
                 // Extract region index from source (must be a RegionBlur target)
                 let region_index = match source {
@@ -1187,7 +1206,7 @@ impl Compositor {
                                         target: blur_b,
                                         width: blur_width,
                                         height: blur_height,
-                                        sigma: *radius,
+                                        sigma: *radius * *texel_scale,
                                         filter_space: *filter_space,
                                     },
                                 );
@@ -1199,7 +1218,7 @@ impl Compositor {
                                         target: blur_a,
                                         width: blur_width,
                                         height: blur_height,
-                                        sigma: *radius,
+                                        sigma: *radius * *texel_scale,
                                         filter_space: *filter_space,
                                     },
                                 );
@@ -1264,6 +1283,7 @@ impl Compositor {
                         filter_space: *filter_space,
                         source_rect: cache_source_rect,
                         progressive: *progressive,
+                        texel_scale: *texel_scale,
                     },
                 );
             }
@@ -1622,6 +1642,7 @@ mod tests {
                     radius: blur_radius,
                     filter_space: crate::backend::BlendSpace::Srgb,
                     progressive: None,
+                    texel_scale: 1.0,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1764,6 +1785,7 @@ mod tests {
                     radius: 50.0, // Large blur radius
                     filter_space: crate::backend::BlendSpace::Srgb,
                     progressive: None,
+                    texel_scale: 1.0,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1812,6 +1834,7 @@ mod tests {
                         radius: 10.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
                         progressive: None,
+                        texel_scale: 1.0,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -1944,6 +1967,7 @@ mod tests {
                     radius: 10.0,
                     filter_space: crate::backend::BlendSpace::Srgb,
                     progressive: None,
+                    texel_scale: 1.0,
                 }),
                 load_op: LoadOp::Load,
             };
@@ -2023,6 +2047,7 @@ mod tests {
                         radius: 20.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
                         progressive: None,
+                        texel_scale: 1.0,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2060,6 +2085,7 @@ mod tests {
             filter_space,
             source_rect,
             progressive: None,
+            texel_scale: 1.0,
         }
     }
 
@@ -2201,6 +2227,7 @@ mod tests {
                         radius: 20.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
                         progressive: None,
+                        texel_scale: 1.0,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -2234,6 +2261,7 @@ mod tests {
                         radius: 20.0,
                         filter_space: crate::backend::BlendSpace::Srgb,
                         progressive: None,
+                        texel_scale: 1.0,
                     }),
                     load_op: LoadOp::Load,
                 },

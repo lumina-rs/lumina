@@ -914,10 +914,6 @@ pub struct ExpandedRect {
     pub expanded: [f32; 4],
     /// Padding amount in logical pixels
     pub padding: f32,
-    /// UV offset to map from expanded rect back to original region
-    pub uv_offset: [f32; 2],
-    /// UV scale to map from expanded rect back to original region
-    pub uv_scale: [f32; 2],
 }
 
 impl ExpandedRect {
@@ -958,28 +954,16 @@ impl ExpandedRect {
         let expanded_y = (rect[1] - padding).max(0.0);
         let expanded_right = (rect[0] + rect[2] + padding).min(vw);
         let expanded_bottom = (rect[1] + rect[3] + padding).min(vh);
-        let expanded_w = expanded_right - expanded_x;
-        let expanded_h = expanded_bottom - expanded_y;
-
-        // Calculate actual padding that was applied (may be less at edges)
-        let actual_padding_left = rect[0] - expanded_x;
-        let actual_padding_top = rect[1] - expanded_y;
-
-        // UV offset: where in the expanded texture does the original region start
-        let uv_offset = [
-            actual_padding_left / expanded_w,
-            actual_padding_top / expanded_h,
-        ];
-
-        // UV scale: how much of the expanded texture is the original region
-        let uv_scale = [rect[2] / expanded_w, rect[3] / expanded_h];
 
         Self {
             original: rect,
-            expanded: [expanded_x, expanded_y, expanded_w, expanded_h],
+            expanded: [
+                expanded_x,
+                expanded_y,
+                expanded_right - expanded_x,
+                expanded_bottom - expanded_y,
+            ],
             padding,
-            uv_offset,
-            uv_scale,
         }
     }
 
@@ -996,10 +980,59 @@ impl ExpandedRect {
         ]
     }
 
-    /// Returns the UV rect for sampling from the blurred texture back to the original region.
-    ///
-    /// When compositing, we sample from the blurred expanded texture but only
-    /// output to the original region bounds.
+    /// Places this padded box in a blur slot at `texel_scale` slot texels per
+    /// logical pixel, anchored top-left. A box the slot cannot hold at that
+    /// scale is placed at the largest scale that fits, and the reduction is
+    /// logged, so the capture never overruns its slot.
+    pub fn place(&self, texel_scale: f32, slot: (u32, u32)) -> PlacedRegion {
+        let (sw, sh) = (slot.0.max(1) as f32, slot.1.max(1) as f32);
+        let [_, _, ew, eh] = self.expanded;
+        let fit = (sw / ew.max(1e-3)).min(sh / eh.max(1e-3));
+        let requested = texel_scale.max(1e-3);
+        let texel_scale = requested.min(fit);
+        if texel_scale < requested {
+            tracing::debug!(
+                requested,
+                placed = texel_scale,
+                expanded = ?self.expanded,
+                slot = ?slot,
+                "backdrop region capture reduced to fit its blur slot"
+            );
+        }
+        let pad_left = self.original[0] - self.expanded[0];
+        let pad_top = self.original[1] - self.expanded[1];
+        PlacedRegion {
+            dest_rect: [0.0, 0.0, ew * texel_scale, eh * texel_scale],
+            texel_scale,
+            uv_offset: [pad_left * texel_scale / sw, pad_top * texel_scale / sh],
+            uv_scale: [
+                self.original[2] * texel_scale / sw,
+                self.original[3] * texel_scale / sh,
+            ],
+        }
+    }
+}
+
+/// Where a region's padded box sits inside its blur slot: a 1:1 capture at
+/// `texel_scale` slot texels per logical pixel, anchored top-left, leaving
+/// the rest of the slot untouched. Every sigma that reaches a blur pass is
+/// `σ_logical × texel_scale`, and the composite reads the element through
+/// [`composite_uv_rect`](Self::composite_uv_rect).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedRegion {
+    /// The padded box's rect in slot pixels: `[0, 0, w, h]`.
+    pub dest_rect: [f32; 4],
+    /// Slot texels per logical pixel, after any reduction to fit.
+    pub texel_scale: f32,
+    /// Slot UV of the element's top-left (inside the padding).
+    pub uv_offset: [f32; 2],
+    /// Slot UV size of the element.
+    pub uv_scale: [f32; 2],
+}
+
+impl PlacedRegion {
+    /// The element's box inside the slot, `[u, v, w, h]` in slot UV: what the
+    /// composite samples to cover the region's own rect.
     pub fn composite_uv_rect(&self) -> [f32; 4] {
         [
             self.uv_offset[0],
@@ -1041,21 +1074,33 @@ impl ExpandedRect {
         let tw = self.uv_scale[0];
         let th = self.uv_scale[1];
 
-        // Calculate adjusted source_rect
         // The shader does: out.uv = source_rect.xy + base_uv * source_rect.zw
-        // We want: at scissor edges, UV = target UV edges
-        //
-        // At base_uv = (sx, sy): want out.uv = (tx, ty)
-        // At base_uv = (sx+sw, sy+sh): want out.uv = (tx+tw, ty+th)
-        //
-        // Solving: rw = tw / sw, rh = th / sh
-        //          rx = tx - sx * rw, ry = ty - sy * rh
+        // At base_uv = (sx, sy) we want (tx, ty); at (sx+sw, sy+sh) we want
+        // (tx+tw, ty+th). Solving: rw = tw / sw, rh = th / sh,
+        // rx = tx - sx * rw, ry = ty - sy * rh.
         let rw = if sw > 0.0001 { tw / sw } else { tw };
         let rh = if sh > 0.0001 { th / sh } else { th };
         let rx = tx - sx * rw;
         let ry = ty - sy * rh;
 
         [rx, ry, rw, rh]
+    }
+}
+
+/// How this frame's regions are placed in the blur pool: the slot size and
+/// the capture density every region shares.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotPlacement {
+    /// Slot texels per logical pixel: `scale_factor × capture_scale`.
+    pub texel_scale: f32,
+    /// The pool's slot size in texels.
+    pub slot: (u32, u32),
+}
+
+impl SlotPlacement {
+    /// Places `expanded` in the slot at this frame's density.
+    pub fn place(&self, expanded: &ExpandedRect) -> PlacedRegion {
+        expanded.place(self.texel_scale, self.slot)
     }
 }
 
@@ -1090,8 +1135,10 @@ mod tests {
         assert_eq!(expanded.expanded[1], 0.0);
 
         // UV offset should be 0 since no padding on left/top
-        assert_eq!(expanded.uv_offset[0], 0.0);
-        assert_eq!(expanded.uv_offset[1], 0.0);
+        // No padding was applied on the clamped sides, so the element starts
+        // at the slot's origin once placed.
+        let placed = expanded.place(1.0, (1024, 1024));
+        assert_eq!(placed.uv_offset, [0.0, 0.0]);
     }
 
     #[test]
@@ -1134,22 +1181,30 @@ mod tests {
     }
 
     #[test]
-    fn expanded_rect_composite_uv_consistency() {
-        // Verify that composite UV rect correctly maps back to original region
-        let rect = [100.0, 100.0, 200.0, 150.0];
-        let expanded = ExpandedRect::new(rect, 20.0, (800.0, 600.0));
-        let composite_uv = expanded.composite_uv_rect();
+    fn placed_region_maps_the_element_into_the_slot() {
+        // 100×50 element, σ 4 → padding 14: the padded box is 128×78 logical.
+        let expanded = ExpandedRect::new([100.0, 100.0, 100.0, 50.0], 4.0, (1000.0, 1000.0));
+        let placed = expanded.place(2.0, (512, 256));
+        assert_eq!(placed.texel_scale, 2.0);
+        assert_eq!(placed.dest_rect, [0.0, 0.0, 256.0, 156.0]);
+        // Element at (14, 14) logical inside the box → (28, 28) slot px.
+        assert!((placed.uv_offset[0] - 28.0 / 512.0).abs() < 1e-6);
+        assert!((placed.uv_offset[1] - 28.0 / 256.0).abs() < 1e-6);
+        assert!((placed.uv_scale[0] - 200.0 / 512.0).abs() < 1e-6);
+        assert!((placed.uv_scale[1] - 100.0 / 256.0).abs() < 1e-6);
+        let uv = placed.composite_uv_rect();
+        assert!(uv[0] + uv[2] <= 1.0 && uv[1] + uv[3] <= 1.0);
+    }
 
-        // UV offset + UV scale should map the original region
-        // within the expanded texture
-        assert!(composite_uv[0] >= 0.0); // x offset
-        assert!(composite_uv[1] >= 0.0); // y offset
-        assert!(composite_uv[2] > 0.0 && composite_uv[2] <= 1.0); // width scale
-        assert!(composite_uv[3] > 0.0 && composite_uv[3] <= 1.0); // height scale
-
-        // The sum of offset + scale should not exceed 1.0
-        assert!(composite_uv[0] + composite_uv[2] <= 1.001);
-        assert!(composite_uv[1] + composite_uv[3] <= 1.001);
+    #[test]
+    fn placed_region_shrinks_to_fit_its_slot() {
+        let expanded = ExpandedRect::new([0.0, 0.0, 400.0, 300.0], 0.0, (400.0, 300.0));
+        // 404×304 logical at 1.0 does not fit 200×150; the scale drops to fit.
+        let placed = expanded.place(1.0, (200, 150));
+        assert!(placed.texel_scale < 1.0);
+        assert!(placed.dest_rect[2] <= 200.0 && placed.dest_rect[3] <= 150.0);
+        // The element still occupies the same fraction of the placed box.
+        assert!((placed.uv_scale[0] * 200.0 / placed.texel_scale - 400.0).abs() < 1e-3);
     }
 
     #[test]
@@ -1212,10 +1267,13 @@ mod tests {
         assert!((expanded.expanded[3] - 600.0).abs() < 0.01);
 
         // UV offset should be 0 and scale should be 1
-        assert_eq!(expanded.uv_offset[0], 0.0);
-        assert_eq!(expanded.uv_offset[1], 0.0);
-        assert!((expanded.uv_scale[0] - 1.0).abs() < 0.01);
-        assert!((expanded.uv_scale[1] - 1.0).abs() < 0.01);
+        // No padding was applied on the clamped sides, so the element starts
+        // at the slot's origin once placed.
+        let placed = expanded.place(1.0, (1024, 1024));
+        assert_eq!(placed.uv_offset, [0.0, 0.0]);
+        // The element fills the whole placed box: 800×600 of a 1024² slot.
+        assert!((placed.uv_scale[0] * 1024.0 - 800.0).abs() < 0.01);
+        assert!((placed.uv_scale[1] * 1024.0 - 600.0).abs() < 0.01);
     }
 
     #[test]
@@ -1228,7 +1286,8 @@ mod tests {
         let scissor = [100.0, 100.0, 200.0, 200.0];
         let viewport = (800.0, 600.0);
 
-        let adjusted = expanded.adjusted_source_rect_for_scissor(scissor, viewport);
+        let placed = expanded.place(1.0, (1024, 1024));
+        let adjusted = placed.adjusted_source_rect_for_scissor(scissor, viewport);
 
         // The shader formula: out.uv = source_rect.xy + base_uv * source_rect.zw
         // Verify at scissor edges:
@@ -1248,7 +1307,7 @@ mod tests {
         );
 
         // Should map to composite UV rect
-        let composite = expanded.composite_uv_rect();
+        let composite = placed.composite_uv_rect();
 
         // Top-left should map to composite origin
         assert!(
@@ -1289,7 +1348,8 @@ mod tests {
         let scissor = [200.0, 200.0, 400.0, 400.0];
         let viewport = (1600.0, 1200.0); // physical viewport
 
-        let adjusted = expanded.adjusted_source_rect_for_scissor(scissor, viewport);
+        let placed = expanded.place(2.0, (2048, 2048));
+        let adjusted = placed.adjusted_source_rect_for_scissor(scissor, viewport);
 
         // Verify at scissor edges (in physical coords)
         let base_uv_tl = (200.0 / 1600.0, 200.0 / 1200.0);
@@ -1304,7 +1364,7 @@ mod tests {
             adjusted[1] + base_uv_br.1 * adjusted[3],
         );
 
-        let composite = expanded.composite_uv_rect();
+        let composite = placed.composite_uv_rect();
 
         assert!(
             (out_uv_tl.0 - composite[0]).abs() < 0.001,

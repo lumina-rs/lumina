@@ -1242,6 +1242,8 @@ pub struct BlurCacheEntry {
     pub source_rect: [f32; 4],
     /// The ramp the result was resolved with, if any.
     pub progressive: Option<crate::compositor::backdrop::ProgressiveBackdrop>,
+    /// Slot texels per logical pixel the blur ran at.
+    pub texel_scale: f32,
 }
 
 // ---------------------------------------------------------------------------

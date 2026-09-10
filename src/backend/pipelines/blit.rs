@@ -81,6 +81,9 @@ pub struct BlitCopyParams<'a> {
     /// Corner radii for SDF masking in physical pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Only used when scissor_rect is Some. Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// Destination rect in target pixels `[x, y, w, h]`; `None` fills the whole
+    /// target. A placed copy lands the source at 1:1 instead of stretching it.
+    pub dest_rect: Option<[f32; 4]>,
 }
 
 /// Parameters for a positioned blit operation.
@@ -597,8 +600,8 @@ impl BlitPipeline {
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             clip_rect,
             corner_radii,
-            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
-            viewport_size: [0.0, 0.0],
+            dest_rect: params.dest_rect.unwrap_or([0.0; 4]),
+            viewport_size: [params.viewport_width as f32, params.viewport_height as f32],
             opacity: 1.0,
             source_premultiplied: 0.0,
         };
@@ -684,7 +687,9 @@ impl BlitPipeline {
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
+        // Positioned mode is a 6-vertex quad; fullscreen is the 3-vertex triangle.
+        let vertices = if params.dest_rect.is_some() { 6 } else { 3 };
+        render_pass.draw(0..vertices, 0..1);
     }
 
     /// Encodes a fullscreen blit using the opaque (non-blending) pipeline.
@@ -727,8 +732,8 @@ impl BlitPipeline {
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             clip_rect,
             corner_radii,
-            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
-            viewport_size: [0.0, 0.0],
+            dest_rect: params.dest_rect.unwrap_or([0.0; 4]),
+            viewport_size: [params.viewport_width as f32, params.viewport_height as f32],
             opacity: 1.0,
             source_premultiplied: 0.0,
         };
@@ -812,7 +817,9 @@ impl BlitPipeline {
         render_pass.set_pipeline(&self.opaque_copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
+        // Positioned mode is a 6-vertex quad; fullscreen is the 3-vertex triangle.
+        let vertices = if params.dest_rect.is_some() { 6 } else { 3 };
+        render_pass.draw(0..vertices, 0..1);
     }
 
     /// Encodes a positioned blit pass.

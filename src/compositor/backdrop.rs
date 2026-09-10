@@ -369,27 +369,18 @@ pub struct ProgressiveBackdrop {
 }
 
 impl ProgressiveBackdrop {
-    /// The resolve geometry for a region whose padded box `expanded` is
-    /// stretched over a `pool_size` blur target.
-    ///
-    /// The blit stretches the expanded rect over the whole target, so a σ
-    /// given in logical pixels becomes `σ · sqrt(sx · sy)` target pixels —
-    /// the geometric mean of the two axes' stretch, the same isotropic
-    /// approximation the uniform blur passes make when they take the logical
-    /// radius as their kernel width.
+    /// The resolve geometry for a region placed in its blur slot: σ in slot
+    /// texels is the logical radius at the placement's density, and the
+    /// element box is where the placement put it.
     pub fn for_region(
         ramp: crate::api::BlurRamp,
         radius_logical: f32,
-        expanded: &crate::compositor::region_blur_pool::ExpandedRect,
-        pool_size: (u32, u32),
+        placed: &crate::compositor::region_blur_pool::PlacedRegion,
     ) -> Self {
-        let [_, _, ew, eh] = expanded.expanded;
-        let sx = pool_size.0 as f32 / ew.max(1.0);
-        let sy = pool_size.1 as f32 / eh.max(1.0);
         Self {
             ramp,
-            element_uv: expanded.composite_uv_rect(),
-            sigma_pool: radius_logical.max(0.0) * (sx * sy).sqrt(),
+            element_uv: placed.composite_uv_rect(),
+            sigma_pool: radius_logical.max(0.0) * placed.texel_scale,
         }
     }
 }
@@ -447,17 +438,13 @@ mod tests {
         // roomy viewport, so the expanded rect is 128×78.
         let expanded = ExpandedRect::new([100.0, 100.0, 100.0, 50.0], 4.0, (1000.0, 1000.0));
         assert_eq!(expanded.expanded, [86.0, 86.0, 128.0, 78.0]);
-        let p = super::ProgressiveBackdrop::for_region(
-            crate::api::BlurRamp::vertical(),
-            4.0,
-            &expanded,
-            (256, 156),
-        );
-        // The target is exactly twice the expanded rect on both axes.
+        let placed = expanded.place(2.0, (512, 256));
+        let p =
+            super::ProgressiveBackdrop::for_region(crate::api::BlurRamp::vertical(), 4.0, &placed);
         assert!((p.sigma_pool - 8.0).abs() < 1e-4, "{}", p.sigma_pool);
-        assert_eq!(p.element_uv, expanded.composite_uv_rect());
-        assert!((p.element_uv[0] - 14.0 / 128.0).abs() < 1e-6);
-        assert!((p.element_uv[2] - 100.0 / 128.0).abs() < 1e-6);
+        assert_eq!(p.element_uv, placed.composite_uv_rect());
+        assert!((p.element_uv[0] - 28.0 / 512.0).abs() < 1e-6);
+        assert!((p.element_uv[2] - 200.0 / 512.0).abs() < 1e-6);
     }
     use super::*;
 

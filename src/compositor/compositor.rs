@@ -1957,6 +1957,7 @@ impl Compositor {
                         tint: [1.0, 1.0, 1.0, 1.0],
                         scissor_rect: None,
                         corner_radii: [0.0; 4],
+                        dest_rect: None,
                         clear: false,
                         viewport_width: width,
                         viewport_height: height,
@@ -3877,6 +3878,7 @@ impl Compositor {
                 tint: [1.0, 1.0, 1.0, 1.0],
                 scissor_rect: None,
                 corner_radii: [0.0; 4],
+                dest_rect: None,
                 clear: false, // Load existing scene content
                 viewport_width: width,
                 viewport_height: height,
@@ -5095,6 +5097,8 @@ impl Compositor {
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
             if let Some(ref material_pipeline) = resources.material_pipeline
+                && let Ok(placement) =
+                    crate::compositor::render::backdrop_subpass::slot_placement(resources, scale)
                 && total_backdrop_regions > 0
             {
                 let (source_w, source_h) = self.state.physical_size;
@@ -5150,6 +5154,7 @@ impl Compositor {
                                     crate::compositor::render::backdrop_subpass::build_material_uniforms(
                                         region, scale, group_source_dims, time,
                                         rtt_transform.as_ref(),
+                                        placement,
                                     )
                                 })
                         })
@@ -8121,6 +8126,7 @@ impl Compositor {
                                 scissor_rect: None,
                                 source_rect: None,
                                 corner_radii: [0.0; 4],
+                                dest_rect: None,
                             },
                         );
                         persistent_view

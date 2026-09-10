@@ -42,7 +42,7 @@ use crate::backend::pipelines::{
 use crate::compositor::BlurAlgorithm;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
-use crate::compositor::region_blur_pool::ExpandedRect;
+use crate::compositor::region_blur_pool::{ExpandedRect, PlacedRegion, SlotPlacement};
 use crate::compositor::resources::{AlphaMaskTargetPool, CompositorResources};
 use crate::layout::FilterRegion;
 
@@ -176,17 +176,33 @@ impl RttCoordinateTransform {
     /// rects move and scale, the radii scale, and `source_rect` is re-anchored
     /// on the target-space scissor over the target viewport so the copy path's
     /// full-viewport UV map still lands the region on its slice of the blur.
-    fn apply(&self, geometry: CompositeGeometry, expanded: &ExpandedRect) -> CompositeGeometry {
+    fn apply(&self, geometry: CompositeGeometry, placed: &PlacedRegion) -> CompositeGeometry {
         let (tw, th) = self.target_dims;
         let anchor = self.rect_to_target(geometry.scissor_rect.map(|v| v as f32));
         let rs = self.radius_scale();
         CompositeGeometry {
-            source_rect: expanded.adjusted_source_rect_for_scissor(anchor, (tw as f32, th as f32)),
+            source_rect: placed.adjusted_source_rect_for_scissor(anchor, (tw as f32, th as f32)),
             scissor_rect: self.pixel_rect_to_target(geometry.scissor_rect),
             physical_rect: self.pixel_rect_to_target(geometry.physical_rect),
             corner_radii: geometry.corner_radii.map(|r| r * rs),
         }
     }
+}
+
+/// This frame's slot placement: the pool's slot size and the capture density
+/// (`scale_factor × the render targets' capture scale`).
+pub(crate) fn slot_placement(
+    resources: &CompositorResources,
+    scale_factor: f32,
+) -> Result<SlotPlacement, CompositorError> {
+    let pool = resources
+        .region_blur_pool
+        .as_ref()
+        .ok_or(CompositorError::NotInitialized)?;
+    Ok(SlotPlacement {
+        texel_scale: scale_factor * resources.render_targets.downsample_factor(),
+        slot: pool.size(),
+    })
 }
 
 /// Builds a [`MaterialUniforms`] for one backdrop region.
@@ -209,6 +225,7 @@ pub(crate) fn build_material_uniforms(
     source_dims_physical: (u32, u32),
     time: f32,
     rtt_transform: Option<&RttCoordinateTransform>,
+    placement: SlotPlacement,
 ) -> MaterialUniforms {
     let config = &region.config;
     let (source_w, source_h) = source_dims_physical;
@@ -222,7 +239,8 @@ pub(crate) fn build_material_uniforms(
         config.blur_radius,
         logical_size,
     );
-    let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, &expanded);
+    let placed = placement.place(&expanded);
+    let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, &placed);
 
     // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
     // centered at the region center. The shader counter-rotates frag_pos
@@ -231,11 +249,11 @@ pub(crate) fn build_material_uniforms(
     let mut clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
 
     if let Some(xform) = rtt_transform {
-        geometry = xform.apply(geometry, &expanded);
+        geometry = xform.apply(geometry, &placed);
         clip_rect = xform.rect_to_target(clip_rect);
     }
 
-    let composite_uv = expanded.composite_uv_rect();
+    let composite_uv = placed.composite_uv_rect();
 
     let mut uniform = MaterialUniforms::from_config(
         config.effect_strength,
@@ -402,9 +420,11 @@ pub(crate) fn run_backdrop_sub_pass(
     let (source_w_phys, source_h_phys) = source_dims_physical;
     let logical_width = source_w_phys as f32 / scale_factor;
     let logical_height = source_h_phys as f32 / scale_factor;
+    let placement = slot_placement(resources, scale_factor)?;
 
     for (region, region_index) in regions.iter().zip(indices.iter()) {
         encode_one_region(
+            placement,
             resources,
             device,
             queue,
@@ -428,6 +448,7 @@ pub(crate) fn run_backdrop_sub_pass(
 /// would otherwise dwarf the orchestration logic.
 #[allow(clippy::too_many_arguments)]
 fn encode_one_region(
+    placement: SlotPlacement,
     resources: &mut CompositorResources,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -453,6 +474,7 @@ fn encode_one_region(
     let aabb = region.aabb();
     let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
     let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, logical_size);
+    let placed = placement.place(&expanded);
 
     // Source UV rect in [0, 1] of the source texture (the scene). Since both
     // the rendered scene and this UV calculation use the *logical* viewport
@@ -495,6 +517,7 @@ fn encode_one_region(
             scissor_rect: None,
             source_rect: Some(source_uv),
             corner_radii: [0.0; 4],
+            dest_rect: Some(placed.dest_rect),
         },
     );
 
@@ -505,12 +528,12 @@ fn encode_one_region(
     // (and for Kawase/DualFilter) we fall through to Kawase. The
     // result-in-A/result-in-B distinction matters because the composite
     // samples the texture that the blur ended up in.
+    let sigma_slot = config.blur_radius * placed.texel_scale;
     let progressive = config.ramp.map(|ramp| {
         crate::compositor::backdrop::ProgressiveBackdrop::for_region(
             ramp,
             config.blur_radius,
-            &expanded,
-            (blur_w, blur_h),
+            &placed,
         )
     });
     let result_in_a = if let Some(progressive) = progressive {
@@ -539,7 +562,7 @@ fn encode_one_region(
                             target: &blur_b_view,
                             width: blur_w,
                             height: blur_h,
-                            sigma: config.blur_radius,
+                            sigma: sigma_slot,
                             filter_space: config.filter_space,
                         },
                     );
@@ -551,7 +574,7 @@ fn encode_one_region(
                             target: &blur_a_view,
                             width: blur_w,
                             height: blur_h,
-                            sigma: config.blur_radius,
+                            sigma: sigma_slot,
                             filter_space: config.filter_space,
                         },
                     );
@@ -601,14 +624,9 @@ fn encode_one_region(
     // Geometry is computed in physical pixels and then translated into the
     // target's local coordinate space if the target is an RTT. For Scene and
     // ScrollRtt the translation is a no-op (both use screen-space).
-    let geometry = compute_composite_geometry(
-        region,
-        scale_factor,
-        source_w_phys,
-        source_h_phys,
-        &expanded,
-    );
-    let (target_view, target_dims, geometry) = translate_for_target(target, geometry, &expanded);
+    let geometry =
+        compute_composite_geometry(region, scale_factor, source_w_phys, source_h_phys, &placed);
+    let (target_view, target_dims, geometry) = translate_for_target(target, geometry, &placed);
 
     // Dispatch to stencil or standard composite based on target variant.
     if let BackdropCompositeTarget::Scene {
@@ -815,7 +833,7 @@ fn compute_composite_geometry(
     scale: f32,
     source_w_phys: u32,
     source_h_phys: u32,
-    expanded: &ExpandedRect,
+    placed: &PlacedRegion,
 ) -> CompositeGeometry {
     let config = &region.config;
     // AABB for physical/scissor rect — must contain the entire rotated shape.
@@ -861,7 +879,7 @@ fn compute_composite_geometry(
         scissor_rect[2] as f32,
         scissor_rect[3] as f32,
     ];
-    let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(
+    let adjusted_source_rect = placed.adjusted_source_rect_for_scissor(
         scissor_rect_f,
         (source_w_phys as f32, source_h_phys as f32),
     );
@@ -893,7 +911,7 @@ fn compute_composite_geometry(
 fn translate_for_target<'a>(
     target: &BackdropCompositeTarget<'a>,
     geometry: CompositeGeometry,
-    expanded: &ExpandedRect,
+    placed: &PlacedRegion,
 ) -> (&'a wgpu::TextureView, (u32, u32), CompositeGeometry) {
     match target {
         BackdropCompositeTarget::Scene {
@@ -916,7 +934,7 @@ fn translate_for_target<'a>(
         BackdropCompositeTarget::Rtt { view, transform } => (
             view,
             transform.target_dims,
-            transform.apply(geometry, expanded),
+            transform.apply(geometry, placed),
         ),
         BackdropCompositeTarget::ScrollRtt {
             view,
@@ -1008,16 +1026,17 @@ mod tests {
     fn screen_geometry(
         region: &BackdropRegion,
         source: (u32, u32),
-    ) -> (CompositeGeometry, ExpandedRect) {
+    ) -> (CompositeGeometry, PlacedRegion) {
         let aabb = region.aabb();
         let expanded = ExpandedRect::new(
             [aabb.0, aabb.1, aabb.2, aabb.3],
             region.config.blur_radius,
             (source.0 as f32, source.1 as f32),
         );
+        let placed = expanded.place(1.0, source);
         (
-            compute_composite_geometry(region, 1.0, source.0, source.1, &expanded),
-            expanded,
+            compute_composite_geometry(region, 1.0, source.0, source.1, &placed),
+            placed,
         )
     }
 
@@ -1035,13 +1054,13 @@ mod tests {
             [6.0; 4],
             BackdropConfig::default(),
         );
-        let (screen, expanded) = screen_geometry(&region, (400, 300));
+        let (screen, placed) = screen_geometry(&region, (400, 300));
         let xform = RttCoordinateTransform {
             origin: (60.0, 50.0),
             pool_scale: (1.0, 1.0),
             target_dims: (160, 128),
         };
-        let target = xform.apply(screen, &expanded);
+        let target = xform.apply(screen, &placed);
 
         let [sx, sy, sw, sh] = screen.scissor_rect;
         assert_eq!(target.scissor_rect, [sx - 60, sy - 50, sw, sh]);
@@ -1070,9 +1089,9 @@ mod tests {
         }
         let top_left = sample_uv(&target, (sx - 60) as f32, (sy - 50) as f32, (160.0, 128.0));
         assert!(
-            close(top_left[0], expanded.uv_offset[0]) && close(top_left[1], expanded.uv_offset[1]),
+            close(top_left[0], placed.uv_offset[0]) && close(top_left[1], placed.uv_offset[1]),
             "scissor origin must sample the region's own slice of the blur: {top_left:?} vs {:?}",
-            expanded.uv_offset
+            placed.uv_offset
         );
     }
 

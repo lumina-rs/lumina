@@ -1061,6 +1061,7 @@ impl Compositor {
                 textures: request.textures,
                 damage: request.damage.copied(),
                 blit_source_rects: Vec::new(), // No backdrop regions in simple path
+                blit_dest_rects: Vec::new(),
                 composite_physical_rects: Vec::new(),
                 composite_scissor_rects: Vec::new(),
                 composite_source_rects: Vec::new(),
@@ -1171,6 +1172,7 @@ impl Compositor {
                 textures: request.textures,
                 damage: request.damage.copied(),
                 blit_source_rects: Vec::new(), // No backdrop regions in simple path
+                blit_dest_rects: Vec::new(),
                 composite_physical_rects: Vec::new(),
                 composite_scissor_rects: Vec::new(),
                 composite_source_rects: Vec::new(),
@@ -1579,6 +1581,7 @@ impl Compositor {
             textures: request.textures,
             damage: request.damage.copied(),
             blit_source_rects: Vec::new(), // No backdrop regions in feedback path
+            blit_dest_rects: Vec::new(),
             composite_physical_rects: Vec::new(),
             composite_scissor_rects: Vec::new(),
             composite_source_rects: Vec::new(),
@@ -2011,6 +2014,19 @@ impl Compositor {
             })
             .collect();
 
+        // Each region is captured 1:1 into its slot at this frame's density.
+        let placement = {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            backdrop_subpass::slot_placement(resources, scale)?
+        };
+        let placed_rects: Vec<_> = expanded_rects
+            .iter()
+            .map(|expanded| placement.place(expanded))
+            .collect();
+
         // Calculate position-dependent data for each region.
         // These are used both for uniforms AND for the ExecutionContext (to handle cached plans).
         let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
@@ -2031,7 +2047,7 @@ impl Compositor {
                     .enumerate()
                     .map(|(i, region)| {
                         let config = &region.config;
-                        let expanded = &expanded_rects[i];
+                        let placed = &placed_rects[i];
                         // Use AABB for scissor/physical rect (must contain entire rotated shape)
                         let (rx, ry, rw, rh) = region.aabb();
 
@@ -2075,7 +2091,7 @@ impl Compositor {
                             scissor_rect[2] as f32,
                             scissor_rect[3] as f32,
                         ];
-                        let adjusted_source_rect = expanded.adjusted_source_rect_for_scissor(
+                        let adjusted_source_rect = placed.adjusted_source_rect_for_scissor(
                             scissor_rect_f,
                             (width as f32, height as f32),
                         );
@@ -2085,7 +2101,7 @@ impl Compositor {
                             region.corner_radii[2] * scale,
                             region.corner_radii[3] * scale,
                         ];
-                        let composite_uv = expanded.composite_uv_rect();
+                        let composite_uv = placed.composite_uv_rect();
 
                         // Store position data for ExecutionContext
                         composite_physical_rects.push(physical_rect);
@@ -2188,6 +2204,7 @@ impl Compositor {
             .iter()
             .map(|expanded| expanded.source_uv_rect((logical_width, logical_height)))
             .collect();
+        let blit_dest_rects: Vec<[f32; 4]> = placed_rects.iter().map(|p| p.dest_rect).collect();
 
         // Build occlusion tracker for backdrop path — enables skipping blur passes
         // when foreground content fully covers a backdrop region.
@@ -2210,6 +2227,7 @@ impl Compositor {
             textures: request.textures,
             damage: request.damage.copied(),
             blit_source_rects,
+            blit_dest_rects,
             composite_physical_rects,
             composite_scissor_rects,
             composite_source_rects,
@@ -2620,6 +2638,7 @@ impl Compositor {
             textures: request.textures,
             damage: request.damage.copied(),
             blit_source_rects: Vec::new(), // No blur operations in solid backdrop path
+            blit_dest_rects: Vec::new(),
             composite_physical_rects: Vec::new(),
             composite_scissor_rects: Vec::new(),
             composite_source_rects: Vec::new(),

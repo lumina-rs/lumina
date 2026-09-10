@@ -172,6 +172,18 @@ impl Compositor {
 
         let mut steps = Vec::new();
 
+        // Every region is captured into its slot at this frame's density; a
+        // compositor without a pool cannot blur at all, so 1:1 into a
+        // viewport-sized slot stands in and the executor reports the real error.
+        let placement = self
+            .resources
+            .as_ref()
+            .and_then(|r| super::backdrop_subpass::slot_placement(r, scale).ok())
+            .unwrap_or(crate::compositor::region_blur_pool::SlotPlacement {
+                texel_scale: scale,
+                slot: (width, height),
+            });
+
         // Background to output
         steps.push(RenderStep {
             label: "Backdrop: Background to output",
@@ -206,25 +218,14 @@ impl Compositor {
 
             // Source UV rect for blitting from scene
             let source_uv = expanded.source_uv_rect((logical_width, logical_height));
-
-            // A ramped region resolves its blur against the pool target; the
-            // resolve geometry depends on that target's size.
-            let pool_size = self
-                .resources
-                .as_ref()
-                .and_then(|r| r.region_blur_pool.as_ref())
-                .map(|pool| pool.size());
-            let progressive = match (config.ramp, pool_size) {
-                (Some(ramp), Some(size)) => Some(
-                    crate::compositor::backdrop::ProgressiveBackdrop::for_region(
-                        ramp,
-                        config.blur_radius,
-                        &expanded,
-                        size,
-                    ),
-                ),
-                _ => None,
-            };
+            let placed = placement.place(&expanded);
+            let progressive = config.ramp.map(|ramp| {
+                crate::compositor::backdrop::ProgressiveBackdrop::for_region(
+                    ramp,
+                    config.blur_radius,
+                    &placed,
+                )
+            });
 
             // Blit scene region to blur target
             steps.push(RenderStep {
@@ -258,6 +259,7 @@ impl Compositor {
                     radius: config.blur_radius,
                     filter_space: config.filter_space,
                     progressive,
+                    texel_scale: placed.texel_scale,
                 }),
                 load_op: LoadOp::Load,
             });
@@ -303,7 +305,7 @@ impl Compositor {
                 scissor_rect[2] as f32,
                 scissor_rect[3] as f32,
             ];
-            let adjusted_source_rect = expanded
+            let adjusted_source_rect = placed
                 .adjusted_source_rect_for_scissor(scissor_rect_f, (width as f32, height as f32));
 
             // Physical corner radii

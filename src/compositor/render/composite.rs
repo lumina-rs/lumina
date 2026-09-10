@@ -97,6 +97,7 @@ pub(super) fn composite_region_standard(
                 scissor_rect: Some(geometry.physical_rect),
                 source_rect: Some(geometry.source_rect),
                 corner_radii: geometry.corner_radii,
+                dest_rect: None,
             },
         );
     }
@@ -307,6 +308,7 @@ pub(super) fn composite_region_adaptive(
                     scissor_rect: None,
                     source_rect: None,
                     corner_radii: [0.0; 4],
+                    dest_rect: None,
                 },
             );
         }

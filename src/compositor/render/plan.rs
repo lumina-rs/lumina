@@ -250,6 +250,9 @@ pub enum Effect {
         /// A ramped blur: the mip pyramid replaces `algorithm`, resolved at a
         /// per-pixel level of detail across the region.
         progressive: Option<crate::compositor::backdrop::ProgressiveBackdrop>,
+        /// Slot texels per logical pixel for this region's capture; `radius`
+        /// times this is the sigma the passes run at.
+        texel_scale: f32,
     },
     /// Apply feedback transform (zoom, rotation, warp, fade).
     ///
