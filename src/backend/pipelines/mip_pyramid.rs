@@ -1,0 +1,413 @@
+//! Mip-pyramid progressive blur: the GPU half of [`Filter::ProgressiveBlur`].
+//!
+//! A layer whose chain holds a progressive blur renders into a mip-chained
+//! target. [`encode_downsample_chain`](MipPyramidPipeline::encode_downsample_chain)
+//! fills levels `1..n` from level `0` with the 5-tap DualFilter kernel, and
+//! [`encode_resolve`](MipPyramidPipeline::encode_resolve) writes the blurred
+//! layer: per pixel, a [`BlurRamp`] value → Gaussian-equivalent σ → fractional
+//! level of detail → cubic B-spline reconstruction from the two nearest levels.
+//! Cost is one ⅓-area downsample chain plus nine bilinear taps per output pixel,
+//! independent of σ.
+//!
+//! Uniform buffers and bind groups are built per encode, for the reason the
+//! [`BlurPipeline`](super::BlurPipeline) documents: several passes share one
+//! command encoder and wgpu's deferred writes would clobber a shared buffer.
+//!
+//! [`Filter::ProgressiveBlur`]: crate::api::Filter::ProgressiveBlur
+
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+use crate::api::BlurRamp;
+use crate::backend::BlendSpace;
+
+/// Levels a progressive-blur pyramid may hold. Level 7 blurs to a
+/// Gaussian-equivalent σ of about 90 px, past [`MAX_PROGRESSIVE_SIGMA`] at
+/// any scale a display uses.
+///
+/// [`MAX_PROGRESSIVE_SIGMA`]: crate::api::MAX_PROGRESSIVE_SIGMA
+pub const MAX_PROGRESSIVE_LEVELS: u32 = 8;
+
+/// Measured multiplier on the pyramid's variance model.
+///
+/// Level `l ≥ 1` of the chain blurs with variance
+/// `PYRAMID_VARIANCE_SCALE · (7·4^l / 12 − 1/4)` base px²: the 5-tap
+/// downsample chain, bilinear half-texel straddling included, contributes
+/// `(4^l − 1) / 4`, the cubic B-spline reconstruction `4^l / 3` (the
+/// derivation sits above `level_variance` in `mip_pyramid.wgsl`). The constant
+/// absorbs what the closed form leaves out (odd-size level rounding, the
+/// discrete sampling of a narrow profile) and is pinned by the calibration
+/// test in `tests/visual/mip_pyramid.rs`.
+pub const PYRAMID_VARIANCE_SCALE: f32 = 0.984;
+
+/// Levels a `width × height` layer's pyramid gets: the full chain, capped at
+/// [`MAX_PROGRESSIVE_LEVELS`].
+pub fn pyramid_levels(width: u32, height: u32) -> u32 {
+    crate::backend::textures::calculate_mip_levels(width, height).clamp(1, MAX_PROGRESSIVE_LEVELS)
+}
+
+/// A mip-chained texture the pyramid passes read and write.
+#[derive(Clone, Copy)]
+pub struct PyramidTarget<'a> {
+    /// View over every level, for the resolve's `textureSampleLevel`.
+    pub view: &'a wgpu::TextureView,
+    /// One single-level view per mip; `level_views[0]` is the base.
+    pub level_views: &'a [wgpu::TextureView],
+    /// Base level width in pixels.
+    pub width: u32,
+    /// Base level height in pixels.
+    pub height: u32,
+}
+
+impl PyramidTarget<'_> {
+    fn level_dims(&self, level: u32) -> (u32, u32) {
+        ((self.width >> level).max(1), (self.height >> level).max(1))
+    }
+}
+
+/// Parameters for one resolve pass.
+pub struct PyramidResolveParams<'a> {
+    /// The pyramid to read, its levels already filled.
+    pub source: PyramidTarget<'a>,
+    /// Where the blurred layer lands: a single-level view the size of the base.
+    pub target: &'a wgpu::TextureView,
+    /// Where the blur ramps from sharp to soft, in element fractions.
+    pub ramp: BlurRamp,
+    /// The element box's top-left inside the target, in target pixels.
+    pub element_origin: [f32; 2],
+    /// The element box's size, in target pixels.
+    pub element_size: [f32; 2],
+    /// Gaussian-equivalent σ at ramp value 1, in target pixels.
+    pub sigma_px: f32,
+    /// The variance model's multiplier — [`PYRAMID_VARIANCE_SCALE`] except when
+    /// calibrating it.
+    pub variance_scale: f32,
+    /// Colour space the taps average in.
+    pub filter_space: BlendSpace,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct DownsampleUniforms {
+    texel_size: [f32; 2],
+    gamma_space: u32,
+    _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ResolveUniforms {
+    ramp_a: [f32; 4],
+    element: [f32; 4],
+    sigma_px: f32,
+    max_lod: f32,
+    variance_scale: f32,
+    ramp_kind: u32,
+    gamma_space: u32,
+    _pad: [u32; 3],
+}
+
+/// The downsample and resolve pipelines of a progressive blur.
+pub struct MipPyramidPipeline {
+    downsample: wgpu::RenderPipeline,
+    resolve: wgpu::RenderPipeline,
+    downsample_uniform_layout: wgpu::BindGroupLayout,
+    resolve_uniform_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    target_format: wgpu::TextureFormat,
+}
+
+impl MipPyramidPipeline {
+    /// Builds both passes for targets of `target_format`.
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Mip Pyramid Shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::backend::shaders::compose(include_str!("../shaders/mip_pyramid.wgsl"))
+                    .into(),
+            ),
+        });
+
+        let uniform_layout = |binding: u32, label: &str| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            })
+        };
+        let downsample_uniform_layout = uniform_layout(0, "Mip Pyramid Downsample Uniforms");
+        let resolve_uniform_layout = uniform_layout(1, "Mip Pyramid Resolve Uniforms");
+
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Mip Pyramid Texture Bind Group Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let make_pipeline = |uniforms: &wgpu::BindGroupLayout, entry: &str, label: &str| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(uniforms), Some(&texture_layout)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let downsample = make_pipeline(
+            &downsample_uniform_layout,
+            "fs_downsample",
+            "Mip Pyramid Downsample Pipeline",
+        );
+        let resolve = make_pipeline(
+            &resolve_uniform_layout,
+            "fs_resolve",
+            "Mip Pyramid Resolve Pipeline",
+        );
+
+        // Levels are addressed explicitly, so the mip filter never engages;
+        // clamping keeps the transparent padding halo as the edge value.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Mip Pyramid Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        Self {
+            downsample,
+            resolve,
+            downsample_uniform_layout,
+            resolve_uniform_layout,
+            texture_layout,
+            sampler,
+            target_format,
+        }
+    }
+
+    fn gamma_space(&self, filter_space: BlendSpace) -> u32 {
+        u32::from(
+            !BlendSpace::effective_filter_space(
+                filter_space,
+                BlendSpace::of_format(self.target_format),
+            )
+            .is_linear(),
+        )
+    }
+
+    fn texture_bind_group(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mip Pyramid Source Bind Group"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    fn uniform_bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        binding: u32,
+        contents: &[u8],
+        label: &str,
+    ) -> wgpu::BindGroup {
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
+    }
+
+    fn fullscreen_pass(
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        uniforms: &wgpu::BindGroup,
+        source: &wgpu::BindGroup,
+        label: &str,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, uniforms, &[]);
+        pass.set_bind_group(1, source, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Fills levels `1..n` of `target` from its base level, one pass per level.
+    pub fn encode_downsample_chain(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        target: PyramidTarget<'_>,
+        filter_space: BlendSpace,
+    ) {
+        let gamma_space = self.gamma_space(filter_space);
+        for level in 1..target.level_views.len() {
+            let (src_w, src_h) = target.level_dims(level as u32 - 1);
+            let uniforms = DownsampleUniforms {
+                texel_size: [1.0 / src_w as f32, 1.0 / src_h as f32],
+                gamma_space,
+                _pad: 0,
+            };
+            let uniform_group = self.uniform_bind_group(
+                device,
+                &self.downsample_uniform_layout,
+                0,
+                bytemuck::bytes_of(&uniforms),
+                "Mip Pyramid Downsample Uniforms",
+            );
+            let source_group = self.texture_bind_group(device, &target.level_views[level - 1]);
+            Self::fullscreen_pass(
+                encoder,
+                &target.level_views[level],
+                &self.downsample,
+                &uniform_group,
+                &source_group,
+                "Mip Pyramid Downsample Pass",
+            );
+        }
+    }
+
+    /// Writes the progressively blurred layer into `params.target`.
+    pub fn encode_resolve(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &PyramidResolveParams<'_>,
+    ) {
+        let (ramp_a, ramp_kind) = match params.ramp {
+            BlurRamp::Linear { from, to } => ([from[0], from[1], to[0], to[1]], 0),
+            BlurRamp::Radial {
+                center,
+                inner,
+                outer,
+            } => ([center[0], center[1], inner, outer], 1),
+        };
+        let levels = params.source.level_views.len().max(1) as f32;
+        let uniforms = ResolveUniforms {
+            ramp_a,
+            element: [
+                params.element_origin[0],
+                params.element_origin[1],
+                params.element_size[0].max(1.0),
+                params.element_size[1].max(1.0),
+            ],
+            sigma_px: params.sigma_px.max(0.0),
+            max_lod: levels - 1.0,
+            variance_scale: params.variance_scale.max(1e-3),
+            ramp_kind,
+            gamma_space: self.gamma_space(params.filter_space),
+            _pad: [0; 3],
+        };
+        let uniform_group = self.uniform_bind_group(
+            device,
+            &self.resolve_uniform_layout,
+            1,
+            bytemuck::bytes_of(&uniforms),
+            "Mip Pyramid Resolve Uniforms",
+        );
+        let source_group = self.texture_bind_group(device, params.source.view);
+        Self::fullscreen_pass(
+            encoder,
+            params.target,
+            &self.resolve,
+            &uniform_group,
+            &source_group,
+            "Mip Pyramid Resolve Pass",
+        );
+    }
+}

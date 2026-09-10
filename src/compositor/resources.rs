@@ -22,12 +22,20 @@ pub struct ViewTreeTarget {
     /// holds a reference to it. Dropping the texture would invalidate the view.
     #[allow(dead_code)]
     pub texture: wgpu::Texture,
-    /// View for reading/sampling from this target.
+    /// View over every mip level, for sampling. On a single-level target this
+    /// is also the render attachment; a mip-chained target must be drawn into
+    /// through one of [`level_views`](Self::level_views), because a colour
+    /// attachment covers exactly one level.
     pub view: wgpu::TextureView,
     /// Width in physical pixels.
     pub width: u32,
     /// Height in physical pixels.
     pub height: u32,
+    /// Number of mip levels (`1` for an ordinary target).
+    pub mip_levels: u32,
+    /// One single-level view per mip, `level_views[0]` being the base. The
+    /// pyramid downsample attaches level `i` while sampling level `i − 1`.
+    pub level_views: Vec<wgpu::TextureView>,
 }
 
 impl std::fmt::Debug for ViewTreeTarget {
@@ -40,13 +48,30 @@ impl std::fmt::Debug for ViewTreeTarget {
 }
 
 impl ViewTreeTarget {
-    /// Creates a new render target with the given dimensions.
+    /// Creates a new single-level render target with the given dimensions.
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
     ) -> Self {
+        Self::with_mip_levels(device, format, width, height, 1)
+    }
+
+    /// Creates a render target whose texture carries `mip_levels` levels, each
+    /// attachable through its own entry in [`level_views`](Self::level_views).
+    /// `mip_levels` is clamped to what the dimensions can hold.
+    pub fn with_mip_levels(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        mip_levels: u32,
+    ) -> Self {
+        let mip_levels = mip_levels.clamp(
+            1,
+            crate::backend::textures::calculate_mip_levels(width, height),
+        );
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ViewTree RTT Target"),
             size: wgpu::Extent3d {
@@ -54,7 +79,7 @@ impl ViewTreeTarget {
                 height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -63,12 +88,24 @@ impl ViewTreeTarget {
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let level_views = (0..mip_levels)
+            .map(|level| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("ViewTree RTT Target Level"),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
 
         Self {
             texture,
             view,
             width,
             height,
+            mip_levels,
+            level_views,
         }
     }
 
@@ -195,34 +232,42 @@ impl ViewTreeTargetPool {
         Some(index)
     }
 
-    /// Acquires a render target at the exact requested dimensions (no power-of-2 rounding).
+    /// Acquires a render target at the exact requested dimensions (no power-of-2
+    /// rounding) with exactly `mip_levels` levels.
     ///
     /// Use this when the render target must match the viewport exactly — e.g., content
     /// layers where the SDF shader's viewport uniform must agree with the texture size,
-    /// or the layer-filter arm's subtree RTT and blur ping-pongs.
+    /// or the layer-filter arm's subtree RTT and blur ping-pongs. A layer whose chain
+    /// holds a progressive blur asks for a mip chain; everything else passes `1`.
     pub fn acquire_exact(
         &mut self,
         device: &wgpu::Device,
         width: u32,
         height: u32,
+        mip_levels: u32,
     ) -> Option<usize> {
         if self.active.len() >= self.max_active {
             tracing::warn!(
                 max_active = self.max_active,
+                active = self.active.len(),
                 "ViewTreeTargetPool: max active targets reached, skipping RTT"
             );
             return None;
         }
 
-        // Try to find an exact-size match in the available pool
+        let mip_levels = mip_levels.clamp(
+            1,
+            crate::backend::textures::calculate_mip_levels(width, height),
+        );
+        // Try to find an exact match in the available pool
         let target = if let Some(idx) = self
             .available
             .iter()
-            .position(|t| t.width == width && t.height == height)
+            .position(|t| t.width == width && t.height == height && t.mip_levels == mip_levels)
         {
             self.available.swap_remove(idx)
         } else {
-            ViewTreeTarget::new(device, self.format, width, height)
+            ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)
         };
 
         let index = self.active.len();
@@ -455,8 +500,8 @@ use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, ColorMatrixPipeline, DropShadowPipeline, DualFilterPipeline,
-    FeedbackPipeline, KawasePipeline, MaskedBlitPipeline, MaterialPipeline, Pipeline,
-    PremultCompositePipeline, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline,
+    FeedbackPipeline, KawasePipeline, MaskedBlitPipeline, MaterialPipeline, MipPyramidPipeline,
+    Pipeline, PremultCompositePipeline, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline,
     StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::polygon_buffer::PolygonBuffer;
@@ -1230,6 +1275,12 @@ pub struct CompositorResources {
     /// shadow colour, and composites the untouched content OVER it. Lazily
     /// built at the compositor render format, beside `layer_filter_color`.
     pub layer_filter_shadow: Option<DropShadowPipeline>,
+
+    /// Mip-pyramid passes for a layer-filter chain's `ProgressiveBlur`
+    /// segments: a downsample chain over the working buffer's mip levels and
+    /// a per-pixel level-of-detail resolve. Lazily built at the compositor
+    /// render format, beside `layer_filter_shadow`.
+    pub layer_filter_pyramid: Option<MipPyramidPipeline>,
 
     /// Pool of render-format targets for the isolation arm. An
     /// [`IsolatedLayer`](crate::layout::IsolatedLayer) sum needs two exact-size

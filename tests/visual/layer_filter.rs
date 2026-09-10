@@ -19,7 +19,7 @@
 //! *with* it (plain + styled), is cache-folded, and stays correct across multiple
 //! filtered layers in one frame.
 
-use lumina::api::{Color, Filter, FilterChain, Quad};
+use lumina::api::{BlurRamp, Color, Filter, FilterChain, Quad};
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
 use lumina::testing::CompositorTestHarness;
 
@@ -1397,4 +1397,166 @@ fn multiple_filtered_text_layers_each_blur_independently() {
         0,
         "layer B's region must be unaffected by layer A — a shared uniform would clobber it"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Progressive blur through the compositor
+// ---------------------------------------------------------------------------
+
+/// The centred white square under a `ProgressiveBlur` with the given ramp.
+fn progressive_square(sigma: f32, ramp: BlurRamp) -> ClippedQuadGroup {
+    square_group(Some(FilterChain::new(Filter::progressive_blur(
+        sigma, ramp,
+    ))))
+}
+
+/// A vertical ramp leaves the bottom edge as hard as the unfiltered element and
+/// softens the top edge like a full `Blur`: background just below the bottom
+/// edge stays background, the row just inside stays white, while above the top
+/// edge a halo appears and the row just inside loses energy to it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn progressive_blur_softens_only_the_ramped_edge() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let filtered = harness
+        .render_clipped_groups(
+            &[
+                background_group(),
+                progressive_square(SIGMA, BlurRamp::vertical()),
+            ],
+            CLEAR,
+        )
+        .expect("render filtered");
+    let baseline = harness
+        .render_clipped_groups(&[background_group(), square_group(None)], CLEAR)
+        .expect("render baseline");
+
+    // Bottom edge (y = 56): sharp end of the ramp. Within a byte of the baseline
+    // two pixels outside and two pixels inside.
+    for y in [58u32, 54] {
+        let (fr, fg, fb, _) = px(&filtered, 40, y);
+        let (br, bg_, bb, _) = px(&baseline, 40, y);
+        assert!(
+            (fr as i32 - br as i32).abs() <= 2
+                && (fg as i32 - bg_ as i32).abs() <= 2
+                && (fb as i32 - bb as i32).abs() <= 2,
+            "y={y}: the sharp edge should match the baseline, got ({fr},{fg},{fb}) vs ({br},{bg_},{bb})"
+        );
+    }
+
+    // Top edge (y = 24): blurred end. A halo above, a dip just inside.
+    let (hr, _, _, _) = px(&filtered, 40, 22);
+    let (br, _, _, _) = px(&baseline, 40, 22);
+    assert!(
+        hr > br + 10,
+        "a halo should brighten y=22 above the top edge: {hr} vs {br}"
+    );
+    let (ir, _, _, _) = px(&filtered, 40, 26);
+    assert!(ir < 235, "the row inside the blurred edge should dim: {ir}");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_progressive_blur_vertical() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let [x, y, w, h] = SQ;
+    let square = Quad::new()
+        .at(x, y)
+        .size(w, h)
+        .corner_radii([6.0; 4])
+        .gradient(Color::srgb(1.0, 0.85, 0.3), Color::srgb(0.2, 0.5, 1.0))
+        .gradient_angle_degrees(90.0);
+    let mut group = plain(vec![square]);
+    group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::progressive_blur(SIGMA, BlurRamp::vertical())),
+        bounds: SQ,
+    });
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/progressive_blur_vertical",
+            &[background_group(), group],
+            CLEAR,
+        )
+        .expect("render progressive blur");
+    assert!(
+        result.matches,
+        "progressive blur (vertical) regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_progressive_blur_radial() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    // A 4×4 checker of small squares, sharp in the middle and dissolving outward.
+    let mut quads = Vec::new();
+    for row in 0..4 {
+        for col in 0..4 {
+            if (row + col) % 2 == 0 {
+                quads.push(
+                    Quad::new()
+                        .at(SQ[0] + col as f32 * 8.0, SQ[1] + row as f32 * 8.0)
+                        .size(8.0, 8.0)
+                        .color(Color::WHITE),
+                );
+            }
+        }
+    }
+    let mut group = plain(quads);
+    group.filter = Some(FilterRegion {
+        chain: FilterChain::new(Filter::progressive_blur(
+            SIGMA,
+            BlurRamp::radial([0.5, 0.5], 0.15, 0.6),
+        )),
+        bounds: SQ,
+    });
+    let result = harness
+        .render_clipped_groups_and_compare(
+            "layer_filter/progressive_blur_radial",
+            &[background_group(), group],
+            CLEAR,
+        )
+        .expect("render progressive blur");
+    assert!(
+        result.matches,
+        "progressive blur (radial) regressed: {:.2}% of pixels differ",
+        result.diff_percentage()
+    );
+}
+
+/// A static progressive blur hits the cross-frame cache like any other layer
+/// filter; moving the ramp is a new fingerprint and misses.
+#[test]
+#[ignore = "requires GPU backend"]
+fn progressive_blur_is_cached_until_the_ramp_moves() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let scene = |ramp| [background_group(), progressive_square(SIGMA, ramp)];
+
+    let frame1 = harness
+        .render_clipped_groups(&scene(BlurRamp::vertical()), CLEAR)
+        .expect("frame 1");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1)
+    );
+
+    let frame2 = harness
+        .render_clipped_groups(&scene(BlurRamp::vertical()), CLEAR)
+        .expect("frame 2");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0)
+    );
+    assert_eq!(frame1, frame2, "a cache hit reproduces the resolve exactly");
+
+    let moved = BlurRamp::linear([0.5, 1.0], [0.5, 0.3]);
+    let frame3 = harness
+        .render_clipped_groups(&scene(moved), CLEAR)
+        .expect("frame 3");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1)
+    );
+    assert_ne!(frame1, frame3, "a moved ramp renders differently");
 }

@@ -85,6 +85,7 @@ pub use a11y::{AccessibilityAttrs, Live, Role};
 pub use api::{
     AlignItems,
     BlendMode,
+    BlurRamp,
     CALLOUT_POINTER_HEIGHT_MIN,
     CALLOUT_POINTER_WIDTH_MIN,
     CALLOUT_POSITION_MAX,

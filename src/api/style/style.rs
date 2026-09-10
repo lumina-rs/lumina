@@ -12,7 +12,7 @@ use super::enums::{
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::style_override::{StyleOverride, lerp_array, lerp_f32};
-use crate::api::filter::{Filter, FilterChain};
+use crate::api::filter::{BlurRamp, Filter, FilterChain};
 
 /// Style properties for a view.
 ///
@@ -3214,12 +3214,85 @@ pub(crate) fn lerp_shadows(from: &[Shadow], to: &[Shadow], t: f32) -> Vec<Shadow
         .collect()
 }
 
-/// Interpolates two filter chains. A chain is an ordered mix of colour and
-/// spatial ops whose lengths and variants need not align, so there is no general
-/// element-wise blend; it swaps discretely at the midpoint. (Per-op
-/// interpolation — e.g. a single `Blur` σ — is a future refinement.)
+/// Interpolates two filter chains. Chains of equal length whose ops pairwise
+/// share a variant blend field-wise, so an animating blur radius or a moving
+/// progressive-blur ramp tweens; any other pair has no in-between and swaps
+/// discretely at the midpoint.
 pub(crate) fn lerp_filter_chain(from: &FilterChain, to: &FilterChain, t: f32) -> FilterChain {
-    if t < 0.5 { from.clone() } else { to.clone() }
+    let (a, b) = (from.filters(), to.filters());
+    if a.len() != b.len() {
+        return if t < 0.5 { from.clone() } else { to.clone() };
+    }
+    let mut blended = Vec::with_capacity(a.len());
+    for (fa, fb) in a.iter().zip(b) {
+        match lerp_filter(fa, fb, t) {
+            Some(f) => blended.push(f),
+            None => return if t < 0.5 { from.clone() } else { to.clone() },
+        }
+    }
+    FilterChain::from(blended).filter_space(if t < 0.5 {
+        from.filter_space
+    } else {
+        to.filter_space
+    })
+}
+
+/// Field-wise blend of two filters of the same variant, or `None` when the
+/// variants differ.
+fn lerp_filter(a: &Filter, b: &Filter, t: f32) -> Option<Filter> {
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    Some(match (*a, *b) {
+        (Filter::Brightness(x), Filter::Brightness(y)) => Filter::Brightness(mix(x, y)),
+        (Filter::Contrast(x), Filter::Contrast(y)) => Filter::Contrast(mix(x, y)),
+        (Filter::Saturate(x), Filter::Saturate(y)) => Filter::Saturate(mix(x, y)),
+        (Filter::Grayscale(x), Filter::Grayscale(y)) => Filter::Grayscale(mix(x, y)),
+        (Filter::Sepia(x), Filter::Sepia(y)) => Filter::Sepia(mix(x, y)),
+        (Filter::HueRotate(x), Filter::HueRotate(y)) => Filter::HueRotate(mix(x, y)),
+        (Filter::Invert(x), Filter::Invert(y)) => Filter::Invert(mix(x, y)),
+        (Filter::Blur(x), Filter::Blur(y)) => Filter::Blur(mix(x, y)),
+        (
+            Filter::ProgressiveBlur {
+                sigma: sa,
+                ramp: ra,
+            },
+            Filter::ProgressiveBlur {
+                sigma: sb,
+                ramp: rb,
+            },
+        ) => Filter::ProgressiveBlur {
+            sigma: mix(sa, sb),
+            ramp: BlurRamp::lerp(&ra, &rb, t),
+        },
+        (
+            Filter::DropShadow {
+                offset: oa,
+                blur: ba,
+                color: ca,
+            },
+            Filter::DropShadow {
+                offset: ob,
+                blur: bb,
+                color: cb,
+            },
+        ) => Filter::DropShadow {
+            offset: [mix(oa[0], ob[0]), mix(oa[1], ob[1])],
+            blur: mix(ba, bb),
+            color: ca.lerp(cb, t),
+        },
+        (Filter::ColorMatrix(ma), Filter::ColorMatrix(mb)) => {
+            let mut m = ma;
+            for (row, brow) in m.matrix.iter_mut().zip(mb.matrix) {
+                for (c, bc) in row.iter_mut().zip(brow) {
+                    *c = mix(*c, bc);
+                }
+            }
+            for (o, bo) in m.offset.iter_mut().zip(mb.offset) {
+                *o = mix(*o, bo);
+            }
+            Filter::ColorMatrix(m)
+        }
+        _ => return None,
+    })
 }
 
 /// Hashes a filter into the visual hash so a filter change re-renders (and, with
@@ -3257,6 +3330,10 @@ fn hash_filter(f: &Filter, hasher: &mut impl std::hash::Hasher) {
             offset[1].to_bits().hash(hasher);
             blur.to_bits().hash(hasher);
             hash_color(&color, hasher);
+        }
+        Filter::ProgressiveBlur { sigma, ramp } => {
+            sigma.to_bits().hash(hasher);
+            ramp.hash_params(hasher);
         }
     }
 }

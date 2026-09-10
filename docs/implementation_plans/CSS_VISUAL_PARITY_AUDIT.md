@@ -82,6 +82,7 @@ text-appearance stack (§5). The gaps are concentrated, not diffuse.
 | Multiple blur algorithms + selectable filter space | ✅➕ | `pipelines/{blur,kawase,dual_filter}.rs`, `config.filter_space` (`BlendSpace`) | gamma mode = browser blur |
 | Gamma-sRGB compositing opt-in (browser parity) | ✅➕ | `RendererConfig::css_compat_colors()`, `BlendSpace::of_format` | gel body reads browser (96,136,211) |
 | **Specular / Fresnel / dynamic lighting / surface FX** | ✅➕ | `materials.rs:1018,1040,1053,1080,1180` | PBR-ish optics; **not in CSS** |
+| **Progressive (variable-radius) blur**, content layer | ✅➕ | `Filter::ProgressiveBlur`, `pipelines/mip_pyramid.rs` | mip pyramid + per-pixel LOD; CSS has none, Core Animation only a private filter; `PROGRESSIVE_BLUR_PLAN.md` |
 
 ## 5. Blend, compositing, color, motion
 

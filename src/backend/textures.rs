@@ -1316,8 +1316,9 @@ pub struct TextureInfo {
     pub height: u32,
 }
 
-/// Calculates the number of mip levels for a texture.
-fn calculate_mip_levels(width: u32, height: u32) -> u32 {
+/// The full mip chain a `width × height` texture can hold: down to a 1×1
+/// level along the longer side.
+pub(crate) fn calculate_mip_levels(width: u32, height: u32) -> u32 {
     (width.max(height) as f32).log2().floor() as u32 + 1
 }
 

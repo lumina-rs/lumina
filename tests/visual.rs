@@ -174,6 +174,9 @@ mod filter_space;
 #[path = "visual/layer_filter.rs"]
 mod layer_filter;
 
+#[path = "visual/mip_pyramid.rs"]
+mod mip_pyramid;
+
 #[path = "visual/grid.rs"]
 mod grid;
 

@@ -1,7 +1,30 @@
 # Progressive Blur — Implementation Plan
 
-**Status:** PROPOSED (design of record, not started).
+**Status:** Phases 1–3 and 5 IMPLEMENTED (branch `progressive-blur`, 2026-09-10). Phase 4
+(backdrop ramp) remains gated as written.
 **Date:** 2026-09-10.
+
+> **As-built deltas from the plan below:**
+> - **σ ↔ level model.** The plan's `σ_k ≈ SIGMA_PER_LEVEL · (2^k − 1)` did not survive
+>   measurement. The shipped model is in *variance*: level `l ≥ 1` blurs with
+>   `PYRAMID_VARIANCE_SCALE · (7·4^l / 12 − 1/4)` px², derived from the 5-tap kernel's
+>   bilinear half-texel straddling (`0.75` texel² per axis per step, summing to
+>   `(4^l − 1)/4`) plus the cubic B-spline reconstruction's `4^l / 3`. Between integer
+>   levels the resolve mixes two images, and a mix of normalised kernels has the mix of
+>   their variances, so σ → LOD is piecewise linear in σ². Measured per-level scales
+>   were 0.958, 0.985, 0.998, 0.986, 1.004, 0.974 (levels 1–6); the constant is pinned at
+>   their mean, **0.984**, by `pyramid_levels_match_the_variance_model_within_the_pinned_scale`.
+> - **Level 0 is read exactly**, not bicubically: a B-spline through level 0 would soften
+>   by ~0.58 px and break acceptance criterion 2. The floor sample switches to a plain
+>   texel-centre fetch when the level is 0.
+> - **Pool budget** is expressed as `MAX_FILTERED_GROUPS × TARGETS_PER_GROUP` and the
+>   exhaustion warning names the group budget; the plan's "fix the comment" became a
+>   named constant.
+> - **Fitted σ at ramp value 1** (criterion 1): 1.98 / 4.01 / 7.93 / 15.9 / 31.7 for
+>   σ = 2 / 4 / 8 / 16 / 32, within 2% everywhere; the separable Gaussian reference
+>   itself fits 1.98 / 3.94 / 7.90 / 15.8 / 31.4 on the same bar. Test tolerance is 5%.
+> - The resolve uniform block carries `variance_scale` so the calibration test can drive
+>   the model at `1.0` and measure; the compositor always passes the constant.
 **Consumer:** the fold-transition blur in the lumina-ui iPhone-Duo capability demo (a live UI
 subtree whose blur ramps from sharp to soft across a moving line), and the iOS-style
 progressive blur under toolbars and tab bars that sit over scrolling content.
@@ -321,7 +344,7 @@ Goldens in `tests/visual/layer_filter.rs`: `layer_filter/progressive_blur_vertic
 (gradient bar plus text, vertical ramp), `layer_filter/progressive_blur_radial`, and a
 cache test asserting a static ramp hits on the second frame while a changed ramp misses.
 
-### Phase 4 — Backdrop ramp (toolbar case)
+### Phase 4 — Backdrop ramp (toolbar case) — NOT STARTED
 
 `BackdropRegion` gains `ramp: Option<BlurRamp>` (builder `with_ramp`). In
 `region_blur_pool.rs`, when a ramp is set the region's A/B textures are acquired with

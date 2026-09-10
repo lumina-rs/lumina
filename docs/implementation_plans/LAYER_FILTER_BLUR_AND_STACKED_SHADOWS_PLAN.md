@@ -822,8 +822,10 @@ voice; no as-built code or test backs them — treat each as unknown until verif
 3. **Vibrant text inside filters.** Stays unfiltered (it samples the live backdrop); logged in
    the text-in-filter block.
 4. **DualFilter pyramid for large σ (§5.8 decision table).** The separable Gaussian is exact
-   but O(σ) taps per pixel; the fast pyramid path needs a 4-channel-premult rewrite of its
-   `_linear` variants first. Performance, not correctness.
+   but O(σ) taps per pixel. The premultiplied pyramid now exists — `Filter::ProgressiveBlur`
+   builds a mip chain on the layer target and resolves it per pixel
+   (`pipelines/mip_pyramid.rs`, `PROGRESSIVE_BLUR_PLAN.md`); a uniform-σ fast path is that
+   resolve with a degenerate ramp, not yet wired to `Blur`. Performance, not correctness.
 
 **Unvalidated design claims (verify before relying on them):**
 5. **Nested filter layers — VERIFIED (2026-07-03): independent sibling layers, not composed.**

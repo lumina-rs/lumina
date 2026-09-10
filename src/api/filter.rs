@@ -7,9 +7,10 @@
 //! matrix + bias and runs in **one** GPU pass — that is what
 //! [`FilterChain::to_color_matrix`] computes.
 //!
-//! Spatial filters — [`Filter::Blur`] and [`Filter::DropShadow`] — live in this
-//! enum but are *markers*: they sample neighbouring pixels and need their own
-//! render-to-texture passes, so they have no colour-matrix form.
+//! Spatial filters — [`Filter::Blur`], [`Filter::ProgressiveBlur`], and
+//! [`Filter::DropShadow`] — live in this enum but are *markers*: they sample
+//! neighbouring pixels and need their own render-to-texture passes, so they have
+//! no colour-matrix form.
 //! [`FilterChain::segments`] splits a mixed chain into folded colour runs (one
 //! matrix pass each) and individual spatial passes; the layer-filter pipeline
 //! (Phase B) executes them. This module owns the colour-matrix maths and the
@@ -78,12 +79,170 @@ pub enum Filter {
         /// Shadow tint.
         color: Color,
     },
+    /// Blur whose radius varies across the element: sharp where the
+    /// [`BlurRamp`] reads 0, a Gaussian-equivalent σ of `sigma` px where it
+    /// reads 1, continuous in between. The iOS-style "progressive blur" under a
+    /// toolbar, or the fold-transition blur that softens toward a moving line.
+    /// Spatial; runs as a mip pyramid over the layer plus a per-pixel
+    /// level-of-detail resolve, so its cost does not depend on `sigma`.
+    ProgressiveBlur {
+        /// Gaussian-equivalent σ in px at ramp value 1 (clamped to
+        /// [`MAX_PROGRESSIVE_SIGMA`] by [`Filter::progressive_blur`]).
+        sigma: f32,
+        /// Where across the element the blur ramps from sharp to soft.
+        ramp: BlurRamp,
+    },
+}
+
+/// Upper bound on [`Filter::ProgressiveBlur`]'s `sigma`, in logical px. Level 7
+/// of the eight-level pyramid reaches roughly this radius at scale 1; larger
+/// values would clamp to the top level and stop growing.
+pub const MAX_PROGRESSIVE_SIGMA: f32 = 64.0;
+
+/// Where across an element a [`Filter::ProgressiveBlur`] ramps from sharp (0)
+/// to its full `sigma` (1).
+///
+/// Coordinates are fractions of the element's layout box — `[0, 0]` is the
+/// top-left corner, `[1, 1]` the bottom-right — so a ramp authored once reads
+/// the same on every size. The spatial-padding halo around the box extrapolates
+/// the ramp and clamps it, so blur that spills past the edge keeps the edge's
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlurRamp {
+    /// Ramp value = the pixel's projection onto the `from → to` segment,
+    /// clamped to `[0, 1]`: 0 at `from` and everything behind it, 1 at `to` and
+    /// everything beyond.
+    Linear {
+        /// The sharp end.
+        from: [f32; 2],
+        /// The fully blurred end.
+        to: [f32; 2],
+    },
+    /// Ramp value = `(distance from center − inner) / (outer − inner)`,
+    /// clamped — sharp inside `inner`, fully blurred outside `outer`. Radii are
+    /// fractions of the element's longer side, so rings are circles.
+    Radial {
+        /// Ring centre, as a fraction of the element box.
+        center: [f32; 2],
+        /// Radius inside which the content is sharp.
+        inner: f32,
+        /// Radius beyond which the blur is at its full `sigma`.
+        outer: f32,
+    },
+}
+
+impl BlurRamp {
+    /// Sharp along the bottom edge, fully blurred along the top — the ramp for
+    /// content under a toolbar at the top of a surface.
+    pub const fn vertical() -> Self {
+        BlurRamp::Linear {
+            from: [0.5, 1.0],
+            to: [0.5, 0.0],
+        }
+    }
+
+    /// Sharp along the left edge, fully blurred along the right.
+    pub const fn horizontal() -> Self {
+        BlurRamp::Linear {
+            from: [0.0, 0.5],
+            to: [1.0, 0.5],
+        }
+    }
+
+    /// A linear ramp from the sharp point `from` to the blurred point `to`.
+    pub const fn linear(from: [f32; 2], to: [f32; 2]) -> Self {
+        BlurRamp::Linear { from, to }
+    }
+
+    /// A radial ramp: sharp within `inner` of `center`, blurred beyond `outer`.
+    pub const fn radial(center: [f32; 2], inner: f32, outer: f32) -> Self {
+        BlurRamp::Radial {
+            center,
+            inner,
+            outer,
+        }
+    }
+
+    /// Folds the ramp's shape and parameters into `hasher` (floats by bit
+    /// pattern), for the same cache-identity purpose as [`Filter::hash_params`].
+    pub fn hash_params(&self, hasher: &mut impl Hasher) {
+        std::mem::discriminant(self).hash(hasher);
+        match self {
+            BlurRamp::Linear { from, to } => {
+                for v in from.iter().chain(to) {
+                    v.to_bits().hash(hasher);
+                }
+            }
+            BlurRamp::Radial {
+                center,
+                inner,
+                outer,
+            } => {
+                for v in center {
+                    v.to_bits().hash(hasher);
+                }
+                inner.to_bits().hash(hasher);
+                outer.to_bits().hash(hasher);
+            }
+        }
+    }
+
+    /// Interpolates two ramps of the same shape field-wise; ramps of different
+    /// shapes have no in-between and snap at the midpoint.
+    pub(crate) fn lerp(a: &Self, b: &Self, t: f32) -> Self {
+        fn mix(a: f32, b: f32, t: f32) -> f32 {
+            a + (b - a) * t
+        }
+        fn mix2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+            [mix(a[0], b[0], t), mix(a[1], b[1], t)]
+        }
+        match (a, b) {
+            (BlurRamp::Linear { from: f0, to: t0 }, BlurRamp::Linear { from: f1, to: t1 }) => {
+                BlurRamp::Linear {
+                    from: mix2(*f0, *f1, t),
+                    to: mix2(*t0, *t1, t),
+                }
+            }
+            (
+                BlurRamp::Radial {
+                    center: c0,
+                    inner: i0,
+                    outer: o0,
+                },
+                BlurRamp::Radial {
+                    center: c1,
+                    inner: i1,
+                    outer: o1,
+                },
+            ) => BlurRamp::Radial {
+                center: mix2(*c0, *c1, t),
+                inner: mix(*i0, *i1, t),
+                outer: mix(*o0, *o1, t),
+            },
+            _ => {
+                if t < 0.5 {
+                    *a
+                } else {
+                    *b
+                }
+            }
+        }
+    }
 }
 
 impl Filter {
+    /// A [`ProgressiveBlur`](Filter::ProgressiveBlur) reaching `sigma` px at the
+    /// ramp's blurred end, with `sigma` clamped to `[0, MAX_PROGRESSIVE_SIGMA]`.
+    pub fn progressive_blur(sigma: f32, ramp: BlurRamp) -> Self {
+        Filter::ProgressiveBlur {
+            sigma: sigma.clamp(0.0, MAX_PROGRESSIVE_SIGMA),
+            ramp,
+        }
+    }
+
     /// The [`ColorMatrix`] this filter represents, or `None` for a spatial op
-    /// ([`Blur`](Filter::Blur), [`DropShadow`](Filter::DropShadow)), which has no
-    /// colour-matrix form.
+    /// ([`Blur`](Filter::Blur), [`ProgressiveBlur`](Filter::ProgressiveBlur),
+    /// [`DropShadow`](Filter::DropShadow)), which has no colour-matrix form.
     pub fn as_color_matrix(self) -> Option<ColorMatrix> {
         Some(match self {
             Filter::Brightness(v) => ColorMatrix::brightness(v),
@@ -94,25 +253,40 @@ impl Filter {
             Filter::HueRotate(deg) => ColorMatrix::hue_rotate(deg),
             Filter::Invert(v) => ColorMatrix::invert(v),
             Filter::ColorMatrix(m) => m,
-            Filter::Blur(_) | Filter::DropShadow { .. } => return None,
+            Filter::Blur(_) | Filter::ProgressiveBlur { .. } | Filter::DropShadow { .. } => {
+                return None;
+            }
         })
     }
 
     /// Whether this is a spatial op (needs its own render pass) — a
-    /// [`Blur`](Filter::Blur) or [`DropShadow`](Filter::DropShadow).
+    /// [`Blur`](Filter::Blur), [`ProgressiveBlur`](Filter::ProgressiveBlur), or
+    /// [`DropShadow`](Filter::DropShadow).
     pub fn is_spatial(self) -> bool {
-        matches!(self, Filter::Blur(_) | Filter::DropShadow { .. })
+        matches!(
+            self,
+            Filter::Blur(_) | Filter::ProgressiveBlur { .. } | Filter::DropShadow { .. }
+        )
     }
 
     /// Gaussian σ in px for a spatial op, or `None` for a colour op. The CSS σ
     /// convention, stated once: `blur(r)` → σ = r (the `filter: blur` radius is
     /// the std-dev); `drop-shadow` `blur` → σ = blur/2 (the box-shadow blur
-    /// convention `drop-shadow` inherits).
+    /// convention `drop-shadow` inherits). A progressive blur reports its
+    /// full-ramp σ.
     pub fn sigma(self) -> Option<f32> {
         match self {
             Filter::Blur(r) => Some(r),
+            Filter::ProgressiveBlur { sigma, .. } => Some(sigma),
             Filter::DropShadow { blur, .. } => Some(blur / 2.0),
-            _ => None,
+            Filter::Brightness(_)
+            | Filter::Contrast(_)
+            | Filter::Saturate(_)
+            | Filter::Grayscale(_)
+            | Filter::Sepia(_)
+            | Filter::HueRotate(_)
+            | Filter::Invert(_)
+            | Filter::ColorMatrix(_) => None,
         }
     }
 
@@ -156,6 +330,10 @@ impl Filter {
                 for c in [color.r, color.g, color.b, color.a] {
                     c.to_bits().hash(hasher);
                 }
+            }
+            Filter::ProgressiveBlur { sigma, ramp } => {
+                sigma.to_bits().hash(hasher);
+                ramp.hash_params(hasher);
             }
         }
     }
@@ -259,10 +437,19 @@ impl FilterChain {
         })
     }
 
-    /// Whether the chain contains a spatial op ([`Filter::Blur`] /
-    /// [`Filter::DropShadow`]).
+    /// Whether the chain contains a spatial op ([`Filter::Blur`],
+    /// [`Filter::ProgressiveBlur`], [`Filter::DropShadow`]).
     pub fn has_spatial(&self) -> bool {
         self.filters.iter().any(|f| f.is_spatial())
+    }
+
+    /// Whether the chain contains a [`Filter::ProgressiveBlur`], whose resolve
+    /// samples a mip pyramid — the layer's scratch targets must then carry mip
+    /// levels.
+    pub fn needs_pyramid(&self) -> bool {
+        self.filters
+            .iter()
+            .any(|f| matches!(f, Filter::ProgressiveBlur { .. }))
     }
 
     /// Split the chain into executable [`FilterSegment`]s: maximal runs of
@@ -273,30 +460,39 @@ impl FilterChain {
         let mut out: Vec<FilterSegment> = Vec::new();
         let mut run: Option<ColorMatrix> = None;
         for &f in &self.filters {
-            if let Some(m) = f.as_color_matrix() {
-                // Fold this colour op into the in-progress run.
-                run = Some(run.map_or(m, |acc| acc.then(&m)));
-            } else {
-                // Spatial op: flush the colour run, then emit this op's segment.
-                if let Some(acc) = run.take() {
-                    out.push(FilterSegment::Color(acc));
+            let spatial = match f {
+                Filter::Blur(sigma) => FilterSegment::Blur(sigma),
+                Filter::ProgressiveBlur { sigma, ramp } => {
+                    FilterSegment::ProgressiveBlur { sigma, ramp }
                 }
-                match f {
-                    Filter::Blur(sigma) => out.push(FilterSegment::Blur(sigma)),
-                    Filter::DropShadow {
-                        offset,
-                        blur,
-                        color,
-                    } => out.push(FilterSegment::DropShadow {
-                        offset,
-                        blur,
-                        color,
-                    }),
-                    // `as_color_matrix` is `None` only for the spatial ops above;
-                    // a new spatial variant must be handled here too.
-                    _ => {}
+                Filter::DropShadow {
+                    offset,
+                    blur,
+                    color,
+                } => FilterSegment::DropShadow {
+                    offset,
+                    blur,
+                    color,
+                },
+                Filter::Brightness(_)
+                | Filter::Contrast(_)
+                | Filter::Saturate(_)
+                | Filter::Grayscale(_)
+                | Filter::Sepia(_)
+                | Filter::HueRotate(_)
+                | Filter::Invert(_)
+                | Filter::ColorMatrix(_) => {
+                    if let Some(m) = f.as_color_matrix() {
+                        run = Some(run.map_or(m, |acc| acc.then(&m)));
+                    }
+                    continue;
                 }
+            };
+            // Spatial op: flush the colour run, then emit this op's segment.
+            if let Some(acc) = run.take() {
+                out.push(FilterSegment::Color(acc));
             }
+            out.push(spatial);
         }
         if let Some(acc) = run.take() {
             out.push(FilterSegment::Color(acc));
@@ -319,7 +515,7 @@ impl FilterChain {
         let (mut l, mut t, mut r, mut b) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for &f in &self.filters {
             match f {
-                Filter::Blur(sigma) => {
+                Filter::Blur(sigma) | Filter::ProgressiveBlur { sigma, .. } => {
                     let h = 3.0 * sigma.max(0.0);
                     l += h;
                     t += h;
@@ -334,7 +530,14 @@ impl FilterChain {
                     t += h + (-oy).max(0.0);
                     b += h + oy.max(0.0);
                 }
-                _ => {}
+                Filter::Brightness(_)
+                | Filter::Contrast(_)
+                | Filter::Saturate(_)
+                | Filter::Grayscale(_)
+                | Filter::Sepia(_)
+                | Filter::HueRotate(_)
+                | Filter::Invert(_)
+                | Filter::ColorMatrix(_) => {}
             }
         }
         [l, t, r, b]
@@ -361,6 +564,13 @@ pub enum FilterSegment {
     Color(ColorMatrix),
     /// CSS `blur(σ)` — separable Gaussian; the stored value is σ in px.
     Blur(f32),
+    /// [`Filter::ProgressiveBlur`] — mip pyramid plus per-pixel LOD resolve.
+    ProgressiveBlur {
+        /// Gaussian-equivalent σ in px at ramp value 1.
+        sigma: f32,
+        /// Where the blur ramps from sharp to soft.
+        ramp: BlurRamp,
+    },
     /// CSS `drop-shadow` — content-alpha shadow; σ = `blur`/2.
     DropShadow {
         /// Shadow offset `[x, y]` in px.
@@ -967,5 +1177,76 @@ mod tests {
         let changed = Filter::Blur(2.0).then(Filter::Brightness(1.3));
         assert_eq!(hc(&base), hc(&base.clone()));
         assert_ne!(hc(&base), hc(&changed));
+    }
+
+    #[test]
+    fn progressive_blur_is_its_own_spatial_segment_with_blur_padding() {
+        let ramp = BlurRamp::vertical();
+        let chain = Filter::Brightness(1.2)
+            .then(Filter::progressive_blur(8.0, ramp))
+            .then(Filter::Blur(2.0));
+        let segments = chain.segments();
+        assert_eq!(segments.len(), 3);
+        assert!(matches!(segments[0], FilterSegment::Color(_)));
+        assert_eq!(
+            segments[1],
+            FilterSegment::ProgressiveBlur { sigma: 8.0, ramp }
+        );
+        assert_eq!(segments[2], FilterSegment::Blur(2.0));
+        assert!(chain.has_spatial());
+        assert!(chain.needs_pyramid());
+        assert!(!FilterChain::new(Filter::Blur(2.0)).needs_pyramid());
+        // 3σ per side for the progressive blur, plus the trailing blur's 3σ.
+        assert_eq!(chain.spatial_padding(), [30.0; 4]);
+        assert_eq!(Filter::progressive_blur(8.0, ramp).sigma(), Some(8.0));
+        assert!(
+            Filter::progressive_blur(8.0, ramp)
+                .as_color_matrix()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn progressive_blur_sigma_is_clamped() {
+        let too_big = Filter::progressive_blur(1000.0, BlurRamp::horizontal());
+        assert_eq!(too_big.sigma(), Some(MAX_PROGRESSIVE_SIGMA));
+        let negative = Filter::progressive_blur(-3.0, BlurRamp::horizontal());
+        assert_eq!(negative.sigma(), Some(0.0));
+    }
+
+    #[test]
+    fn progressive_blur_hash_sees_the_ramp() {
+        fn hc(c: &FilterChain) -> u64 {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            c.hash_params(&mut h);
+            h.finish()
+        }
+        let a = FilterChain::new(Filter::progressive_blur(8.0, BlurRamp::vertical()));
+        let b = FilterChain::new(Filter::progressive_blur(8.0, BlurRamp::horizontal()));
+        let c = FilterChain::new(Filter::progressive_blur(
+            8.0,
+            BlurRamp::radial([0.5, 0.5], 0.2, 0.8),
+        ));
+        assert_eq!(hc(&a), hc(&a.clone()));
+        assert_ne!(hc(&a), hc(&b));
+        assert_ne!(hc(&a), hc(&c));
+    }
+
+    #[test]
+    fn ramps_of_one_shape_blend_field_wise_and_mixed_shapes_snap() {
+        let a = BlurRamp::linear([0.0, 0.0], [1.0, 0.0]);
+        let b = BlurRamp::linear([0.0, 1.0], [1.0, 1.0]);
+        assert_eq!(
+            BlurRamp::lerp(&a, &b, 0.25),
+            BlurRamp::linear([0.0, 0.25], [1.0, 0.25])
+        );
+        let r0 = BlurRamp::radial([0.5, 0.5], 0.0, 1.0);
+        let r1 = BlurRamp::radial([0.5, 0.5], 0.4, 0.6);
+        assert_eq!(
+            BlurRamp::lerp(&r0, &r1, 0.5),
+            BlurRamp::radial([0.5, 0.5], 0.2, 0.8)
+        );
+        assert_eq!(BlurRamp::lerp(&a, &r0, 0.4), a);
+        assert_eq!(BlurRamp::lerp(&a, &r0, 0.6), r0);
     }
 }

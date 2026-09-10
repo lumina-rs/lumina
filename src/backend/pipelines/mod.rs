@@ -5,6 +5,7 @@
 //! - `blur`: Gaussian blur for backdrop blur effects
 //! - `kawase`: Kawase blur for fast, high-quality backdrop blur (~7× faster)
 //! - `dual_filter`: DualFilter blur for ultra-fast large-radius blur (~14× faster)
+//! - `mip_pyramid`: mip-chain downsample + per-pixel LOD resolve for progressive blur
 //! - `blit`: Full-screen texture copy/composite
 //! - `material`: Material composite with vibrancy, brightness, noise
 //! - `text`: Text rendering with texture atlas
@@ -38,6 +39,7 @@ mod dual_filter;
 mod feedback;
 mod kawase;
 mod material;
+mod mip_pyramid;
 mod region_index;
 mod registry;
 mod sdf;
@@ -65,6 +67,10 @@ pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, Kawase
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
     StencilCompositeParams, TemporalCompositeParams,
+};
+pub use mip_pyramid::{
+    MAX_PROGRESSIVE_LEVELS, MipPyramidPipeline, PYRAMID_VARIANCE_SCALE, PyramidResolveParams,
+    PyramidTarget, pyramid_levels,
 };
 pub use region_index::{
     RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError,

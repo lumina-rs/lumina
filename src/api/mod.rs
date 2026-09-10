@@ -64,7 +64,9 @@ pub use events::{
     PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
 };
 pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
-pub use filter::{ColorMatrix, Filter, FilterChain, FilterSegment};
+pub use filter::{
+    BlurRamp, ColorMatrix, Filter, FilterChain, FilterSegment, MAX_PROGRESSIVE_SIGMA,
+};
 pub(crate) use foreign_texture::ForeignTextureEntry;
 pub use foreign_texture::{ForeignComposite, ForeignTextureError, ForeignTextureId};
 pub use gesture::{DEFAULT_PAN_EDGE_WIDTH, PanAxis, PanEdge, PanGesture, PanPhase};

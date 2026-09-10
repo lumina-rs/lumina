@@ -610,6 +610,7 @@ impl Compositor {
                 layer_filter_composite: None,
                 layer_filter_color: None,
                 layer_filter_shadow: None,
+                layer_filter_pyramid: None,
                 blur_pipeline,
                 kawase_pipeline,
                 dual_filter_pipeline,
@@ -804,6 +805,7 @@ impl Compositor {
                 layer_filter_composite: None,
                 layer_filter_color: None,
                 layer_filter_shadow: None,
+                layer_filter_pyramid: None,
                 blur_pipeline: None,
                 kawase_pipeline: None,
                 dual_filter_pipeline: None,
@@ -1132,6 +1134,7 @@ impl Compositor {
             layer_filter_composite: None,
             layer_filter_color: None,
             layer_filter_shadow: None,
+            layer_filter_pyramid: None,
             blur_pipeline,
             kawase_pipeline,
             dual_filter_pipeline,
@@ -1692,6 +1695,7 @@ impl Compositor {
             layer_filter_composite: None,
             layer_filter_color: None,
             layer_filter_shadow: None,
+            layer_filter_pyramid: None,
             blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
             kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
             dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
@@ -7278,7 +7282,7 @@ impl Compositor {
                         resources
                             .isolation_pool
                             .as_mut()
-                            .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h))
+                            .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h, 1))
                     }
                 };
                 let Some(scratch_idx) = scratch_idx else {
@@ -7401,7 +7405,7 @@ impl Compositor {
                             resources
                                 .isolation_pool
                                 .as_mut()
-                                .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h))
+                                .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h, 1))
                         };
                         let Some(accumulation) = accumulation else {
                             tracing::warn!(
@@ -7545,10 +7549,13 @@ impl Compositor {
                 // boundary: a single stratum — a filter over a backdrop region (§5.5)
                 // is deferred and logged.
 
-                // Up to this many filtered groups per frame (×3 targets each: the
-                // subtree RTT plus two blur ping-pongs). Beyond it the group is skipped
-                // with a warning rather than rendered wrong.
-                const POOL_CAPACITY: usize = 12;
+                // Every filtered group takes three exact-size targets (the subtree
+                // RTT plus two ping-pongs), and the pool counts targets, so this many
+                // filtered groups fit in a frame. Beyond it the group is skipped with
+                // a warning rather than rendered wrong.
+                const MAX_FILTERED_GROUPS: usize = 4;
+                const TARGETS_PER_GROUP: usize = 3;
+                const POOL_CAPACITY: usize = MAX_FILTERED_GROUPS * TARGETS_PER_GROUP;
 
                 let device = self
                     .state
@@ -7620,7 +7627,24 @@ impl Compositor {
                                 render_format,
                             ));
                     }
+                    if chain.needs_pyramid() && resources.layer_filter_pyramid.is_none() {
+                        resources.layer_filter_pyramid =
+                            Some(crate::backend::pipelines::MipPyramidPipeline::new(
+                                &device,
+                                render_format,
+                            ));
+                    }
                 }
+
+                // A progressive blur resolves from a mip pyramid, so its layer's
+                // scratch targets carry the chain; every other chain works on one
+                // level. All three targets match, so the ping-pong rotation below
+                // never has to care which one a segment lands in.
+                let mip_levels = if chain.needs_pyramid() {
+                    crate::backend::pipelines::pyramid_levels(rtt_w, rtt_h)
+                } else {
+                    1
+                };
 
                 let cache_key = gr.filter_cache_key;
                 let frame_number = self.frame_number;
@@ -7647,14 +7671,15 @@ impl Compositor {
                                 "layer filter pool not initialized".into(),
                             )
                         })?;
-                        let rtt = pool.acquire_exact(&device, rtt_w, rtt_h);
-                        let ping = pool.acquire_exact(&device, rtt_w, rtt_h);
-                        let pong = pool.acquire_exact(&device, rtt_w, rtt_h);
+                        let rtt = pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels);
+                        let ping = pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels);
+                        let pong = pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels);
                         rtt.zip(ping).zip(pong).map(|((a, b), c)| (a, b, c))
                     };
                     let Some((rtt_idx, ping_idx, pong_idx)) = acquired else {
                         tracing::warn!(
                             rtt_size = ?(rtt_w, rtt_h),
+                            max_filtered_groups = MAX_FILTERED_GROUPS,
                             "layer filter pool exhausted; skipping filtered group"
                         );
                         gi += 1;
@@ -7662,7 +7687,7 @@ impl Compositor {
                     };
 
                     // Clone the views so the resources borrow drops before the passes.
-                    let (rtt_view, ping_view, pong_view) = {
+                    let bufs: [ScratchLayer; 3] = {
                         let resources = self
                             .resources
                             .as_ref()
@@ -7670,12 +7695,13 @@ impl Compositor {
                         let pool = resources.layer_filter_pool.as_ref().ok_or_else(|| {
                             CompositorError::RenderFailed("layer filter pool not available".into())
                         })?;
-                        (
-                            pool.get(rtt_idx).view.clone(),
-                            pool.get(ping_idx).view.clone(),
-                            pool.get(pong_idx).view.clone(),
-                        )
+                        [
+                            ScratchLayer::of(pool.get(rtt_idx)),
+                            ScratchLayer::of(pool.get(ping_idx)),
+                            ScratchLayer::of(pool.get(pong_idx)),
+                        ]
                     };
+                    let rtt_view = bufs[0].base.clone();
 
                     // --- Pass 1: render the subtree content into the RTT, stratum by stratum ---
                     // viewport_offset shifts screen coords into RTT-local space (the
@@ -7844,7 +7870,6 @@ impl Compositor {
                     // walks rtt → ping → pong exactly as before. The per-encode uniform
                     // isolation lets multiple stages (and multiple filtered groups) in
                     // one frame keep their own params under wgpu's deferred writes.
-                    let bufs = [rtt_view.clone(), ping_view.clone(), pong_view.clone()];
                     let mut cur = 0usize;
                     for segment in &segments {
                         match segment {
@@ -7865,8 +7890,8 @@ impl Compositor {
                                     encoder,
                                     &device,
                                     &crate::backend::pipelines::BlurPassParams {
-                                        source: &bufs[cur],
-                                        target: &bufs[mid],
+                                        source: &bufs[cur].base,
+                                        target: &bufs[mid].base,
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
@@ -7877,8 +7902,8 @@ impl Compositor {
                                     encoder,
                                     &device,
                                     &crate::backend::pipelines::BlurPassParams {
-                                        source: &bufs[mid],
-                                        target: &bufs[out],
+                                        source: &bufs[mid].base,
+                                        target: &bufs[out].base,
                                         width: rtt_w,
                                         height: rtt_h,
                                         sigma: sigma_px,
@@ -7910,14 +7935,59 @@ impl Compositor {
                                     encoder,
                                     &device,
                                     &crate::backend::pipelines::ColorMatrixParams {
-                                        source: &bufs[cur],
-                                        target: &bufs[target],
+                                        source: &bufs[cur].base,
+                                        target: &bufs[target].base,
                                         matrix,
                                         clear: true,
                                         filter_space: chain.filter_space,
                                     },
                                 );
                                 cur = target;
+                            }
+                            crate::api::FilterSegment::ProgressiveBlur { sigma, ramp } => {
+                                // Build the working buffer's own mip chain, then resolve
+                                // into the next target at a level of detail chosen per
+                                // pixel by the ramp. The ramp is authored in element
+                                // fractions; the element sits inside the padded RTT at
+                                // the spatial-padding offset.
+                                let out = (cur + 1) % bufs.len();
+                                let resources = self
+                                    .resources
+                                    .as_ref()
+                                    .ok_or(CompositorError::NotInitialized)?;
+                                let pyramid =
+                                    resources.layer_filter_pyramid.as_ref().ok_or_else(|| {
+                                        CompositorError::RenderFailed(
+                                            "layer filter pyramid pipeline not initialized".into(),
+                                        )
+                                    })?;
+                                let source = bufs[cur].pyramid(rtt_w, rtt_h);
+                                pyramid.encode_downsample_chain(
+                                    encoder,
+                                    &device,
+                                    source,
+                                    chain.filter_space,
+                                );
+                                let [bx, by, bw, bh] = filter_region.bounds;
+                                pyramid.encode_resolve(
+                                    encoder,
+                                    &device,
+                                    &crate::backend::pipelines::PyramidResolveParams {
+                                        source,
+                                        target: &bufs[out].base,
+                                        ramp: *ramp,
+                                        element_origin: [
+                                            bx * scale - origin_x,
+                                            by * scale - origin_y,
+                                        ],
+                                        element_size: [bw * scale, bh * scale],
+                                        sigma_px: sigma * scale,
+                                        variance_scale:
+                                            crate::backend::pipelines::PYRAMID_VARIANCE_SCALE,
+                                        filter_space: chain.filter_space,
+                                    },
+                                );
+                                cur = out;
                             }
                             crate::api::FilterSegment::DropShadow {
                                 offset,
@@ -7955,8 +8025,8 @@ impl Compositor {
                                         encoder,
                                         &device,
                                         &crate::backend::pipelines::BlurPassParams {
-                                            source: &bufs[cur],
-                                            target: &bufs[target],
+                                            source: &bufs[cur].base,
+                                            target: &bufs[target].base,
                                             width: rtt_w,
                                             height: rtt_h,
                                             sigma: sigma_px,
@@ -7967,8 +8037,8 @@ impl Compositor {
                                         encoder,
                                         &device,
                                         &crate::backend::pipelines::BlurPassParams {
-                                            source: &bufs[target],
-                                            target: &bufs[out],
+                                            source: &bufs[target].base,
+                                            target: &bufs[out].base,
                                             width: rtt_w,
                                             height: rtt_h,
                                             sigma: sigma_px,
@@ -7993,9 +8063,9 @@ impl Compositor {
                                     encoder,
                                     &device,
                                     &crate::backend::pipelines::DropShadowParams {
-                                        blurred: &bufs[blurred],
-                                        content: &bufs[cur],
-                                        target: &bufs[target],
+                                        blurred: &bufs[blurred].base,
+                                        content: &bufs[cur].base,
+                                        target: &bufs[target].base,
                                         width: rtt_w,
                                         height: rtt_h,
                                         offset: [offset[0] * scale, offset[1] * scale],
@@ -8007,7 +8077,7 @@ impl Compositor {
                             }
                         }
                     }
-                    let current = bufs[cur].clone();
+                    let current = bufs[cur].base.clone();
 
                     // Persist the finished layer for later frames (keyed groups only):
                     // copy the blurred result into a cross-frame cache texture, which
@@ -12500,6 +12570,34 @@ fn render_text_groups_to_target(
 /// Encodes a pass that clears `view` to transparent black and draws nothing —
 /// how an offscreen layer is initialised when its first content pass is not
 /// the first thing written into it.
+/// The views the layer-filter arm needs of one scratch target: the base level to
+/// draw into and sample from, and — for a chain with a progressive blur — the
+/// whole mip chain the pyramid passes read and write.
+struct ScratchLayer {
+    base: wgpu::TextureView,
+    all: wgpu::TextureView,
+    levels: Vec<wgpu::TextureView>,
+}
+
+impl ScratchLayer {
+    fn of(target: &crate::compositor::resources::ViewTreeTarget) -> Self {
+        Self {
+            base: target.level_views[0].clone(),
+            all: target.view.clone(),
+            levels: target.level_views.clone(),
+        }
+    }
+
+    fn pyramid(&self, width: u32, height: u32) -> crate::backend::pipelines::PyramidTarget<'_> {
+        crate::backend::pipelines::PyramidTarget {
+            view: &self.all,
+            level_views: &self.levels,
+            width,
+            height,
+        }
+    }
+}
+
 fn clear_to_transparent(
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,

@@ -510,6 +510,10 @@ name = "alpha_mask_demo"
 path = "examples/effects/alpha_mask_demo.rs"
 
 [[example]]
+name = "progressive_blur_demo"
+path = "examples/effects/progressive_blur_demo.rs"
+
+[[example]]
 name = "pinch_zoom_demo"
 path = "examples/effects/pinch_zoom_demo.rs"
 
