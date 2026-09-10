@@ -1,6 +1,6 @@
 # Backdrop Config Semantics — Implementation Plan
 
-**Status:** ✅ IMPLEMENTED, changes A, B and C (lumina `backdrop-semantics` branch, 2026-09-10).
+**Status:** ✅ IMPLEMENTED, all phases (merged to `main` 2026-09-10; lumina-ui consumers updated the same day).
 **Date:** 2026-09-10.
 
 > **As-built deltas from the plan below:**
