@@ -483,3 +483,83 @@ fn high_z_back_text_stays_in_layer_both_paths() {
         assert_no_back_text_bleed(&pixels);
     }
 }
+
+// =============================================================================
+// Regression: a screen composites whether or not it owns quads. A screen whose
+// only content is text (or whose quads were lifted into the shared-element
+// phase) contributes no quad group, so counting the compositor's screen phases
+// from the groups alone left it with no phase — the clipped path then indexed
+// the text plan past its end for the top screen and silently dropped both
+// screens' glyphs.
+// =============================================================================
+
+/// A screen with no background and no quads at all: one white label, pushed
+/// `top` logical pixels down so the two screens' text occupies disjoint bands.
+fn text_only_screen(label: &str, top: f32) -> ViewTree {
+    let view = View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .padding_top(top)
+                .padding_left(20.0)
+        })
+        .child(
+            View::new()
+                .text(label)
+                .font_size(40.0)
+                .text_color(Color::WHITE),
+        );
+    ViewTree::new(view).expect("text-only screen tree")
+}
+
+/// The brightest pixel in the horizontal band `y ∈ [y0, y1)`, as (r, g, b).
+fn brightest_in_band(pixels: &[u8], y0: u32, y1: u32) -> (u8, u8, u8) {
+    let mut best = (0u8, 0u8, 0u8);
+    for y in y0..y1 {
+        for x in 0..W {
+            let p = px(pixels, x, y);
+            if u32::from(p.0) + u32::from(p.1) + u32::from(p.2)
+                > u32::from(best.0) + u32::from(best.1) + u32::from(best.2)
+            {
+                best = p;
+            }
+        }
+    }
+    best
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_text_only_screens_both_draw_their_text() {
+    let mut ctx = ctx();
+    let mut main = empty_main();
+    let mut outgoing = text_only_screen("OUTGOING", 30.0);
+    let mut incoming = text_only_screen("INCOMING", 190.0);
+    layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+
+    // A cross-dissolve: both screens sit at their laid-out position, so each
+    // one's band is exactly where its label was laid out.
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::Fade,
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+
+    let (r, g, b) = brightest_in_band(&pixels, 30, 90);
+    assert!(
+        r > 100 && g > 100 && b > 100,
+        "outgoing text-only screen drew no glyphs; brightest was ({r},{g},{b})"
+    );
+    let (r, g, b) = brightest_in_band(&pixels, 190, 250);
+    assert!(
+        r > 100 && g > 100 && b > 100,
+        "incoming text-only screen drew no glyphs; brightest was ({r},{g},{b})"
+    );
+}

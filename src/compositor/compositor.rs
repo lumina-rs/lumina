@@ -4341,10 +4341,17 @@ impl Compositor {
             .map(|i| i + 1)
             .max()
             .unwrap_or(0);
+        // Screen layers are the exception to counting from groups alone: a
+        // screen composites whether or not it owns quads (a text-only screen,
+        // or one whose only quads were lifted into the shared-element phase),
+        // and the screen loop indexes the text plan by `composite.layer`. So
+        // the count is the union — every layer that will composite, plus any
+        // layer the groups name.
         let num_screen_layers = groups
             .iter()
             .filter(|g| !g.quads.is_empty() || g.filter.is_some())
             .filter_map(|g| g.screen_layer)
+            .chain(screen_composites.iter().map(|c| c.layer))
             .map(|l| l as usize + 1)
             .max()
             .unwrap_or(0);
