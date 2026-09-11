@@ -90,7 +90,7 @@ AI-generated code is welcome. The bar is the same as for any contribution: clear
 
 4. **Golden image tests for visual changes.** Lumina's rendering pipeline has visual regression tests. If your change affects rendering output:
    - Add or update golden image tests
-   - Run `GOLDEN_UPDATE=1 cargo test --features testing` to generate baselines
+   - Run `UPDATE_GOLDEN=1 cargo test --features testing` to generate baselines
    - Visually inspect the output — pixel-perfect correctness matters for a rendering engine
    - Include baseline images in the PR
 
@@ -240,7 +240,7 @@ cargo test
 cargo test --features testing
 
 # Update golden baselines
-GOLDEN_UPDATE=1 cargo test --features testing
+UPDATE_GOLDEN=1 cargo test --features testing
 
 # Verify minimal builds
 cargo check --no-default-features

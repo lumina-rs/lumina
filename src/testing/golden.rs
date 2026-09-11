@@ -315,7 +315,7 @@ impl GoldenTest {
             .and_then(|v| v.trim().parse::<f64>().ok())
             .unwrap_or(0.0);
         Self::new(root)
-            .with_create_if_missing(std::env::var("UPDATE_GOLDEN").is_ok())
+            .with_create_if_missing(update_golden_requested())
             .with_max_diff_fraction(budget / 100.0)
     }
 
@@ -636,6 +636,27 @@ impl GoldenTest {
         let path = self.golden_path(name);
         self.save_image(&path, pixels, width, height)
     }
+}
+
+/// Whether the environment asks for baselines to be rewritten rather than
+/// compared: `UPDATE_GOLDEN=1` or `UPDATE_GOLDEN=true`, case-insensitive.
+///
+/// Every golden harness in the workspace routes through this one definition.
+/// Two of them is how the name and the accepted values drifted apart once
+/// already. Anything else — `0`, an empty value, a stale `export UPDATE_GOLDEN=`
+/// left in a shell profile — compares, because a run that silently overwrites
+/// every baseline is indistinguishable from a run where nothing regressed.
+pub fn update_golden_requested() -> bool {
+    update_requested_from(std::env::var("UPDATE_GOLDEN").ok().as_deref())
+}
+
+/// The decision in [`update_golden_requested`], separated from the environment
+/// read so it is testable — `std::env::set_var` is `unsafe` in edition 2024.
+fn update_requested_from(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        value == "1" || value.eq_ignore_ascii_case("true")
+    })
 }
 
 /// Computes the Structural Similarity Index (SSIM) between two RGBA images.
@@ -1098,5 +1119,22 @@ mod tests {
             score > 0.3 && score < 0.99,
             "moderate noise should yield intermediate SSIM, got {score}"
         );
+    }
+
+    /// Only an explicit opt-in rewrites baselines. `0`, an empty value, or a
+    /// stale `export UPDATE_GOLDEN=` must compare — silently overwriting every
+    /// baseline looks exactly like a run where nothing regressed.
+    #[test]
+    fn update_is_requested_only_by_an_explicit_opt_in() {
+        assert!(update_requested_from(Some("1")));
+        assert!(update_requested_from(Some("true")));
+        assert!(update_requested_from(Some("TRUE")));
+        assert!(update_requested_from(Some(" 1 ")));
+
+        assert!(!update_requested_from(None));
+        assert!(!update_requested_from(Some("")));
+        assert!(!update_requested_from(Some("0")));
+        assert!(!update_requested_from(Some("false")));
+        assert!(!update_requested_from(Some("yes")));
     }
 }
