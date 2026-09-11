@@ -357,12 +357,15 @@ impl Engine {
     /// // Then render with animated styles
     /// let quads = view_tree.generate_animated_quads(&state);
     /// ```
+    /// Timers are deliberately not advanced here. They are wall-clock
+    /// deadlines, not simulation: this loop's time is reset after an idle
+    /// period to avoid a burst of catch-up ticks, and a timer that lost its
+    /// elapsed seconds to that reset would never come due. Drive them with
+    /// [`InteractionContext::tick_timers`] once per frame using real elapsed
+    /// time instead.
     #[inline]
     pub fn tick_animations(&self, state: &mut crate::layout::InteractionContext) -> bool {
-        let dt = self.tick_rate.as_secs_f32();
-        let timers_active = state.tick_timers(dt);
-        let animations_active = state.update_animations(dt);
-        timers_active || animations_active
+        state.update_animations(self.tick_rate.as_secs_f32())
     }
 
     // ========================================================================
@@ -476,6 +479,34 @@ mod tests {
 
         assert_eq!(x, 100.0);
         assert_eq!(y, 200.0);
+    }
+
+    #[test]
+    fn tick_animations_leaves_timers_alone() {
+        // Timers are wall-clock deadlines, so they must not ride this loop:
+        // its clock is reset after an idle period, which would swallow exactly
+        // the seconds a timer is waiting on. An embedder drives them with
+        // `InteractionContext::tick_timers` and real elapsed time instead.
+        use crate::layout::InteractionContext;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let engine = Engine::new(240);
+        let mut state = InteractionContext::new();
+        let handle = state.timer_handle();
+
+        let fired = Rc::new(Cell::new(false));
+        let f = Rc::clone(&fired);
+        handle.schedule("submenu", Duration::from_millis(1), move || f.set(true));
+
+        // Far more simulated time than the delay.
+        for _ in 0..1000 {
+            engine.tick_animations(&mut state);
+        }
+        assert!(!fired.get(), "the animation loop must not advance a timer");
+
+        state.tick_timers(0.002);
+        assert!(fired.get(), "the wall-clock tick does");
     }
 
     #[test]

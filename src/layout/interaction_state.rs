@@ -41,6 +41,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::api::{Transition, ViewId};
 use crate::ripple::{RevealState, ViewRipples};
@@ -828,6 +829,23 @@ impl InteractionContext {
         self.timers.tick(dt)
     }
 
+    /// How long until the soonest scheduled timer is due, or `None` when none
+    /// is scheduled.
+    ///
+    /// An event loop that sleeps must fold this into its wake deadline.
+    /// [`tick_timers()`](Self::tick_timers) only advances time that a frame
+    /// actually consumes, so a loop that sleeps without consulting this leaves
+    /// a scheduled callback waiting until unrelated input wakes it — a submenu
+    /// that opens on hover never opens while the pointer is held still.
+    #[must_use]
+    pub fn next_timer_deadline(&self) -> Option<Duration> {
+        self.timers
+            .next_deadline()
+            // Already-due timers report zero rather than a negative delay,
+            // which `Duration::from_secs_f32` would panic on.
+            .map(|secs| Duration::from_secs_f32(secs.max(0.0)))
+    }
+
     /// Returns whether a timer with the given key is currently active.
     #[must_use]
     pub fn has_timer(&self, key: &str) -> bool {
@@ -1273,6 +1291,48 @@ mod tests {
         // Handle should be usable
         handle.schedule("test", std::time::Duration::from_millis(100), || {});
         assert_eq!(handle.pending_request_count(), 1);
+    }
+
+    #[test]
+    fn next_timer_deadline_reports_a_wake_for_a_freshly_scheduled_timer() {
+        // An event loop asks this to decide how long it may sleep. The answer
+        // has to be right *before* the first tick, because the schedule
+        // request arrives from an event handler and the loop may go straight
+        // back to sleep without ticking.
+        let mut ctx = InteractionContext::new();
+        let handle = ctx.timer_handle();
+        assert_eq!(ctx.next_timer_deadline(), None, "nothing scheduled");
+
+        // Delays round-trip through f32 seconds, so compare with tolerance.
+        let due = |ctx: &InteractionContext| {
+            ctx.next_timer_deadline()
+                .expect("a timer is pending")
+                .as_secs_f32()
+        };
+
+        handle.schedule("open-submenu", Duration::from_millis(200), || {});
+        assert!(
+            (due(&ctx) - 0.2).abs() < 1e-4,
+            "a queued request counts before it is drained: {}",
+            due(&ctx)
+        );
+
+        ctx.tick_timers(0.05);
+        assert!(
+            (due(&ctx) - 0.15).abs() < 1e-4,
+            "ticking draws the deadline down: {}",
+            due(&ctx)
+        );
+
+        handle.schedule("sooner", Duration::from_millis(10), || {});
+        assert!(
+            (due(&ctx) - 0.01).abs() < 1e-4,
+            "the soonest of active and queued wins: {}",
+            due(&ctx)
+        );
+
+        ctx.tick_timers(1.0);
+        assert_eq!(ctx.next_timer_deadline(), None, "all fired");
     }
 
     #[test]

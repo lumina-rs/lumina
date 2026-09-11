@@ -242,6 +242,32 @@ impl TimerManager {
         self.timers.len()
     }
 
+    /// Seconds until the soonest timer is due, across both active timers and
+    /// requests not yet drained by [`Self::tick`].
+    ///
+    /// A frame pacer needs this to schedule a wake-up; without it a scheduled
+    /// callback fires only when something else happens to wake the loop.
+    /// Queued requests count because a handler running after a frame's tick
+    /// (an `on_tick` closure, a main-thread message) leaves its request
+    /// undrained until the next tick — the case that would otherwise sleep
+    /// indefinitely.
+    ///
+    /// A queued `Cancel` is not subtracted: it could only make the answer
+    /// sooner than necessary, and waking a frame early costs one frame where
+    /// waking late is the bug this exists to prevent.
+    pub(crate) fn next_deadline(&self) -> Option<f32> {
+        self.timers
+            .iter()
+            .map(|t| t.remaining)
+            .chain(self.requests.borrow().iter().filter_map(|r| match r {
+                TimerRequest::Schedule { delay_secs, .. } => Some(*delay_secs),
+                TimerRequest::Cancel { .. } => None,
+            }))
+            .fold(None, |soonest: Option<f32>, d| {
+                Some(soonest.map_or(d, |s| s.min(d)))
+            })
+    }
+
     /// Clears all active timers and pending requests.
     pub(crate) fn clear(&mut self) {
         self.timers.clear();
