@@ -3,4 +3,4 @@
 adapter = "NVIDIA GeForce RTX 5090"
 backend = "Vulkan"
 driver = "NVIDIA"
-driver_info = "610.57.04"
+driver_info = "615.71.09"
