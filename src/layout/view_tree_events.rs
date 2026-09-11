@@ -421,35 +421,17 @@ impl ViewTree {
             return self.handle_pointer_event_internal(state, event, kind);
         }
 
+        // A move can carry the pointer out of the tree that holds the hover
+        // and into another one, which cannot fire the leave itself.
+        if kind == PointerEventKind::Move {
+            self.release_hover_across_trees(state, &event);
+        }
+
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
             let blocks_pointer = self.overlays[i].blocks_pointer;
 
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            // A content-hit-tested layer (e.g. a corner toast stack laid out
-            // at the full viewport) consumes events only where one of its
-            // views actually is; its empty regions pass through to the layers
-            // and main tree below. `node_at` applies the tree's inverse
-            // transform itself, so it takes screen coordinates.
-            let hit = hit
-                && (!self.overlays[i].hit_test_content
-                    || self.overlays[i].tree.node_at(event.x, event.y).is_some());
-
-            if hit {
+            if self.layer_takes_pointer(i, event.x, event.y) {
                 // Pass screen coordinates directly to the overlay tree.
                 // The overlay tree's node_at() already applies inverse_transform
                 // using the tree's RenderTransform, so we must NOT transform here
@@ -487,6 +469,111 @@ impl ViewTree {
 
         // Route to main tree
         self.handle_pointer_event_internal(state, event, kind)
+    }
+
+    /// Whether overlay layer `i` takes a pointer at these screen coordinates.
+    ///
+    /// The single definition of "which layer the pointer is over": routing and
+    /// hover release must agree, or a move can be dispatched to one tree while
+    /// another is told it kept the hover.
+    fn layer_takes_pointer(&self, i: usize, x: f32, y: f32) -> bool {
+        let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
+
+        let within = if let Some(transform) = self.overlays[i].tree.transform() {
+            let (screen_x, screen_y) =
+                transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
+            let screen_bounds = Rect::new(
+                screen_x,
+                screen_y,
+                local_bounds.width * transform.scale,
+                local_bounds.height * transform.scale,
+            );
+            screen_bounds.contains(x, y)
+        } else {
+            local_bounds.contains(x, y)
+        };
+
+        // A content-hit-tested layer (e.g. a corner toast stack laid out
+        // at the full viewport) consumes events only where one of its
+        // views actually is; its empty regions pass through to the layers
+        // and main tree below. `node_at` applies the tree's inverse
+        // transform itself, so it takes screen coordinates.
+        within
+            && (!self.overlays[i].hit_test_content || self.overlays[i].tree.node_at(x, y).is_some())
+    }
+
+    /// Fires `on_mouse_leave` for the hovered view when a move lands in a
+    /// different tree than the one holding it.
+    ///
+    /// Hover is one key on the shared [`InteractionContext`], but
+    /// [`update_hover`](Self::update_hover) resolves keys only within the tree
+    /// handling the event. A pointer crossing from a row into an overlay above
+    /// it — a menu item into its own submenu — would otherwise leave the row
+    /// hovered forever: the overlay cannot find the row to fire its leave, and
+    /// the row's tree never sees the move. Whichever tree owns the key fires it
+    /// here, and the hover is cleared so the receiving tree enters cleanly.
+    fn release_hover_across_trees(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) {
+        let Some(old_key) = state.hovered().map(|s| s.to_owned()) else {
+            return;
+        };
+
+        // The tree this move routes to resolves its own transitions, leave
+        // included, so hand it over untouched.
+        let keeper = (0..self.overlays.len())
+            .rev()
+            .find_map(|i| {
+                if self.layer_takes_pointer(i, event.x, event.y) {
+                    Some(Some(i))
+                } else if self.overlays[i].blocks_pointer {
+                    // Swallowed by a blocking layer: no tree keeps the hover.
+                    Some(None)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(None);
+        let keeper_owns = match keeper {
+            Some(i) => self.overlays[i].tree.find_view_by_key(&old_key).is_some(),
+            None => self.find_view_by_key(&old_key).is_some(),
+        };
+        if keeper_owns {
+            return;
+        }
+
+        match (0..self.overlays.len())
+            .find(|&i| self.overlays[i].tree.find_view_by_key(&old_key).is_some())
+        {
+            Some(i) => self.overlays[i]
+                .tree
+                .leave_keyed_view(state, &old_key, event),
+            None => self.leave_keyed_view(state, &old_key, event),
+        }
+        state.set_hovered(None::<&str>);
+    }
+
+    /// Fires `on_mouse_leave` for a keyed view in this tree and stands its
+    /// reveal highlight down, as a hover transition within the tree does.
+    fn leave_keyed_view(
+        &mut self,
+        state: &mut super::InteractionContext,
+        key: &str,
+        event: &PointerEvent,
+    ) {
+        if let Some(id) = self.find_view_by_key(key) {
+            let _ = self.call_handler(
+                id,
+                |h| h.on_mouse_leave.as_ref(),
+                event,
+                PointerEventKind::Leave,
+            );
+        }
+        if let Some(reveal) = state.get_reveal_mut(key) {
+            reveal.active = false;
+        }
     }
 
     fn handle_pointer_event_internal(
@@ -893,26 +980,16 @@ impl ViewTree {
         // Check if hover changed by comparing keys
         let old_key = state.hovered().map(|s| s.to_owned());
         if new_key.map(|s| s as &str) != old_key.as_deref() {
-            // Call on_mouse_leave for old view
-            if let Some(ref old_key_str) = old_key
-                && let Some(old_id) = self.find_view_by_key(old_key_str)
-            {
-                let _ = self.call_handler(
-                    old_id,
-                    |h| h.on_mouse_leave.as_ref(),
-                    event,
-                    PointerEventKind::Leave,
-                );
+            // Owned so the tree is free to be borrowed mutably below.
+            let new_key = new_key.map(|s| s.to_owned());
 
-                // Deactivate reveal highlight on hover leave
-                if let Some(reveal) = state.get_reveal_mut(old_key_str) {
-                    reveal.active = false;
-                }
+            if let Some(ref old_key_str) = old_key {
+                self.leave_keyed_view(state, old_key_str, event);
             }
 
             // Call on_mouse_enter for new view
             if let Some(new_key_str) = new_key {
-                if let Some(new_id) = self.find_view_by_key(new_key_str) {
+                if let Some(new_id) = self.find_view_by_key(&new_key_str) {
                     let _ = self.call_handler(
                         new_id,
                         |h| h.on_mouse_enter.as_ref(),
@@ -920,7 +997,7 @@ impl ViewTree {
                         PointerEventKind::Enter,
                     );
                 }
-                state.set_hovered(Some(new_key_str.to_owned()));
+                state.set_hovered(Some(new_key_str));
             } else {
                 state.set_hovered(None::<&str>);
             }
@@ -2592,6 +2669,68 @@ mod tests {
             PointerEventKind::Move,
         );
         assert!(entered.load(Ordering::SeqCst));
+    }
+
+    /// Hover is one key on the shared `InteractionContext`, but each tree
+    /// resolves keys only within itself. A pointer crossing into an overlay
+    /// above the hovered view used to strand it hovered: the overlay could not
+    /// find it to fire the leave, and its own tree never saw the move. That is
+    /// how a menu row whose submenu the pointer entered kept its highlight and
+    /// never scheduled its close.
+    #[test]
+    fn mouse_leave_fires_when_the_pointer_crosses_into_an_overlay() {
+        let left = Arc::new(AtomicBool::new(false));
+        let left_clone = left.clone();
+
+        let row = View::new()
+            .key("row")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|| {})
+            .on_mouse_leave(move |_| {
+                left_clone.store(true, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(row);
+
+        let mut tree = super::ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        // A layer of the same size as the row, offset clear of it.
+        let panel = View::new()
+            .key("panel")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_click(|| {});
+        let mut overlay_tree = super::ViewTree::new(panel).expect("overlay tree");
+        overlay_tree.compute_layout(400.0, 300.0).unwrap();
+        overlay_tree.set_transform(crate::layout::RenderTransform::with_offset(200.0, 0.0));
+        tree.set_overlay(
+            crate::layout::OverlayLayer::new("panel", overlay_tree).blocks_pointer(false),
+        );
+
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(50.0, 25.0),
+            PointerEventKind::Move,
+        );
+        assert_eq!(state.hovered(), Some("row"));
+        assert!(!left.load(Ordering::SeqCst));
+
+        // Into the overlay, which owns neither the row nor its handler.
+        tree.handle_pointer_event(
+            &mut state,
+            pointer_event(250.0, 25.0),
+            PointerEventKind::Move,
+        );
+
+        assert!(
+            left.load(Ordering::SeqCst),
+            "the row's tree must fire its leave when an overlay takes the pointer"
+        );
+        assert_eq!(state.hovered(), Some("panel"));
     }
 
     #[test]
