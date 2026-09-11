@@ -328,7 +328,9 @@ fn load_image_with_mipmaps() {
         layout,
         &png_bytes,
         Some("mipmapped"),
-        TextureOptions { mipmaps: true },
+        TextureOptions {
+            mipmaps: lumina::Mipmaps::Trilinear,
+        },
     );
 
     assert!(result.is_ok());
@@ -423,7 +425,9 @@ fn load_with_mipmaps() {
         256,
         &pixels,
         None,
-        TextureOptions { mipmaps: true },
+        TextureOptions {
+            mipmaps: lumina::Mipmaps::Trilinear,
+        },
     );
 
     assert_ne!(id, TextureId::NONE);

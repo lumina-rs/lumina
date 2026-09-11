@@ -134,7 +134,9 @@ impl TextureApp {
             256,
             &gradient_pixels,
             Some("Mipmapped Gradient"),
-            TextureOptions { mipmaps: true },
+            TextureOptions {
+                mipmaps: lumina::Mipmaps::Trilinear,
+            },
         );
 
         // Non-mipmapped version for comparison

@@ -54,7 +54,9 @@
 
 use std::collections::HashMap;
 
-use super::raster_decode::{RasterDecoder, decode_rgba, downscale_to_step, ladder_step};
+use super::raster_decode::{
+    RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, ladder_step, mip_policy,
+};
 use crate::api::{ImageFit, TextureId};
 
 /// Texture loading and update errors.
@@ -130,16 +132,44 @@ pub enum TextureError {
 /// it must be safe to call from any thread.
 pub type RedrawWaker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
+/// How a texture uses a mip chain.
+///
+/// One knob rather than a "generate" flag beside a "sample" flag, because
+/// three of the four combinations those would allow are not meaningful.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Mipmaps {
+    /// No chain: a single level, sampled bilinearly.
+    #[default]
+    None,
+    /// Chain generated and sampled trilinearly, for a texture drawn well below
+    /// its own resolution.
+    ///
+    /// Adds ~33% memory overhead and ~2ms generation time per 1024×1024 texture.
+    Trilinear,
+    /// Chain generated, but sampled at the top level only.
+    ///
+    /// For an upload already sized to the box it is drawn in: mip 0 is within
+    /// 2x of the drawn size, so every level below it is an upscale of mip 0 and
+    /// trilinear would blend that in as blur. The chain is still built, because
+    /// the same upload is reused while the box shrinks toward the next rung.
+    TopLevelOnly,
+}
+
+impl Mipmaps {
+    /// Whether a chain is generated and stored.
+    pub fn generates_chain(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 /// Options for texture creation.
 #[derive(Debug, Clone, Default)]
 pub struct TextureOptions {
-    /// Generate mipmaps for quality at all scales.
+    /// How the texture uses a mip chain.
     ///
-    /// Recommended for textures that will be displayed at varying sizes
-    /// (album art with beat pulse, zoomable UIs, etc.).
-    ///
-    /// Adds ~33% memory overhead and ~2ms generation time per 1024×1024 texture.
-    pub mipmaps: bool,
+    /// Recommended for textures displayed at varying sizes (album art with
+    /// beat pulse, zoomable UIs, etc.).
+    pub mipmaps: Mipmaps,
 }
 
 /// Manages GPU textures for the SDF pipeline.
@@ -167,6 +197,9 @@ pub struct TextureManager {
     next_id: u32,
     /// Shared sampler for all textures (linear filtering)
     sampler: wgpu::Sampler,
+    /// Trilinear is wrong for a decode already sized to its box; this one
+    /// stays on mip 0. See [`Mipmaps::TopLevelOnly`].
+    top_level_sampler: wgpu::Sampler,
     /// Shared sampler with mipmapping enabled
     mipmap_sampler: wgpu::Sampler,
     /// Rasterized SVGs keyed by (content hash, physical width, physical
@@ -187,7 +220,7 @@ pub struct TextureManager {
     /// size-independent, so one mipmapped texture serves every display size.
     /// Bounded by [`raster_cache_budget`](Self::set_raster_cache_budget)
     /// under the same stale-only LRU rule as `svg_cache`.
-    raster_cache: HashMap<(u64, u32), ImageCacheEntry>,
+    raster_cache: HashMap<(u64, u32, Mipmaps), ImageCacheEntry>,
     /// GPU bytes, mip chains included, currently resident in `raster_cache`.
     raster_cache_bytes: u64,
     /// Eviction threshold for `raster_cache` in bytes.
@@ -242,6 +275,10 @@ struct ManagedTexture {
     height: u32,
     /// Number of mip levels (1 = no mipmaps)
     mip_levels: u32,
+    /// How the chain is sampled. Stored so a resize rebuilds the bind group
+    /// with the same policy instead of inferring it from the level count,
+    /// which cannot tell `Trilinear` from `TopLevelOnly`.
+    mipmaps: Mipmaps,
     /// GPU texture format (Rgba8UnormSrgb for SDR, Rgba16Float for HDR)
     format: wgpu::TextureFormat,
 }
@@ -274,12 +311,27 @@ impl TextureManager {
             ..Default::default()
         });
 
+        let top_level_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("TextureManager Top Level Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            // The chain exists for later, smaller draws; this sampler is for
+            // an upload already sized to its box, where mip 0 is the only
+            // level at or above the drawn size.
+            lod_max_clamp: 0.0,
+            ..Default::default()
+        });
+
         Self {
             textures: HashMap::new(),
             bind_groups: HashMap::new(),
             next_id: 1, // 0 is reserved for NONE
             sampler,
             mipmap_sampler,
+            top_level_sampler,
             #[cfg(feature = "svg")]
             svg_cache: HashMap::new(),
             #[cfg(feature = "svg")]
@@ -293,6 +345,15 @@ impl TextureManager {
             raster_waker: None,
             raster_decoder: None,
             image_pass: 0,
+        }
+    }
+
+    /// The sampler that realises a mip policy.
+    fn sampler_for(&self, mipmaps: Mipmaps) -> &wgpu::Sampler {
+        match mipmaps {
+            Mipmaps::None => &self.sampler,
+            Mipmaps::Trilinear => &self.mipmap_sampler,
+            Mipmaps::TopLevelOnly => &self.top_level_sampler,
         }
     }
 
@@ -510,7 +571,7 @@ impl TextureManager {
             pixels.len()
         );
 
-        let mip_levels = if options.mipmaps {
+        let mip_levels = if options.mipmaps.generates_chain() {
             calculate_mip_levels(width, height)
         } else {
             1
@@ -553,17 +614,13 @@ impl TextureManager {
         );
 
         // Generate mipmaps if requested
-        if options.mipmaps && mip_levels > 1 {
+        if options.mipmaps.generates_chain() && mip_levels > 1 {
             generate_mipmaps(queue, &texture, width, height, pixels, mip_levels);
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let sampler = if options.mipmaps {
-            &self.mipmap_sampler
-        } else {
-            &self.sampler
-        };
+        let sampler = self.sampler_for(options.mipmaps);
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Texture Bind Group"),
@@ -591,6 +648,7 @@ impl TextureManager {
                 width,
                 height,
                 mip_levels,
+                mipmaps: options.mipmaps,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
             },
         );
@@ -812,7 +870,8 @@ impl TextureManager {
         let known = self.raster_intrinsics.get(&content_hash).copied();
         if let Some(intrinsic) = known {
             let step = ladder_step(intrinsic, box_size, fit);
-            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step)) {
+            let mipmaps = mip_policy(step, demanded_longest_edge(intrinsic, box_size, fit));
+            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step, mipmaps)) {
                 entry.last_used = self.image_pass;
                 return Some(entry.texture);
             }
@@ -911,20 +970,28 @@ impl TextureManager {
                 height,
                 &decoded.pixels,
                 Some("Raster image"),
-                TextureOptions { mipmaps: true },
+                TextureOptions {
+                    mipmaps: decoded.mipmaps,
+                },
             );
-            self.insert_raster_entry(decoded.hash, decoded.step, id);
+            self.insert_raster_entry(decoded.hash, decoded.step, decoded.mipmaps, id);
         }
     }
 
     /// Records a freshly uploaded raster texture against its cache budget.
-    fn insert_raster_entry(&mut self, content_hash: u64, step: u32, id: TextureId) {
+    fn insert_raster_entry(
+        &mut self,
+        content_hash: u64,
+        step: u32,
+        mipmaps: Mipmaps,
+        id: TextureId,
+    ) {
         let resident = self
             .textures
             .get(&id.0)
             .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
         self.raster_cache.insert(
-            (content_hash, step),
+            (content_hash, step, mipmaps),
             ImageCacheEntry {
                 texture: id,
                 bytes: resident,
@@ -976,7 +1043,8 @@ impl TextureManager {
         // without them the step is unknowable and the decode has to happen.
         if let Some(&intrinsic) = self.raster_intrinsics.get(&content_hash) {
             let step = ladder_step(intrinsic, box_size, fit);
-            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step)) {
+            let mipmaps = mip_policy(step, demanded_longest_edge(intrinsic, box_size, fit));
+            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step, mipmaps)) {
                 entry.last_used = self.image_pass;
                 return Ok(entry.texture);
             }
@@ -986,6 +1054,7 @@ impl TextureManager {
         let intrinsic = decoded.dimensions();
         self.raster_intrinsics.insert(content_hash, intrinsic);
         let step = ladder_step(intrinsic, box_size, fit);
+        let mipmaps = mip_policy(step, demanded_longest_edge(intrinsic, box_size, fit));
         let sized = downscale_to_step(decoded, step);
         let (width, height) = sized.dimensions();
 
@@ -997,9 +1066,9 @@ impl TextureManager {
             height,
             &sized,
             Some("Raster image"),
-            TextureOptions { mipmaps: true },
+            TextureOptions { mipmaps },
         );
-        self.insert_raster_entry(content_hash, step, id);
+        self.insert_raster_entry(content_hash, step, mipmaps, id);
         Ok(id)
     }
 
@@ -1037,7 +1106,7 @@ impl TextureManager {
         // well past the cache — rarely, and never on the frames that matter.
         if self.raster_intrinsics.len() > self.raster_cache.len() * 4 + 256 {
             let live: std::collections::HashSet<u64> =
-                self.raster_cache.keys().map(|&(hash, _)| hash).collect();
+                self.raster_cache.keys().map(|&(hash, ..)| hash).collect();
             self.raster_intrinsics.retain(|hash, _| live.contains(hash));
         }
         self.image_pass += 1;
@@ -1379,6 +1448,7 @@ impl TextureManager {
 
         let mip_levels = old_tex.mip_levels;
         let use_mipmaps = mip_levels > 1;
+        let mipmaps = old_tex.mipmaps;
         let format = old_tex.format;
 
         // Recalculate mip levels for new size if mipmaps were enabled
@@ -1406,11 +1476,7 @@ impl TextureManager {
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let sampler = if use_mipmaps {
-            &self.mipmap_sampler
-        } else {
-            &self.sampler
-        };
+        let sampler = self.sampler_for(mipmaps);
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Resized Texture Bind Group"),
@@ -1436,6 +1502,7 @@ impl TextureManager {
                 width: new_width,
                 height: new_height,
                 mip_levels: new_mip_levels,
+                mipmaps,
                 format,
             },
         );
@@ -2351,6 +2418,7 @@ impl TextureManager {
                 width,
                 height,
                 mip_levels: 1,
+                mipmaps: Mipmaps::None,
                 format: format.wgpu_format(),
             },
         );
@@ -2721,7 +2789,7 @@ impl TextureManager {
         let _span = tracing::debug_span!("TextureManager::load_float_image", width, height, label)
             .entered();
 
-        let mip_levels = if options.mipmaps {
+        let mip_levels = if options.mipmaps.generates_chain() {
             calculate_mip_levels(width, height)
         } else {
             1
@@ -2767,17 +2835,13 @@ impl TextureManager {
         );
 
         // Generate mipmaps in float space if requested
-        if options.mipmaps && mip_levels > 1 {
+        if options.mipmaps.generates_chain() && mip_levels > 1 {
             generate_mipmaps_f16(queue, &texture, width, height, rgba_f32, mip_levels);
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let sampler = if options.mipmaps {
-            &self.mipmap_sampler
-        } else {
-            &self.sampler
-        };
+        let sampler = self.sampler_for(options.mipmaps);
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HDR Texture Bind Group"),
@@ -2805,6 +2869,7 @@ impl TextureManager {
                 width,
                 height,
                 mip_levels,
+                mipmaps: options.mipmaps,
                 format: wgpu::TextureFormat::Rgba16Float,
             },
         );
@@ -2908,7 +2973,17 @@ mod tests {
     #[test]
     fn texture_options_default() {
         let opts = TextureOptions::default();
-        assert!(!opts.mipmaps);
+        assert_eq!(opts.mipmaps, Mipmaps::None);
+        assert!(!opts.mipmaps.generates_chain());
+    }
+
+    /// `TopLevelOnly` still builds the chain — the same upload is reused while
+    /// the box shrinks toward the next rung, and only the sampler differs.
+    #[test]
+    fn only_the_absent_chain_skips_generation() {
+        assert!(!Mipmaps::None.generates_chain());
+        assert!(Mipmaps::Trilinear.generates_chain());
+        assert!(Mipmaps::TopLevelOnly.generates_chain());
     }
 
     // ==================== Mipmap Calculation Tests ====================

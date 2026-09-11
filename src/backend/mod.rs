@@ -123,8 +123,8 @@ pub use style_buffer::{StyleBuffer, StyleError};
 #[cfg(feature = "svg")]
 pub use textures::rasterize_svg_to_straight_alpha;
 pub use textures::{
-    CompressedFormat, RedrawWaker, StreamingTexture, TextureArray, TextureError, TextureInfo,
-    TextureManager, TextureOptions, TextureStagingBuffer,
+    CompressedFormat, Mipmaps, RedrawWaker, StreamingTexture, TextureArray, TextureError,
+    TextureInfo, TextureManager, TextureOptions, TextureStagingBuffer,
 };
 
 // Web-specific exports (only on wasm32)

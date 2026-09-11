@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use super::textures::{RedrawWaker, TextureError};
+use super::textures::{Mipmaps, RedrawWaker, TextureError};
 use crate::api::ImageFit;
 
 /// Longest-edge sizes a raster image decodes to, smallest first. A photograph
@@ -63,7 +63,11 @@ pub(crate) fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, TextureError
 ///
 /// A zero-sized box asks for the smallest step rather than nothing — a view
 /// mid-animation or briefly collapsed still resolves, just coarsely.
-pub(crate) fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: ImageFit) -> u32 {
+pub(crate) fn demanded_longest_edge(
+    intrinsic: (u32, u32),
+    box_size: (u32, u32),
+    fit: ImageFit,
+) -> f32 {
     let (src_w, src_h) = (intrinsic.0.max(1) as f32, intrinsic.1.max(1) as f32);
     let (box_w, box_h) = (box_size.0 as f32, box_size.1 as f32);
     let (fx, fy) = (box_w / src_w, box_h / src_h);
@@ -76,14 +80,37 @@ pub(crate) fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: Imag
         ImageFit::Contain | ImageFit::ScaleDown => fx.min(fy),
     };
 
-    let longest = src_w.max(src_h);
-    let needed = longest * factor.min(1.0);
+    src_w.max(src_h) * factor.min(1.0)
+}
+
+pub(crate) fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: ImageFit) -> u32 {
+    let needed = demanded_longest_edge(intrinsic, box_size, fit);
+    let longest = intrinsic.0.max(intrinsic.1).max(1);
     let step = RASTER_DECODE_LADDER
         .iter()
         .copied()
         .find(|&step| step as f32 >= needed)
         .unwrap_or(u32::MAX);
-    step.min(longest as u32)
+    step.min(longest)
+}
+
+/// How a decode at `step` should sample its mip chain when the draw needs
+/// `needed` pixels along the longest edge.
+///
+/// The rungs double and `step` is the first one at or above `needed`, so above
+/// the ladder's floor the decode is always inside 2x of the draw and mip 0 is
+/// the only level at or above the drawn size — descending the chain there
+/// blends in an upscale of mip 0 and softens the image for nothing.
+///
+/// The floor is where the two part company. A 64 px thumbnail of a 4000 px
+/// photo still decodes to 256 because 256 is the smallest rung, and a draw that
+/// minifies by 4x needs the chain to avoid aliasing.
+pub(crate) fn mip_policy(step: u32, needed: f32) -> Mipmaps {
+    if (step as f32) < 2.0 * needed {
+        Mipmaps::TopLevelOnly
+    } else {
+        Mipmaps::Trilinear
+    }
 }
 
 /// Scales `image` so its longest edge is `step`, preserving aspect ratio.
@@ -131,6 +158,8 @@ pub(crate) struct DecodedRaster {
     /// The ladder step the worker settled on, known only once the image's
     /// own dimensions were.
     pub step: u32,
+    /// The mip policy that step implies for the box this decode was asked for.
+    pub mipmaps: Mipmaps,
     pub intrinsic: (u32, u32),
     pub pixels: image::RgbaImage,
 }
@@ -275,10 +304,12 @@ fn decode_worker(
         let outcome = match decode_rgba(&job.data) {
             Ok(image) => {
                 let intrinsic = image.dimensions();
+                let needed = demanded_longest_edge(intrinsic, job.box_size, job.fit);
                 let step = ladder_step(intrinsic, job.box_size, job.fit);
                 DecodeOutcome::Ready(Box::new(DecodedRaster {
                     hash: job.hash,
                     step,
+                    mipmaps: mip_policy(step, needed),
                     intrinsic,
                     pixels: downscale_to_step(image, step),
                 }))
@@ -439,6 +470,81 @@ mod tests {
     fn ladder_step_never_upscales() {
         assert_eq!(ladder_step((96, 64), (4000, 4000), ImageFit::Cover), 96);
         assert_eq!(ladder_step((300, 200), (4000, 4000), ImageFit::Cover), 300);
+    }
+
+    /// The regression this policy exists for: a 320x160 source letterboxed into
+    /// a 160x120 box draws at 160x80 from a 256-wide decode. Trilinear lands at
+    /// LOD 0.68 and blends in mip 1 (128x64) upscaled back to 160x80.
+    #[test]
+    fn a_decode_sized_to_its_box_samples_only_the_top_level() {
+        let src = (320, 160);
+        let box_size = (160, 120);
+
+        let needed = demanded_longest_edge(src, box_size, ImageFit::Contain);
+        let step = ladder_step(src, box_size, ImageFit::Contain);
+        assert_eq!(needed, 160.0);
+        assert_eq!(step, 256);
+        assert_eq!(mip_policy(step, needed), Mipmaps::TopLevelOnly);
+
+        // Cover on the same box was never blurred, and must not change.
+        let needed = demanded_longest_edge(src, box_size, ImageFit::Cover);
+        let step = ladder_step(src, box_size, ImageFit::Cover);
+        assert_eq!(needed, 240.0);
+        assert_eq!(mip_policy(step, needed), Mipmaps::TopLevelOnly);
+    }
+
+    /// Above the floor the rungs double, so the decode is always inside 2x of
+    /// the draw and the chain is never the right sample.
+    #[test]
+    fn above_the_floor_the_ladder_always_implies_top_level() {
+        for needed in [257.0_f32, 400.0, 511.0, 512.0, 1023.0, 2048.0] {
+            let src = (4000, 4000);
+            let step = ladder_step(src, (needed as u32, needed as u32), ImageFit::Cover);
+            assert_eq!(
+                mip_policy(step, needed),
+                Mipmaps::TopLevelOnly,
+                "step {step} for a {needed}px draw should sample the top level"
+            );
+            assert!((step as f32) < 2.0 * needed);
+        }
+    }
+
+    /// Below the floor a decode can be many times the draw, and there the chain
+    /// is what stops it aliasing. Clamping everything would trade this bug for
+    /// a worse one.
+    #[test]
+    fn below_the_floor_the_chain_is_still_needed() {
+        // Cover fills the short edge, so a square box of `e` demands 4/3 e.
+        let src = (4000, 3000);
+        for box_edge in [16, 40, 64, 96] {
+            let needed = demanded_longest_edge(src, (box_edge, box_edge), ImageFit::Cover);
+            let step = ladder_step(src, (box_edge, box_edge), ImageFit::Cover);
+            assert_eq!(step, 256);
+            assert_eq!(
+                mip_policy(step, needed),
+                Mipmaps::Trilinear,
+                "a {box_edge}px draw of a 4000px photo minifies past 2x"
+            );
+        }
+    }
+
+    /// The boundary itself: 128px is exactly half the floor rung.
+    #[test]
+    fn the_policy_turns_over_at_half_the_rung() {
+        assert_eq!(mip_policy(256, 128.0), Mipmaps::Trilinear);
+        assert_eq!(mip_policy(256, 128.1), Mipmaps::TopLevelOnly);
+    }
+
+    /// A zero-sized box resolves coarsely rather than not at all, and must not
+    /// divide by zero into a clamp.
+    #[test]
+    fn a_collapsed_box_keeps_the_chain() {
+        let needed = demanded_longest_edge((800, 600), (0, 0), ImageFit::Cover);
+        assert_eq!(needed, 0.0);
+        assert_eq!(
+            mip_policy(ladder_step((800, 600), (0, 0), ImageFit::Cover), needed),
+            Mipmaps::Trilinear
+        );
     }
 
     /// Physical pixels come in already scaled, so a HiDPI box asks for more.
