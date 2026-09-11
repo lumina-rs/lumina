@@ -153,7 +153,7 @@ Target size on `RasterImageRequest`, ladder step selection, intrinsic-dimension 
 
 ### Phase 3 — Widget surface
 
-`lumina_ui::widgets::image_bytes`, with `alt`/`Role::Image` on the same footing as the `TextureId` path.
+`lumina_ui::widgets::image_bytes` shares the `Image` builder with `image()`, so a byte-backed picture gets `alt` and `Role::Image` on the same footing as a texture-backed one. `Image::from_bytes` is gone with it: it needed a `&mut Renderer`, decoded at native size, and never evicted.
 
 **Exit criteria:** a gallery card is one widget call, accessible by default.
 
@@ -173,6 +173,7 @@ Target size on `RasterImageRequest`, ladder step selection, intrinsic-dimension 
 
 This plan deliberately stops at the engine boundary. An image viewer with a gallery view needs nothing further from Lumina:
 
+- **The card itself** — `lumina_ui::widgets::image_bytes`, which carries `alt` and `Role::Image`.
 - **Gallery grid** — `Style::grid_columns([repeat(AutoFit, minmax(180.0, Fr(1.0)))])`. Already supported.
 - **Virtualization** — `lumina_ui::widgets::virtual_list` is one-dimensional; a gallery is a virtual list of row-hstacks with the column count recomputed on resize. A 2D `virtual_grid` only earns its place if variable-height masonry is wanted.
 - **Zoom and pan** — `Overflow::Hidden` on the viewport with an absolutely-positioned oversized image inside it, driven by `on_magnify` for pinch, `on_scroll` for modifier+wheel, and pointer down/move for drag.
