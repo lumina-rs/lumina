@@ -68,7 +68,7 @@ config BR2_PACKAGE_LUMINA
 	  - DRM/KMS direct display
 	  - Touch input via evdev
 
-	  https://github.com/user/lumina
+	  https://github.com/lumina-rs/lumina
 
 comment "lumina needs Rust and Mesa3D"
 	depends on !BR2_PACKAGE_HOST_RUSTC || !BR2_PACKAGE_MESA3D
@@ -169,12 +169,12 @@ Create `recipes-graphics/lumina/lumina_0.1.0.bb`:
 ```bitbake
 SUMMARY = "Lumina UI Compositor"
 DESCRIPTION = "High-performance GPU-accelerated UI compositor for embedded systems"
-HOMEPAGE = "https://github.com/user/lumina"
+HOMEPAGE = "https://github.com/lumina-rs/lumina"
 LICENSE = "MIT | Apache-2.0"
 LIC_FILES_CHKSUM = "file://LICENSE-MIT;md5=... \
                     file://LICENSE-APACHE;md5=..."
 
-SRC_URI = "git://github.com/user/lumina.git;branch=main;protocol=https"
+SRC_URI = "git://github.com/lumina-rs/lumina.git;branch=main;protocol=https"
 SRCREV = "${AUTOREV}"
 S = "${WORKDIR}/git"
 

@@ -97,7 +97,7 @@ The result: your app gets the same sophisticated visual effects whether the user
 
 Traditional apps can't blur content *outside* their window without compositor support—that's still true. But for everything *inside* your app—frosted sidebars, blurred modals, material surfaces, layered glass effects—Lumina handles it all, everywhere.
 
-This is the foundation. **[lumina-ui](https://github.com/example/lumina-ui)** builds on top with widgets that use these effects to create native-feeling interfaces across all platforms.
+This is the foundation. **[lumina-ui](https://github.com/lumina-rs/lumina-ui)** builds on top with widgets that use these effects to create native-feeling interfaces across all platforms.
 
 ### Developer Ergonomics
 
@@ -248,7 +248,7 @@ Lumina is a **compositor**, not a widget toolkit. It handles the rendering layer
 
 ### Lumina vs lumina-ui
 
-Lumina focuses on rendering infrastructure. For the declarative UI framework with ready-to-use widgets, see the companion crate **[lumina-ui](https://github.com/example/lumina-ui)**.
+Lumina focuses on rendering infrastructure. For the declarative UI framework with ready-to-use widgets, see the companion crate **[lumina-ui](https://github.com/lumina-rs/lumina-ui)**.
 
 | Belongs in **Lumina** | Belongs in **lumina-ui** |
 |-----------------------|--------------------------|
@@ -538,7 +538,20 @@ No C dependencies in the core. No cmake. No pkg-config nightmares.
 
 ## License
 
-Dual-licensed under MIT and Apache 2.0. Use whichever suits your project.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
+  <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or
+  <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
 
 ## The Vision
 

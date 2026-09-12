@@ -757,7 +757,7 @@ If auto-generated types aren't recognized, ensure your `tsconfig.json` includes:
 
 ## Resources
 
-- [Lumina GitHub Repository](https://github.com/example/lumina)
+- [Lumina GitHub Repository](https://github.com/lumina-rs/lumina)
 - [wasm-pack Documentation](https://rustwasm.github.io/docs/wasm-pack/)
 - [Trunk Documentation](https://trunkrs.dev/)
 - [WebGPU Specification](https://www.w3.org/TR/webgpu/)
