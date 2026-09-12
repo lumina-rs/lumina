@@ -2,7 +2,7 @@
 members = ["."]
 
 [package]
-name = "lumina"
+name = "lumina-engine"
 version = "0.1.0"
 edition = "2024"
 description = "A high-fidelity, pure Rust UI compositor for the post-C++ era"

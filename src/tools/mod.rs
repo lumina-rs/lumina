@@ -16,7 +16,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! lumina = { version = "0.1", features = ["devtools"] }
+//! lumina-engine = { version = "0.1", features = ["devtools"] }
 //! ```
 //!
 //! ## Hot-Reload Styles

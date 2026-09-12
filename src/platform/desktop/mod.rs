@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! lumina = { version = "0.1", features = ["desktop"] }
+//! lumina-engine = { version = "0.1", features = ["desktop"] }
 //! ```
 //!
 //! # Example

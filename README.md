@@ -180,7 +180,7 @@ Not an afterthought. Not a checkbox. Real accessibility:
 
 ```toml
 [dependencies]
-lumina = "0.1"
+lumina-engine = "0.1"   # the library is still `use lumina::…`
 ```
 
 ```rust
