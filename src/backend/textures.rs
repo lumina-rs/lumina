@@ -913,7 +913,36 @@ impl TextureManager {
             let step = known.map(|intrinsic| ladder_step(intrinsic, box_size, fit));
             decoder.request(content_hash, step, data, box_size, fit);
         }
-        None
+        self.best_decoded(content_hash)
+    }
+
+    /// The best texture already decoded from these bytes, whatever step it
+    /// was decoded at.
+    ///
+    /// A view whose own step is still decoding draws this rather than
+    /// nothing. The same photograph is usually already resident at the size
+    /// some other view asked for — a gallery tile's thumbnail, when opening
+    /// it asks for a screen-sized decode of the same file — and showing it
+    /// soft until the better one lands is what a photo application does. The
+    /// alternative is an empty frame for as long as a full-resolution decode
+    /// takes, which is not bounded by anything the user can see.
+    ///
+    /// Scanning the cache is not worth indexing away. It runs only where the
+    /// step-keyed lookup missed, which is a source mid-decode — a handful at
+    /// a time — and a per-hash index would have to stay correct across
+    /// eviction for no measurable gain.
+    fn best_decoded(&mut self, content_hash: u64) -> Option<TextureId> {
+        let key = self
+            .raster_cache
+            .iter()
+            .filter(|((hash, _, _), _)| *hash == content_hash)
+            .max_by_key(|((_, step, _), _)| *step)
+            .map(|(key, _)| *key)?;
+        // Touched like any other hit: a texture being drawn from must not be
+        // evicted out from under the frame that is standing in on it.
+        let entry = self.raster_cache.get_mut(&key)?;
+        entry.last_used = self.image_pass;
+        Some(entry.texture)
     }
 
     /// Decodes in the calling frame, logging a failure rather than raising it

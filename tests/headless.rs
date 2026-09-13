@@ -730,6 +730,74 @@ fn raster_decode_defers_when_the_host_can_be_woken() {
     );
 }
 
+/// A view that asks for a bigger decode than the one already resident draws
+/// the resident one until the better arrives, rather than nothing.
+///
+/// This is the gallery-to-detail transition: a tile decodes a photograph to
+/// thumbnail size, opening it asks for a screen-sized decode of the same
+/// bytes, and a full-resolution decode takes as long as it takes. An empty
+/// frame for that whole time reads as a broken application.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn a_bigger_decode_falls_back_to_the_one_already_resident() {
+    use lumina::{ImageFit, TextureManager};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+
+    let (woke_tx, woke_rx) = channel();
+    textures.set_redraw_waker(std::sync::Arc::new(move || {
+        let _ = woke_tx.send(());
+    }));
+
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(2048, 1536))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+    let data: std::sync::Arc<[u8]> = png.into();
+
+    let thumbnail = |textures: &mut TextureManager| {
+        textures.request_raster(ctx.device(), ctx.queue(), layout, &data, 12, (180, 180), ImageFit::Cover)
+    };
+    let full = |textures: &mut TextureManager| {
+        textures.request_raster(ctx.device(), ctx.queue(), layout, &data, 12, (1600, 1200), ImageFit::Contain)
+    };
+
+    assert_eq!(thumbnail(&mut textures), None, "nothing is resident yet");
+    woke_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the thumbnail decode wakes the host");
+    textures.apply_finished_decodes(ctx.device(), ctx.queue(), layout);
+
+    let small = thumbnail(&mut textures).expect("the thumbnail is resident");
+    let standing_in = full(&mut textures).expect("the bigger box draws something meanwhile");
+    assert_eq!(
+        standing_in, small,
+        "the resident thumbnail stands in while the bigger step decodes"
+    );
+
+    woke_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the bigger decode wakes the host too");
+    textures.apply_finished_decodes(ctx.device(), ctx.queue(), layout);
+
+    let sharp = full(&mut textures).expect("the bigger step is resident now");
+    assert_ne!(sharp, small, "and is replaced once it lands");
+    assert_eq!(
+        textures.dimensions(sharp),
+        Some((2048, 1536)),
+        "at the step the bigger box asked for"
+    );
+}
+
 /// Without a waker there is no frame to wake for, so decoding stays inline
 /// and one pass is enough — which is what keeps goldens deterministic.
 #[test]
