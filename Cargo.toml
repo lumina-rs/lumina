@@ -46,7 +46,7 @@ wuff = { version = "0.2.8", optional = true }
 fontdb = { version = "0.23", optional = true }
 
 # SDF text generation (optional, for resolution-independent text)
-fontdf = { path = "../fontdf", optional = true, features = ["swash"] }
+fontdf = { version = "0.1", path = "../fontdf", optional = true, features = ["swash"] }
 # Swash for font data access (used with fontdf for SDF generation)
 swash = { version = "0.2", optional = true }
 
