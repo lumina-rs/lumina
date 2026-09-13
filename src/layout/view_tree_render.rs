@@ -400,7 +400,21 @@ impl ViewTree {
         if resolved.is_empty() {
             return false;
         }
-        let mut changed = apply_image_textures_recursive(self.root_mut(), resolved);
+        // Keys whose cached scene fragment was drawn before this texture
+        // existed.
+        let mut dirtied = Vec::new();
+        let mut changed =
+            apply_image_textures_recursive(self.root_mut(), resolved, None, &mut dirtied);
+        // The fragment cache is keyed on a visual hash recorded during the
+        // rebuild, and this pass runs after it — a texture written now is
+        // invisible to the hash that was already taken, and with no rebuild to
+        // follow, the hash never disagrees with it again. So the stale
+        // fragment, drawn when the view had no texture, would replay for the
+        // life of the window: a gallery of empty tiles that fills in only when
+        // something else invalidates the cache, like a resize.
+        for key in dirtied {
+            self.scene_cache.invalidate_key(&key);
+        }
         for layer in self.overlays_mut() {
             changed |= layer.tree.apply_image_textures(resolved);
         }
@@ -493,9 +507,18 @@ fn collect_raster_requests_recursive(
 /// Returns whether any view's style changed. A view holds one image source,
 /// so the template flag is the SVG source's when that is the one set, and
 /// off for a raster image.
+/// Writes each resolved texture into its view's style, collecting the nearest
+/// keyed ancestor of every view that actually changed so the caller can
+/// invalidate their cached fragments.
+///
+/// The nearest *keyed* ancestor rather than the view itself: an unkeyed image
+/// is drawn into the fragment its closest keyed ancestor owns, and that is the
+/// entry that would replay without it.
 fn apply_image_textures_recursive(
     view: &mut View,
     resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
+    nearest_key: Option<&std::borrow::Cow<'static, str>>,
+    dirtied: &mut Vec<std::borrow::Cow<'static, str>>,
 ) -> bool {
     let mut changed = false;
     if let Some(&texture) = resolved.get(&view.id()) {
@@ -510,8 +533,13 @@ fn apply_image_textures_recursive(
         view.style.texture_mix = 1.0;
         view.style.texture_is_template = template;
     }
+    let own_key = view.key.clone();
+    let key = own_key.as_ref().or(nearest_key);
+    if changed && let Some(key) = key {
+        dirtied.push(key.clone());
+    }
     for child in &mut view.children {
-        changed |= apply_image_textures_recursive(child, resolved);
+        changed |= apply_image_textures_recursive(child, resolved, key, dirtied);
     }
     changed
 }
@@ -1347,6 +1375,64 @@ mod tests {
     use super::*;
     use crate::api::{Color, Style, View};
     use crate::layout::InteractionContext;
+
+    /// A texture resolved after the rebuild must dirty the fragment that
+    /// would otherwise be replayed without it.
+    ///
+    /// The visual hash that guards the fragment cache is recorded during the
+    /// rebuild, and the resolve pass runs after it — so a texture written now
+    /// is invisible to the hash already taken, and with no rebuild to follow,
+    /// nothing ever disagrees with it again. Without this the image would
+    /// never appear: a gallery of empty tiles that fills in only when
+    /// something else drops the cache, like a resize.
+    #[test]
+    fn a_resolved_texture_dirties_the_fragment_that_would_replay_without_it() {
+        use crate::api::TextureId;
+        use std::collections::HashMap;
+
+        let photo = View::new().key("photo-image");
+        let photo_id = photo.id();
+        let tile = View::new().key("tile").child(photo);
+        let mut tree = ViewTree::new(tile).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+        tree.scene_cache_mut().clear_dirty_for_test();
+
+        assert!(!tree.scene_cache_mut().is_dirty_for_test("photo-image"));
+
+        let mut resolved = HashMap::new();
+        resolved.insert(photo_id, TextureId(7));
+        assert!(tree.apply_image_textures(&resolved));
+
+        assert!(
+            tree.scene_cache_mut().is_dirty_for_test("photo-image"),
+            "the view that got the texture"
+        );
+        assert!(
+            tree.scene_cache_mut().is_dirty_for_test("tile"),
+            "and the keyed ancestor whose fragment contains it"
+        );
+    }
+
+    /// An unkeyed image is drawn into its nearest keyed ancestor's fragment,
+    /// so that is the entry that has to be dropped.
+    #[test]
+    fn an_unkeyed_image_dirties_its_keyed_ancestor() {
+        use crate::api::TextureId;
+        use std::collections::HashMap;
+
+        let photo = View::new();
+        let photo_id = photo.id();
+        let tile = View::new().key("tile").child(photo);
+        let mut tree = ViewTree::new(tile).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+        tree.scene_cache_mut().clear_dirty_for_test();
+
+        let mut resolved = HashMap::new();
+        resolved.insert(photo_id, TextureId(7));
+        tree.apply_image_textures(&resolved);
+
+        assert!(tree.scene_cache_mut().is_dirty_for_test("tile"));
+    }
 
     #[test]
     fn inject_returns_false_without_key() {

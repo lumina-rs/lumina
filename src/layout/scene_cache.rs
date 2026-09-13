@@ -492,6 +492,19 @@ impl SceneCache {
         }
     }
 
+    /// Whether `key` is dirty. Test-only: the dirty set is an internal
+    /// detail everywhere else.
+    #[cfg(test)]
+    pub(crate) fn is_dirty_for_test(&self, key: &str) -> bool {
+        self.is_dirty(key)
+    }
+
+    /// Clears the dirty set, standing in for the end of a frame.
+    #[cfg(test)]
+    pub(crate) fn clear_dirty_for_test(&mut self) {
+        self.clear_dirty();
+    }
+
     /// Returns the number of cached fragments.
     #[cfg(test)]
     pub fn cached_count(&self) -> usize {

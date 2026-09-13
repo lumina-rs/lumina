@@ -4156,6 +4156,13 @@ impl ViewTree {
         animating
     }
 
+    /// The scene fragment cache, for tests that need to observe what a pass
+    /// invalidated.
+    #[cfg(test)]
+    pub(crate) fn scene_cache_mut(&mut self) -> &mut super::scene_cache::SceneCache {
+        &mut self.scene_cache
+    }
+
     /// Re-freezes screen-synced morph endpoints from the live screen trees,
     /// regenerating their fragments first.
     ///
