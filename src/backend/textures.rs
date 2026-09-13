@@ -2679,7 +2679,7 @@ impl TextureManager {
             "TextureManager::load_hdr",
             bytes = bytes.len(),
             label,
-            mipmaps = options.mipmaps
+            mipmaps = ?options.mipmaps
         )
         .entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
@@ -2751,7 +2751,7 @@ impl TextureManager {
             "TextureManager::load_exr",
             bytes = bytes.len(),
             label,
-            mipmaps = options.mipmaps
+            mipmaps = ?options.mipmaps
         )
         .entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr)
