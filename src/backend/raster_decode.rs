@@ -57,6 +57,43 @@ pub(crate) fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, TextureError
     Ok(img.into_rgba8())
 }
 
+/// The pixel size these bytes describe, with EXIF orientation applied — so a
+/// photograph shot in portrait reports portrait.
+///
+/// Only the header is read; not one pixel is decoded. That is the whole point:
+/// a gallery that sizes its tiles to the shapes of their images needs every
+/// aspect ratio before it can place the first one, and learning them by
+/// decoding would cost a folder's worth of milliseconds and a screen that
+/// lays out twice.
+pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), TextureError> {
+    use image::ImageDecoder;
+    use image::metadata::Orientation;
+
+    let decode_error = |e: image::ImageError| TextureError::Decode(e.to_string());
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| TextureError::Decode(e.to_string()))?
+        .into_decoder()
+        .map_err(decode_error)?;
+    // Same tolerance as `decode_rgba`: a missing EXIF chunk is not a failure,
+    // and an image whose size is known is worth reporting untransposed.
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(Orientation::NoTransforms);
+    let (width, height) = decoder.dimensions();
+
+    Ok(match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        Orientation::NoTransforms
+        | Orientation::Rotate180
+        | Orientation::FlipHorizontal
+        | Orientation::FlipVertical => (width, height),
+    })
+}
+
 /// The longest edge `intrinsic` should decode to for a physical `box_size`
 /// under `fit`: the first ladder step that covers what the fit needs, capped
 /// at the image's own longest edge so an image is never scaled up to a step.
@@ -653,6 +690,42 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .expect("encode png");
         assert_eq!(decode_rgba(&png).expect("decode").dimensions(), (4, 3));
+    }
+
+    /// The probe agrees with the decode about what the photo's shape is —
+    /// the reason it can be trusted to lay a gallery out before any of it
+    /// has been decoded.
+    #[test]
+    fn image_dimensions_transposes_an_exif_rotated_photo() {
+        const RED: [u8; 3] = [220, 30, 30];
+        const BLUE: [u8; 3] = [30, 30, 220];
+        let bytes = jpeg_with_orientation_6(RED, BLUE);
+
+        assert_eq!(image_dimensions(&bytes).expect("probe"), (8, 16));
+        assert_eq!(
+            image_dimensions(&bytes).expect("probe"),
+            decode_rgba(&bytes).expect("decode").dimensions(),
+        );
+    }
+
+    #[test]
+    fn image_dimensions_reads_a_file_without_exif() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 3))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        assert_eq!(image_dimensions(&png).expect("probe"), (4, 3));
+    }
+
+    /// A directory scan meets files that are not images at all, and it wants
+    /// the reason rather than a silently skipped entry.
+    #[test]
+    fn image_dimensions_reports_why_bytes_are_not_an_image() {
+        let err = image_dimensions(b"this is not a picture").expect_err("not an image");
+        assert!(
+            matches!(err, TextureError::Decode(_)),
+            "the probe reports a decode failure: {err:?}"
+        );
     }
 
     // ==================== Downscale Tests ====================

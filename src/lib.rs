@@ -248,6 +248,7 @@ pub use backend::{StyleBuffer, StyleError};
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
+pub use backend::image_dimensions;
 #[cfg(feature = "svg")]
 pub use backend::rasterize_svg_to_straight_alpha;
 pub use backend::{
