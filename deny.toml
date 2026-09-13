@@ -10,14 +10,6 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 # cosmic-text, proc-macro-error) are ecosystem facts not actionable here.
 unmaintained = "workspace"
 yanked = "warn"
-ignore = [
-    # quick-xml DoS advisories: reached only through wayland-scanner, a
-    # build-time proc-macro parsing the locked, trusted Wayland protocol
-    # XML — never attacker-controlled input. The parent pins ^0.39; drop
-    # these when wayland-scanner releases against quick-xml >= 0.41.
-    "RUSTSEC-2026-0194",
-    "RUSTSEC-2026-0195",
-]
 
 [licenses]
 allow = [

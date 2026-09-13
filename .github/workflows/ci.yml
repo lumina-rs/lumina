@@ -85,7 +85,12 @@ jobs:
       # --all-features enables `desktop`: tray-icon and muda link gtk3 on
       # Linux.
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev
-      - run: cargo install cargo-hack --locked
+      # Prebuilt binary. `cargo install` builds it from source whenever the
+      # rust-cache misses — a lockfile or toolchain change, or an eviction —
+      # and the tool then rides along in every cache entry it hits.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
       # Each feature on its own, plus --no-default-features and --all-features.
       # Excluded: the DRM stack and every alias whose transitive closure
       # includes it (platform-*, embedded*, full) — see the check job.
@@ -182,11 +187,11 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: lumina
-      - run: cargo install cargo-deny --locked
+      # Prebuilt binaries, for the reason given on cargo-hack above.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
       - run: cargo deny check
-      - run: cargo install cargo-audit --locked
-      # Same justified ignores as deny.toml: quick-xml advisories reached
-      # only through wayland-scanner's build-time parsing of trusted XML.
       # Separate --db: cargo-audit's git can't reuse the clone cargo-deny
       # (gix) just made at the shared default path.
-      - run: cargo audit --db "$RUNNER_TEMP/advisory-db" --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
+      - run: cargo audit --db "$RUNNER_TEMP/advisory-db"
