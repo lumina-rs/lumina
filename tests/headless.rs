@@ -765,10 +765,26 @@ fn a_bigger_decode_falls_back_to_the_one_already_resident() {
     let data: std::sync::Arc<[u8]> = png.into();
 
     let thumbnail = |textures: &mut TextureManager| {
-        textures.request_raster(ctx.device(), ctx.queue(), layout, &data, 12, (180, 180), ImageFit::Cover)
+        textures.request_raster(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            &data,
+            12,
+            (180, 180),
+            ImageFit::Cover,
+        )
     };
     let full = |textures: &mut TextureManager| {
-        textures.request_raster(ctx.device(), ctx.queue(), layout, &data, 12, (1600, 1200), ImageFit::Contain)
+        textures.request_raster(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            &data,
+            12,
+            (1600, 1200),
+            ImageFit::Contain,
+        )
     };
 
     assert_eq!(thumbnail(&mut textures), None, "nothing is resident yet");

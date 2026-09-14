@@ -77,9 +77,7 @@ pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), TextureError> {
         .map_err(decode_error)?;
     // Same tolerance as `decode_rgba`: a missing EXIF chunk is not a failure,
     // and an image whose size is known is worth reporting untransposed.
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(Orientation::NoTransforms);
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (width, height) = decoder.dimensions();
 
     Ok(match orientation {

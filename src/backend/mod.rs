@@ -110,6 +110,7 @@ pub use materials::{
     QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
+pub use raster_decode::image_dimensions;
 pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
     DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager,
@@ -120,7 +121,6 @@ pub use renderer::{
 };
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use style_buffer::{StyleBuffer, StyleError};
-pub use raster_decode::image_dimensions;
 #[cfg(feature = "svg")]
 pub use textures::rasterize_svg_to_straight_alpha;
 pub use textures::{
