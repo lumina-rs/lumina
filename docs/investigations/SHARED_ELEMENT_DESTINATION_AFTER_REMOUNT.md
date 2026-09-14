@@ -146,7 +146,7 @@ tick currently runs first (`app.rs:1836` before `:1873`).
   still settling under the flight.
 - It mirrors machinery that already exists on the origin side.
   `refresh_screen_morph_fragments` and `rebind_screen_morph_fragments`
-  (`shared_element.rs:1145`, `:1163`) are per-tick refreshes for the same class
+  (`shared_element.rs:1144`, `:1162`) are per-tick refreshes for the same class
   of staleness, so the shape is familiar rather than novel.
 
 **Against**
