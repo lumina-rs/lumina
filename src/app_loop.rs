@@ -291,6 +291,7 @@ pub struct AppLoop {
     title: String,
     width: u32,
     height: u32,
+    app_id: Option<String>,
 }
 
 impl AppLoop {
@@ -301,6 +302,7 @@ impl AppLoop {
             title: title.into(),
             width: 1280,
             height: 800,
+            app_id: None,
         }
     }
 
@@ -308,6 +310,22 @@ impl AppLoop {
     pub fn size(mut self, width: u32, height: u32) -> Self {
         self.width = width;
         self.height = height;
+        self
+    }
+
+    /// Sets the application id the desktop uses to identify this window —
+    /// its icon, its taskbar grouping, and the `.desktop` entry that
+    /// `StartupWMClass` matches it to.
+    ///
+    /// Defaults to the executable's file name, which groups a binary with
+    /// itself and nothing else. A packaged application should set this to the
+    /// stem of its `.desktop` file, conventionally reverse-DNS
+    /// (`org.example.Editor`), or the desktop falls back to a generic icon.
+    ///
+    /// Only X11 and Wayland read it; see
+    /// [`platform::winit::apply_desktop_identity`](crate::platform::winit::apply_desktop_identity).
+    pub fn app_id(mut self, app_id: impl Into<String>) -> Self {
+        self.app_id = Some(app_id.into());
         self
     }
 
@@ -336,6 +354,15 @@ impl AppLoop {
             None => Ok(()),
         }
     }
+}
+
+/// The executable's own file name, the default application id for an app that
+/// does not name itself. It groups a binary's windows with each other and with
+/// nothing else — the most a runner can infer without being told.
+fn executable_name() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let stem = exe.file_stem()?;
+    Some(stem.to_string_lossy().into_owned())
 }
 
 /// One input the inspector might act on, decoded from a window event.
@@ -491,6 +518,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.config.width,
                 self.config.height,
             ));
+        let app_id = self.config.app_id.clone().or_else(executable_name);
+        let attrs =
+            crate::platform::winit::apply_desktop_identity(attrs, event_loop, app_id.as_deref());
         let window = match event_loop.create_window(attrs) {
             Ok(window) => Arc::new(window),
             Err(err) => {
