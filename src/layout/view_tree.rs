@@ -363,6 +363,14 @@ pub struct ViewTree {
     /// the RTT is re-rendered at the new scroll position.
     scroll_offsets_changed: bool,
 
+    /// Set when the post-layout image resolve pass wrote a texture into a
+    /// view's style this frame. Cleared after scene generation. A content
+    /// layer's epoch is the rebuild counter, and this pass changes content
+    /// without a rebuild — so the frame that resolves a texture has to
+    /// bypass the caches, or the RTT rendered before the decode landed
+    /// replays for the life of the window.
+    pub(super) image_textures_changed: bool,
+
     // === Presence Animation ===
     /// Exit ghosts: frozen subtrees of presence-managed children whose keys
     /// left the tree, still animating out. Captured by `set_root` from the
@@ -508,6 +516,7 @@ impl ViewTree {
             scroll_timeline_views: Vec::new(),
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
+            image_textures_changed: false,
             presence_ghosts: Vec::new(),
             presence_exited_keys: Vec::new(),
             motion_preference: MotionPreference::default(),
@@ -3293,6 +3302,7 @@ impl ViewTree {
         scene_cache.clear_dirty();
         self.scene_cache = scene_cache;
         self.scroll_offsets_changed = false;
+        self.image_textures_changed = false;
         result
     }
 
@@ -3456,6 +3466,10 @@ impl ViewTree {
     /// * time-driven continuous animations (rotate/pulse/breathe) anywhere in
     ///   the tree
     /// * presence (enter/exit/FLIP) animations in progress
+    /// * an image source resolved to a texture this frame
+    ///   ([`ViewTree::apply_image_textures`]) — the resolve pass runs after
+    ///   the rebuild whose counter is the cache's epoch, so nothing else
+    ///   reports it
     ///
     /// Scroll motion is deliberately absent: cache validity is per container
     /// (offset within recorded coverage — see
@@ -3468,6 +3482,7 @@ impl ViewTree {
             || state.has_active_ripples_or_reveals()
             || self.has_continuous_animations()
             || self.has_active_presence(state)
+            || self.image_textures_changed
     }
 
     /// Returns the views whose scroll offsets differ from what the last

@@ -438,7 +438,14 @@ impl ViewTree {
         if screens_changed {
             self.rebind_screen_morph_fragments();
         }
-        changed | screens_changed
+        let changed = changed | screens_changed;
+        // A scroll container's cached content layer is a whole rendered
+        // texture, epoch'd on the rebuild counter that this pass runs after.
+        // The per-key fragment invalidation above cannot reach inside it —
+        // a served container's subtree is never walked — so the frame that
+        // resolves a texture has to skip the content layer caches entirely.
+        self.image_textures_changed |= changed;
+        changed
     }
 }
 
@@ -1410,6 +1417,55 @@ mod tests {
         assert!(
             tree.scene_cache_mut().is_dirty_for_test("tile"),
             "and the keyed ancestor whose fragment contains it"
+        );
+    }
+
+    /// A scroll container that caches its content renders it once into a
+    /// texture, and that texture's epoch is the rebuild counter. The resolve
+    /// pass runs after the rebuild and never bumps it, so the per-key
+    /// fragment invalidation above cannot save the container: its subtree is
+    /// not walked at all while the cache serves. The frame that resolves a
+    /// texture has to bypass the content layers outright.
+    #[test]
+    fn a_resolved_texture_bypasses_the_content_layer_cache_for_one_frame() {
+        use crate::api::{Overflow, TextureId};
+        use std::collections::{HashMap, HashSet};
+
+        let photo = View::new().key("photo-image");
+        let photo_id = photo.id();
+        let gallery = View::new()
+            .key("gallery")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(200.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
+            )
+            .child(photo);
+        let mut tree = ViewTree::new(gallery).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let state = InteractionContext::new();
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+        assert!(
+            !tree.should_bypass_content_caches(&state),
+            "steady state must serve the cache (precondition)"
+        );
+
+        let mut resolved = HashMap::new();
+        resolved.insert(photo_id, TextureId(7));
+        assert!(tree.apply_image_textures(&resolved));
+        assert!(
+            tree.should_bypass_content_caches(&state),
+            "the frame that resolved the texture must re-render the container"
+        );
+
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+        assert!(
+            !tree.should_bypass_content_caches(&state),
+            "and only that frame — the next one caches again"
         );
     }
 
