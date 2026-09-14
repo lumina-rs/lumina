@@ -5,8 +5,9 @@
 
 **Decision wanted:** which of the two fixes below to take.
 
-**Related:** `SHARED_ELEMENT_DESTINATION_AFTER_REMOUNT.md` — a separate defect
-in the same flight, for the same reviewer.
+**Related:** `SHARED_ELEMENT_DESTINATION_AFTER_REMOUNT.md` — the same flight's
+other suspect, which turned out to be sound; it records the frame-order
+invariant that keeps it so.
 
 ---
 
