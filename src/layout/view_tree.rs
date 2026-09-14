@@ -363,13 +363,11 @@ pub struct ViewTree {
     /// the RTT is re-rendered at the new scroll position.
     scroll_offsets_changed: bool,
 
-    /// Set when the post-layout image resolve pass wrote a texture into a
-    /// view's style this frame. Cleared after scene generation. A content
-    /// layer's epoch is the rebuild counter, and this pass changes content
-    /// without a rebuild — so the frame that resolves a texture has to
-    /// bypass the caches, or the RTT rendered before the decode landed
-    /// replays for the life of the window.
-    pub(super) image_textures_changed: bool,
+    /// Set when the runner changed rendered content between the rebuild and
+    /// the frame. Cleared after scene generation. Written only by
+    /// [`ViewTree::record_content_change_after_rebuild`] — see it for why a
+    /// cached content layer cannot see these changes on its own.
+    pub(super) content_changed_after_rebuild: bool,
 
     // === Presence Animation ===
     /// Exit ghosts: frozen subtrees of presence-managed children whose keys
@@ -516,7 +514,7 @@ impl ViewTree {
             scroll_timeline_views: Vec::new(),
             continuous_animation_count: initial_animation_count,
             scroll_offsets_changed: false,
-            image_textures_changed: false,
+            content_changed_after_rebuild: false,
             presence_ghosts: Vec::new(),
             presence_exited_keys: Vec::new(),
             motion_preference: MotionPreference::default(),
@@ -2107,6 +2105,39 @@ impl ViewTree {
     }
 
     // ======================================================================
+    // Post-Rebuild Content Changes
+    // ======================================================================
+
+    /// Records a change to rendered content made *after* the rebuild that
+    /// produced this tree: drops the cached scene fragments `dirtied_keys`
+    /// would otherwise replay, and marks the frame as one no content layer
+    /// may be served on.
+    ///
+    /// Every such change goes through here, because dropping the fragments
+    /// alone is not enough and the shortfall is invisible. A scroll
+    /// container that caches its content renders it once into a texture and
+    /// blits that texture every frame after, never walking its subtree — so
+    /// a fragment invalidation *inside* a served container reaches nothing,
+    /// and the container goes on painting content from before the change for
+    /// the life of the window. That cache epochs on the rebuild counter, on
+    /// the premise that all content changes flow through a Signal-driven
+    /// rebuild; these are the exceptions, so they have to say so themselves.
+    ///
+    /// Scroll offsets are deliberately *not* routed here: content layer
+    /// validity is per container at the current offset
+    /// (`ContentLayerCache::valid_keys_for_frame`), so scrolling one
+    /// container must not cost every other container its texture.
+    pub(super) fn record_content_change_after_rebuild<'a>(
+        &mut self,
+        dirtied_keys: impl IntoIterator<Item = &'a str>,
+    ) {
+        for key in dirtied_keys {
+            self.scene_cache.invalidate_key(key);
+        }
+        self.content_changed_after_rebuild = true;
+    }
+
+    // ======================================================================
     // Node Transforms
     // ======================================================================
 
@@ -2120,9 +2151,8 @@ impl ViewTree {
             self.node_transforms.insert(id, transform);
             // The transform changes the subtree's rendered position/scale/opacity,
             // none of which are part of the scene-cache validity key beyond
-            // position. Invalidate so a pure opacity/scale change (same position)
-            // regenerates rather than replaying a stale fragment.
-            self.scene_cache.invalidate_key(key);
+            // position.
+            self.record_content_change_after_rebuild([key]);
             true
         } else {
             false
@@ -2135,7 +2165,7 @@ impl ViewTree {
     pub fn clear_node_transform_by_key(&mut self, key: &str) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
             if self.node_transforms.remove(&id).is_some() {
-                self.scene_cache.invalidate_key(key);
+                self.record_content_change_after_rebuild([key]);
             }
             true
         } else {
@@ -3302,7 +3332,7 @@ impl ViewTree {
         scene_cache.clear_dirty();
         self.scene_cache = scene_cache;
         self.scroll_offsets_changed = false;
-        self.image_textures_changed = false;
+        self.content_changed_after_rebuild = false;
         result
     }
 
@@ -3466,10 +3496,9 @@ impl ViewTree {
     /// * time-driven continuous animations (rotate/pulse/breathe) anywhere in
     ///   the tree
     /// * presence (enter/exit/FLIP) animations in progress
-    /// * an image source resolved to a texture this frame
-    ///   ([`ViewTree::apply_image_textures`]) — the resolve pass runs after
-    ///   the rebuild whose counter is the cache's epoch, so nothing else
-    ///   reports it
+    /// * a content change made after the rebuild
+    ///   ([`ViewTree::record_content_change_after_rebuild`]) — a resolved
+    ///   image texture, a node transform, a scroll-timeline progress flip
     ///
     /// Scroll motion is deliberately absent: cache validity is per container
     /// (offset within recorded coverage — see
@@ -3482,7 +3511,7 @@ impl ViewTree {
             || state.has_active_ripples_or_reveals()
             || self.has_continuous_animations()
             || self.has_active_presence(state)
-            || self.image_textures_changed
+            || self.content_changed_after_rebuild
     }
 
     /// Returns the views whose scroll offsets differ from what the last

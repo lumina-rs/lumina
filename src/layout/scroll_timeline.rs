@@ -48,6 +48,9 @@ impl ViewTree {
     /// [`InteractionContext::drive_scroll_timelines`].
     pub(super) fn drive_scroll_timelines(&mut self, state: &mut InteractionContext) {
         let ids = std::mem::take(&mut self.scroll_timeline_views);
+        // The keyframes change what these nodes paint without moving them,
+        // which the fragment cache's position key cannot see.
+        let mut dirtied: Vec<&str> = Vec::new();
         for &id in &ids {
             let Some(view) = view_at_in(&self.root, &self.view_paths, id) else {
                 continue;
@@ -60,11 +63,15 @@ impl ViewTree {
                 Some(progress) => state.set_scroll_progress(key, progress),
                 None => state.clear_scroll_progress(key),
             };
-            // The keyframes change what this node paints without moving it,
-            // which the fragment cache's position key cannot see.
             if changed {
-                self.scene_cache.invalidate_key(key);
+                dirtied.push(key);
             }
+        }
+        if !dirtied.is_empty() {
+            // Collected first: `dirtied` borrows the tree the recording
+            // takes mutably.
+            let dirtied: Vec<String> = dirtied.into_iter().map(str::to_owned).collect();
+            self.record_content_change_after_rebuild(dirtied.iter().map(String::as_str));
         }
         self.scroll_timeline_views = ids;
     }

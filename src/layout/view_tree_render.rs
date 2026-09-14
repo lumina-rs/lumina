@@ -405,16 +405,6 @@ impl ViewTree {
         let mut dirtied = Vec::new();
         let mut changed =
             apply_image_textures_recursive(self.root_mut(), resolved, None, &mut dirtied);
-        // The fragment cache is keyed on a visual hash recorded during the
-        // rebuild, and this pass runs after it — a texture written now is
-        // invisible to the hash that was already taken, and with no rebuild to
-        // follow, the hash never disagrees with it again. So the stale
-        // fragment, drawn when the view had no texture, would replay for the
-        // life of the window: a gallery of empty tiles that fills in only when
-        // something else invalidates the cache, like a resize.
-        for key in dirtied {
-            self.scene_cache.invalidate_key(&key);
-        }
         for layer in self.overlays_mut() {
             changed |= layer.tree.apply_image_textures(resolved);
         }
@@ -439,12 +429,13 @@ impl ViewTree {
             self.rebind_screen_morph_fragments();
         }
         let changed = changed | screens_changed;
-        // A scroll container's cached content layer is a whole rendered
-        // texture, epoch'd on the rebuild counter that this pass runs after.
-        // The per-key fragment invalidation above cannot reach inside it —
-        // a served container's subtree is never walked — so the frame that
-        // resolves a texture has to skip the content layer caches entirely.
-        self.image_textures_changed |= changed;
+        if changed {
+            // The fragment cache's visual hash is recorded during the rebuild
+            // and this pass runs after it, so a texture written now is
+            // invisible to the hash already taken — and with no rebuild to
+            // follow, nothing ever disagrees with it again.
+            self.record_content_change_after_rebuild(dirtied.iter().map(|k| k.as_ref()));
+        }
         changed
     }
 }
@@ -1460,6 +1451,56 @@ mod tests {
         assert!(
             tree.should_bypass_content_caches(&state),
             "the frame that resolved the texture must re-render the container"
+        );
+
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+        assert!(
+            !tree.should_bypass_content_caches(&state),
+            "and only that frame — the next one caches again"
+        );
+    }
+
+    /// A node transform is the same shape of change as a resolved texture:
+    /// written between the rebuild and the frame, so the content layer's
+    /// epoch cannot see it. Dropping the key's fragment reaches nothing
+    /// inside a container that is being blitted rather than walked — a
+    /// panned photograph in a cached gallery would sit still.
+    #[test]
+    fn a_node_transform_bypasses_the_content_layer_cache_for_one_frame() {
+        use crate::api::Overflow;
+        use crate::layout::NodeTransform;
+        use std::collections::HashSet;
+
+        let photo = View::new().key("photo-image");
+        let gallery = View::new()
+            .key("gallery")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(200.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
+            )
+            .child(photo);
+        let mut tree = ViewTree::new(gallery).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let state = InteractionContext::new();
+        tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
+        assert!(
+            !tree.should_bypass_content_caches(&state),
+            "steady state must serve the cache (precondition)"
+        );
+
+        let moved = NodeTransform {
+            offset: (10.0, 0.0),
+            ..NodeTransform::default()
+        };
+        assert!(tree.set_node_transform_by_key("photo-image", moved));
+        assert!(
+            tree.should_bypass_content_caches(&state),
+            "the frame that moved the node must re-render the container"
         );
 
         tree.generate_clipped_scene_with_cache(&state, 0.0, &HashSet::new());
