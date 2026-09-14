@@ -4,6 +4,9 @@
 and the frame order lumina-ui's runner drives them with.
 
 **Decision wanted:** which of the two fixes below to take. Both are engine-side.
+
+**Related:** `NODE_TRANSFORM_OPACITY_DOES_NOT_FADE_IMAGES.md` — a separate
+defect in the same flight, for the same reviewer.
 The consumer that hits this is lumina-ui's image viewer, on branch
 `image-viewer` in the worktree `<workspace>/lumina-ui-image-viewer`; its
 `tests/image_viewer_hero.rs` covers the direction that works.
