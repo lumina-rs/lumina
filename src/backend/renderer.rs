@@ -2779,6 +2779,10 @@ impl Renderer<'static> {
         event_loop: &winit::event_loop::ActiveEventLoop,
         config: RendererConfig,
     ) -> Result<(Self, Arc<winit::window::Window>), RenderError> {
+        // The token is unconditional: it identifies this launch rather than
+        // this application, and a caller has no way to supply one through
+        // `attrs`. Any app id the caller already set is left alone.
+        let attrs = crate::platform::winit::apply_desktop_identity(attrs, event_loop, None);
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
 
         let size = window.inner_size();
