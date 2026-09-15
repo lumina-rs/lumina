@@ -295,11 +295,11 @@ Styled API     Rust [Quad + Style] ──► to_instance ──► same path as 
 - **`QuadInstance`** is what the GPU reads, less a per-frame split into a 68-byte geometry row and a 128-byte appearance row that identical-looking quads share. Uploading it is a `bytemuck` cast of the whole slice. This is the path for anything that draws tens of thousands of shapes a frame: a plot, a particle overlay, a HUD over a game.
 - **`Quad`** carries a full `Style` — borders, shadows, gradients, shape — and the compositor converts it every frame, registering materials as it goes. It costs a few hundred nanoseconds per quad on top of the instance path. A `ViewTree` app pays this per *visible* quad, which for a real screen is hundreds, not tens of thousands.
 
-Both numbers come from the same benchmark. Run it on your hardware; the table below is one machine.
+Both numbers come from the same benchmark. Run it on your hardware; the table below is one machine on one day.
 
 #### Measured
 
-`cargo run --release --example benchmark -- <count> [quads|instances]`, RTX 5090 (450 W cap) at 3840×2160, Mailbox present mode, every frame regenerating its shapes from the clock. Frame time is wall-clock per frame including the caller's own animation work.
+`cargo run --release --example benchmark -- <count> [quads|instances]`, measured September 2026 on one desktop GPU (an RTX 5090) at 3840×2160 with Mailbox presentation, every frame regenerating its shapes from the clock. Frame time is wall-clock per frame including the caller's own animation work. The shape of the table is the point — the two paths, and where each one bends — not the exact milliseconds, which are one card on one day.
 
 | Shapes | Instance API | Styled API |
 |-------:|-------------:|-----------:|
