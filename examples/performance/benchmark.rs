@@ -1,16 +1,25 @@
 //! Stress test rendering 10,000+ quads at high framerates.
 //!
-//! This benchmark demonstrates Lumina's instance batching performance:
+//! Two ways in, because they cost differently and the README quotes both:
 //!
-//! - **Compositor**: Multi-pass rendering with HiDPI support
-//! - **Instance Batching**: Single draw call for thousands of shapes
-//! - **Performance Stats**: FPS, frame time min/max/avg
+//! - **`instances`** — the caller builds [`QuadInstance`]s and hands them to
+//!   [`Compositor::render_instances`]. This is the zero-copy path: what the
+//!   app writes is what the GPU reads, less a per-frame style split. It is
+//!   the path for anything that draws tens of thousands of shapes a frame —
+//!   a plot, a particle overlay, a HUD.
+//! - **`quads`** (default) — the caller builds [`Quad`]s with a [`Style`] each
+//!   and the compositor converts them, registering materials for borders and
+//!   shadows as it goes. This is what a `ViewTree` app or an immediate-mode
+//!   caller using the styled API pays per visible quad, and it is a CPU cost
+//!   of a few hundred nanoseconds per quad on top of the instance path.
 //!
-//! Target: 10,000 animated quads at 60fps (16.6ms frame time).
+//! Every frame regenerates its shapes from the clock, so the numbers include
+//! the caller's own animation work, as a real frame would.
 //!
-//! Usage: `cargo run --release --example benchmark -- [quad_count] [shape]`
+//! Usage: `cargo run --release --example benchmark -- [quad_count] [shape] [quads|instances]`
 //! - `quad_count`: 1 to 100,000 (default 10,000)
 //! - `shape`: rounded-rect | ellipse | triangle | hexagon | star | mixed
+//! - `quads` | `instances`: which entry point to drive (default `quads`)
 //!
 //! Controls:
 //! - Space: Pause/Resume animation
@@ -24,8 +33,8 @@ use std::time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
-use lumina::compositor::RenderRequest;
-use lumina::{CLASSIC_STAR_RATIO, Compositor, Quad, Shape, Style, TriangleDirection};
+use lumina::compositor::{InstanceRenderRequest, RenderRequest};
+use lumina::{CLASSIC_STAR_RATIO, Compositor, Quad, QuadInstance, Shape, Style, TriangleDirection};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -79,6 +88,32 @@ impl ShapeMode {
 // ============================================================================
 // GPU State
 // ============================================================================
+
+/// Which compositor entry point the frame goes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// Styled [`Quad`]s, converted by the compositor every frame.
+    Quads,
+    /// Prebuilt [`QuadInstance`]s, uploaded as written.
+    Instances,
+}
+
+impl Path {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Quads => "quads",
+            Self::Instances => "instances",
+        }
+    }
+
+    fn parse(arg: &str) -> Option<Self> {
+        match arg.to_ascii_lowercase().as_str() {
+            "quads" | "quad" => Some(Self::Quads),
+            "instances" | "instance" => Some(Self::Instances),
+            _ => None,
+        }
+    }
+}
 
 struct GpuState {
     device: Arc<wgpu::Device>,
@@ -255,6 +290,50 @@ fn create_benchmark_instances(
     instances
 }
 
+/// The instance path's shapes: the same grid, motion and colours as
+/// [`create_benchmark_instances`], written straight into [`QuadInstance`]s.
+/// Borders and shadows are materials and belong to the styled path, so this
+/// one carries what an instance carries on its own: position, size, colour,
+/// corner radius. Rounded rectangles only — a polygon needs the polygon
+/// buffer, which is again the compositor's side of the conversion.
+fn create_benchmark_quad_instances(
+    width: f32,
+    height: f32,
+    time: f32,
+    count: usize,
+) -> Vec<QuadInstance> {
+    let mut instances = Vec::with_capacity(count);
+    let cols = (count as f32).sqrt().ceil() as usize;
+    let rows = count.div_ceil(cols);
+    let padding = 4.0;
+    let quad_width = (width - padding * 2.0) / cols as f32 - padding;
+    let quad_height = (height - padding * 2.0) / rows as f32 - padding;
+    let size = quad_width.min(quad_height).max(4.0);
+
+    for i in 0..count {
+        let col = i % cols;
+        let row = i / cols;
+        let base_x = padding + col as f32 * (size + padding);
+        let base_y = padding + row as f32 * (size + padding);
+        let phase = (col as f32 * 0.3 + row as f32 * 0.2 + time * 2.0).sin();
+        let offset_x = phase * 3.0;
+        let offset_y = (phase * 1.5 + time).cos() * 2.0;
+        let hue = ((i as f32 / count as f32) + time * 0.1) % 1.0;
+        let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
+        let radius = (size * 0.3) * ((i % 5) as f32 / 4.0);
+
+        instances.push(
+            QuadInstance::new()
+                .at(base_x + offset_x, base_y + offset_y)
+                .size(size, size)
+                .color(Color::srgba(r, g, b, 1.0))
+                .corner_radius(radius),
+        );
+    }
+
+    instances
+}
+
 fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
@@ -287,11 +366,12 @@ struct BenchmarkApp {
     quad_count: usize,
     paused: bool,
     shape_mode: ShapeMode,
+    path: Path,
     consecutive_acquire_failures: u32,
 }
 
 impl BenchmarkApp {
-    fn new(quad_count: usize, shape_mode: ShapeMode) -> Self {
+    fn new(quad_count: usize, shape_mode: ShapeMode, path: Path) -> Self {
         Self {
             window: None,
             gpu: None,
@@ -303,6 +383,7 @@ impl BenchmarkApp {
             quad_count,
             paused: false,
             shape_mode,
+            path,
             consecutive_acquire_failures: 0,
         }
     }
@@ -349,7 +430,11 @@ impl BenchmarkApp {
         println!("Min frame time: {:.2}ms", self.min_frame_time_ms());
         println!("Max frame time: {:.2}ms", self.max_frame_time_ms());
         println!("Quad count: {}", self.quad_count);
-        println!("Shape mode: {}", self.shape_mode.name());
+        println!(
+            "Shape mode: {} | Path: {}",
+            self.shape_mode.name(),
+            self.path.name()
+        );
 
         let target_met = self.avg_fps() >= 60.0;
         println!();
@@ -381,8 +466,18 @@ impl BenchmarkApp {
 
         // Use compositor's logical size for layout (handles HiDPI automatically)
         let (width, height) = compositor.logical_size();
-        let instances =
-            create_benchmark_instances(width, height, time, self.quad_count, self.shape_mode);
+        let quads = match self.path {
+            Path::Quads => {
+                create_benchmark_instances(width, height, time, self.quad_count, self.shape_mode)
+            }
+            Path::Instances => Vec::new(),
+        };
+        let instances = match self.path {
+            Path::Instances => {
+                create_benchmark_quad_instances(width, height, time, self.quad_count)
+            }
+            Path::Quads => Vec::new(),
+        };
 
         // Get surface texture
         let output = match gpu.surface.get_current_texture() {
@@ -420,13 +515,32 @@ impl BenchmarkApp {
             a: 1.0,
         };
 
-        compositor
-            .render(
-                &gpu.device,
-                &gpu.queue,
-                RenderRequest::new(&mut encoder, &view, &instances, clear_color, time),
-            )
-            .expect("render failed");
+        match self.path {
+            Path::Quads => compositor
+                .render(
+                    &gpu.device,
+                    &gpu.queue,
+                    RenderRequest::new(&mut encoder, &view, &quads, clear_color, time),
+                )
+                .expect("render failed"),
+            Path::Instances => compositor
+                .render_instances(
+                    &gpu.device,
+                    &gpu.queue,
+                    InstanceRenderRequest {
+                        encoder: &mut encoder,
+                        output: &view,
+                        instances: &instances,
+                        clear_color,
+                        time,
+                        damage: None,
+                        texture: None,
+                        textures: None,
+                        backdrop: None,
+                    },
+                )
+                .expect("render failed"),
+        };
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
         gpu.queue.present(output);
@@ -442,13 +556,14 @@ impl BenchmarkApp {
         // Print stats every 120 frames
         if self.frame_count.is_multiple_of(120) {
             println!(
-                "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {} | Shape: {}",
+                "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {} | Shape: {} | Path: {}",
                 self.avg_fps(),
                 self.avg_frame_time_ms(),
                 self.min_frame_time_ms(),
                 self.max_frame_time_ms(),
                 self.quad_count,
                 self.shape_mode.name(),
+                self.path.name(),
             );
         }
 
@@ -496,7 +611,11 @@ impl ApplicationHandler for BenchmarkApp {
         println!("========================");
         println!("Scale factor: {:.1}x", scale_factor);
         println!("Quads: {}", self.quad_count);
-        println!("Shape mode: {}", self.shape_mode.name());
+        println!(
+            "Shape mode: {} | Path: {}",
+            self.shape_mode.name(),
+            self.path.name()
+        );
         println!();
         println!("Controls:");
         println!("  Space: Pause/Resume animation");
@@ -617,11 +736,13 @@ impl ApplicationHandler for BenchmarkApp {
     }
 }
 
-/// Parses `[quad_count] [shape]` in either order: a numeric argument is the
-/// quad count, anything else must name a shape mode.
-fn parse_args() -> (usize, ShapeMode) {
+/// Parses `[quad_count] [shape] [quads|instances]` in any order: a numeric
+/// argument is the quad count, anything else must name a shape mode or a
+/// path.
+fn parse_args() -> (usize, ShapeMode, Path) {
     let mut quad_count = DEFAULT_QUAD_COUNT;
     let mut shape_mode = ShapeMode::RoundedRect;
+    let mut path = Path::Quads;
 
     for arg in std::env::args().skip(1) {
         if let Ok(count) = arg.parse::<usize>() {
@@ -631,22 +752,26 @@ fn parse_args() -> (usize, ShapeMode) {
             }
         } else if let Some(mode) = ShapeMode::parse(&arg) {
             shape_mode = mode;
+        } else if let Some(p) = Path::parse(&arg) {
+            path = p;
         } else {
             eprintln!("Unrecognized argument: {arg}");
-            eprintln!("Usage: benchmark [quad_count] [shape]");
+            eprintln!("Usage: benchmark [quad_count] [shape] [quads|instances]");
             eprintln!("  quad_count: 1 to {MAX_QUAD_COUNT} (default {DEFAULT_QUAD_COUNT})");
             eprintln!("  shape: rounded-rect | ellipse | triangle | hexagon | star | mixed");
+            eprintln!("  quads: styled Quads converted per frame (default)");
+            eprintln!("  instances: prebuilt QuadInstances, the zero-copy path");
             std::process::exit(2);
         }
     }
 
-    (quad_count, shape_mode)
+    (quad_count, shape_mode, path)
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let (quad_count, shape_mode) = parse_args();
+    let (quad_count, shape_mode, path) = parse_args();
 
     let event_loop = EventLoop::new().unwrap();
     // Deliberately exempt from the FramePacer/AppLoop idle-suppression sweep.
@@ -659,6 +784,6 @@ fn main() {
     // handling a benchmark should have. Do not "fix" this Poll loop.
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = BenchmarkApp::new(quad_count, shape_mode);
+    let mut app = BenchmarkApp::new(quad_count, shape_mode, path);
     event_loop.run_app(&mut app).unwrap();
 }

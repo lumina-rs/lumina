@@ -17,7 +17,7 @@ Lumina is that missing layer. A GPU-accelerated compositor where the rendering i
 |----------|---------------|
 | **`#![deny(unsafe_code)]`** | Safe Rust public API. The compositor you build on is memory-safe by construction. |
 | **Deterministic output** | Same state produces the same pixels on Linux, macOS, Windows, and WebAssembly. No platform-specific rendering paths. |
-| **Zero-copy GPU pipeline** | UI data goes straight to the GPU — pointer cast, not serialization. 50K+ shapes at 60fps. |
+| **Zero-copy GPU pipeline** | Instances go to the GPU as written — a pointer cast, not serialization. 50K shapes well inside a 60fps frame on the instance API; see [Why Lumina Is Fast](#why-lumina-is-fast) for what the styled API costs on top. |
 | **Accessibility built in** | AccessKit on desktop, ARIA on web. Not a checkbox — structural. |
 | **Linux-first** | Vulkan is the primary target. SteamOS, Wayland, real hardware — not an afterthought. |
 | **Web first-class** | WebGPU is a first-class target. Same code, same quality, same pixels in the browser. |
@@ -279,48 +279,55 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 
 ### Why Lumina Is Fast
 
-Most UI frameworks hit a wall around a few hundred elements. Lumina renders **50,000+ shapes at 60fps** because every architectural decision prioritizes the hot path.
+Most UI frameworks hit a wall around a few hundred elements. Lumina is built so the hot path is a memcpy, and it is honest about what sits in front of that memcpy.
 
-#### Zero-Copy GPU Data
-
-Your UI data goes straight to the GPU with no transformation:
+#### Two ways in
 
 ```
-Rust [QuadInstance]  →  pointer cast  →  GPU buffer  →  shader
-     (108 bytes)          (0 μs)         (DMA)         (108 bytes)
+Instance API   Rust [QuadInstance] ──► style split ──► GPU buffer ──► shader
+                     (168 bytes)        (68 + 128 B)    (pointer cast)
+
+Styled API     Rust [Quad + Style] ──► to_instance ──► same path as above
+                     (2.3 KB)          (materials,
+                                        ~270 ns each)
 ```
 
-**Without zero-copy**, every frame would serialize 50K structs field-by-field:
-- 3-5 ms of CPU time just preparing data
-- Per-frame heap allocations
-- Double memory bandwidth (read + write to staging buffer)
+- **`QuadInstance`** is what the GPU reads, less a per-frame split into a 68-byte geometry row and a 128-byte appearance row that identical-looking quads share. Uploading it is a `bytemuck` cast of the whole slice. This is the path for anything that draws tens of thousands of shapes a frame: a plot, a particle overlay, a HUD over a game.
+- **`Quad`** carries a full `Style` — borders, shadows, gradients, shape — and the compositor converts it every frame, registering materials as it goes. It costs a few hundred nanoseconds per quad on top of the instance path. A `ViewTree` app pays this per *visible* quad, which for a real screen is hundreds, not tens of thousands.
 
-That 3-5 ms penalty would consume **60% of a 120Hz frame budget** before rendering even starts. At 240Hz, it would exceed the entire frame budget.
+Both numbers come from the same benchmark. Run it on your hardware; the table below is one machine.
 
-**With zero-copy**, data preparation is O(1)—a pointer cast, not a loop.
+#### Measured
 
-#### What This Actually Enables
+`cargo run --release --example benchmark -- <count> [quads|instances]`, RTX 5090 (450 W cap) at 3840×2160, Mailbox present mode, every frame regenerating its shapes from the clock. Frame time is wall-clock per frame including the caller's own animation work.
 
-| Use Case | Frame Budget | Lumina Overhead | Your Headroom |
-|----------|--------------|-----------------|---------------|
-| **240Hz gaming overlay** | 4.2 ms | ~0.5 ms | 3.7 ms for your logic |
-| **120Hz music software** | 8.3 ms | ~1 ms | 7+ ms for audio/visuals |
-| **60Hz complex dashboard** | 16.6 ms | ~2 ms | 14+ ms for everything else |
+| Shapes | Instance API | Styled API |
+|-------:|-------------:|-----------:|
+| 10,000 | 2.5 ms (408 fps) | 6.7 ms (149 fps) |
+| 30,000 | — | 13.2 ms (76 fps) |
+| 50,000 | 4.8 ms (207 fps) | 23.6 ms (42 fps) |
+| 100,000 | 31.9 ms (31 fps) | — |
 
-This is why Lumina can power:
-- **Trading dashboards** with thousands of real-time updating elements
-- **DAWs and music software** where every millisecond of latency matters
-- **Game HUDs** rendering on top of a 3D engine at 240Hz
-- **Embedded kiosks** on resource-constrained hardware
+The instance path is CPU-light and GPU-light: 50k instances fit inside a 120 Hz frame with room to spare, and the step to 100k is the instance buffer's capacity, not a gradual slope. The styled path is CPU-bound in the conversion; it holds 60 fps past 30k styled quads on this machine, and that is the number to design against if every element carries a border or shadow. A dogfood screen — the image viewer, the glass workshop — pushes under two hundred quads a frame, where the conversion is microseconds.
 
-#### Technical Targets
+#### What this enables
 
-| Metric | Target | Verified By |
+| Use case | Frame budget | Which API | Why it fits |
+|----------|--------------|-----------|-------------|
+| **Trading dashboard**, thousands of live cells | 16.6 ms at 60 Hz | Styled, via `ViewTree` | Thousands of `Quad`s convert in about a millisecond; the rest of the frame is yours |
+| **Data visualisation**, 50k+ points | 8.3 ms at 120 Hz | Instance | 50k instances render in well under the budget, leaving room for the app's own physics |
+| **Game HUD** over a 3D engine | 4.2 ms at 240 Hz | Instance | A HUD is hundreds of instances; the compositor's fixed cost is the only thing you pay |
+| **Embedded kiosk** | 16.6 ms at 60 Hz | Styled | Single draw call and no per-element allocation matter more than raw count on a small GPU |
+
+#### Technical targets
+
+| Metric | Target | Verified by |
 |--------|--------|-------------|
-| Quad throughput | 50,000+ @ 60fps | `cargo run --release --example benchmark` |
-| Frame render time | <4ms (60Hz), <2ms (120Hz) | Built-in frame timing |
-| Input-to-pixel latency | <8ms | Direct surface rendering |
-| Full-screen blur (1080p) | <2ms | Dual-filter downsampling |
+| Instance throughput | 50,000 at 120 fps | `benchmark 50000 instances` |
+| Styled-quad throughput | 30,000 at 60 fps | `benchmark 30000 quads` |
+| Frame render time | <4 ms (60 Hz), <2 ms (120 Hz) at dogfood counts | Built-in frame timing |
+| Input-to-pixel latency | <8 ms | Direct surface rendering |
+| Full-screen blur (1080p) | <2 ms | Dual-filter downsampling |
 | Hot path allocations | Zero | No GC pauses, predictable timing |
 
 ## Competitive Advantages
@@ -472,7 +479,8 @@ cargo run --example hello_lumina     # Simplest getting-started example
 cargo run --example backdrop_demo    # Backdrop blur effects
 cargo run --example text_demo        # Typography
 cargo run --example high_refresh_demo # 120fps+ physics
-cargo run --example benchmark        # 10k quads stress test
+cargo run --release --example benchmark -- 50000 instances   # throughput on the instance API
+cargo run --release --example benchmark -- 30000 quads       # throughput on the styled API
 cargo run --example ime_demo         # IME international input
 ```
 
