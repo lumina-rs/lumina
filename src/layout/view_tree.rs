@@ -280,6 +280,12 @@ pub struct ViewTree {
     /// layout-animation primitive writes each frame from its springs; it is also
     /// directly useful for pan/zoom and drag positioning.
     pub(super) node_transforms: HashMap<ViewId, NodeTransform>,
+    /// Keys whose live copy an in-flight shared-element morph hides. Kept
+    /// apart from `node_transforms` so the app's own transform on the key —
+    /// a pan, a spring — stays intact and keeps composing; the walks read
+    /// the two together through [`render_node_transform`](Self::render_node_transform).
+    /// Keyed by stable key, so a rebuild leaves it alone.
+    pub(super) morph_hidden: HashSet<Cow<'static, str>>,
 
     // === Double-click Tracking ===
     /// When the last click occurred
@@ -493,6 +499,7 @@ impl ViewTree {
             // Scroll transform
             scroll_offsets: HashMap::new(),
             node_transforms: HashMap::new(),
+            morph_hidden: HashSet::new(),
             // Double-click tracking
             last_click_time: now,
             last_click_pos: (0.0, 0.0),
@@ -2176,6 +2183,39 @@ impl ViewTree {
     /// Gets the current render transform for a node, if one is set.
     pub fn get_node_transform(&self, id: ViewId) -> Option<&NodeTransform> {
         self.node_transforms.get(&id)
+    }
+
+    /// The transform a walk renders `view` with: its own
+    /// [`NodeTransform`], at opacity 0 while an in-flight shared-element
+    /// morph hides the view's live copy. The app's transform is never
+    /// replaced by the hide, so a pan driver that rewrites it every frame
+    /// cannot un-hide the destination.
+    pub fn render_node_transform(&self, view: &View) -> Option<NodeTransform> {
+        let own = self.node_transforms.get(&view.id()).copied();
+        if view
+            .get_key()
+            .is_some_and(|key| self.morph_hidden.contains(key))
+        {
+            return Some(NodeTransform {
+                opacity: 0.0,
+                ..own.unwrap_or_default()
+            });
+        }
+        own
+    }
+
+    /// Hides `key`'s live copy for the duration of a shared-element morph.
+    pub(super) fn hide_for_morph(&mut self, key: &str) {
+        if self.morph_hidden.insert(Cow::Owned(key.to_owned())) {
+            self.record_content_change_after_rebuild([key]);
+        }
+    }
+
+    /// Shows `key`'s live copy again once its morph has landed.
+    pub(super) fn reveal_after_morph(&mut self, key: &str) {
+        if self.morph_hidden.remove(key) {
+            self.record_content_change_after_rebuild([key]);
+        }
     }
 
     /// Clears all node transforms.
@@ -4276,27 +4316,17 @@ impl ViewTree {
     /// the navigate-back's re-arm clears the cancelled slot itself.
     pub fn clear_shared_transition(&mut self) -> Option<SharedElementTransition> {
         let transition = self.shared_element_transition.take().map(|boxed| *boxed)?;
-        for (key, prior) in &transition.suppressed {
-            match prior {
-                Some(nt) => {
-                    self.set_node_transform_by_key(key, *nt);
-                }
-                None => {
-                    self.clear_node_transform_by_key(key);
-                }
-            }
+        for key in &transition.suppressed {
+            self.reveal_after_morph(key);
         }
         Some(transition)
     }
 
-    /// Whether `key` is suppressed by an in-flight shared-element transition.
-    /// Presence skips these keys so the two systems never fight over one
-    /// [`NodeTransform`](super::types::NodeTransform) slot — the morph wins
-    /// for its duration.
+    /// Whether an in-flight shared-element morph hides `key`'s live copy.
+    /// Presence skips these keys: the morph owns the key's visibility for
+    /// its duration, and a presence fade written meanwhile would be wasted.
     pub(super) fn shared_element_owns_key(&self, key: &str) -> bool {
-        self.shared_element_transition
-            .as_deref()
-            .is_some_and(|t| t.suppressed.iter().any(|(k, _)| k == key))
+        self.morph_hidden.contains(key)
     }
 }
 

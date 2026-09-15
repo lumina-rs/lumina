@@ -500,11 +500,17 @@ impl ViewTree {
             }
             match self.scene_cache_fragment(&spec.key) {
                 Some(fragment) => {
-                    let captured_opacity = old_transforms
-                        .iter()
-                        .find(|(key, _)| *key == spec.key)
-                        .map(|(_, nt)| nt.opacity)
-                        .unwrap_or(1.0);
+                    // A live copy a morph hides has nothing visible to
+                    // ghost, whatever its own transform says.
+                    let captured_opacity = if self.shared_element_owns_key(&spec.key) {
+                        0.0
+                    } else {
+                        old_transforms
+                            .iter()
+                            .find(|(key, _)| *key == spec.key)
+                            .map(|(_, nt)| nt.opacity)
+                            .unwrap_or(1.0)
+                    };
                     let ghost = Ghost::from_fragment(
                         spec.key.clone(),
                         fragment,

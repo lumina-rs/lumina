@@ -649,11 +649,11 @@ pub struct SharedElementTransition {
     pub progress: f32,
     /// Whether the transition is still running or has settled.
     pub state: TransitionState,
-    /// Main-tree keys whose `NodeTransform` this transition replaced with
-    /// opacity-0 suppression, with the prior transform to restore at clear.
-    /// Empty for screen-synced morphs (the suppressed screen trees die with
-    /// the screen transition).
-    pub(super) suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)>,
+    /// Main-tree keys whose live copy this transition hides
+    /// (`ViewTree::morph_hidden`), revealed again at clear. Empty for
+    /// screen-synced morphs (the hidden screen trees die with the screen
+    /// transition).
+    pub(super) suppressed: Vec<Cow<'static, str>>,
     /// Per-morph relayout scratch subtrees, index-aligned with
     /// [`morphs`](Self::morphs). An entry is inert (`None`/`None`) unless that
     /// morph has a [`Relayout`](TransitionContent::Relayout) endpoint. Empty
@@ -1086,16 +1086,6 @@ fn content_for(requested: TransitionContent, scratch_built: bool) -> TransitionC
     }
 }
 
-/// The opacity-0 [`NodeTransform`] that hides a live copy while its morph
-/// flies.
-fn suppression_transform() -> NodeTransform {
-    NodeTransform {
-        offset: (0.0, 0.0),
-        scale: 1.0,
-        opacity: 0.0,
-    }
-}
-
 /// Captures one endpoint snapshot from a live, laid-out tree with a warm
 /// scene cache (the screen-transition match path), paired with the cached
 /// fragment's generation stamp so the flight can tell when that tree's cache
@@ -1314,7 +1304,7 @@ impl super::view_tree::ViewTree {
 
         let mut morphs = Vec::new();
         let mut scratch = Vec::new();
-        let mut suppressed: Vec<(Cow<'static, str>, Option<NodeTransform>)> = Vec::new();
+        let mut suppressed: Vec<Cow<'static, str>> = Vec::new();
         // The bind gate: the cache's write counter at resolution. Everything
         // stamped at or before it — notably the *old* route's fragment under
         // a colliding installed-id key — predates this rebuild and must
@@ -1344,8 +1334,10 @@ impl super::view_tree::ViewTree {
             let to_requested = view.get_transition_content();
             let to_clone =
                 (to_requested == TransitionContent::Relayout).then(|| view.clone_structural());
-            let prior = self.node_transforms.get(&view_id).copied();
-            let node_opacity = prior.map(|nt| nt.opacity).unwrap_or(1.0);
+            let node_opacity = self
+                .node_transforms
+                .get(&view_id)
+                .map_or(1.0, |nt| nt.opacity);
 
             // A relayout endpoint's flag and its scratch tree agree by
             // construction: if the scratch tree fails to build, the endpoint
@@ -1378,11 +1370,11 @@ impl super::view_tree::ViewTree {
                 from: from_scratch,
                 to: to_scratch,
             });
-            suppressed.push((key, prior));
+            suppressed.push(key);
         }
 
-        for (key, _) in &suppressed {
-            self.set_node_transform_by_key(key, suppression_transform());
+        for key in &suppressed {
+            self.hide_for_morph(key);
         }
         let mut transition = if pending.arm.interactive {
             SharedElementTransition::held(morphs, pending.arm.transition)
@@ -1490,12 +1482,8 @@ impl super::view_tree::ViewTree {
                 from: from_scratch,
                 to: to_scratch,
             });
-            transition
-                .outgoing
-                .set_node_transform_by_key(&out_key, suppression_transform());
-            transition
-                .incoming
-                .set_node_transform_by_key(&in_key, suppression_transform());
+            transition.outgoing.hide_for_morph(&out_key);
+            transition.incoming.hide_for_morph(&in_key);
         }
         if !morphs.is_empty() {
             let mut shared = SharedElementTransition::screen_synced(morphs);
@@ -2208,18 +2196,75 @@ mod tests {
         tree.compute_layout(400.0, 400.0).expect("layout");
 
         let id = tree.find_view_by_key("hero").expect("hero exists");
-        let nt = tree.get_node_transform(id).expect("suppressed");
-        assert_eq!(nt.opacity, 0.0);
+        let hero = find_view_by_key_in(tree.root(), "hero").expect("hero view");
         assert!(tree.shared_element_owns_key("hero"));
+        assert_eq!(
+            tree.render_node_transform(hero).map(|nt| nt.opacity),
+            Some(0.0),
+            "the live copy renders hidden"
+        );
+        assert!(
+            tree.get_node_transform(id).is_none(),
+            "hiding never touches the app's transform slot"
+        );
 
         let cleared = tree.clear_shared_transition().expect("slot occupied");
         assert_eq!(cleared.morphs.len(), 1);
+        let hero = find_view_by_key_in(tree.root(), "hero").expect("hero view");
         assert!(
-            tree.get_node_transform(id).is_none(),
-            "suppression restored at clear"
+            tree.render_node_transform(hero).is_none(),
+            "revealed at clear"
         );
         assert!(!tree.shared_element_owns_key("hero"));
         assert!(tree.shared_transition().is_none());
+    }
+
+    /// An app that drives the destination's own transform every frame — the
+    /// image viewer's pan — used to overwrite the opacity-0 suppression on
+    /// the first frame of the flight and paint the full-size destination
+    /// under the flying hero. The hide composes over the app's transform
+    /// instead of occupying its slot.
+    #[test]
+    fn an_app_transform_written_mid_flight_keeps_the_destination_hidden() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 0.0, RED))
+                .expect("tree");
+        warm(&mut tree);
+        tree.begin_shared_transition(Transition::SNAPPY);
+        tree.set_root(tree_with_hero(100.0, (300.0, 150.0), 0.0, BLUE))
+            .expect("rebuild");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let pan = NodeTransform {
+            offset: (12.0, -4.0),
+            scale: 1.0,
+            opacity: 1.0,
+        };
+        assert!(tree.set_node_transform_by_key("hero", pan));
+
+        let hero = find_view_by_key_in(tree.root(), "hero").expect("hero view");
+        let rendered = tree.render_node_transform(hero).expect("hidden and panned");
+        assert_eq!(rendered.opacity, 0.0, "still hidden");
+        assert_eq!(rendered.offset, pan.offset, "the pan still composes");
+
+        let state = InteractionContext::new();
+        let scene = tree.generate_clipped_scene(&state, 0.0);
+        assert!(
+            scene
+                .quad_groups
+                .iter()
+                .flat_map(|g| &g.quads)
+                .all(|q| q.style.background != BLUE || q.style.opacity == 0.0),
+            "the destination paints nothing visible while the hero flies"
+        );
+
+        tree.clear_shared_transition();
+        let hero = find_view_by_key_in(tree.root(), "hero").expect("hero view");
+        assert_eq!(
+            tree.render_node_transform(hero),
+            Some(pan),
+            "the app's transform survives the flight untouched"
+        );
     }
 
     #[test]
@@ -2300,8 +2345,7 @@ mod tests {
 
         let t = tree.shared_transition().expect("uniform completion");
         assert!(t.morphs.is_empty());
-        let id = tree.find_view_by_key("hero").expect("hero exists");
-        assert!(tree.get_node_transform(id).is_none(), "no suppression");
+        assert!(!tree.shared_element_owns_key("hero"), "no suppression");
     }
 
     #[test]
@@ -2319,8 +2363,7 @@ mod tests {
         let t = tree.shared_transition().expect("completed slot");
         assert_eq!(t.state, TransitionState::Completed);
         assert!(t.morphs.is_empty(), "nothing captured");
-        let id = tree.find_view_by_key("hero").expect("hero exists");
-        assert!(tree.get_node_transform(id).is_none(), "no suppression");
+        assert!(!tree.shared_element_owns_key("hero"), "no suppression");
     }
 
     #[test]
@@ -2340,10 +2383,9 @@ mod tests {
             tree.shared_transition().is_none(),
             "prior snap-committed; new one is only armed"
         );
-        let id = tree.find_view_by_key("hero").expect("hero exists");
         assert!(
-            tree.get_node_transform(id).is_none(),
-            "suppression restored on snap-commit"
+            !tree.shared_element_owns_key("hero"),
+            "suppression lifted on snap-commit"
         );
     }
 
@@ -2856,16 +2898,8 @@ mod tests {
 
         // Both live copies are hidden in their screens for the flight.
         let st = tree.screen_transition().expect("screen slot");
-        let out_id = st.outgoing.find_view_by_key("hero").expect("out hero");
-        assert_eq!(
-            st.outgoing.get_node_transform(out_id).map(|nt| nt.opacity),
-            Some(0.0)
-        );
-        let in_id = st.incoming.find_view_by_key("hero").expect("in hero");
-        assert_eq!(
-            st.incoming.get_node_transform(in_id).map(|nt| nt.opacity),
-            Some(0.0)
-        );
+        assert!(st.outgoing.shared_element_owns_key("hero"));
+        assert!(st.incoming.shared_element_owns_key("hero"));
 
         // The morph mirrors the screen spring — one timeline.
         tree.update_screen_transition(1.0 / 120.0);
@@ -2954,7 +2988,7 @@ mod tests {
         let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
         let before = hero_fragment_quad(&tree);
 
-        tree.set_node_transform_by_key("hero", suppression_transform());
+        tree.hide_for_morph("hero");
         state.set_time(0.25);
         let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
         let after = hero_fragment_quad(&tree);

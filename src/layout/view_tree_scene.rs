@@ -545,7 +545,7 @@ fn generate_clipped_scene_recursive(
     // Content that can't be flattened is premultiplied back inline, which is
     // byte-identical to what the fold below would have produced.
     if fade_capture == FadeCapture::None
-        && let Some(nt) = tree.get_node_transform(view.id())
+        && let Some(nt) = tree.render_node_transform(view)
         && nt.opacity < FadeLayer::OPACITY_MAX
     {
         capture_fade_subtree(
@@ -582,7 +582,7 @@ fn generate_clipped_scene_recursive(
     // fragment cached beneath a fading key stores full-alpha content —
     // exit-ghost capture accounts for it via the opacity captured at removal.
     let (base_x, base_y, accumulated_scale, accumulated_opacity, node_transform_moves) =
-        if let Some(nt) = tree.get_node_transform(view.id()) {
+        if let Some(nt) = tree.render_node_transform(view) {
             let node_opacity = if fade_capture == FadeCapture::LiftRoot {
                 1.0
             } else {

@@ -588,7 +588,7 @@ fn generate_quads_recursive(
     // opacity 0 — a shared-element morph hiding its live destination — is
     // skipped outright rather than painted at alpha 0.
     if tree
-        .get_node_transform(view.id())
+        .render_node_transform(view)
         .is_some_and(|nt| nt.opacity == 0.0)
     {
         return;

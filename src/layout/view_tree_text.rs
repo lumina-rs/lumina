@@ -178,7 +178,7 @@ fn generate_text_recursive(
     // flat path even though the rest of the NodeTransform substrate is
     // clipped-path-only.
     if tree
-        .get_node_transform(view.id())
+        .render_node_transform(view)
         .is_some_and(|nt| nt.opacity == 0.0)
     {
         return;
@@ -514,7 +514,7 @@ fn generate_clipped_text_recursive(
     // subtree moves/scales/fades exactly as its quads do when the text-only walk
     // is used (web bridge, sub-tree text extraction).
     let (base_x, base_y, accumulated_scale, accumulated_opacity) =
-        if let Some(nt) = tree.get_node_transform(view.id()) {
+        if let Some(nt) = tree.render_node_transform(view) {
             (
                 base_x + nt.offset.0 * accumulated_scale,
                 base_y + nt.offset.1 * accumulated_scale,

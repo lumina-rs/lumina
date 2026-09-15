@@ -13,6 +13,16 @@ texture batches like the main pass. `Style::opacity`, `subtree_opacity` and
 `NodeTransform` opacity now fade an image the same on both scene arms;
 `tests/visual/raster_image.rs` holds the goldens.
 
+The image viewer still showed the full-size photograph under the flying hero
+after that fix, for a third reason this write-up never reached: the morph's
+suppression *was* an opacity-0 `NodeTransform` on the destination's key, and
+the viewer's pan driver rewrites that key's transform on every frame it
+disagrees with — so the second frame of every flight un-hid the destination.
+A morph now hides a key through `ViewTree::morph_hidden`, which the walks
+compose over the app's transform via `render_node_transform`; the app's slot
+is never touched, and `image_viewer_hero.rs` in lumina-ui holds the frame
+that used to reveal it.
+
 **Scope:** `src/layout/layer_transform.rs`, `src/layout/view_tree_scene.rs`,
 `src/backend/shaders/sdf.wgsl`.
 
