@@ -633,7 +633,8 @@ impl QuadVertex {
 /// - loc 8: radii (Float32x4)
 /// - loc 9: material_flags (Uint32x4)
 /// - loc 10: exposure (Float32)
-/// - loc 11: clip_rect (Float32x4)
+/// - loc 11: opacity (Float32)
+/// - loc 12: clip_rect (Float32x4)
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct QuadInstance {
@@ -690,6 +691,15 @@ pub struct QuadInstance {
     /// Applied as `color.rgb *= exp2(exposure)` in the fragment shader.
     /// 0.0 = no change (identity multiply by 1.0).
     pub exposure: f32,
+
+    // === Compositing ===
+    /// Opacity of the whole instance, `0.0..=1.0`.
+    ///
+    /// Applied to the fragment's final alpha, after the texture, gradient,
+    /// border and shadow composite, so everything the instance paints fades
+    /// together — a raster image included, which no colour alpha reaches
+    /// because the texture sample replaces the fill. `1.0` = as painted.
+    pub opacity: f32,
 
     // === Clipping ===
     /// Clip rectangle [x, y, width, height] in physical pixels.
@@ -834,11 +844,17 @@ impl QuadInstance {
                 offset: 108,
                 shader_location: 10,
             },
+            // opacity
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 112,
+                shader_location: 11,
+            },
             // clip_rect [x, y, width, height] in physical pixels
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
-                offset: 112,
-                shader_location: 11,
+                offset: 116,
+                shader_location: 12,
             },
         ],
     };
@@ -860,6 +876,7 @@ impl QuadInstance {
         texture_layer: 0,
         polygon_id: 0,
         exposure: 0.0,
+        opacity: 1.0,
         clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
         perspective_distance: 0.0, // Orthographic
         vanishing_point: [0.0, 0.0],
@@ -1238,6 +1255,16 @@ impl QuadInstance {
         self
     }
 
+    /// Sets the opacity of everything this instance paints.
+    ///
+    /// Multiplies the fragment's final alpha, so fill, texture, gradient,
+    /// border and shadows fade together. `1.0` = as painted.
+    #[inline]
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
     // =========================================================================
     // Builder Methods - Shape
     // =========================================================================
@@ -1334,6 +1361,7 @@ impl QuadInstance {
     pub fn is_opaque_for_occlusion(&self) -> bool {
         self.shape_type() == 0
             && self.color.a >= 1.0
+            && self.opacity >= 1.0
             && self.material_id == 0
             && !self.has_backdrop()
             && self.rotation == [0.0, 0.0, 0.0, 1.0]
@@ -1385,6 +1413,7 @@ impl QuadInstance {
             texture_layer: self.texture_layer,
             polygon_id: self.polygon_id,
             exposure: self.exposure,
+            opacity: self.opacity,
             clip_rect: self.clip_rect, // Already in physical pixels
             perspective_distance: self.perspective_distance * scale, // A length in px
             vanishing_point: [
@@ -1405,16 +1434,16 @@ impl QuadInstance {
 /// Appearance fields extracted from [`QuadInstance`] for style deduplication.
 ///
 /// In typical list/table UIs, many quads share identical visual properties
-/// (color, radii, material, exposure) but differ only in position and size.
-/// By storing shared appearance in a GPU storage buffer and referencing it
-/// via a `style_id` index, we reduce per-instance vertex data from 112 bytes
-/// to 52 bytes — a ~54% bandwidth reduction for repeated-style UIs.
+/// (color, radii, material, exposure, opacity) but differ only in position
+/// and size. By storing shared appearance in a GPU storage buffer and
+/// referencing it via a `style_id` index, per-instance vertex data drops to
+/// 52 bytes.
 ///
 /// # GPU Layout
 ///
 /// Uses only `f32` and `u32` fields (no `vec2`/`vec3`) to ensure identical
 /// memory layout between Rust (`#[repr(C)]`) and WGSL storage buffers.
-/// Total: 112 bytes with 4-byte alignment.
+/// Total: 128 bytes with 4-byte alignment.
 ///
 /// # Example
 ///
@@ -1455,6 +1484,14 @@ pub struct InstanceStyle {
     /// Per-instance exposure adjustment in EV stops.
     pub exposure: f32,
 
+    // === Compositing (16 bytes) ===
+    /// Opacity of everything the instance paints. See
+    /// [`QuadInstance::opacity`].
+    pub opacity: f32,
+    /// Keeps the struct at a 16-byte multiple; reserved for extending the
+    /// compositing block (unused).
+    pub _pad_compositing: [f32; 3],
+
     // === Perspective Camera (16 bytes) ===
     /// Camera distance in px. 0.0 = no perspective (orthographic).
     /// See [`QuadInstance::perspective_distance`].
@@ -1490,6 +1527,8 @@ impl InstanceStyle {
             polygon_id: quad.polygon_id,
             transform_origin: quad.transform_origin,
             exposure: quad.exposure,
+            opacity: quad.opacity,
+            _pad_compositing: [0.0; 3],
             perspective_distance: quad.perspective_distance,
             vanishing_point: quad.vanishing_point,
             _pad_perspective: 0.0,
@@ -1960,10 +1999,10 @@ mod tests {
 
     #[test]
     fn quad_instance_size_matches_expected() {
-        // 41 4-byte fields: geometry + transform (15), color (4), radii (4),
-        // material/flags/texture/polygon (4), exposure (1), clip_rect (4),
-        // perspective camera (3), outline (6).
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 164);
+        // 42 4-byte fields: geometry + transform (15), color (4), radii (4),
+        // material/flags/texture/polygon (4), exposure (1), opacity (1),
+        // clip_rect (4), perspective camera (3), outline (6).
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 168);
     }
 
     #[test]
@@ -2059,6 +2098,13 @@ mod tests {
             b: 0.0,
             a: 0.5,
         };
+        assert!(!q.is_opaque_for_occlusion());
+    }
+
+    /// A faded instance shows what is behind it however opaque its colour.
+    #[test]
+    fn is_opaque_for_occlusion_faded_instance() {
+        let q = QuadInstance::new().color(Color::RED).with_opacity(0.5);
         assert!(!q.is_opaque_for_occlusion());
     }
 
@@ -2166,6 +2212,12 @@ mod tests {
     fn quad_instance_exposure_default_zero() {
         let instance = QuadInstance::new();
         assert_eq!(instance.exposure, 0.0);
+    }
+
+    #[test]
+    fn quad_instance_opacity_default_is_painted() {
+        assert_eq!(QuadInstance::new().opacity, 1.0);
+        assert_eq!(QuadInstance::new().with_opacity(0.25).opacity, 0.25);
     }
 
     #[test]

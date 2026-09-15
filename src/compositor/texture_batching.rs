@@ -157,9 +157,41 @@ pub(crate) fn any_instance_has_texture(
 /// This replaces the repeated batching pattern across render paths. When
 /// `textures` is `Some` and any instance references a texture, draw calls are
 /// split per-texture. Otherwise a single draw call is issued (fast path).
+///
+/// Indices into `instances` are the vertex buffer's instance indices: the
+/// slice was uploaded at offset 0. Content appended at a per-frame cursor
+/// draws through [`draw_appended_textured_instances`].
 pub(crate) fn draw_textured_instances(
     render_pass: &mut wgpu::RenderPass<'_>,
     instances: &[QuadInstance],
+    offset: u32,
+    count: u32,
+    materials: &MaterialCache,
+    textures: Option<&TextureManager>,
+    fallback_texture: Option<&wgpu::BindGroup>,
+    dummy: &wgpu::BindGroup,
+) {
+    draw_appended_textured_instances(
+        render_pass,
+        instances,
+        0,
+        offset,
+        count,
+        materials,
+        textures,
+        fallback_texture,
+        dummy,
+    );
+}
+
+/// [`draw_textured_instances`] for a slice that was appended to the vertex
+/// buffer at `instance_base` (an `AppendWriter` cursor), so slice index `i`
+/// is buffer instance `instance_base + i`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_appended_textured_instances(
+    render_pass: &mut wgpu::RenderPass<'_>,
+    instances: &[QuadInstance],
+    instance_base: u32,
     offset: u32,
     count: u32,
     materials: &MaterialCache,
@@ -177,13 +209,19 @@ pub(crate) fn draw_textured_instances(
             let bind_group =
                 resolve_texture_bind_group(batch.texture_id, textures, fallback_texture, dummy);
             render_pass.set_bind_group(0, bind_group, &[]);
-            render_pass.draw(0..6, batch.start..batch.end);
+            render_pass.draw(
+                0..6,
+                (instance_base + batch.start)..(instance_base + batch.end),
+            );
         }
     } else {
         // Fast path: single texture for all quads
         let tex_bind_group = fallback_texture.unwrap_or(dummy);
         render_pass.set_bind_group(0, tex_bind_group, &[]);
-        render_pass.draw(0..6, offset..offset + count);
+        render_pass.draw(
+            0..6,
+            (instance_base + offset)..(instance_base + offset + count),
+        );
     }
 }
 

@@ -119,7 +119,8 @@ impl Quad {
     /// Used by the compositor for automatic occlusion culling - quads behind
     /// opaque quads can be skipped entirely, improving performance.
     ///
-    /// A quad is opaque when its style's fill has alpha >= 1.0:
+    /// A quad is opaque when its style's fill has alpha >= 1.0 and its
+    /// opacity is 1.0:
     /// - For solid fills: `background.a >= 1.0`
     /// - For gradients: both ends have `a >= 1.0`
     #[inline]
@@ -754,10 +755,7 @@ impl Quad {
                 self.style.transform_origin[1],
                 self.style.transform_origin_z,
             ],
-            color: self
-                .style
-                .background
-                .with_alpha(self.style.background.a * self.style.opacity),
+            color: self.style.background,
             // CSS border-radius overlap rule: this is the lowering chokepoint
             // every Style-derived quad passes through (fill, borders, outline,
             // backdrop, composite), so all of them see the same corner shape.
@@ -771,6 +769,7 @@ impl Quad {
             texture_layer: self.style.texture_layer,
             polygon_id,
             exposure: self.style.exposure,
+            opacity: self.style.opacity,
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
             perspective_distance: self.camera.map_or(0.0, |c| c.distance),
             vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
@@ -915,10 +914,7 @@ impl Quad {
                 self.style.transform_origin[1],
                 self.style.transform_origin_z,
             ],
-            color: self
-                .style
-                .background
-                .with_alpha(self.style.background.a * self.style.opacity),
+            color: self.style.background,
             // Keep in lockstep with to_instance: CSS border-radius overlap rule.
             radii: crate::math::normalize_corner_radii(
                 self.style.corner_radii,
@@ -930,6 +926,7 @@ impl Quad {
             texture_layer: self.style.texture_layer,
             polygon_id: 0,
             exposure: self.style.exposure,
+            opacity: self.style.opacity,
             clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
             perspective_distance: self.camera.map_or(0.0, |c| c.distance),
             vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
@@ -1331,6 +1328,20 @@ mod tests {
             render_layer: Default::default(),
             camera: None,
         }
+    }
+
+    /// Opacity is its own instance field, never folded into the colour: a
+    /// colour-alpha fade cannot reach a raster image, whose texture sample
+    /// replaces the fill.
+    #[test]
+    fn to_instance_carries_opacity_beside_the_colour() {
+        let quad = Quad::new()
+            .size(10.0, 10.0)
+            .with_style(Style::new().background(Color::RED).opacity(0.25));
+        let instance = quad.to_instance_for_test();
+        assert_eq!(instance.color, Color::RED);
+        assert_eq!(instance.opacity, 0.25);
+        assert!(!quad.is_opaque(), "a faded quad occludes nothing");
     }
 
     #[test]

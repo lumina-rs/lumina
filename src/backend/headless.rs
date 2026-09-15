@@ -1067,6 +1067,7 @@ impl HeadlessContext {
                 &ut_quads,
                 &ut_text,
                 bounds,
+                Some(&self.textures),
             ) {
                 Ok(target_index) => {
                     // Calculate destination rect with transform applied
@@ -1169,6 +1170,7 @@ impl HeadlessContext {
                     &quads,
                     &text,
                     bounds,
+                    Some(&self.textures),
                 ) {
                     Ok(target_index) => {
                         let dest = transform.apply_to_bounds(bounds);
@@ -1512,6 +1514,7 @@ impl HeadlessContext {
             &mut encoder,
             fade_layers,
             &mut groups,
+            Some(&self.textures),
         );
         self.compositor.render_clipped_quads(
             &mut encoder,

@@ -168,6 +168,12 @@ struct InstanceStyle {
     transform_origin_y: f32,
     transform_origin_z: f32,
     exposure: f32,
+    // Compositing (16 bytes) — opacity of everything the instance paints,
+    // applied to the fragment's final alpha.
+    opacity: f32,
+    _pad_compositing_a: f32,
+    _pad_compositing_b: f32,
+    _pad_compositing_c: f32,
     // Perspective camera (16 bytes) — distance 0.0 = no perspective.
     // vanishing_x/y are in the same px space as quad positions.
     perspective_distance: f32,
@@ -223,6 +229,9 @@ struct VertexOutput {
     // Lengths are in the instance's px space, like radii and local_pos.
     @location(12) @interpolate(flat) outline_color: vec4<f32>,
     @location(13) @interpolate(flat) outline_params: vec4<f32>,
+    // Opacity of everything the instance paints; multiplied into the final
+    // alpha at every exit of shade_quad, after the texture and gradient mix.
+    @location(14) opacity: f32,
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
@@ -522,6 +531,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Pass through HDR exposure from style
     out.exposure = style.exposure;
+    out.opacity = style.opacity;
     out.clip_rect = instance.clip_rect;
 
     out.outline_color = vec4<f32>(style.outline_r, style.outline_g, style.outline_b, style.outline_a);
@@ -2082,7 +2092,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             shape_coverage(probe, -(offset + ow)) - shape_coverage(probe, -offset),
             0.0,
         );
-        return vec4<f32>(in.outline_color.rgb, in.outline_color.a * band);
+        return vec4<f32>(in.outline_color.rgb, in.outline_color.a * band * in.opacity);
     }
 
     // -------------------------------------------------------------------------
@@ -2176,7 +2186,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         if in.exposure != 0.0 {
             elided = vec4<f32>(elided.rgb * exp2(in.exposure), elided.a);
         }
-        return elided;
+        return vec4<f32>(elided.rgb, elided.a * in.opacity);
     }
 
     // -------------------------------------------------------------------------
@@ -2464,6 +2474,15 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     if in.exposure != 0.0 {
         result = vec4<f32>(result.rgb * exp2(in.exposure), result.a);
     }
+
+    // -------------------------------------------------------------------------
+    // 10. Instance opacity
+    // -------------------------------------------------------------------------
+    // Last, on the finished straight-alpha composite, so the fill, texture,
+    // gradient, border and shadows fade as one surface (CSS `opacity` on a
+    // single element). A colour-alpha fade cannot reach a raster image: the
+    // texture sample replaces the fill, alpha included.
+    result = vec4<f32>(result.rgb, result.a * in.opacity);
 
     // -------------------------------------------------------------------------
     // Debug overlay: replace output with diagnostic visualization

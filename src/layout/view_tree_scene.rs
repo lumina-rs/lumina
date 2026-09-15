@@ -20,10 +20,9 @@ use super::types::{
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
-    add_quad_to_group_with_scroll_key, apply_continuous_animation, apply_opacity_to_borders,
-    apply_opacity_to_gradients, apply_opacity_to_shadows, apply_transform_to_outline,
-    inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
-    per_edge_border_quads, resolve_deferred_shape,
+    add_quad_to_group_with_scroll_key, apply_continuous_animation, inject_interaction_effects,
+    intersect_clip_rects, is_child_outside_clip, merge_clip_groups, per_edge_border_quads,
+    resolve_deferred_shape, scale_outline,
 };
 
 /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -782,8 +781,8 @@ fn generate_clipped_scene_recursive(
 
     // Combine the whole-tree RenderTransform opacity with the accumulated
     // per-node NodeTransform opacity and this node's style-level subtree
-    // opacity. Every emit site below (background, borders, outline, text)
-    // reads `opacity_mult`, so this single fold dims the node and — via
+    // opacity. The node's own quads carry it as their instance opacity and
+    // its text as colour alpha, so this single fold dims the node and — via
     // `child_opacity` passed to children — its subtree. `accumulated_opacity`
     // itself stays the incoming value: it keys this node's own cache fragment.
     let child_opacity = accumulated_opacity * effective_style.subtree_opacity;
@@ -836,11 +835,8 @@ fn generate_clipped_scene_recursive(
         .child_camera(&effective_style, x, y, width, height, combined_scale);
 
     // Opacity + corner radii
-    effective_style.background.a *= opacity_mult;
-    apply_opacity_to_borders(&mut effective_style, opacity_mult);
-    apply_opacity_to_shadows(&mut effective_style, opacity_mult);
-    apply_opacity_to_gradients(&mut effective_style, opacity_mult);
-    apply_transform_to_outline(&mut effective_style, opacity_mult, combined_scale);
+    effective_style.opacity *= opacity_mult;
+    scale_outline(&mut effective_style, combined_scale);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }
@@ -900,7 +896,6 @@ fn generate_clipped_scene_recursive(
             width,
             height,
             effective_z,
-            opacity_mult,
             accumulated_scale,
             camera,
         )

@@ -281,6 +281,7 @@ fn clipped_scene_renders_with_fade_composites() {
         &mut encoder,
         vec![(layer, None)],
         &mut groups,
+        None,
     );
     assert_eq!(composites.len(), 1, "fade layer got a pooled target");
 

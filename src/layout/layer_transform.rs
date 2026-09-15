@@ -110,56 +110,34 @@ impl LayerTransform {
         quad.position[0] += self.offset[0];
         quad.position[1] += self.offset[1];
 
-        quad.style.background.a *= self.opacity;
-        for (_, c) in [
-            &mut quad.style.border_top,
-            &mut quad.style.border_right,
-            &mut quad.style.border_bottom,
-            &mut quad.style.border_left,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            c.a *= self.opacity;
-        }
-        self.apply_shadows(quad);
+        // The instance's own opacity fades everything it paints at once —
+        // fill, image, border and shadows — so nothing per-component is
+        // dimmed here.
+        quad.style.opacity *= self.opacity;
+        self.scale_shadows(quad);
 
         quad.position[2] += self.z_offset;
     }
 
-    /// Fades and scales a quad's box shadows with the quad. Shadows live in
-    /// two places — the style list and an inline material's copy (which wins
-    /// at instance conversion) — and skipping either leaves a faded or
-    /// scaled quad casting a full-strength, unscaled shadow.
-    fn apply_shadows(&self, quad: &mut Quad) {
-        let scaled = self.has_scale();
-        if self.opacity >= 1.0 && !scaled {
+    /// Scales a quad's box shadows with the quad. Shadows live in two places
+    /// — the style list and an inline material's copy (which wins at instance
+    /// conversion) — and skipping either leaves a scaled quad casting an
+    /// unscaled shadow.
+    fn scale_shadows(&self, quad: &mut Quad) {
+        if !self.has_scale() {
             return;
         }
         // Blur and spread are scalar reaches with no axis; under anisotropic
         // scale they take the mean.
         let mean = (self.scale[0] + self.scale[1]) / 2.0;
         let apply = |shadow: &crate::Shadow| crate::Shadow {
-            offset: if scaled {
-                [
-                    shadow.offset[0] * self.scale[0],
-                    shadow.offset[1] * self.scale[1],
-                ]
-            } else {
-                shadow.offset
-            },
-            blur: if scaled {
-                shadow.blur * mean
-            } else {
-                shadow.blur
-            },
-            spread: if scaled {
-                shadow.spread * mean
-            } else {
-                shadow.spread
-            },
-            color: shadow.color.with_alpha(shadow.color.a * self.opacity),
-            inset: shadow.inset,
+            offset: [
+                shadow.offset[0] * self.scale[0],
+                shadow.offset[1] * self.scale[1],
+            ],
+            blur: shadow.blur * mean,
+            spread: shadow.spread * mean,
+            ..*shadow
         };
         for shadow in &mut quad.style.box_shadows {
             *shadow = apply(shadow);
@@ -353,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn shadows_fade_and_scale_with_the_quad() {
+    fn shadows_scale_with_the_quad() {
         let t = LayerTransform {
             scale: [2.0, 0.5],
             anchor: [0.0, 0.0],
@@ -367,13 +345,17 @@ mod tests {
         let s = &q.style.box_shadows[0];
         assert_eq!(s.offset, [8.0, 3.0], "offset scales per axis");
         assert!((s.blur - 12.5).abs() < 1e-6, "blur scales by the mean");
-        assert!((s.color.a - 0.4).abs() < 1e-6, "alpha fades with the quad");
+        assert!(
+            (s.color.a - 0.8).abs() < 1e-6,
+            "the fade is the quad's opacity"
+        );
+        assert!((q.style.opacity - 0.5).abs() < 1e-6);
 
         let m = q.style.inline_material.as_ref().expect("material kept");
         let ms = &m.shadows()[0];
         assert_eq!(ms.offset, [8.0, 3.0], "inline material copy stays in step");
         assert!((ms.spread - 2.5).abs() < 1e-6, "spread scales by the mean");
-        assert!((ms.color.a - 0.4).abs() < 1e-6);
+        assert!((ms.color.a - 0.8).abs() < 1e-6);
     }
 
     #[test]
@@ -417,8 +399,10 @@ mod tests {
         assert_eq!(off_anchor.position[1], 60.0);
     }
 
+    /// The fade lands on the quad's own opacity, which the shader applies to
+    /// everything the quad paints; the colours stay as authored.
     #[test]
-    fn opacity_multiplies_background_and_borders() {
+    fn opacity_multiplies_the_quad_opacity_not_its_colours() {
         let t = LayerTransform {
             scale: [1.0, 1.0],
             anchor: [0.0, 0.0],
@@ -429,22 +413,13 @@ mod tests {
         let mut q = Quad::new().at(0.0, 0.0).z(0.0).size(10.0, 10.0).with_style(
             Style::new()
                 .background(Color::linear(1.0, 1.0, 1.0, 0.8))
-                .border(2.0, Color::linear(0.0, 0.0, 0.0, 1.0)),
+                .border(2.0, Color::linear(0.0, 0.0, 0.0, 1.0))
+                .opacity(0.8),
         );
         t.apply_quad(&mut q);
-        assert!((q.style.background.a - 0.4).abs() < 1e-6);
-        // Border alpha halved on every present edge.
-        for edge in [
-            q.style.border_top,
-            q.style.border_right,
-            q.style.border_bottom,
-            q.style.border_left,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            assert!((edge.1.a - 0.5).abs() < 1e-6);
-        }
+        assert!((q.style.opacity - 0.4).abs() < 1e-6);
+        assert!((q.style.background.a - 0.8).abs() < 1e-6);
+        assert_eq!(q.style.border_top.unwrap().1.a, 1.0);
     }
 
     #[test]

@@ -215,10 +215,13 @@ pub struct Style {
     /// now, plus `blur`/`drop-shadow` via the layer-filter pipeline. Empty = none.
     pub filter: FilterChain,
 
-    /// Opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque).
+    /// Opacity of everything this view's own box paints (0.0 = invisible,
+    /// 1.0 = as painted).
     ///
-    /// Applied to the background color's alpha channel during rendering.
-    /// Defaults to `1.0` (fully opaque). Override-layer opacity (from
+    /// Applied to the finished pixel, after the fill, image, gradient, border
+    /// and shadows composite, so they fade as one surface. Text and
+    /// descendants are untouched; [`subtree_opacity`](Self::subtree_opacity)
+    /// reaches those. Defaults to `1.0`. Override-layer opacity (from
     /// [`StyleOverride::opacity`]) stacks multiplicatively with this value.
     pub opacity: f32,
 
@@ -301,8 +304,8 @@ pub struct Style {
     /// Opacity of this view and everything beneath it, composing
     /// multiplicatively through the tree like CSS `opacity`.
     ///
-    /// Unlike [`opacity`](Self::opacity), which dims only the background,
-    /// this reaches borders, shadows, outlines, text, and every descendant.
+    /// Unlike [`opacity`](Self::opacity), which dims only this view's own
+    /// box, this reaches its text and every descendant.
     /// Each primitive is dimmed on its own, so overlapping translucent
     /// descendants blend individually rather than as one flattened surface.
     /// Defaults to `1.0`.
@@ -1751,10 +1754,10 @@ impl Style {
         self
     }
 
-    /// Sets the base opacity (0.0 = transparent, 1.0 = opaque).
-    ///
-    /// Multiplies the background color's alpha channel. Override-layer
-    /// opacity (from hover/pressed/disabled styles) stacks on top.
+    /// Sets the opacity of everything this view's own box paints
+    /// (0.0 = invisible, 1.0 = as painted): fill, image, gradient, border and
+    /// shadows fade together. Override-layer opacity (from hover/pressed/
+    /// disabled styles) stacks on top.
     #[inline]
     pub const fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
@@ -1894,7 +1897,7 @@ impl Style {
     /// Sets the opacity of this view and its whole subtree.
     ///
     /// See [`subtree_opacity`](Self::subtree_opacity) for how it differs from
-    /// the background-only [`opacity`](Self::opacity).
+    /// the box-only [`opacity`](Self::opacity).
     #[inline]
     pub const fn subtree_opacity(mut self, opacity: f32) -> Self {
         self.subtree_opacity = opacity;
@@ -2800,12 +2803,10 @@ impl Style {
             result.background.b = lerp_f32(gray, result.background.b, sat);
         }
 
-        // Opacity (applied to background alpha).
-        // Base opacity is baked into the background alpha first,
-        // then override opacity animates on top of that.
+        // Override opacity stacks on the base opacity.
         if let Some(override_opacity) = override_style.opacity {
-            let target_alpha = result.background.a * override_opacity;
-            result.background.a = lerp_f32(result.background.a, target_alpha, t);
+            let target = result.opacity * override_opacity;
+            result.opacity = lerp_f32(result.opacity, target, t);
         }
 
         // Backdrop blur
@@ -2847,6 +2848,7 @@ impl Style {
     /// Returns true if this style's fill is fully opaque (alpha >= 1.0).
     ///
     /// A style is opaque when its background completely blocks content behind it:
+    /// - `opacity >= 1.0`, and
     /// - For solid fills: `background.a >= 1.0`
     /// - For gradients: both `gradient_start.a >= 1.0` AND `gradient_end.a >= 1.0`
     ///
@@ -2858,6 +2860,9 @@ impl Style {
     /// advanced gradients used on opaque backgrounds are themselves opaque.
     #[inline]
     pub fn is_opaque(&self) -> bool {
+        if self.opacity < 1.0 {
+            return false;
+        }
         if self.gradient_enabled {
             // For simple 2-color gradients, both ends must be opaque
             // Advanced gradients (gradient_id != 0) are conservatively treated as non-opaque

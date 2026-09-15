@@ -106,7 +106,7 @@ impl InterpolatedQuad {
         instance.position[1] = state.position[1];
         // z position is preserved from base instance
         instance.size = state.size;
-        instance.color.a *= state.opacity;
+        instance.opacity *= state.opacity;
         // Convert 2D rotation (radians around Z) to quaternion
         let half_angle = state.rotation * 0.5;
         instance.rotation = [0.0, 0.0, half_angle.sin(), half_angle.cos()];

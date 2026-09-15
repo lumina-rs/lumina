@@ -1,5 +1,18 @@
 # A `NodeTransform`'s opacity does not fade a raster image
 
+**Status:** Fixed 2026-09-15 on the `quad-opacity` branch, as the
+recommendation at the end of this document lays out: opacity is a per-instance
+field (`QuadInstance::opacity` → `InstanceStyle` → `@location(14)`) that the
+SDF shader multiplies into the final alpha at each exit of `shade_quad`, and
+every fold on the CPU side lands on `Style::opacity` instead of a colour alpha.
+The four per-component dimming helpers are gone. The flattened arm had a
+second defect the goldens exposed: the fade-layer and transformed-tree texture
+pass bound the dummy texture for every quad, so a raster image inside it
+rendered as its bare fill; that pass now takes the `TextureManager` and draws
+texture batches like the main pass. `Style::opacity`, `subtree_opacity` and
+`NodeTransform` opacity now fade an image the same on both scene arms;
+`tests/visual/raster_image.rs` holds the goldens.
+
 **Scope:** `src/layout/layer_transform.rs`, `src/layout/view_tree_scene.rs`,
 `src/backend/shaders/sdf.wgsl`.
 
@@ -160,3 +173,122 @@ instead of relying on the background alpha alone.
    existing vec4's spare lane) and what it does to the uniform stride.
 3. Whether the flat path's cull should stay once quads can fade, or become
    redundant.
+
+---
+
+## Recommendation (2026-09-15, taken)
+
+**Take Option 2, alone. No stopgap.** With three corrections to the text
+above, verified against the code at `aec25b38`.
+
+### What the code says that the write-up does not
+
+1. **The unclipped arm fades, but loses the image.** A keyed subtree with no
+   clip anywhere in it takes `FadeLayer` — rendered to a texture at full
+   alpha, blitted at the fade — and the blit's opacity is right. But the
+   layer pass (`render_quads_and_text_to_texture`) bound the dummy texture
+   for every quad, so a raster image flattened to its bare fill: a white box
+   at half opacity reads exactly like a faded white disc at the disc's pixel,
+   which is how a single-pixel probe first called this arm correct. The
+   channels golden shows the difference. That is what "the two arms fail
+   differently" meant: one arm fades nothing, the other fades a blank.
+
+2. **`Style::opacity` and `subtree_opacity` are broken the same way, on
+   both arms.** `Quad::to_instance` folds `style.opacity` into `color.a`
+   (`quad.rs:760`, `:921`), and the scene walks fold `subtree_opacity`
+   into the same `opacity_mult` cascade (`view_tree_scene.rs:789`). Measured
+   byte-identical at 0.5, clipped and unclipped. So `.opacity(0.5)`, a
+   `disabled_style(StyleOverride::new().opacity(0.5))`, and a
+   `.subtree_opacity()` cross-fade all leave a photograph solid. The doc for
+   `Style::opacity` even says so: "applied to the background color's alpha
+   channel". The `NodeTransform` case is the loudest caller of a defect that
+   sits under every opacity API the engine has.
+
+3. **The uniform-stride risk does not apply.** `InstanceStyle` and
+   `QuadMaterial` are both `var<storage, read>` with `repr(C)` layouts and
+   size pins (`style_buffer.rs:401`, `QUAD_MATERIAL_WGSL_SIZE`). The
+   lavapipe-vs-NVIDIA divergence is a uniform-buffer stride issue.
+
+### Why Option 2
+
+Option 1 restores an invariant that is not the invariant. "Full invisibility
+is path-independent" is the flat path's comment; the real invariant is that
+opacity is opacity whatever paints the pixel, and Option 1 fixes one value on
+one channel on one path while `Style::opacity` stays documented-broken. It
+is five lines that would make this report close and the next three open.
+
+The whole engine already agrees on the scalar: every path folds ancestors,
+transitions, node transforms and style overrides into one `opacity_mult` per
+quad and then spends it in the wrong place — on the background alpha, which
+the texture mix discards. Option 2 changes only where the scalar lands. It
+is not new machinery; it is the field the fold was written as though it had.
+
+### The shape of the fix
+
+- **Where it lives: per instance, not in the material.** The write-up says
+  "material"; that is the wrong container. `QuadMaterial` is content-hashed
+  and shared (`texture_blend` is in the hash at `materials.rs:866`), and the
+  `MaterialCache` never clears on the plain path — an animated opacity there
+  mints a new material every frame. Opacity varies per quad per frame like
+  `color` and `exposure`, and `exposure` is the exact precedent: a
+  per-instance scalar in `InstanceStyle`, passed through `VertexOutput`, and
+  applied at the fragment's exits. `opacity` goes beside it: a new 16-byte
+  row in `InstanceStyle` (112 → 128 bytes, storage buffer only; the 52-byte
+  vertex instance is untouched), `QuadInstance::opacity`, and
+  `@location(14)` — 0–13 are in use, the inter-stage limit is 16. Not the
+  spare lane in the perspective or outline rows.
+
+- **Shader:** `result.a *= in.opacity` at the three exits of `fs_main` —
+  outline band (`:2085`), elided interior (`:2176`), full path (`:2465`) —
+  next to the exposure multiply already there. Output is straight alpha
+  (`ALPHA_BLENDING`; `blend_over` returns non-premultiplied), so scaling
+  alpha is the group operation for the quad. `fs_stencil_write` and
+  `fs_mask_write` are untouched: an element at opacity 0 still clips its
+  children, as in CSS.
+
+- **CPU side collapses rather than grows.** `to_instance` emits
+  `style.opacity` instead of folding it into `color.a`; the fold sites
+  (`view_tree_scene.rs:839–843`, `view_tree_render.rs:660–664`,
+  `LayerTransform::apply_quad`'s alpha half, `shared_element::container_quad`)
+  become `style.opacity *= opacity_mult`; `apply_opacity_to_borders`,
+  `apply_opacity_to_shadows`, `apply_opacity_to_gradients` and the alpha half
+  of `apply_transform_to_outline` are deleted. Per-edge border quads carry
+  the opacity like the fill does. Text stays `color[3] *= opacity` — a
+  single colour, already right. The template branch is untouched; it
+  multiplies the texture's alpha into the fill, and the new multiply applies
+  after it, once. Net lines: negative.
+
+- **The flat path's cull at zero stays**, reclassified: it is a
+  skip-the-subtree optimisation, not the thing that makes zero correct, and
+  its comment should say so. Nothing is added on the clipped path.
+
+### What it costs
+
+- **Goldens may move, deliberately.** Today's fade premultiplies each
+  in-shader layer separately; the fix multiplies the composite. Wherever a
+  faded quad composites more than one thing in-shader — a gradient over its
+  background, an inset shadow, a bevel or specular — the pixels can shift by a
+  few levels toward CSS group-opacity semantics. As built: none of lumina's
+  345 visual goldens moved, so the existing fades composite nothing that the
+  order distinguishes; lumina-ui's `shared_transition_*` goldens are checked
+  against the branch before merge.
+- One inter-stage location (14 of 16), 16 bytes per instance in the style
+  buffer, and the `InstanceStyle` / `QuadInstance` size pins and
+  `from_quad` updated together.
+- `cargo test --test wgsl_web_validation -- --ignored` before it merges; the
+  shader changes at three exit points.
+- The `Style::opacity` and `StyleOverride::opacity` docs stop saying
+  "background alpha" and say what the field now is.
+- Golden coverage that does not exist today: an image under each opacity
+  channel (`Style::opacity`, `subtree_opacity`, `NodeTransform` clipped and
+  unclipped), plus a template icon, so the four channels cannot diverge
+  again silently.
+
+### The three questions, settled
+
+1. Option 2, with no Option 1 first. The stopgap fixes the caller that filed
+   the bug and leaves the documented API broken; it is the near-miss the
+   Against list warned about.
+2. A new row in `InstanceStyle` and a new `VertexOutput` location; no stride
+   concern, no spare-lane reuse, and not the material.
+3. The flat cull stays as an optimisation with an honest comment.

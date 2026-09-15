@@ -10601,6 +10601,7 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
         groups: &mut Vec<crate::layout::ClippedQuadGroup>,
+        textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Vec<FadeComposite> {
         // First registering call of the frame: the RTT passes recorded below
         // reference style/material slots and uniform offsets that must
@@ -10618,6 +10619,7 @@ impl Compositor {
                 &layer.quads,
                 &layer.text,
                 layer.bounds,
+                textures,
             ) {
                 Ok(target_index) => composites.push(FadeComposite {
                     target_index,
@@ -10763,6 +10765,7 @@ impl Compositor {
         quads: &[crate::api::Quad],
         text: &[crate::layout::PositionedText],
         bounds: crate::layout::Rect,
+        textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<usize, CompositorError> {
         #[cfg(feature = "text")]
         use crate::backend::buffers::RenderLayer;
@@ -11007,11 +11010,6 @@ impl Compositor {
                     render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
                     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_bind_group(
-                        0,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                        &[],
-                    );
                     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                     render_pass.set_bind_group(
                         2,
@@ -11021,11 +11019,20 @@ impl Compositor {
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     render_pass.set_vertex_buffer(1, resources.rtt_buffer.slice());
-                    // Batch ranges are relative to this call's upload; offset
-                    // by where this pass's instances were appended.
-                    render_pass.draw(
-                        0..6,
-                        (rtt_instance_base + *start)..(rtt_instance_base + *start + *count),
+                    // Batch ranges are relative to this call's upload; the
+                    // pass's instances were appended at `rtt_instance_base`.
+                    // Textured quads bind their texture like the main pass
+                    // does, or a raster image flattens to its bare fill.
+                    crate::compositor::texture_batching::draw_appended_textured_instances(
+                        &mut render_pass,
+                        &render_data.sorted_quads,
+                        rtt_instance_base,
+                        *start,
+                        *count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
                     );
                     is_first = false;
                 }

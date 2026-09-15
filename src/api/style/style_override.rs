@@ -100,8 +100,8 @@ pub struct StyleOverride {
     pub saturation: Option<f32>,
 
     // === Opacity ===
-    /// Opacity multiplier (0.0 = transparent, 1.0 = opaque).
-    /// Applied to the background color's alpha.
+    /// Opacity multiplier (0.0 = transparent, 1.0 = opaque) on everything
+    /// the view's own box paints. See [`Style::opacity`](super::Style::opacity).
     pub opacity: Option<f32>,
 
     // === Backdrop Properties ===
@@ -368,8 +368,8 @@ impl StyleOverride {
 
     /// Sets opacity override.
     ///
-    /// This multiplies with the background color's alpha. A value of 0.5
-    /// makes the element 50% transparent.
+    /// Multiplies the base [`Style::opacity`](super::Style::opacity). A value
+    /// of 0.5 makes the element's own box 50% transparent, image included.
     #[inline]
     pub const fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = Some(opacity);
@@ -810,17 +810,18 @@ mod tests {
         let base = Style::new().background(Color::linear(1.0, 0.0, 0.0, 1.0));
         let so = StyleOverride::new().opacity(0.5);
         let result = base.apply_override(&so, 1.0);
-        // opacity multiplies alpha: 1.0 * 0.5 = 0.5
-        assert!((result.background.a - 0.5).abs() < 0.001);
+        // The override multiplies the base opacity; the colour is untouched.
+        assert!((result.opacity - 0.5).abs() < 0.001);
+        assert_eq!(result.background.a, 1.0);
     }
 
     #[test]
     fn apply_override_opacity_at_half_t() {
         let base = Style::new().background(Color::linear(1.0, 0.0, 0.0, 1.0));
         let so = StyleOverride::new().opacity(0.0);
-        // target_alpha = 1.0 * 0.0 = 0.0, lerp(1.0, 0.0, 0.5) = 0.5
+        // target = 1.0 * 0.0 = 0.0, lerp(1.0, 0.0, 0.5) = 0.5
         let result = base.apply_override(&so, 0.5);
-        assert!((result.background.a - 0.5).abs() < 0.001);
+        assert!((result.opacity - 0.5).abs() < 0.001);
     }
 
     #[test]

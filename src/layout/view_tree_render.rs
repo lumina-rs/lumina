@@ -58,7 +58,7 @@ pub(super) fn apply_continuous_animation(
         } => {
             let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
             let opacity = min + (max - min) * t;
-            style.background.a *= opacity;
+            style.opacity *= opacity;
         }
         ContinuousAnimation::Breathe {
             frequency,
@@ -584,9 +584,9 @@ fn generate_quads_recursive(
     apply_transform: bool,
 ) {
     // The flat path does not fold the NodeTransform substrate (offset / scale
-    // / partial opacity live on the clipped path), but full invisibility is
-    // path-independent: a view suppressed to opacity 0 — a shared-element
-    // morph hiding its live destination — renders nothing anywhere.
+    // / partial opacity live on the clipped path), but a subtree parked at
+    // opacity 0 — a shared-element morph hiding its live destination — is
+    // skipped outright rather than painted at alpha 0.
     if tree
         .get_node_transform(view.id())
         .is_some_and(|nt| nt.opacity == 0.0)
@@ -656,15 +656,26 @@ fn generate_quads_recursive(
         let mut quad_style = style.clone();
         // Resolve deferred shape now that layout dimensions are known
         resolve_deferred_shape(&mut quad_style, width, height);
-        // Apply opacity transform to per-edge border colors
-        quad_style.background.a *= opacity_mult;
-        apply_opacity_to_borders(&mut quad_style, opacity_mult);
-        apply_opacity_to_shadows(&mut quad_style, opacity_mult);
-        apply_opacity_to_gradients(&mut quad_style, opacity_mult);
-        apply_transform_to_outline(&mut quad_style, opacity_mult, combined_scale);
+        quad_style.opacity *= opacity_mult;
+        scale_outline(&mut quad_style, combined_scale);
         // Scale corner radii by combined scale (render transform + subtree scale)
         for radius in &mut quad_style.corner_radii {
             *radius *= combined_scale;
+        }
+
+        // Per-edge border quads for non-uniform borders
+        for quad in per_edge_border_quads(
+            &quad_style,
+            x,
+            y,
+            width,
+            height,
+            effective_z,
+            accumulated_scale,
+            camera,
+        ) {
+            let z = effective_z + 0.0005;
+            quads.push((z, quad));
         }
 
         let main_quad = Quad {
@@ -683,22 +694,6 @@ fn generate_quads_recursive(
         if let Some(outline_quad) = outline_quad {
             quads.push((outline_quad.position[2], outline_quad));
         }
-    }
-
-    // Generate per-edge border quads for non-uniform borders
-    for quad in per_edge_border_quads(
-        style,
-        x,
-        y,
-        width,
-        height,
-        effective_z,
-        opacity_mult,
-        accumulated_scale,
-        camera,
-    ) {
-        let z = effective_z + 0.0005;
-        quads.push((z, quad));
     }
 
     // Apply scroll offset to children's coordinates (if this view is a scroll container)
@@ -847,11 +842,8 @@ fn generate_animated_quads_recursive(
     let child_camera = pos.child_camera(&effective_style, x, y, width, height, combined_scale);
 
     // Apply render transform to style
-    effective_style.background.a *= opacity_mult;
-    apply_opacity_to_borders(&mut effective_style, opacity_mult);
-    apply_opacity_to_shadows(&mut effective_style, opacity_mult);
-    apply_opacity_to_gradients(&mut effective_style, opacity_mult);
-    apply_transform_to_outline(&mut effective_style, opacity_mult, combined_scale);
+    effective_style.opacity *= opacity_mult;
+    scale_outline(&mut effective_style, combined_scale);
     for radius in &mut effective_style.corner_radii {
         *radius *= combined_scale;
     }
@@ -873,7 +865,6 @@ fn generate_animated_quads_recursive(
             width,
             height,
             effective_z,
-            opacity_mult,
             accumulated_scale,
             camera,
         )
@@ -1127,90 +1118,16 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 // Per-Edge Border Helpers
 // ==========================================================================
 
-/// Applies opacity multiplier to all per-edge border colors on a style.
-/// Folds a node's paint-time transform into its outline: the render-transform
-/// scale into the band's lengths and the accumulated opacity into its colour.
-/// The outline clone is built from the node's own quad afterwards, so this is
-/// the one place the outline learns about either.
-pub(super) fn apply_transform_to_outline(style: &mut Style, opacity_mult: f32, scale: f32) {
+/// Folds a node's paint-time scale into its outline lengths. The outline
+/// clone is built from the node's own quad afterwards, so this is the one
+/// place the outline learns about it.
+pub(super) fn scale_outline(style: &mut Style, scale: f32) {
     style.outline_width *= scale;
     style.outline_offset *= scale;
-    style.outline_color.a *= opacity_mult;
 }
 
-pub(super) fn apply_opacity_to_borders(style: &mut Style, opacity_mult: f32) {
-    for (_, c) in [
-        &mut style.border_top,
-        &mut style.border_right,
-        &mut style.border_bottom,
-        &mut style.border_left,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        c.a *= opacity_mult;
-    }
-}
-
-/// Applies an opacity multiplier to every gradient a style paints with — the
-/// simple 2-colour fill, an inline multi-stop fill, and the border gradient.
-///
-/// Without this a faded view keeps its gradients at full strength while its
-/// background, borders and shadows dim, so a gradient-filled or
-/// gradient-bordered view stays visible through an exit animation. Group fades
-/// that route through a `FadeLayer` composite the whole subtree and never
-/// reach here.
-pub(super) fn apply_opacity_to_gradients(style: &mut Style, opacity_mult: f32) {
-    if opacity_mult >= 1.0 {
-        return;
-    }
-    if style.gradient_enabled {
-        style.gradient_start.a *= opacity_mult;
-        style.gradient_end.a *= opacity_mult;
-    }
-    for gradient in [
-        style.inline_gradient.as_deref_mut(),
-        style.border_gradient.as_deref_mut(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let stop_count = (gradient.config[3] as usize).min(gradient.stop_colors.len());
-        for stop in &mut gradient.stop_colors[..stop_count] {
-            // Stops are premultiplied, so colour scales with alpha.
-            for channel in stop.iter_mut() {
-                *channel *= opacity_mult;
-            }
-        }
-    }
-}
-
-/// Applies opacity multiplier to a style's box shadows — both the style list
-/// and an inline material's copy (which wins at instance conversion). Without
-/// this a faded or suppressed view's shadow would render at full strength.
-/// Shadows referenced through a shared `material_id` are per-material, not
-/// per-instance, and cannot be dimmed here.
-pub(super) fn apply_opacity_to_shadows(style: &mut Style, opacity_mult: f32) {
-    if opacity_mult >= 1.0 {
-        return;
-    }
-    for shadow in &mut style.box_shadows {
-        shadow.color.a *= opacity_mult;
-    }
-    if let Some(material) = style.inline_material.take() {
-        let dimmed: Vec<crate::Shadow> = material
-            .shadows()
-            .iter()
-            .map(|s| crate::Shadow {
-                color: s.color.with_alpha(s.color.a * opacity_mult),
-                ..*s
-            })
-            .collect();
-        style.inline_material = Some(material.box_shadow(dimmed));
-    }
-}
-
-/// Generates colored rectangle quads for per-edge borders.
+/// Generates colored rectangle quads for per-edge borders. Each edge quad
+/// carries the style's opacity, so the edges fade with the box they border.
 ///
 /// Returns an empty vec when borders are uniform (handled by the SDF material
 /// path) or when no borders are set.
@@ -1222,7 +1139,6 @@ pub(super) fn per_edge_border_quads(
     width: f32,
     height: f32,
     effective_z: f32,
-    opacity_mult: f32,
     accumulated_scale: f32,
     camera: Option<crate::api::PerspectiveCamera>,
 ) -> Vec<Quad> {
@@ -1254,12 +1170,10 @@ pub(super) fn per_edge_border_quads(
                 3 => (x, y, sbw, height),               // left
                 _ => continue,
             };
-            let mut c = *bc;
-            c.a *= opacity_mult;
             quads.push(Quad {
                 position: [ex, ey, border_z],
                 size: [ew, eh],
-                style: Style::new().background(c),
+                style: Style::new().background(*bc).opacity(style.opacity),
                 render_layer: Default::default(),
                 camera,
             });
@@ -2086,14 +2000,14 @@ mod tests {
     #[test]
     fn per_edge_border_returns_empty_for_uniform_border() {
         let style = Style::new().border(2.0, Color::RED);
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, 1.0, None);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, None);
         assert!(quads.is_empty());
     }
 
     #[test]
     fn per_edge_border_returns_empty_for_no_borders() {
         let style = Style::new();
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, 1.0, None);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, None);
         assert!(quads.is_empty());
     }
 
@@ -2103,7 +2017,7 @@ mod tests {
         style.border_top = Some((2.0, Color::RED));
         style.border_bottom = Some((3.0, Color::BLUE));
 
-        let quads = per_edge_border_quads(&style, 10.0, 20.0, 100.0, 80.0, 0.0, 1.0, 1.0, None);
+        let quads = per_edge_border_quads(&style, 10.0, 20.0, 100.0, 80.0, 0.0, 1.0, None);
         assert_eq!(quads.len(), 2);
 
         // Top border: at (10, 20), width=100, height=2
@@ -2118,144 +2032,23 @@ mod tests {
     }
 
     #[test]
-    fn per_edge_border_applies_opacity() {
-        let mut style = Style::new();
+    fn per_edge_border_carries_the_box_opacity() {
+        let mut style = Style::new().opacity(0.5);
         style.border_left = Some((4.0, Color::RED));
 
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 0.5, 1.0, None);
+        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, None);
         assert_eq!(quads.len(), 1);
-        assert!((quads[0].style.background.a - 0.5).abs() < 0.01);
-    }
-
-    // ======================================================================
-    // apply_opacity_to_borders
-    // ======================================================================
-
-    #[test]
-    fn apply_opacity_to_borders_scales_alpha() {
-        let mut style = Style::new();
-        style.border_top = Some((2.0, Color::RED));
-        style.border_right = Some((2.0, Color::BLUE));
-
-        apply_opacity_to_borders(&mut style, 0.5);
-
-        assert!((style.border_top.unwrap().1.a - 0.5).abs() < 0.01);
-        assert!((style.border_right.unwrap().1.a - 0.5).abs() < 0.01);
+        assert_eq!(quads[0].style.opacity, 0.5);
+        assert_eq!(quads[0].style.background, Color::RED);
     }
 
     #[test]
-    fn apply_transform_to_outline_scales_lengths_and_dims_colour() {
+    fn scale_outline_scales_lengths_only() {
         let mut style = Style::new().outline(2.0, Color::BLUE).outline_offset(3.0);
-        apply_transform_to_outline(&mut style, 0.25, 1.5);
+        scale_outline(&mut style, 1.5);
         assert!((style.outline_width - 3.0).abs() < 1e-6);
         assert!((style.outline_offset - 4.5).abs() < 1e-6);
-        assert!((style.outline_color.a - 0.25).abs() < 1e-6);
-        assert_eq!(style.outline_color.b, Color::BLUE.b);
-    }
-
-    #[test]
-    fn apply_opacity_to_borders_no_borders_no_crash() {
-        let mut style = Style::new();
-        apply_opacity_to_borders(&mut style, 0.5); // Should not panic
-    }
-
-    // ======================================================================
-    // apply_opacity_to_gradients
-    // ======================================================================
-
-    /// A fading view dimmed its background, borders and shadows but left every
-    /// gradient at full strength, so a gradient-filled or gradient-bordered
-    /// view stayed fully visible through a per-quad fade.
-    #[test]
-    fn apply_opacity_to_gradients_scales_every_gradient() {
-        use crate::backend::gradients::Gradient;
-
-        let opaque = |c: Color| c.with_alpha(1.0);
-        let mut style = Style::new()
-            .gradient(opaque(Color::RED), opaque(Color::BLUE))
-            .inline_gradient(
-                Gradient::linear(0.0)
-                    .stop(opaque(Color::RED), 0.0)
-                    .stop(opaque(Color::BLUE), 1.0)
-                    .build(),
-            )
-            .border_gradient(
-                2.0,
-                Gradient::conic()
-                    .stop(opaque(Color::GREEN), 0.0)
-                    .stop(opaque(Color::RED), 1.0)
-                    .build(),
-            );
-
-        apply_opacity_to_gradients(&mut style, 0.5);
-
-        assert!((style.gradient_start.a - 0.5).abs() < 0.01);
-        assert!((style.gradient_end.a - 0.5).abs() < 0.01);
-        for gradient in [
-            style.inline_gradient.as_deref().unwrap(),
-            style.border_gradient.as_deref().unwrap(),
-        ] {
-            let count = gradient.config[3] as usize;
-            for stop in &gradient.stop_colors[..count] {
-                assert!(
-                    (stop[3] - 0.5).abs() < 0.01,
-                    "stop alpha should halve, got {}",
-                    stop[3]
-                );
-            }
-        }
-    }
-
-    /// Stops are premultiplied, so scaling alpha without scaling colour would
-    /// leave the stop brighter than its own alpha allows — an over-bright
-    /// fringe as the view fades.
-    #[test]
-    fn apply_opacity_to_gradients_keeps_stops_premultiplied() {
-        use crate::backend::gradients::Gradient;
-
-        let mut style = Style::new().border_gradient(
-            2.0,
-            Gradient::linear(0.0)
-                .stop(Color::WHITE.with_alpha(1.0), 0.0)
-                .stop(Color::WHITE.with_alpha(1.0), 1.0)
-                .build(),
-        );
-
-        apply_opacity_to_gradients(&mut style, 0.25);
-
-        let gradient = style.border_gradient.as_deref().unwrap();
-        let count = gradient.config[3] as usize;
-        for stop in &gradient.stop_colors[..count] {
-            for channel in &stop[..3] {
-                assert!(
-                    (channel - stop[3]).abs() < 0.01,
-                    "premultiplied white must keep rgb == a, got {stop:?}"
-                );
-            }
-        }
-    }
-
-    /// The full-opacity case must be a no-op, not a rounding pass.
-    #[test]
-    fn apply_opacity_to_gradients_is_identity_at_full_opacity() {
-        use crate::backend::gradients::Gradient;
-
-        let build = || {
-            Style::new().border_gradient(
-                2.0,
-                Gradient::conic()
-                    .stop(Color::RED.with_alpha(1.0), 0.0)
-                    .stop(Color::BLUE.with_alpha(0.5), 1.0)
-                    .build(),
-            )
-        };
-        let mut style = build();
-        apply_opacity_to_gradients(&mut style, 1.0);
-
-        assert_eq!(
-            format!("{:?}", style.border_gradient),
-            format!("{:?}", build().border_gradient)
-        );
+        assert_eq!(style.outline_color, Color::BLUE);
     }
 
     // ======================================================================
@@ -2447,7 +2240,8 @@ mod tests {
         assert_eq!(outline.size, [200.0, 100.0]);
         assert!((outline.style.outline_width - 6.0).abs() < 1e-6);
         assert!((outline.style.outline_offset - 10.0).abs() < 1e-6);
-        assert!((outline.style.outline_color.a - 0.5).abs() < 1e-6);
+        assert!((outline.style.opacity - 0.5).abs() < 1e-6);
+        assert_eq!(outline.style.outline_color.a, 1.0);
     }
 
     // ==========================================================================

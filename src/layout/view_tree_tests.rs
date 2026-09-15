@@ -1876,8 +1876,9 @@ fn view_tree_generate_quads_with_opacity_transform() {
 
     let quads = tree.generate_quads();
     assert_eq!(quads.len(), 1);
-    // Alpha should be halved
-    assert_eq!(quads[0].style.background.a, 0.5);
+    // The fade is the quad's opacity; its colour is as authored.
+    assert_eq!(quads[0].style.opacity, 0.5);
+    assert_eq!(quads[0].style.background.a, 1.0);
 }
 
 #[test]
@@ -11563,8 +11564,8 @@ fn node_transform_opacity_cascades_to_keyed_child() {
     tree.compute_layout(800.0, 600.0).unwrap();
 
     let s0 = gen_scene(&mut tree);
-    let card_a0 = nt_quad(&s0, is_red).style.background.a;
-    let label_a0 = nt_quad(&s0, is_blue).style.background.a;
+    let card_a0 = nt_quad(&s0, is_red).style.opacity;
+    let label_a0 = nt_quad(&s0, is_blue).style.opacity;
 
     assert!(tree.set_node_transform_by_key(
         "card",
@@ -11575,8 +11576,8 @@ fn node_transform_opacity_cascades_to_keyed_child() {
     ));
 
     let s1 = gen_scene(&mut tree);
-    let card_a1 = nt_quad(&s1, is_red).style.background.a;
-    let label_a1 = nt_quad(&s1, is_blue).style.background.a;
+    let card_a1 = nt_quad(&s1, is_red).style.opacity;
+    let label_a1 = nt_quad(&s1, is_blue).style.opacity;
 
     assert!(
         (card_a1 - card_a0 * 0.5).abs() < 1e-4,
@@ -11638,11 +11639,10 @@ fn node_transform_opacity_multiplies_through_nesting() {
         .find(|q| is_blue(q))
         .expect("label quad")
         .style
-        .background
-        .a;
+        .opacity;
     assert!(
         (label_a1 - label_a0 * 0.5).abs() < 1e-4,
-        "inner fade premultiplies within the layer: {label_a0} -> {label_a1}"
+        "inner fade lands on the quad opacity within the layer: {label_a0} -> {label_a1}"
     );
     assert!(
         (layer.opacity * label_a1 - label_a0 * 0.25).abs() < 1e-4,
@@ -12597,9 +12597,9 @@ fn presence_fade_in_clipped_context_premultiplies_inline() {
     assert!(scene.fade_layers.is_empty(), "clipped fades never flatten");
     let quad = find_quad(&scene, is_red).expect("fading a renders inline");
     assert!(
-        (quad.style.background.a - opacity).abs() < 1e-6,
-        "inline fallback premultiplies: alpha {} vs opacity {opacity}",
-        quad.style.background.a
+        (quad.style.opacity - opacity).abs() < 1e-6,
+        "inline fallback carries the fade as quad opacity: {} vs {opacity}",
+        quad.style.opacity
     );
 }
 
@@ -12650,11 +12650,11 @@ fn presence_nested_fade_premultiplies_inside_the_outer_layer() {
     assert_eq!(layer.key, "outer");
     assert!((layer.opacity - 0.5).abs() < 1e-6);
     let outer_quad = layer.quads.iter().find(|q| is_red(q)).expect("outer quad");
-    assert_eq!(outer_quad.style.background.a, 1.0, "outer alpha is lifted");
+    assert_eq!(outer_quad.style.opacity, 1.0, "outer opacity is lifted");
     let inner_quad = layer.quads.iter().find(|q| is_blue(q)).expect("inner quad");
     assert!(
-        (inner_quad.style.background.a - 0.5).abs() < 1e-6,
-        "nested fade premultiplies inside the flattened content"
+        (inner_quad.style.opacity - 0.5).abs() < 1e-6,
+        "nested fade lands on the quad opacity inside the flattened content"
     );
 }
 
@@ -13744,12 +13744,13 @@ fn suppressed_shadowed_view_casts_no_shadow() {
         tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
 
     let casts_shadow = |quad: &Quad| {
-        quad.style.box_shadows.iter().any(|s| s.color.a > 0.0)
-            || quad
-                .style
-                .inline_material
-                .as_ref()
-                .is_some_and(|m| m.shadows().iter().any(|s| s.color.a > 0.0))
+        quad.style.opacity > 0.0
+            && (quad.style.box_shadows.iter().any(|s| s.color.a > 0.0)
+                || quad
+                    .style
+                    .inline_material
+                    .as_ref()
+                    .is_some_and(|m| m.shadows().iter().any(|s| s.color.a > 0.0)))
     };
     assert!(
         scene

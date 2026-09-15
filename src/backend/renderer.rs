@@ -3968,6 +3968,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                     &rtt.quads,
                     &rtt.text,
                     rtt.bounds,
+                    Some(&self.renderer.textures),
                 )?;
 
                 // Compute destination rect with transform applied
@@ -4019,6 +4020,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 &mut encoder,
                 std::mem::take(&mut self.fade_layers),
                 groups,
+                Some(&self.renderer.textures),
             );
 
             // Use scissor-based clipped rendering

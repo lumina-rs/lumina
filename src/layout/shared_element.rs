@@ -157,18 +157,12 @@ impl BorderSnapshot {
         }
     }
 
-    /// Writes the edges onto a style, scaling every edge alpha by `opacity`.
-    fn apply_to(&self, style: &mut crate::api::Style, opacity: f32) {
-        fn dim(e: Option<(f32, Color)>, opacity: f32) -> Option<(f32, Color)> {
-            e.map(|(w, mut c)| {
-                c.a *= opacity;
-                (w, c)
-            })
-        }
-        style.border_top = dim(self.top, opacity);
-        style.border_right = dim(self.right, opacity);
-        style.border_bottom = dim(self.bottom, opacity);
-        style.border_left = dim(self.left, opacity);
+    /// Writes the edges onto a style.
+    fn apply_to(&self, style: &mut crate::api::Style) {
+        style.border_top = self.top;
+        style.border_right = self.right;
+        style.border_bottom = self.bottom;
+        style.border_left = self.left;
     }
 }
 
@@ -1536,20 +1530,12 @@ fn clone_hero(tree: &super::view_tree::ViewTree, key: &str) -> Option<View> {
 
 /// Builds the interpolated container quad for one morph frame.
 fn container_quad(frame: &MorphFrame, z: f32) -> Quad {
-    let mut style = crate::api::Style::new().background(Color {
-        a: frame.background.a * frame.opacity,
-        ..frame.background
-    });
+    let mut style = crate::api::Style::new()
+        .background(frame.background)
+        .opacity(frame.opacity);
     style.corner_radii = frame.corner_radii;
-    frame.border.apply_to(&mut style, frame.opacity);
-    style.box_shadows = frame
-        .box_shadows
-        .iter()
-        .map(|s| Shadow {
-            color: s.color.with_alpha(s.color.a * frame.opacity),
-            ..*s
-        })
-        .collect();
+    frame.border.apply_to(&mut style);
+    style.box_shadows = frame.box_shadows.clone();
     Quad::new()
         .at(frame.rect.x, frame.rect.y)
         .z(z)
@@ -2093,8 +2079,11 @@ mod tests {
         assert_eq!(frozen.quads[1].style.box_shadows.len(), 1, "child keeps");
     }
 
+    /// The container's opacity is the quad's own, so its shadows, border
+    /// and background dim together in the shader rather than each being
+    /// pre-dimmed here.
     #[test]
-    fn container_quad_carries_dimmed_shadows() {
+    fn container_quad_carries_the_frame_opacity() {
         let mut m = card_morph();
         m.from.box_shadows = vec![test_shadow(10.0, 0.8, false)];
         m.to.box_shadows = vec![test_shadow(10.0, 0.8, false)];
@@ -2102,12 +2091,9 @@ mod tests {
         m.to.opacity = 0.5;
         let frame = m.sample(0.5);
         let quad = container_quad(&frame, 0.0);
+        assert!((quad.style.opacity - 0.5).abs() < 1e-6);
         assert_eq!(quad.style.box_shadows.len(), 1);
-        let a = quad.style.box_shadows[0].color.a;
-        assert!(
-            (a - 0.4).abs() < 1e-6,
-            "shadow alpha dims by container opacity like the background, got {a}"
-        );
+        assert!((quad.style.box_shadows[0].color.a - 0.8).abs() < 1e-6);
     }
 
     // ---- matching -----------------------------------------------------------
