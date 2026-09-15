@@ -248,7 +248,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
         scale_factor,
         style,
     } = params;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
 
     content.hash(&mut hasher);
     font_size.to_bits().hash(&mut hasher);

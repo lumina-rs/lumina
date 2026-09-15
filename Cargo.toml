@@ -20,6 +20,13 @@ path = "src/lib.rs"
 # GPU Core - Portable, safe graphics abstraction (Vulkan/Metal/DX12/WebGPU)
 wgpu = "30.0.1"
 
+# Hashing - per-frame dedup of style/material/gradient rows and cache keys.
+# SipHash (std's default) is keyed against hash-flooding, which costs ~7x on
+# these 128–528-byte rows for a protection nothing here needs: every table is
+# per-frame, bounded by the app's own quads, and keyed by bytes the app wrote.
+# Version pinned to the one naga already pulls in, so no second copy.
+rustc-hash = "1.1"
+
 # Windowing - Universal cross-platform window handling
 winit = "0.30.13"
 

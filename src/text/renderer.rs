@@ -149,11 +149,11 @@ impl BufferCacheKey {
         font_features: Option<&crate::api::FontFeatures>,
     ) -> Self {
         // Use a fast hash for the content
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
         content.hash(&mut hasher);
 
         let font_family_hash = if let Some(family) = font_family {
-            let mut fh = std::collections::hash_map::DefaultHasher::new();
+            let mut fh = crate::hash::FastHasher::default();
             family.hash(&mut fh);
             fh.finish()
         } else {
@@ -162,7 +162,7 @@ impl BufferCacheKey {
 
         let font_features_hash = match font_features {
             Some(features) if !features.is_empty() => {
-                let mut fh = std::collections::hash_map::DefaultHasher::new();
+                let mut fh = crate::hash::FastHasher::default();
                 features.hash(&mut fh);
                 fh.finish()
             }

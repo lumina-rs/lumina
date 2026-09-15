@@ -6633,7 +6633,7 @@ impl Compositor {
                 // the quad-only fingerprint can't see the glyphs.
                 if let Some(base) = group_ranges[gi].filter_cache_key {
                     use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    let mut h = crate::hash::FastHasher::default();
                     base.hash(&mut h);
                     for t in &shifted {
                         hash_filtered_text(t, &mut h);

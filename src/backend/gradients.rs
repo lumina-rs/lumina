@@ -989,7 +989,7 @@ impl GradientBuffer {
 /// render alike.
 fn hash_gradient(gradient: &GradientDefinition) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
     bytemuck::bytes_of(gradient).hash(&mut hasher);
     hasher.finish()
 }

@@ -37,6 +37,7 @@ pub mod app_loop;
 pub mod backend;
 pub mod compositor;
 pub mod engine;
+pub(crate) mod hash;
 pub mod layout;
 pub mod math;
 pub mod memory;

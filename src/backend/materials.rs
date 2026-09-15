@@ -37,7 +37,6 @@
 //! let material_id = material_cache.get_or_insert(glass_card);
 //! ```
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use bytemuck::{Pod, Zeroable};
@@ -830,8 +829,7 @@ impl QuadMaterial {
 
     /// Computes a hash of the material's content for deduplication.
     fn content_hash(&self) -> u64 {
-        use std::hash::DefaultHasher;
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
 
         // Hash all effect-relevant fields (skip padding)
         self.border_width.to_bits().hash(&mut hasher);
@@ -2401,9 +2399,9 @@ impl ShadowBuffer {
 /// ```
 pub struct MaterialCache {
     buffer: MaterialBuffer,
-    lookup: HashMap<u64, u32>, // content hash -> material_id
+    lookup: crate::hash::FastHashMap<u64, u32>, // content hash -> material_id
     shadows: ShadowBuffer,
-    shadow_ranges: HashMap<u64, (u32, u32)>, // shadow-list hash -> (offset, count)
+    shadow_ranges: crate::hash::FastHashMap<u64, (u32, u32)>, // shadow-list hash -> (offset, count)
     hits: usize,
     misses: usize,
 }
@@ -2416,9 +2414,9 @@ impl MaterialCache {
     pub fn new(device: &wgpu::Device) -> Result<Self, MaterialError> {
         Ok(Self {
             buffer: MaterialBuffer::new(device)?,
-            lookup: HashMap::new(),
+            lookup: crate::hash::FastHashMap::default(),
             shadows: ShadowBuffer::new(device),
-            shadow_ranges: HashMap::new(),
+            shadow_ranges: crate::hash::FastHashMap::default(),
             hits: 0,
             misses: 0,
         })
@@ -2552,7 +2550,7 @@ impl MaterialCache {
 /// zeroed by [`Shadow::to_instance`], so the hash is deterministic.
 fn hash_shadow_instances(instances: &[ShadowInstance]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
     bytemuck::cast_slice::<ShadowInstance, u8>(instances).hash(&mut hasher);
     hasher.finish()
 }

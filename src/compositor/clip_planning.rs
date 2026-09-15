@@ -301,7 +301,7 @@ pub(super) fn layer_filter_cache_key(
     use std::hash::{Hash, Hasher};
 
     let filter = group.filter.as_ref()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
 
     let [ox, oy, ow, oh] = filter.bounds;
     // Size + scale set the physical raster and the σ×scale blur kernel.

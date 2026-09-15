@@ -2897,7 +2897,7 @@ impl Style {
         use std::hash::{Hash, Hasher};
         use std::mem::discriminant;
 
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
 
         // Layout fields (same as layout_hash — affect quad position/size)
         self.width.layout_hash(&mut hasher);
@@ -3101,7 +3101,7 @@ impl Style {
         use std::hash::{Hash, Hasher};
         use std::mem::discriminant;
 
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
 
         // Dimensions
         self.width.layout_hash(&mut hasher);

@@ -621,7 +621,7 @@ pub struct RasterImageSource {
 /// resolve pass produces from them.
 fn content_hash(data: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
     data.hash(&mut hasher);
     hasher.finish()
 }

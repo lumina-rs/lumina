@@ -90,7 +90,7 @@ impl FilterRegion {
     /// different question.
     pub fn identity(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
         self.chain.hash_params(&mut hasher);
         for v in self.bounds {
             v.to_bits().hash(&mut hasher);

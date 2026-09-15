@@ -109,7 +109,7 @@ pub(super) fn hash_traversal_context(
 ) -> u64 {
     use std::mem::discriminant;
 
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
 
     current_clip.is_some().hash(&mut hasher);
     if let Some(rect) = current_clip {
@@ -570,7 +570,7 @@ impl SceneCache {
 /// spring positions. When this hash changes between frames, the view's
 /// effective style has changed and its cached scene fragment is stale.
 pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = crate::hash::FastHasher::default();
 
     state.is_hovered(key).hash(&mut hasher);
     state.is_pressed(key).hash(&mut hasher);

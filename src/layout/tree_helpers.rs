@@ -415,7 +415,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     // the hash to avoid stale layout when text changes.
     let style_hash = {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
         view.style.layout_hash().hash(&mut hasher);
         // Include text measurement in hash (affects min_size)
         if !needs_lazy_measure

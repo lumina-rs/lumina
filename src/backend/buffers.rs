@@ -1546,7 +1546,7 @@ impl InstanceStyle {
     #[inline]
     pub fn dedup_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FastHasher::default();
         bytemuck::bytes_of(self).hash(&mut hasher);
         hasher.finish()
     }
@@ -1559,7 +1559,9 @@ impl InstanceStyle {
 ///
 /// # Size
 ///
-/// 52 bytes per instance (vs 112 bytes for [`QuadInstance`]).
+/// 68 bytes per instance (vs 168 bytes for [`QuadInstance`]); the
+/// appearance it points at is a 128-byte [`InstanceStyle`] row shared by
+/// every instance that looks the same.
 ///
 /// # Vertex Attributes
 ///

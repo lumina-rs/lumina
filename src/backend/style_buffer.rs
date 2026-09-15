@@ -27,8 +27,6 @@
 //! let compact = CompactInstance::from_quad(&quad, id);
 //! ```
 
-use std::collections::HashMap;
-
 use crate::backend::buffers::InstanceStyle;
 
 /// Error type for style buffer operations.
@@ -63,7 +61,7 @@ pub enum StyleError {
 /// then [`sync()`](Self::sync) before rendering.
 pub struct StyleBuffer {
     styles: Vec<InstanceStyle>,
-    dedup_map: HashMap<u64, u32>,
+    dedup_map: crate::hash::FastHashMap<u64, u32>,
     gpu_buffer: wgpu::Buffer,
     capacity: usize,
     dirty: bool,
@@ -92,7 +90,10 @@ impl StyleBuffer {
 
         Self {
             styles: Vec::with_capacity(capacity),
-            dedup_map: HashMap::with_capacity(capacity),
+            dedup_map: crate::hash::FastHashMap::with_capacity_and_hasher(
+                capacity,
+                Default::default(),
+            ),
             gpu_buffer,
             capacity,
             dirty: true,
@@ -426,7 +427,7 @@ mod tests {
     #[test]
     fn dedup_identical_styles_share_id() {
         // Simulate StyleBuffer dedup logic without GPU
-        let mut dedup_map: HashMap<u64, u32> = HashMap::new();
+        let mut dedup_map = crate::hash::FastHashMap::<u64, u32>::default();
         let mut styles: Vec<InstanceStyle> = Vec::new();
 
         let style_a = make_style(Color::RED);
@@ -464,11 +465,11 @@ mod tests {
 
     #[test]
     fn dedup_different_styles_get_unique_ids() {
-        let mut dedup_map: HashMap<u64, u32> = HashMap::new();
+        let mut dedup_map = crate::hash::FastHashMap::<u64, u32>::default();
         let mut styles: Vec<InstanceStyle> = Vec::new();
 
         let add = |styles: &mut Vec<InstanceStyle>,
-                   dedup: &mut HashMap<u64, u32>,
+                   dedup: &mut crate::hash::FastHashMap<u64, u32>,
                    s: InstanceStyle|
          -> u32 {
             let hash = s.dedup_hash();
