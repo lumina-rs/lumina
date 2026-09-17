@@ -1899,9 +1899,34 @@ impl ViewTree {
         path_to_root(self, hovered)
             .into_iter()
             .filter_map(|id| self.view_at(id))
-            .map(|view| view.style.cursor)
+            .map(|view| Self::cursor_in_state(view, state))
             .find(|&cursor| cursor != crate::api::CursorStyle::Default)
             .unwrap_or_default()
+    }
+
+    /// The cursor a view shows in the state it is in: a state's own override
+    /// if it sets one, else the view's style.
+    ///
+    /// Disabled outranks the rest — a control that cannot be used says so
+    /// however the pointer behaves — then being held, then hover, which is
+    /// the order the states themselves take over a view's appearance.
+    fn cursor_in_state(view: &View, state: &super::InteractionContext) -> crate::api::CursorStyle {
+        let interactive = view.interactive.as_deref();
+        let in_state = |key: &str| {
+            let slots = interactive?;
+            let overrides = [
+                (state.is_disabled(key), slots.disabled.as_ref()),
+                (state.is_pressed(key), slots.pressed.as_ref()),
+                (state.is_hovered(key), slots.hover.as_ref()),
+            ];
+            overrides
+                .into_iter()
+                .filter(|(active, _)| *active)
+                .find_map(|(_, slot)| slot.and_then(|o| o.cursor))
+        };
+        view.get_key()
+            .and_then(in_state)
+            .unwrap_or(view.style.cursor)
     }
 
     /// Captures pointer events to a specific view (for drag operations).

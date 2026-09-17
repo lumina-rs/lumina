@@ -236,6 +236,15 @@ A view's static text is published as the node's **value**, not only its label: A
 label node's platform name from the value (`label_comes_from_value`), so text carried only as a
 label reaches Orca as an empty string.
 
+## The cursor
+
+`ViewTree::hovered_cursor` walks from the deepest hovered view to the root and takes the first
+cursor that is not the default, as CSS `cursor` inherits. A view's cursor is part of its style, so
+an interaction state overrides it like any other property (`StyleOverride::cursor`): disabled
+outranks being held, which outranks hover, which falls back to the built style — the order in which
+those states take over a view's appearance. A grabbable surface therefore shows `Grabbing` while it
+is held without rebuilding anything.
+
 ## Tests
 
 - Presses, clicks, pressed state, focus, drag and drop: `src/layout/pointer_bubbling_tests.rs`

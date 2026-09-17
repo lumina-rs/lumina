@@ -224,6 +224,65 @@ fn the_cursor_inherits_from_the_nearest_ancestor_that_sets_one() {
     assert_eq!(tree.hovered_cursor(&state), CursorStyle::Default);
 }
 
+/// A cursor is part of a view's style, so an interaction state can override
+/// it as it overrides any other style property: a grabbable surface shows
+/// `Grabbing` while it is held, and a disabled control says so.
+#[test]
+fn the_cursor_follows_the_state_the_view_is_in() {
+    let photo = View::new()
+        .key("photo")
+        .style(sized(200.0, 100.0).cursor(CursorStyle::Grab))
+        .pressed_style(StyleOverride::new().cursor(CursorStyle::Grabbing))
+        .on_pointer_down(|_| crate::api::EventResult::ConsumeAndCapture);
+    let root = View::new().style(sized(400.0, 300.0)).child(photo);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+    let mut state = InteractionContext::new();
+
+    move_to(&mut tree, &mut state, 50.0, 50.0);
+    assert_eq!(tree.hovered_cursor(&state), CursorStyle::Grab);
+
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(50.0, 50.0),
+        PointerEventKind::Down,
+    );
+    assert_eq!(
+        tree.hovered_cursor(&state),
+        CursorStyle::Grabbing,
+        "held, not merely hoverable"
+    );
+
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(50.0, 50.0),
+        PointerEventKind::Up,
+    );
+    assert_eq!(tree.hovered_cursor(&state), CursorStyle::Grab);
+}
+
+/// Disabled outranks the rest: a control that cannot be used says so however
+/// the pointer is behaving.
+#[test]
+fn a_disabled_views_cursor_wins() {
+    let button = View::new()
+        .key("send")
+        .style(sized(100.0, 40.0).cursor(CursorStyle::Pointer))
+        .hover_style(StyleOverride::new().cursor(CursorStyle::Grab))
+        .disabled_style(StyleOverride::new().cursor(CursorStyle::NotAllowed))
+        .on_click(|| {});
+    let root = View::new().style(sized(400.0, 300.0)).child(button);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+    let mut state = InteractionContext::new();
+
+    move_to(&mut tree, &mut state, 50.0, 20.0);
+    assert_eq!(tree.hovered_cursor(&state), CursorStyle::Grab, "hovered");
+
+    state.set_disabled("send", true);
+    assert_eq!(tree.hovered_cursor(&state), CursorStyle::NotAllowed);
+}
+
 /// A modal that blocks the pointer: a small blocking layer, so the point
 /// the tests use (inside the row, outside the layer) is swallowed by it.
 fn blocking_modal() -> OverlayLayer {

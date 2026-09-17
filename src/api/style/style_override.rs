@@ -104,6 +104,13 @@ pub struct StyleOverride {
     /// the view's own box paints. See [`Style::opacity`](super::Style::opacity).
     pub opacity: Option<f32>,
 
+    // === Pointer ===
+    /// The cursor shown while the view is in this state — `Grabbing` on a
+    /// surface being dragged, `NotAllowed` on a disabled control. Unlike the
+    /// visual properties it does not interpolate: a cursor is one shape or
+    /// another. See [`Style::cursor`](super::Style::cursor).
+    pub cursor: Option<crate::api::CursorStyle>,
+
     // === Backdrop Properties ===
     /// Backdrop blur radius override.
     /// Animates from the base style's blur (or 0.0) to this value.
@@ -131,6 +138,7 @@ impl StyleOverride {
     #[inline]
     pub const fn new() -> Self {
         Self {
+            cursor: None,
             background: None,
             border_width: None,
             border_color: None,
@@ -183,6 +191,13 @@ impl StyleOverride {
     #[inline]
     pub const fn border_color(mut self, color: Color) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// Sets the cursor shown while the view is in this state.
+    #[inline]
+    pub const fn cursor(mut self, cursor: crate::api::CursorStyle) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -443,6 +458,9 @@ impl StyleOverride {
     pub fn from_style(style: &super::Style) -> Self {
         let (border_width, border_color) = style.border_top.unwrap_or((0.0, Color::TRANSPARENT));
         Self {
+            // A base style's cursor is not a state's override of it: the
+            // cursor a view shows at rest already comes from that style.
+            cursor: None,
             background: Some(style.background),
             border_width: Some(border_width),
             border_color: Some(border_color),
@@ -506,6 +524,7 @@ impl StyleOverride {
             outline_width,
             outline_color,
             outline_offset,
+            cursor,
         );
         self
     }
@@ -513,7 +532,8 @@ impl StyleOverride {
     /// Returns whether any property is set.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.background.is_none()
+        self.cursor.is_none()
+            && self.background.is_none()
             && self.border_width.is_none()
             && self.border_color.is_none()
             && self.box_shadows.is_none()
