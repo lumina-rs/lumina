@@ -122,8 +122,18 @@ pub struct AccessibilityAttrs {
     pub hidden: bool,
     /// Live region behavior for dynamic updates
     pub live: Live,
-    /// Current value (for sliders, text fields, etc.)
+    /// The text an editable or text-valued control holds. Numeric controls
+    /// report [`numeric_value`](Self::numeric_value) instead — a slider's
+    /// position is a number, and platforms announce it as a proportion of its
+    /// range.
     pub value: Option<String>,
+    /// Where a numeric control stands within its range: a slider's position,
+    /// a progress bar's completion, a spin button's number.
+    ///
+    /// A [`Role::ProgressBar`] without one is announced as *indeterminate*,
+    /// which is what an unset value means — so set it whenever the value is
+    /// known.
+    pub numeric_value: Option<f64>,
     /// Minimum value (for sliders, progress bars)
     pub value_min: Option<f64>,
     /// Maximum value (for sliders, progress bars)
@@ -163,6 +173,15 @@ pub struct AccessibilityAttrs {
     ///
     /// Screen readers announce this when the field has no value.
     pub placeholder: Option<String>,
+
+    /// Whether the field's text is obscured — a password.
+    ///
+    /// Set from an [`ImeContentKind::Password`](crate::api::ImeContentKind)
+    /// content type. The field is published as a password input and its
+    /// [`value`](Self::value) is withheld: the accessibility bus is readable
+    /// by any process that can reach it, and a password field's text is kept
+    /// from platform text services for the same reason.
+    pub password: bool,
 }
 
 impl AccessibilityAttrs {
@@ -216,6 +235,17 @@ impl AccessibilityAttrs {
     /// Sets the current value.
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.value = Some(value.into());
+        self
+    }
+
+    /// Sets where a numeric control stands and the range it moves in — see
+    /// [`numeric_value`](Self::numeric_value). Both together: a position
+    /// without its range cannot be announced as a proportion, and a range
+    /// without a position reads as indeterminate.
+    pub fn number(mut self, value: f64, min: f64, max: f64) -> Self {
+        self.numeric_value = Some(value);
+        self.value_min = Some(min);
+        self.value_max = Some(max);
         self
     }
 
@@ -302,6 +332,12 @@ impl AccessibilityAttrs {
     /// Screen readers announce this when the field is empty.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Marks the field's text as obscured — see [`password`](Self::password).
+    pub fn password(mut self, password: bool) -> Self {
+        self.password = password;
         self
     }
 }

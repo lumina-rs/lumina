@@ -84,14 +84,14 @@ pub fn convert_role(role: Role) -> AkRole {
     }
 }
 
-/// Converts a text field role with multiline consideration.
-///
-/// Returns `MultilineTextInput` for multiline text fields, `TextInput` otherwise.
-pub fn convert_text_field_role(multiline: bool) -> AkRole {
-    if multiline {
-        AkRole::MultilineTextInput
-    } else {
-        AkRole::TextInput
+/// The AccessKit role of a text field: a password input, a multiline input, or
+/// a single-line one. A password is never also announced as multiline — what
+/// matters about it is that it is obscured.
+pub fn convert_text_field_role(multiline: bool, password: bool) -> AkRole {
+    match (password, multiline) {
+        (true, _) => AkRole::PasswordInput,
+        (false, true) => AkRole::MultilineTextInput,
+        (false, false) => AkRole::TextInput,
     }
 }
 
@@ -132,9 +132,9 @@ pub fn build_node(
     bounds: Option<&Rect>,
     scale_factor: f64,
 ) -> Node {
-    // For text fields, use the correct role based on multiline attribute
+    // For text fields, the role carries what kind of field it is
     let role = if matches!(attrs.role, Role::TextField) {
-        convert_text_field_role(attrs.multiline)
+        convert_text_field_role(attrs.multiline, attrs.password)
     } else {
         convert_role(attrs.role)
     };
@@ -169,8 +169,11 @@ pub fn build_node(
 
     node.set_live(convert_live(attrs.live));
 
-    // Set value properties
-    if let Some(value) = &attrs.value {
+    // Set value properties. A password's text is withheld: the accessibility
+    // bus is readable by any process that can reach it, and the same text is
+    // already kept from platform text services.
+    if attrs.password {
+    } else if let Some(value) = &attrs.value {
         node.set_value(value.clone());
     } else if matches!(attrs.role, Role::Label | Role::StaticText) {
         // A label's own text is its *value* to AccessKit, whose `label` means
@@ -180,6 +183,10 @@ pub fn build_node(
         if let Some(label) = &attrs.label {
             node.set_value(label.clone());
         }
+    }
+
+    if let Some(value) = attrs.numeric_value {
+        node.set_numeric_value(value);
     }
 
     if let Some(min) = attrs.value_min {
@@ -481,6 +488,29 @@ mod tests {
         assert_eq!(
             convert_role(Role::DisclosureTriangle),
             AkRole::DisclosureTriangle
+        );
+    }
+
+    /// A password field is published as one — AT-SPI's `PasswordText` — and
+    /// its text is withheld: the accessibility bus is readable by any process
+    /// that can reach it.
+    #[test]
+    fn a_password_field_publishes_no_text() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Password")
+            .editable(true)
+            .value("hunter2")
+            .password(true);
+
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.role(), AkRole::PasswordInput);
+        assert_eq!(node.value(), None, "a password never reaches the bus");
+        assert_eq!(node.label(), Some("Password"));
+        assert!(
+            node.supports_action(accesskit::Action::SetValue),
+            "typing into it must still work"
         );
     }
 

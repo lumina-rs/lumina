@@ -197,6 +197,16 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
 - **Nodes advertise what they answer** (`advertise_actions`): Click for a view with `on_click`,
   Focus for a view `is_view_focusable` accepts, and SetValue for editable attributes. Screen
   readers offer only advertised actions.
+- **Editability is derived, not declared.** An `on_ime` handler is the channel SetValue arrives on,
+  so registering one makes the view editable (`View::on_ime`); an `ime_content` declaration makes it
+  multiline or a password in the same way. A view that publishes itself uneditable refuses a new
+  value even with a handler: what the tree publishes governs.
+- **A password publishes no value.** `ImeContentKind::Password` makes the node an
+  `AkRole::PasswordInput` and withholds its text, which the accessibility bus would otherwise carry
+  to any process that can read it.
+- **Numeric controls report a number, not a string.** `View::a11y_number(value, min..=max)` sets
+  what a platform announces as a proportion; a `Role::ProgressBar` without one is announced as
+  *indeterminate*.
 - **Performing** (`ViewTree::perform_accessibility_action`): Click activates like Space or Enter
   (`dispatch_click`, bubbling); Focus moves focus with the ring shown, only to a view that takes
   focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the view's attributes report.

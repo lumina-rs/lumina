@@ -99,18 +99,53 @@ fn a_new_value_replaces_an_editable_views_text() {
     );
 }
 
+/// A view with no IME handler has no channel a new value could arrive on, so
+/// it is not editable and a screen reader is never offered SetValue for it.
 #[test]
-fn a_new_value_for_a_view_that_is_not_editable_does_nothing() {
-    let label = View::new().key("label").on_ime(|_| EventResult::Consume);
+fn a_new_value_for_a_view_that_takes_none_does_nothing() {
+    let label = View::new().key("label").on_click(|| {});
     let mut tree = laid_out(label);
     let mut state = InteractionContext::new();
     let view = tree.find_view_by_key("label").expect("label");
+    assert!(!tree.view_at(view).expect("view").a11y().editable);
 
     let set = AccessibilityAction::SetValue {
         view,
         value: "x".into(),
     };
     assert!(!tree.perform_accessibility_action(&mut state, set));
+}
+
+/// A field that declares itself not editable keeps its handler for the
+/// platform's own edits but refuses a value from assistive technology: what
+/// the tree publishes is what governs.
+#[test]
+fn a_field_that_publishes_itself_uneditable_refuses_a_new_value() {
+    let seen = Rc::new(RefCell::new(0));
+    let field = View::new()
+        .key("name")
+        .on_ime({
+            let seen = seen.clone();
+            move |_| {
+                *seen.borrow_mut() += 1;
+                EventResult::Consume
+            }
+        })
+        .accessibility(
+            crate::a11y::AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .editable(false),
+        );
+    let mut tree = laid_out(field);
+    let mut state = InteractionContext::new();
+    let view = tree.find_view_by_key("name").expect("name");
+
+    let set = AccessibilityAction::SetValue {
+        view,
+        value: "x".into(),
+    };
+    assert!(!tree.perform_accessibility_action(&mut state, set));
+    assert_eq!(*seen.borrow(), 0);
 }
 
 /// A main tree with a `save` button, under an overlay layer `key` holding its

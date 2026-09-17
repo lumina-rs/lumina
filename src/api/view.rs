@@ -2020,6 +2020,85 @@ impl View {
         self
     }
 
+    /// Reports whether this control is checked (maps to AccessKit's toggled
+    /// property and `aria-checked` on web).
+    ///
+    /// Use on checkboxes, toggles and checkable menu items, so assistive
+    /// technologies announce the state alongside the label.
+    #[inline]
+    pub fn a11y_checked(mut self, checked: bool) -> Self {
+        self.a11y.checked = Some(checked);
+        self
+    }
+
+    /// Reports whether this control is selected (maps to AccessKit's selected
+    /// property and `aria-selected` on web).
+    ///
+    /// Use on tabs, list rows, tree items and option rows — the one of a set
+    /// that is current, as distinct from a checkbox's independent state.
+    #[inline]
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    /// Reports the value this control holds: a field's text, a slider's
+    /// position, a select's chosen option.
+    ///
+    /// A screen reader reads it after the label, so it is what tells the
+    /// reader what the control currently says. An editable view — one with an
+    /// [`on_ime`](Self::on_ime) handler — also has this value replaced when
+    /// assistive technology sets a new one.
+    #[inline]
+    pub fn a11y_value(mut self, value: impl Into<String>) -> Self {
+        self.a11y.value = Some(value.into());
+        self
+    }
+
+    /// Reports where a numeric control stands and the range it moves in: a
+    /// slider's position, a progress bar's completion, a spin button's number.
+    ///
+    /// Both travel together — a position without its range cannot be
+    /// announced as a proportion, and a range without a position reads as
+    /// indeterminate. This is what platforms read from a slider or a progress
+    /// bar; [`a11y_value`](Self::a11y_value) is for controls whose value is
+    /// text.
+    #[inline]
+    pub fn a11y_number(mut self, value: f64, range: std::ops::RangeInclusive<f64>) -> Self {
+        self.a11y.numeric_value = Some(value);
+        self.a11y.value_min = Some(*range.start());
+        self.a11y.value_max = Some(*range.end());
+        self
+    }
+
+    /// Reports that an editable view takes line breaks, so a screen reader
+    /// navigates it by line.
+    ///
+    /// Derived from an [`ime_content`](Self::ime_content) declaration that
+    /// accepts them; set it directly on a view that takes no IME declaration,
+    /// such as a disabled field that still reads as multiline.
+    #[inline]
+    pub fn a11y_multiline(mut self, multiline: bool) -> Self {
+        self.a11y.multiline = multiline;
+        self
+    }
+
+    /// Sets the placeholder a screen reader announces while an editable view
+    /// is empty.
+    #[inline]
+    pub fn a11y_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.a11y.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Reports the keyboard shortcut that performs this control's action, so
+    /// assistive technologies can announce it with the label.
+    #[inline]
+    pub fn a11y_keyboard_shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        self.a11y.keyboard_shortcut = Some(shortcut.into());
+        self
+    }
+
     /// Sets live-region behavior, so assistive technologies announce changes
     /// to this view's content (maps to AccessKit's live property and
     /// `aria-live` on web).
@@ -2434,6 +2513,11 @@ impl View {
     #[inline]
     pub fn on_ime<F: Fn(&ImeEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
         self.ensure_handlers().on_ime = Some(Box::new(handler));
+        // The handler is the channel platform text edits and a screen
+        // reader's SetValue arrive on, so having one is what makes the view
+        // editable — there is no second way to say it, and no way for the two
+        // to disagree.
+        self.a11y.editable = true;
         self
     }
 
@@ -2792,6 +2876,11 @@ impl View {
     /// ```
     #[inline]
     pub fn ime_content(mut self, content: crate::api::ime::ImeContentType) -> Self {
+        // What the field accepts is also how it reads: one that takes line
+        // breaks is announced as multiline, and a password is announced as
+        // obscured and never publishes its text.
+        self.a11y.multiline = content.multiline;
+        self.a11y.password = content.kind == crate::api::ime::ImeContentKind::Password;
         self.ime_content = Some(content);
         self
     }
@@ -3922,6 +4011,64 @@ mod tests {
     mod a11y_tests {
         use super::*;
         use crate::a11y::Role;
+
+        /// An IME handler is what makes a view editable: it is the channel a
+        /// platform text edit and a screen reader's SetValue arrive on, so a
+        /// view that has one can take them and a view without one cannot.
+        #[test]
+        fn an_ime_handler_makes_a_view_editable() {
+            use crate::api::events::EventResult;
+
+            let plain = View::new().role(Role::TextField);
+            assert!(!plain.a11y().editable);
+
+            let field = View::new()
+                .role(Role::TextField)
+                .on_ime(|_| EventResult::Consume);
+            assert!(field.a11y().editable);
+        }
+
+        /// What the field accepts decides how it reads: a content type that
+        /// takes line breaks is a multiline field, and a password is obscured.
+        #[test]
+        fn a_content_type_declares_multiline_and_password() {
+            use crate::api::{ImeContentKind, ImeContentType};
+
+            let area =
+                View::new().ime_content(ImeContentType::new(ImeContentKind::Text).multiline());
+            assert!(area.a11y().multiline);
+            assert!(!area.a11y().password);
+
+            let secret = View::new().ime_content(ImeContentType::new(ImeContentKind::Password));
+            assert!(secret.a11y().password);
+            assert!(!secret.a11y().multiline);
+
+            let plain = View::new().ime_content(ImeContentType::default());
+            assert!(!plain.a11y().multiline);
+            assert!(!plain.a11y().password);
+        }
+
+        /// The state a control reports, beside its role and label.
+        #[test]
+        fn view_publishes_the_state_a_control_reports() {
+            let checked = View::new().role(Role::Checkbox).a11y_checked(true);
+            assert_eq!(checked.a11y().checked, Some(true));
+
+            let tab = View::new().role(Role::Tab).a11y_selected(false);
+            assert_eq!(tab.a11y().selected, Some(false));
+
+            let field = View::new()
+                .role(Role::TextField)
+                .a11y_value("Ada")
+                .a11y_placeholder("Your name");
+            assert_eq!(field.a11y().value.as_deref(), Some("Ada"));
+            assert_eq!(field.a11y().placeholder.as_deref(), Some("Your name"));
+
+            let slider = View::new().role(Role::Slider).a11y_number(3.0, 0.0..=11.0);
+            assert_eq!(slider.a11y().numeric_value, Some(3.0));
+            assert_eq!(slider.a11y().value_min, Some(0.0));
+            assert_eq!(slider.a11y().value_max, Some(11.0));
+        }
 
         #[test]
         fn view_label_sets_a11y_label() {
