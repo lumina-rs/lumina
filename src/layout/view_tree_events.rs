@@ -647,16 +647,17 @@ impl ViewTree {
             && (!self.overlays[i].hit_test_content || self.overlays[i].tree.node_at(x, y).is_some())
     }
 
-    /// Fires `on_mouse_leave` for the hovered view when a move lands in a
+    /// Fires `on_mouse_leave` along the hover path when a move lands in a
     /// different tree than the one holding it.
     ///
-    /// Hover is one key on the shared [`InteractionContext`], but
+    /// The hover path lives on the shared [`InteractionContext`], but
     /// [`update_hover`](Self::update_hover) resolves keys only within the tree
     /// handling the event. A pointer crossing from a row into an overlay above
     /// it — a menu item into its own submenu — would otherwise leave the row
-    /// hovered forever: the overlay cannot find the row to fire its leave, and
-    /// the row's tree never sees the move. Whichever tree owns the key fires it
-    /// here, and the hover is cleared so the receiving tree enters cleanly.
+    /// and its menu hovered forever: the overlay cannot find them to fire their
+    /// leaves, and their tree never sees the move. Whichever tree owns the path
+    /// fires them here, deepest first, and the hover is cleared so the
+    /// receiving tree enters cleanly.
     fn release_hover_across_trees(
         &mut self,
         state: &mut super::InteractionContext,
@@ -689,15 +690,31 @@ impl ViewTree {
             return;
         }
 
-        match (0..self.overlays.len())
-            .find(|&i| self.overlays[i].tree.find_view_by_key(&old_key).is_some())
-        {
-            Some(i) => self.overlays[i]
-                .tree
-                .leave_keyed_view(state, &old_key, event),
-            None => self.leave_keyed_view(state, &old_key, event),
-        }
+        let path = state.hover_path().to_vec();
+        self.leave_hover_path(state, &path, event);
         state.set_hovered(None::<&str>);
+    }
+
+    /// Fires the leaves of a hover path in whichever tree — this one or an
+    /// overlay at any depth — owns its deepest key. Returns whether one did.
+    fn leave_hover_path(
+        &mut self,
+        state: &mut super::InteractionContext,
+        path: &[std::borrow::Cow<'static, str>],
+        event: &PointerEvent,
+    ) -> bool {
+        let Some(deepest) = path.first() else {
+            return false;
+        };
+        if self.find_view_by_key(deepest).is_some() {
+            for key in path {
+                self.leave_keyed_view(state, key, event);
+            }
+            return true;
+        }
+        self.overlays
+            .iter_mut()
+            .any(|overlay| overlay.tree.leave_hover_path(state, path, event))
     }
 
     /// Fires `on_mouse_leave` for a keyed view in this tree and stands its
@@ -1135,30 +1152,31 @@ impl ViewTree {
             return self.handle_drag_move(state, event.x, event.y);
         }
 
-        self.update_hover(state, event.x, event.y, &event);
+        let hit = hit_path(self, event.x, event.y);
+        self.update_hover(state, &hit, &event);
 
         // Capture is exclusive: the holder's moves never bubble, whatever it
         // returns, or a drag would drive whatever sits behind it.
         let path = match self.captured_view {
             Some(captured) => vec![captured],
-            None => hit_path(self, event.x, event.y),
+            None => hit,
         };
 
-        // Update reveal highlight for views with reveal enabled
-        if let Some(view) = path
-            .iter()
-            .filter_map(|&id| self.view_at(id))
-            .find(|view| view.is_interactive())
-            && let Some(reveal_color) = view.style.reveal_color
-            && let Some(key) = view.get_key()
-            && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view.id())
-        {
-            let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
-            reveal.position = [
-                ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
-                ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
-            ];
-            reveal.active = true;
+        // Every hovered view on the path with a reveal highlight tracks the
+        // pointer, as its hover style does.
+        for view in path.iter().filter_map(|&id| self.view_at(id)) {
+            if view.is_interactive()
+                && let Some(reveal_color) = view.style.reveal_color
+                && let Some(key) = view.get_key()
+                && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view.id())
+            {
+                let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
+                reveal.position = [
+                    ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                    ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                ];
+                reveal.active = true;
+            }
         }
 
         match self.bubble_pointer_handler(
@@ -1172,40 +1190,47 @@ impl ViewTree {
         }
     }
 
+    /// Moves hover to the interactive views on `hit`, the hit path under the
+    /// pointer.
+    ///
+    /// A view's `on_mouse_enter` fires when the pointer crosses into its
+    /// subtree and `on_mouse_leave` when it crosses out, as DOM `mouseenter`
+    /// does: moving from a container onto its child enters the child and
+    /// leaves nothing. Leaves fire before enters, deepest first; enters fire
+    /// outermost first. A handler that keys a timer off both (a submenu's
+    /// hold) sees a crossing between two views as a release then a hold.
     fn update_hover(
         &mut self,
         state: &mut super::InteractionContext,
-        x: f32,
-        y: f32,
+        hit: &[ViewId],
         event: &PointerEvent,
     ) {
-        let new_key = self.interactive_key_at(x, y);
+        let new_path: Vec<std::borrow::Cow<'static, str>> = hit
+            .iter()
+            .filter_map(|&id| self.view_at(id))
+            .filter(|view| view.is_interactive())
+            .filter_map(|view| view.get_key())
+            .map(|key| std::borrow::Cow::Owned(key.to_owned()))
+            .collect();
+        let old_path = state.hover_path().to_vec();
+        if new_path == old_path {
+            return;
+        }
 
-        // Check if hover changed by comparing keys
-        let old_key = state.hovered().map(|s| s.to_owned());
-        if new_key.map(|s| s as &str) != old_key.as_deref() {
-            // Owned so the tree is free to be borrowed mutably below.
-            let new_key = new_key.map(|s| s.to_owned());
-
-            if let Some(ref old_key_str) = old_key {
-                self.leave_keyed_view(state, old_key_str, event);
-            }
-
-            // Call on_mouse_enter for new view
-            if let Some(new_key_str) = new_key {
-                if let Some(new_id) = self.find_view_by_key(&new_key_str) {
-                    let _ = self.call_handler(
-                        new_id,
-                        |h| h.on_mouse_enter.as_ref(),
-                        event,
-                        PointerEventKind::Enter,
-                    );
-                }
-                state.set_hovered(Some(new_key_str));
-            } else {
-                state.set_hovered(None::<&str>);
+        for key in old_path.iter().filter(|key| !new_path.contains(key)) {
+            self.leave_keyed_view(state, key, event);
+        }
+        for key in new_path.iter().rev().filter(|key| !old_path.contains(key)) {
+            if let Some(id) = self.find_view_by_key(key) {
+                let _ = self.call_handler(
+                    id,
+                    |h| h.on_mouse_enter.as_ref(),
+                    event,
+                    PointerEventKind::Enter,
+                );
             }
         }
+        state.set_hover_path(new_path);
     }
 
     /// Handle a scroll event using external interaction state.
@@ -1823,24 +1848,39 @@ impl ViewTree {
         }
     }
 
-    /// Returns the cursor style for the specified view.
+    /// Returns the cursor style set on the specified view itself.
     ///
-    /// Returns the default cursor style if the view doesn't exist.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Get cursor for hovered view
-    /// if let Some(hovered_key) = state.hovered() {
-    ///     if let Some(view_id) = tree.find_view_by_key(hovered_key) {
-    ///         let cursor = tree.cursor_for_view(view_id);
-    ///         window.set_cursor(cursor.to_winit());
-    ///     }
-    /// }
-    /// ```
+    /// Returns the default cursor style if the view doesn't exist. The cursor
+    /// the pointer shows is [`hovered_cursor`](Self::hovered_cursor), which
+    /// inherits from ancestors.
     pub fn cursor_for_view(&self, view_id: ViewId) -> crate::api::CursorStyle {
         self.view_at(view_id)
             .map(|view| view.style.cursor)
+            .unwrap_or_default()
+    }
+
+    /// The cursor the pointer shows over this tree's hovered views: the
+    /// deepest cursor set on the path from the deepest hovered view to the
+    /// root, as CSS `cursor` inherits. A label inside a row with a pointer
+    /// cursor shows the pointer.
+    ///
+    /// Returns the default cursor when no view in this tree is hovered.
+    ///
+    /// ```ignore
+    /// let cursor = state
+    ///     .cursor_override()
+    ///     .unwrap_or_else(|| tree.hovered_cursor(&state));
+    /// window.set_cursor(cursor.to_winit());
+    /// ```
+    pub fn hovered_cursor(&self, state: &super::InteractionContext) -> crate::api::CursorStyle {
+        let Some(hovered) = state.hovered().and_then(|key| self.find_view_by_key(key)) else {
+            return crate::api::CursorStyle::default();
+        };
+        path_to_root(self, hovered)
+            .into_iter()
+            .filter_map(|id| self.view_at(id))
+            .map(|view| view.style.cursor)
+            .find(|&cursor| cursor != crate::api::CursorStyle::Default)
             .unwrap_or_default()
     }
 
@@ -2477,6 +2517,10 @@ impl ViewTree {
 #[cfg(test)]
 #[path = "pointer_bubbling_tests.rs"]
 mod pointer_bubbling_tests;
+
+#[cfg(test)]
+#[path = "hover_path_tests.rs"]
+mod hover_path_tests;
 
 #[cfg(test)]
 #[path = "scroll_chaining_tests.rs"]

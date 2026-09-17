@@ -1,7 +1,7 @@
 # Pointer Bubbling
 
-> **Status:** ACCEPTED. Decisions 1–5 settled 2026-09-16, 6–7 on 2026-09-17. Stages 1–2
-> implemented; stages 3–5 not started.
+> **Status:** ACCEPTED. Decisions 1–5 settled 2026-09-16, 6–7 on 2026-09-17.
+> Stages 1–3 implemented; stages 4–5 not started.
 > **Goal:** an event the view under the pointer does not handle reaches the ancestors that do.
 > A tooltip, a hover style or a label never takes a click from the row it sits in. A press focuses
 > the nearest focusable view, not whatever it hit.
@@ -241,18 +241,27 @@ blurs to the body instead. `set_focus_visible(false)` stays.
 
 - **Hover becomes the hit path's interactive views.** `on_mouse_enter` and `on_mouse_leave` fire
   per view as the pointer crosses into or out of that view's subtree, as DOM `mouseenter` does.
-  Moving from a container onto its child fires the child's enter and no container leave.
+  Moving from a container onto its child fires the child's enter and no container leave. Leaves
+  fire before enters, deepest first; enters fire outermost first. A move into another tree (an
+  overlay) fires the leaves of the whole path in the tree that owns it, at any overlay depth.
+  Every hovered view with a reveal highlight tracks the pointer.
 - **`hover_style`** applies to every hovered view on the path. A draggable row keeps its lift under
   its label, and a list row keeps its highlight over a trailing button.
-- **The cursor** is the deepest cursor set on the hit path. Today only the hovered view's own
-  cursor is read (`view_tree_winit.rs:296`).
-- **What changes underneath.** `InteractionContext`'s single hovered key becomes an ordered path.
-  `hovered()` keeps returning the deepest key, for tooltips and the overlay resolver, and
-  `is_hovered(key)` answers for the whole path.
-- **Menu submenus change with it.** Their enter/leave containers stop needing the "row always wins"
-  assumption (`lumina-ui/src/widgets/menu.rs:1522`). The container's own enter/leave become
-  truthful, and the hold timer keys off them. The timer asymmetry decided in lumina-ui's
-  `THEME_TIMING_PLAN.md` is kept.
+- **The cursor** is `ViewTree::hovered_cursor`: the deepest cursor set on the path from the
+  deepest hovered view to the root, as CSS `cursor` inherits. A non-interactive view below the
+  deepest hovered one does not count; it never has, and a view that asks for a cursor is one the
+  pointer interacts with. `platform_output` and the renderer both read it.
+- **What changes underneath.** `InteractionContext`'s single hovered key becomes an ordered path
+  (`hover_path`, `set_hover_path`). `hovered()` keeps returning the deepest key, for tooltips and
+  the overlay resolver, `is_hovered(key)` answers for the whole path, and `set_hovered` hovers a
+  path of one.
+- **Menu submenus change with it.** A submenu's end of its hold is its container, not its rows:
+  the container is entered once when the pointer arrives anywhere in the submenu and left once
+  when it leaves, so rows keep only their highlight and their own submenu. Under single-target
+  hover a row's leave onto a separator scheduled a close that nothing cancelled. A nested submenu
+  lives in a tree of its own, so entering it leaves every enclosing submenu's container; its hold
+  carries the enclosing holds (`HoverHold::within`), and holding or releasing it does the same to
+  them. The timer asymmetry decided in lumina-ui's `THEME_TIMING_PLAN.md` is kept.
 
 ### Keys (decision 4)
 
@@ -333,8 +342,11 @@ lumina `main` with their consumer changes in the sibling repos.
   gesture to the outer one; a latched gesture, its momentum and its end stay with its scroller; a
   wheel chains per event; containment and an armed pan end the walk; the latch follows its tree
   under an overlay, is released by a new gesture in another tree, and survives a rebuild
-- stage 3: container → child fires child enter and no container leave, and the container's
-  `hover_style` holds; the cursor inherits
+- stage 3 (`src/layout/hover_path_tests.rs`): container → child fires child enter and no
+  container leave, and back leaves only the child; enters outermost first, leaves deepest first;
+  siblings leave then enter under a parent that stays hovered; the container's hover spring aims
+  at its hover style; every hovered reveal is lit; the cursor inherits; a move into an overlay
+  leaves the whole path
 - stage 4: an ancestor `on_key_down` receives a key the focused child propagates; a consumed key
   stops; IME does not bubble
 
@@ -353,7 +365,9 @@ plain root and pass unchanged. The ones that change meaning:
 - `table`, `tree_view`: pinned at the top, an upward scroll declines and a downward one scrolls
 - `checkbox`: a press on the box toggles
 - `number_input`: a stepper click steps without starting an edit
-- menu: the submenu stays open while the pointer crosses from row to padding (stage 3)
+- menu (stage 3): the submenu stays open while the pointer crosses from a row onto its
+  separator; a nested submenu holds the submenu it opens from, and leaving the innermost for
+  nothing closes the chain
 - list: arrows navigate after clicking a row, and Escape with no selection reaches app back
   (stage 4)
 - image viewer: clicking a tile then pressing Enter opens it, and arrows move the selection

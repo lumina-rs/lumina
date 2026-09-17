@@ -67,8 +67,10 @@ use super::view_tree::ViewTree;
 /// - **Animations**: Spring-based animation progress for interactive styles
 #[derive(Debug, Clone)]
 pub struct InteractionContext {
-    /// Currently hovered view (by stable key).
-    hovered: Option<Cow<'static, str>>,
+    /// The hovered views (by stable key): every interactive view the pointer
+    /// is inside, deepest first. Hovering a button inside a list row hovers
+    /// both, as `:hover` does along the DOM's chain.
+    hovered: Vec<Cow<'static, str>>,
 
     /// Currently focused view (by stable key).
     focused: Option<Cow<'static, str>>,
@@ -153,7 +155,7 @@ impl InteractionContext {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            hovered: None,
+            hovered: Vec::new(),
             focused: None,
             focus_visible: false,
             pressed: HashSet::new(),
@@ -175,7 +177,7 @@ impl InteractionContext {
 
     /// Clears all state, returning to initial empty state.
     pub fn clear(&mut self) {
-        self.hovered = None;
+        self.hovered.clear();
         self.focused = None;
         self.focus_visible = false;
         self.pressed.clear();
@@ -196,37 +198,48 @@ impl InteractionContext {
     // Hover State
     // =========================================================================
 
-    /// Sets the currently hovered view by stable key.
+    /// Hovers exactly one view by stable key, or nothing.
     ///
-    /// Pass `None` to clear hover state.
+    /// Pass `None` to clear hover state. Pointer dispatch hovers a whole path
+    /// through [`set_hover_path`](Self::set_hover_path).
     pub fn set_hovered(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
-        let key = key.map(Into::into);
-        if self.hovered != key {
-            self.hovered = key;
+        self.set_hover_path(key.map(Into::into));
+    }
+
+    /// Sets the hovered views, deepest first.
+    pub fn set_hover_path(&mut self, path: impl IntoIterator<Item = Cow<'static, str>>) {
+        let path: Vec<_> = path.into_iter().collect();
+        if self.hovered != path {
+            self.hovered = path;
             self.state_changed = true;
         }
     }
 
-    /// Returns the stable key of the currently hovered view, if any.
+    /// The hovered views' keys, deepest first.
+    #[must_use]
+    pub fn hover_path(&self) -> &[Cow<'static, str>] {
+        &self.hovered
+    }
+
+    /// Returns the stable key of the deepest hovered view, if any.
     #[must_use]
     pub fn hovered(&self) -> Option<&str> {
-        self.hovered.as_deref()
+        self.hovered.first().map(|key| key.as_ref())
     }
 
-    /// Checks if a view is currently hovered.
+    /// Checks if a view is hovered: the pointer is inside it, whether or not a
+    /// hovered view sits deeper.
     #[must_use]
     pub fn is_hovered(&self, key: &str) -> bool {
-        self.hovered.as_deref() == Some(key)
+        self.hovered.iter().any(|hovered| hovered == key)
     }
 
-    /// Resolves the hovered key to a `ViewId` in the given tree.
+    /// Resolves the deepest hovered key to a `ViewId` in the given tree.
     ///
     /// Returns `None` if no view is hovered or the key doesn't exist in the tree.
     #[must_use]
     pub fn resolve_hovered(&self, tree: &ViewTree) -> Option<ViewId> {
-        self.hovered
-            .as_ref()
-            .and_then(|key| tree.find_view_by_key(key))
+        self.hovered().and_then(|key| tree.find_view_by_key(key))
     }
 
     // =========================================================================
@@ -589,7 +602,7 @@ impl InteractionContext {
     /// Points every spring at the target its interaction state implies.
     fn aim_animations(&mut self) {
         for (key, anim) in &mut self.animations {
-            let is_hovered = self.hovered.as_deref() == Some(key.as_ref());
+            let is_hovered = self.hovered.contains(key);
             let is_focused = self.focused.as_deref() == Some(key.as_ref()) && self.focus_visible;
             let is_pressed = self.pressed.contains(key);
             let is_selected = self.selected.contains(key);
@@ -893,6 +906,21 @@ mod tests {
 
         ctx.set_hovered(None::<&str>);
         assert!(ctx.hovered().is_none());
+    }
+
+    #[test]
+    fn a_hover_path_hovers_every_view_on_it() {
+        let mut ctx = InteractionContext::new();
+        ctx.set_hover_path(["button".into(), "row".into()]);
+
+        assert_eq!(ctx.hovered(), Some("button"), "the deepest view leads");
+        assert!(ctx.is_hovered("button"));
+        assert!(ctx.is_hovered("row"));
+        assert!(!ctx.is_hovered("list"));
+
+        ctx.clear_state_changed();
+        ctx.set_hover_path(["button".into(), "row".into()]);
+        assert!(!ctx.state_changed(), "an unchanged path is not a change");
     }
 
     #[test]

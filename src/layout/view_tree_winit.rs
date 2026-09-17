@@ -298,25 +298,18 @@ impl ViewTree {
         let cursor = if let Some(override_cursor) = state.cursor_override() {
             override_cursor
         } else {
+            // The hover path belongs to one tree; overlays are checked first
+            // (front to back) since they render on top.
             state
                 .hovered()
                 .and_then(|key| {
-                    // Check overlay trees first (front-to-back) since they render on top
                     self.overlays
                         .iter()
                         .rev()
-                        .find_map(|o| {
-                            o.tree
-                                .find_view_by_key(key)
-                                .map(|id| o.tree.cursor_for_view(id))
-                        })
-                        // Fall back to main tree
-                        .or_else(|| {
-                            self.find_view_by_key(key)
-                                .map(|id| self.cursor_for_view(id))
-                        })
+                        .find(|o| o.tree.find_view_by_key(key).is_some())
+                        .map(|o| o.tree.hovered_cursor(state))
                 })
-                .unwrap_or_default()
+                .unwrap_or_else(|| self.hovered_cursor(state))
         };
 
         let ime = self.focused_ime(state);

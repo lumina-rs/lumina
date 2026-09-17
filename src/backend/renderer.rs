@@ -3063,14 +3063,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Gets the cursor style for the currently hovered view using external interaction state.
+    /// Gets the cursor the pointer shows over `tree`'s hovered views.
     fn cursor_for_hovered_view(&self, tree: &crate::layout::ViewTree) -> crate::api::CursorStyle {
-        self.renderer
-            .interaction_state
-            .hovered()
-            .and_then(|key| tree.find_view_by_key(key))
-            .map(|id| tree.cursor_for_view(id))
-            .unwrap_or_default()
+        tree.hovered_cursor(&self.renderer.interaction_state)
     }
 
     /// Captures both cursor and IME state from the ViewTree for PlatformOutput.
