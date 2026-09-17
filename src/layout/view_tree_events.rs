@@ -165,6 +165,58 @@ impl ViewTree {
         .is_some()
     }
 
+    /// Performs an action an assistive technology requested, resolved to a
+    /// view by [`AccessibilityBridge::drain_actions`](crate::a11y::AccessibilityBridge::drain_actions).
+    /// Returns whether it did anything.
+    ///
+    /// - **Click** activates the view as Space or Enter would: a click that
+    ///   bubbles from it ([`dispatch_click`](Self::dispatch_click)).
+    /// - **Focus** moves keyboard focus to the view, with the focus ring shown,
+    ///   if the view takes focus.
+    /// - **SetValue** replaces the text of an editable view through its IME
+    ///   handler, as an [`ImeEvent::ReplaceRange`](crate::api::ImeEvent::ReplaceRange)
+    ///   over the whole value its accessibility attributes report — the same
+    ///   channel platform text edits use.
+    #[cfg(feature = "a11y")]
+    pub fn perform_accessibility_action(
+        &mut self,
+        state: &mut super::InteractionContext,
+        action: crate::a11y::AccessibilityAction,
+    ) -> bool {
+        use crate::a11y::AccessibilityAction;
+
+        match action {
+            AccessibilityAction::Click(view) => self.dispatch_click(view),
+            AccessibilityAction::Focus(view) => {
+                let Some(key) = self
+                    .view_at(view)
+                    .filter(|v| self.is_view_focusable(v))
+                    .and_then(|v| v.get_key())
+                    .map(|key| std::borrow::Cow::Owned(key.to_owned()))
+                else {
+                    return false;
+                };
+                self.change_focus(state, Some(key));
+                state.set_focus_visible(true);
+                true
+            }
+            AccessibilityAction::SetValue { view, value } => {
+                let Some(target) = self.view_at(view).filter(|v| v.a11y().editable) else {
+                    return false;
+                };
+                let Some(on_ime) = target.handlers().and_then(|h| h.on_ime.as_ref()) else {
+                    return false;
+                };
+                let current = target.a11y().value.as_deref().unwrap_or_default().len();
+                let event = crate::api::ImeEvent::ReplaceRange {
+                    range: (0, current),
+                    text: value,
+                };
+                handled(on_ime(&event))
+            }
+        }
+    }
+
     /// Offers a pointer event to each view of `path` in order, until one
     /// handles it (returns anything but [`EventResult::Propagate`]).
     ///
@@ -1738,7 +1790,7 @@ impl ViewTree {
     /// A view is focusable if:
     /// 1. `focusable` is not explicitly `Some(false)`, AND
     /// 2. Has `on_click`, `on_focus`, `on_key_down`, or an interactive Role
-    fn is_view_focusable(&self, view: &View) -> bool {
+    pub(crate) fn is_view_focusable(&self, view: &View) -> bool {
         // Explicit override takes precedence
         if let Some(focusable) = view.focusable {
             return focusable;
@@ -2502,6 +2554,10 @@ impl ViewTree {
 #[cfg(test)]
 #[path = "pointer_bubbling_tests.rs"]
 mod pointer_bubbling_tests;
+
+#[cfg(all(test, feature = "a11y"))]
+#[path = "a11y_action_tests.rs"]
+mod a11y_action_tests;
 
 #[cfg(test)]
 #[path = "hover_path_tests.rs"]

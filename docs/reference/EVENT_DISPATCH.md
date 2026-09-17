@@ -173,12 +173,35 @@ Text editors are the other side of that: they consume the `Down` of a key that t
 (`Key::is_character`, without Ctrl or Cmd), whose text arrives as a separate `Char`, so a typed key
 never reaches a pane's shortcuts.
 
+## Assistive technology actions
+
+On desktop, AccessKit delivers a screen reader's requests on its own thread. `AccessibilityBridge`
+queues each one and asks the window for a redraw. The next animated frame, on either render path
+(`animated_view_tree`, `animated_clipped_view_tree`), drains the queue after layout, performs each
+action, and then publishes the tree (`Frame::sync_accessibility`).
+
+- **Node ids come from view keys** (`node_id_for`), so they survive the rebuilds that replace every
+  `ViewId`. A request resolves by that key against the current tree, so a request sent against a
+  tree that has since rebuilt still reaches the view in its place. A request for a node no longer
+  present is dropped. The tree is re-sent after input and after any rebuild.
+- **Nodes advertise what they answer** (`advertise_actions`): Click for a view with `on_click`,
+  Focus for a view `is_view_focusable` accepts, and SetValue for editable attributes. Screen
+  readers offer only advertised actions.
+- **Performing** (`ViewTree::perform_accessibility_action`): Click activates like Space or Enter
+  (`dispatch_click`, bubbling); Focus moves focus with the ring shown, only to a view that takes
+  focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the view's attributes report.
+
+Overlay trees are not part of the published tree yet, so their views can be neither read nor
+activated by a screen reader.
+
 ## Tests
 
 - Presses, clicks, pressed state, focus, drag and drop: `src/layout/pointer_bubbling_tests.rs`
 - Scroll walk, latch, containment, pan stop: `src/layout/scroll_chaining_tests.rs`
 - Hover path, enter/leave order, reveal, cursor: `src/layout/hover_path_tests.rs`
 - Key bubbling, activation, IME: `src/layout/key_bubbling_tests.rs`
+- Assistive technology actions: `src/layout/a11y_action_tests.rs`; node ids, resolution and
+  advertising in `src/a11y/tree.rs` and `src/a11y/bridge.rs`
 
 The design record, with the prior art and the decisions behind each rule, is
 `docs/completed/POINTER_BUBBLING_PLAN.md`.

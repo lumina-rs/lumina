@@ -13,9 +13,11 @@
 //! every frame via [`animated_view_tree`](crate::backend::Frame::animated_view_tree).
 
 use accesskit::{ActionRequest, Node, NodeId, Tree, TreeId, TreeUpdate};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
-use crate::a11y::tree::{AccessibilityTreeBuilder, build_node};
+use crate::a11y::tree::{
+    AccessibilityAction, AccessibilityTreeBuilder, advertise_actions, build_node,
+};
 use crate::api::{View, ViewId};
 use crate::layout::ViewTree;
 
@@ -30,6 +32,10 @@ pub struct AccessibilityBridge {
     pending_actions: Arc<Mutex<Vec<ActionRequest>>>,
     /// Whether the tree needs to be re-sent.
     dirty: bool,
+    /// The view tree's rebuild counter when the tree was last sent. A rebuild
+    /// the app makes on its own (a timer, data arriving) changes what the
+    /// screen reader should see without any input event to mark it dirty.
+    sent_rebuild: Option<u64>,
 }
 
 /// Activation handler that returns `None` — the first real tree is sent
@@ -43,14 +49,23 @@ impl accesskit::ActivationHandler for LuminaActivationHandler {
 }
 
 /// Action handler that queues requests for the main thread to process.
+///
+/// Requests arrive on AccessKit's own thread, between frames, while the event
+/// loop may be asleep with nothing owed. The handler asks the window for a
+/// redraw so the frame that performs the action comes promptly rather than on
+/// the next mouse move.
 struct LuminaActionHandler {
     queue: Arc<Mutex<Vec<ActionRequest>>>,
+    window: Weak<winit::window::Window>,
 }
 
 impl accesskit::ActionHandler for LuminaActionHandler {
     fn do_action(&mut self, request: ActionRequest) {
         if let Ok(mut queue) = self.queue.lock() {
             queue.push(request);
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.request_redraw();
         }
     }
 }
@@ -70,7 +85,7 @@ impl AccessibilityBridge {
     /// Panics if the window is already visible (AccessKit requirement).
     pub fn new(
         event_loop: &winit::event_loop::ActiveEventLoop,
-        window: &winit::window::Window,
+        window: &Arc<winit::window::Window>,
     ) -> Self {
         let pending_actions = Arc::new(Mutex::new(Vec::new()));
 
@@ -80,6 +95,7 @@ impl AccessibilityBridge {
             LuminaActivationHandler,
             LuminaActionHandler {
                 queue: Arc::clone(&pending_actions),
+                window: Arc::downgrade(window),
             },
             LuminaDeactivationHandler,
         );
@@ -89,6 +105,7 @@ impl AccessibilityBridge {
             tree_builder: AccessibilityTreeBuilder::new(),
             pending_actions,
             dirty: true,
+            sent_rebuild: None,
         }
     }
 
@@ -110,10 +127,11 @@ impl AccessibilityBridge {
 
     /// Pushes the current accessibility tree to the OS if active and dirty.
     pub fn update(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
-        if !self.dirty {
+        if !self.dirty && self.sent_rebuild == Some(tree.rebuild_counter()) {
             return;
         }
         self.dirty = false;
+        self.sent_rebuild = Some(tree.rebuild_counter());
 
         let builder = &mut self.tree_builder;
 
@@ -123,12 +141,20 @@ impl AccessibilityBridge {
         });
     }
 
-    /// Drains and returns pending action requests from assistive technology.
-    pub fn drain_actions(&mut self) -> Vec<ActionRequest> {
-        self.pending_actions
+    /// Drains pending action requests from assistive technology, resolved
+    /// against `tree` (see [`AccessibilityTreeBuilder::resolve_action`]).
+    /// Requests for nodes no longer present, or actions Lumina does not
+    /// perform, are dropped.
+    pub fn drain_actions(&mut self, tree: &ViewTree) -> Vec<AccessibilityAction> {
+        let requests = self
+            .pending_actions
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        requests
+            .iter()
+            .filter_map(|request| self.tree_builder.resolve_action(tree, request))
+            .collect()
     }
 }
 
@@ -145,10 +171,10 @@ fn build_tree_update(
     let root = tree.root();
     build_nodes_recursive(builder, tree, root, 0.0, 0.0, &mut nodes);
 
-    let root_node_id = builder.get_or_create_node_id(root.id());
+    let root_node_id = builder.get_or_create_node_id(root);
 
     let focus = focused_view_id
-        .map(|id| builder.get_or_create_node_id(id))
+        .and_then(|id| builder.node_id(id))
         .unwrap_or(root_node_id);
 
     TreeUpdate {
@@ -173,13 +199,13 @@ fn build_nodes_recursive(
     parent_y: f32,
     nodes: &mut Vec<(NodeId, Node)>,
 ) {
-    let node_id = builder.get_or_create_node_id(view.id());
+    let node_id = builder.get_or_create_node_id(view);
 
     let child_ids: Vec<NodeId> = view
         .child_views()
         .iter()
         .filter(|c| !c.a11y().hidden)
-        .map(|c| builder.get_or_create_node_id(c.id()))
+        .map(|c| builder.get_or_create_node_id(c))
         .collect();
 
     // Compute bounds from layout data. The position accumulates parent offsets
@@ -195,7 +221,8 @@ fn build_nodes_recursive(
 
     let scale_factor = tree.scale_factor() as f64;
     let bounds = layout_info.map(|(x, y, w, h)| crate::layout::Rect::new(x, y, w, h));
-    let node = build_node(view.a11y(), child_ids, bounds.as_ref(), scale_factor);
+    let mut node = build_node(view.a11y(), child_ids, bounds.as_ref(), scale_factor);
+    advertise_actions(&mut node, view, tree);
     nodes.push((node_id, node));
 
     // Determine the origin for children, applying scroll offsets if present
@@ -255,7 +282,7 @@ mod tests {
         let update = build_tree_update(&mut builder, &tree, None);
         assert!(update.tree.is_some());
         let ak_tree = update.tree.unwrap();
-        let root_id = builder.get_or_create_node_id(root_id_before);
+        let root_id = builder.node_id(root_id_before).expect("root node");
         assert_eq!(ak_tree.root, root_id);
     }
 
@@ -285,7 +312,7 @@ mod tests {
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, Some(btn1_id));
-        let expected_focus = builder.get_or_create_node_id(btn1_id);
+        let expected_focus = builder.node_id(btn1_id).expect("button node");
         assert_eq!(update.focus, expected_focus);
     }
 
@@ -296,7 +323,7 @@ mod tests {
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
-        let root_id = builder.get_or_create_node_id(root_id_before);
+        let root_id = builder.node_id(root_id_before).expect("root node");
         assert_eq!(update.focus, root_id);
     }
 
@@ -309,6 +336,38 @@ mod tests {
         // First node should be root, with 2 children
         let (_, root_node) = &update.nodes[0];
         assert_eq!(root_node.children().len(), 2);
+    }
+
+    /// A screen reader offers only what a node advertises: activation for a
+    /// view with a click handler, focus for a view focus can land on, and
+    /// neither for a label.
+    #[test]
+    fn nodes_advertise_the_actions_their_views_answer() {
+        let root = View::new()
+            .label("Root")
+            .child(View::new().key("save").label("Save").on_click(|| {}))
+            .child(View::new().key("pane").label("Pane").focusable(true))
+            .child(View::new().key("caption").label("Caption"));
+        let tree = make_view_tree(root, 800.0, 600.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        let node = |key: &str| {
+            let view = tree.find_view_by_key(key).expect("view");
+            let id = builder.node_id(view).expect("node id");
+            update
+                .nodes
+                .iter()
+                .find(|(node_id, _)| *node_id == id)
+                .map(|(_, node)| node)
+                .expect("published node")
+        };
+
+        assert!(node("save").supports_action(accesskit::Action::Click));
+        assert!(node("save").supports_action(accesskit::Action::Focus));
+        assert!(!node("pane").supports_action(accesskit::Action::Click));
+        assert!(node("pane").supports_action(accesskit::Action::Focus));
+        assert!(!node("caption").supports_action(accesskit::Action::Click));
+        assert!(!node("caption").supports_action(accesskit::Action::Focus));
     }
 
     #[test]

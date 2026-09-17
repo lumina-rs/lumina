@@ -1884,19 +1884,6 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Drains and returns pending accessibility action requests from assistive technology.
-    ///
-    /// Call this in your event loop to handle actions like "click button" or
-    /// "focus field" requested by screen readers. Returns an empty vec when
-    /// no assistive technology is active or no actions are pending.
-    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub fn drain_a11y_actions(&mut self) -> Vec<accesskit::ActionRequest> {
-        self.a11y_bridge
-            .as_mut()
-            .map(|b| b.drain_actions())
-            .unwrap_or_default()
-    }
-
     /// Updates the cursor position for late-latching effects.
     ///
     /// This is called automatically by [`handle_window_event`](Self::handle_window_event)
@@ -3168,6 +3155,10 @@ impl<'r, 'window> Frame<'r, 'window> {
             return;
         }
 
+        if animated {
+            self.sync_accessibility(tree);
+        }
+
         // Platform state accumulates across trees: the last tree with a
         // non-default cursor wins, and any tree with a focused IME view
         // enables IME. For a single tree this matches capturing directly.
@@ -3225,10 +3216,29 @@ impl<'r, 'window> Frame<'r, 'window> {
 
             self.extend_quads(quads);
         }
+    }
 
-        // Push accessibility tree to OS (desktop AccessKit bridge)
+    /// Performs what assistive technology asked for since the last frame, then
+    /// publishes the tree to the OS (desktop AccessKit bridge).
+    ///
+    /// Runs on the laid-out tree an animated frame renders, on either render
+    /// path: after layout, so an activation's synthesized click lands on the
+    /// view as painted; before scene generation, so a focus it moves shows
+    /// this frame and the published tree already carries it.
+    #[cfg_attr(
+        any(not(feature = "a11y"), target_arch = "wasm32"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    fn sync_accessibility(&mut self, tree: &mut crate::layout::ViewTree) {
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if animated && let Some(bridge) = &mut self.renderer.a11y_bridge {
+        if let Some(bridge) = &mut self.renderer.a11y_bridge {
+            let actions = bridge.drain_actions(tree);
+            if !actions.is_empty() {
+                for action in actions {
+                    tree.perform_accessibility_action(&mut self.renderer.interaction_state, action);
+                }
+                bridge.mark_dirty();
+            }
             let focused = self
                 .renderer
                 .interaction_state
@@ -3284,6 +3294,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         tree: &mut crate::layout::ViewTree,
         alpha: f32,
     ) -> Self {
+        self.sync_accessibility(tree);
+
         // Capture cursor and IME state for platform output
         self.capture_platform_state(tree);
 

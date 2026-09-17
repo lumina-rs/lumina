@@ -3,17 +3,36 @@
 //! This module provides functionality to generate AccessKit trees from
 //! Lumina's ViewTree for screen reader support.
 
-use accesskit::{Node, NodeId, Role as AkRole};
+use accesskit::{ActionData, ActionRequest, Node, NodeId, Role as AkRole, TreeId};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use crate::a11y::node::{AccessibilityAttrs, Live, Role};
-use crate::api::ViewId;
-use crate::layout::Rect;
+use crate::api::{View, ViewId};
+use crate::layout::{Rect, ViewTree};
 
-/// Converts a Lumina ViewId to an AccessKit NodeId.
-#[inline]
-pub fn view_id_to_node_id(view_id: ViewId) -> NodeId {
-    NodeId(view_id.0)
+/// Marks a node id derived from a view's key, keeping it apart from the
+/// `ViewId`-derived ids of unkeyed views (`ViewId`s count up from zero).
+const KEYED_NODE_BIT: u64 = 1 << 63;
+
+/// The AccessKit node id for a view.
+///
+/// A keyed view's id comes from its key, so it is the same across rebuilds:
+/// a rebuild replaces every `ViewId`, and ids derived from those would renumber
+/// the whole tree each time — the screen reader would lose its place, and an
+/// action it sent for the old id would find nothing. Every view in a laid-out
+/// tree carries a key (explicit or positional), so the `ViewId` fallback only
+/// covers a view that was never added to a tree.
+pub fn node_id_for(view: &View) -> NodeId {
+    match view.get_key() {
+        Some(key) => {
+            let mut hasher = crate::hash::FastHasher::default();
+            key.hash(&mut hasher);
+            NodeId(hasher.finish() | KEYED_NODE_BIT)
+        }
+        None => NodeId(view.id().0 & !KEYED_NODE_BIT),
+    }
 }
 
 /// Converts a Lumina Role to an AccessKit Role.
@@ -216,6 +235,9 @@ pub fn build_node(
 pub struct AccessibilityTreeBuilder {
     /// Mapping from ViewId to generated NodeId
     node_map: HashMap<ViewId, NodeId>,
+    /// The key each keyed node was built from, so an action request can be
+    /// resolved against whatever tree is current when it arrives.
+    node_keys: HashMap<NodeId, Cow<'static, str>>,
 }
 
 impl AccessibilityTreeBuilder {
@@ -223,25 +245,72 @@ impl AccessibilityTreeBuilder {
     pub fn new() -> Self {
         Self {
             node_map: HashMap::new(),
+            node_keys: HashMap::new(),
         }
     }
 
     /// Clears the node mapping.
     pub fn clear(&mut self) {
         self.node_map.clear();
+        self.node_keys.clear();
     }
 
-    /// Gets the NodeId for a ViewId, creating if necessary.
-    pub fn get_or_create_node_id(&mut self, view_id: ViewId) -> NodeId {
-        *self
-            .node_map
-            .entry(view_id)
-            .or_insert_with(|| view_id_to_node_id(view_id))
+    /// Gets the NodeId for a view, recording it (see [`node_id_for`]).
+    pub fn get_or_create_node_id(&mut self, view: &View) -> NodeId {
+        let node_id = node_id_for(view);
+        self.node_map.insert(view.id(), node_id);
+        if let Some(key) = view.get_key() {
+            self.node_keys
+                .entry(node_id)
+                .or_insert_with(|| Cow::Owned(key.to_owned()));
+        }
+        node_id
+    }
+
+    /// The NodeId recorded for a view in the last build, if any.
+    pub fn node_id(&self, view_id: ViewId) -> Option<NodeId> {
+        self.node_map.get(&view_id).copied()
     }
 
     /// Returns the current node mapping.
     pub fn node_map(&self) -> &HashMap<ViewId, NodeId> {
         &self.node_map
+    }
+
+    /// Resolves an assistive technology's action request against `tree`.
+    ///
+    /// The target is found by the key its node was built from, so a request
+    /// made against a tree that has since been rebuilt still reaches the view
+    /// that took the node's place. Returns `None` for another tree, a node no
+    /// longer present, or an action Lumina does not perform.
+    pub fn resolve_action(
+        &self,
+        tree: &ViewTree,
+        request: &ActionRequest,
+    ) -> Option<AccessibilityAction> {
+        if request.target_tree != TreeId::ROOT {
+            return None;
+        }
+        let view = match self.node_keys.get(&request.target_node) {
+            Some(key) => tree.find_view_by_key(key)?,
+            None => self
+                .node_map
+                .iter()
+                .find(|(_, node)| **node == request.target_node)
+                .map(|(view, _)| *view)
+                .filter(|view| tree.view_at(*view).is_some())?,
+        };
+        match (request.action, &request.data) {
+            (accesskit::Action::Click, _) => Some(AccessibilityAction::Click(view)),
+            (accesskit::Action::Focus, _) => Some(AccessibilityAction::Focus(view)),
+            (accesskit::Action::SetValue, Some(ActionData::Value(value))) => {
+                Some(AccessibilityAction::SetValue {
+                    view,
+                    value: value.to_string(),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Builds a text field node with proper text selection support.
@@ -251,7 +320,7 @@ impl AccessibilityTreeBuilder {
     ///
     /// # Arguments
     ///
-    /// * `view_id` - The ViewId for this text field
+    /// * `view` - The text field's view
     /// * `attrs` - The accessibility attributes
     /// * `text` - The current text content (used for character-level positioning)
     /// * `children` - Child node IDs (usually empty for text fields)
@@ -261,7 +330,7 @@ impl AccessibilityTreeBuilder {
     /// ```ignore
     /// let mut builder = AccessibilityTreeBuilder::new();
     /// let node = builder.build_text_field_node(
-    ///     view_id,
+    ///     &view,
     ///     &AccessibilityAttrs::new()
     ///         .role(Role::TextField)
     ///         .label("Username")
@@ -273,14 +342,14 @@ impl AccessibilityTreeBuilder {
     /// ```
     pub fn build_text_field_node(
         &mut self,
-        view_id: ViewId,
+        view: &View,
         attrs: &AccessibilityAttrs,
         text: &str,
         children: Vec<NodeId>,
         bounds: Option<&Rect>,
         scale_factor: f64,
     ) -> Node {
-        let node_id = self.get_or_create_node_id(view_id);
+        let node_id = self.get_or_create_node_id(view);
         let mut node = build_node(attrs, children, bounds, scale_factor);
 
         if attrs.value.is_none() && !text.is_empty() {
@@ -316,34 +385,33 @@ impl Default for AccessibilityTreeBuilder {
     }
 }
 
-/// Action requested by assistive technology.
-#[derive(Debug, Clone)]
+/// Action requested by assistive technology, resolved to a view in the
+/// current tree. Performed by
+/// [`ViewTree::perform_accessibility_action`](crate::layout::ViewTree::perform_accessibility_action).
+#[derive(Debug, Clone, PartialEq)]
 pub enum AccessibilityAction {
     /// Focus the specified view
     Focus(ViewId),
     /// Click/activate the specified view
     Click(ViewId),
-    /// Set value on the specified view
+    /// Replace the text of the specified editable view
     SetValue {
         /// Target view
         view: ViewId,
         /// New value
         value: String,
     },
-    /// Scroll to make view visible
-    ScrollIntoView(ViewId),
 }
 
-/// Converts an AccessKit action request to a Lumina action.
-pub fn convert_action(node_id: NodeId, action: accesskit::Action) -> Option<AccessibilityAction> {
-    // Extract ViewId from NodeId (reverse of view_id_to_node_id)
-    let view_id = ViewId(node_id.0);
-
-    match action {
-        accesskit::Action::Focus => Some(AccessibilityAction::Focus(view_id)),
-        accesskit::Action::Click => Some(AccessibilityAction::Click(view_id)),
-        accesskit::Action::ScrollIntoView => Some(AccessibilityAction::ScrollIntoView(view_id)),
-        _ => None, // Many actions not yet implemented
+/// Advertises the actions a view answers, which the node's attributes alone do
+/// not show: a view with a click handler can be activated, and a view focus can
+/// land on can be focused. Screen readers only offer what a node advertises.
+pub fn advertise_actions(node: &mut Node, view: &View, tree: &ViewTree) {
+    if view.handlers().is_some_and(|h| h.on_click.is_some()) {
+        node.add_action(accesskit::Action::Click);
+    }
+    if tree.is_view_focusable(view) {
+        node.add_action(accesskit::Action::Focus);
     }
 }
 
@@ -379,10 +447,20 @@ mod tests {
     }
 
     #[test]
-    fn view_id_conversion() {
-        let view_id = ViewId(42);
-        let node_id = view_id_to_node_id(view_id);
-        assert_eq!(node_id.0, 42);
+    fn a_keyed_view_keeps_its_node_id_across_rebuilds() {
+        // Two builds of the same view get different ViewIds and one node id.
+        let first = View::new().key("save");
+        let second = View::new().key("save");
+        assert_ne!(first.id(), second.id());
+        assert_eq!(node_id_for(&first), node_id_for(&second));
+        assert_ne!(node_id_for(&first), node_id_for(&View::new().key("open")));
+    }
+
+    #[test]
+    fn keyed_and_unkeyed_node_ids_never_meet() {
+        let unkeyed = View::new();
+        assert_eq!(node_id_for(&unkeyed).0 & KEYED_NODE_BIT, 0);
+        assert_ne!(node_id_for(&View::new().key("a")).0 & KEYED_NODE_BIT, 0);
     }
 
     #[test]
@@ -423,21 +501,120 @@ mod tests {
         assert_eq!(bounds.y1, 70.0); // y + height
     }
 
+    /// A builder that has seen every view of `tree`, as a published update has.
+    fn builder_for(tree: &ViewTree) -> AccessibilityTreeBuilder {
+        let mut builder = AccessibilityTreeBuilder::new();
+        tree.for_each_view(|view| {
+            builder.get_or_create_node_id(view);
+        });
+        builder
+    }
+
+    fn laid_out(root: View) -> ViewTree {
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        tree
+    }
+
+    fn request(
+        builder: &AccessibilityTreeBuilder,
+        view: ViewId,
+        action: accesskit::Action,
+    ) -> ActionRequest {
+        ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: builder.node_id(view).expect("a published node"),
+            data: None,
+        }
+    }
+
+    #[test]
+    fn an_action_reaches_the_view_that_replaced_its_node_after_a_rebuild() {
+        let root = || View::new().child(View::new().key("save").role(Role::Button));
+        let published = laid_out(root());
+        let builder = builder_for(&published);
+        let old_save = published.find_view_by_key("save").expect("save");
+        let click = request(&builder, old_save, accesskit::Action::Click);
+
+        let mut current = published;
+        current.set_root(root()).expect("rebuild");
+        let new_save = current.find_view_by_key("save").expect("save");
+        assert_ne!(old_save, new_save);
+
+        assert_eq!(
+            builder.resolve_action(&current, &click),
+            Some(AccessibilityAction::Click(new_save))
+        );
+    }
+
+    #[test]
+    fn set_value_carries_its_text_and_focus_resolves() {
+        let tree = laid_out(View::new().child(View::new().key("name").role(Role::TextField)));
+        let builder = builder_for(&tree);
+        let name = tree.find_view_by_key("name").expect("name");
+
+        let mut set = request(&builder, name, accesskit::Action::SetValue);
+        set.data = Some(ActionData::Value("Ada".into()));
+        assert_eq!(
+            builder.resolve_action(&tree, &set),
+            Some(AccessibilityAction::SetValue {
+                view: name,
+                value: "Ada".into()
+            })
+        );
+        let focus = request(&builder, name, accesskit::Action::Focus);
+        assert_eq!(
+            builder.resolve_action(&tree, &focus),
+            Some(AccessibilityAction::Focus(name))
+        );
+    }
+
+    #[test]
+    fn requests_lumina_cannot_honour_resolve_to_nothing() {
+        let tree = laid_out(View::new().child(View::new().key("save")));
+        let builder = builder_for(&tree);
+        let save = tree.find_view_by_key("save").expect("save");
+
+        let scroll = request(&builder, save, accesskit::Action::ScrollIntoView);
+        assert_eq!(
+            builder.resolve_action(&tree, &scroll),
+            None,
+            "unperformed action"
+        );
+
+        let mut value_without_text = request(&builder, save, accesskit::Action::SetValue);
+        value_without_text.data = None;
+        assert_eq!(builder.resolve_action(&tree, &value_without_text), None);
+
+        let mut elsewhere = request(&builder, save, accesskit::Action::Click);
+        elsewhere.target_tree = TreeId(accesskit::Uuid::from_u128(7));
+        assert_eq!(
+            builder.resolve_action(&tree, &elsewhere),
+            None,
+            "another tree"
+        );
+
+        let gone = laid_out(View::new().child(View::new().key("open")));
+        let click = request(&builder, save, accesskit::Action::Click);
+        assert_eq!(
+            builder.resolve_action(&gone, &click),
+            None,
+            "node no longer present"
+        );
+    }
+
     #[test]
     fn tree_builder_mapping() {
         let mut builder = AccessibilityTreeBuilder::new();
+        let first = View::new().key("one");
+        let second = View::new().key("two");
 
-        let view_id1 = ViewId(1);
-        let view_id2 = ViewId(2);
+        let node_id1 = builder.get_or_create_node_id(&first);
+        let node_id2 = builder.get_or_create_node_id(&second);
 
-        let node_id1 = builder.get_or_create_node_id(view_id1);
-        let node_id2 = builder.get_or_create_node_id(view_id2);
-
-        // Same ViewId should return same NodeId
-        let node_id1_again = builder.get_or_create_node_id(view_id1);
-        assert_eq!(node_id1, node_id1_again);
-
-        // Different ViewIds should return different NodeIds
+        assert_eq!(builder.get_or_create_node_id(&first), node_id1);
+        assert_eq!(builder.node_id(first.id()), Some(node_id1));
         assert_ne!(node_id1, node_id2);
     }
 
@@ -579,7 +756,7 @@ mod tests {
     #[test]
     fn text_field_builder_with_selection() {
         let mut builder = AccessibilityTreeBuilder::new();
-        let view_id = ViewId(42);
+        let view = View::new().key("field");
 
         let attrs = AccessibilityAttrs::new()
             .role(Role::TextField)
@@ -588,7 +765,7 @@ mod tests {
             .text_selection(0, 5);
 
         let text = "hello world";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
+        let node = builder.build_text_field_node(&view, &attrs, text, vec![], None, 1.0);
 
         // Verify selection was set (we can check via the node's text_selection method)
         let selection = node.text_selection();
@@ -602,7 +779,7 @@ mod tests {
     #[test]
     fn text_field_builder_cursor_position() {
         let mut builder = AccessibilityTreeBuilder::new();
-        let view_id = ViewId(123);
+        let view = View::new().key("field");
 
         let attrs = AccessibilityAttrs::new()
             .role(Role::TextField)
@@ -611,7 +788,7 @@ mod tests {
             .text_cursor(3); // Cursor at position 3
 
         let text = "abcdef";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
+        let node = builder.build_text_field_node(&view, &attrs, text, vec![], None, 1.0);
 
         let selection = node.text_selection().unwrap();
         // Cursor is represented as anchor == focus
@@ -625,7 +802,7 @@ mod tests {
     #[test]
     fn text_field_builder_unicode_selection() {
         let mut builder = AccessibilityTreeBuilder::new();
-        let view_id = ViewId(456);
+        let view = View::new().key("field");
 
         // Unicode text: "Hello 东京!" - "東京" starts at byte 6, ends at byte 12
         let text = "Hello 東京!";
@@ -635,7 +812,7 @@ mod tests {
             .editable(true)
             .text_selection(6, 12); // Select "東京" by bytes
 
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
+        let node = builder.build_text_field_node(&view, &attrs, text, vec![], None, 1.0);
 
         let selection = node.text_selection().unwrap();
         // "Hello " is 6 chars, "東京" is 2 chars
@@ -647,7 +824,7 @@ mod tests {
     #[test]
     fn text_field_builder_sets_value() {
         let mut builder = AccessibilityTreeBuilder::new();
-        let view_id = ViewId(789);
+        let view = View::new().key("field");
 
         let attrs = AccessibilityAttrs::new()
             .role(Role::TextField)
@@ -655,7 +832,7 @@ mod tests {
             .editable(true);
 
         let text = "Hello World";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
+        let node = builder.build_text_field_node(&view, &attrs, text, vec![], None, 1.0);
 
         // Value should be set from text parameter
         assert_eq!(node.value(), Some("Hello World"));
@@ -664,7 +841,7 @@ mod tests {
     #[test]
     fn text_field_builder_prefers_attrs_value() {
         let mut builder = AccessibilityTreeBuilder::new();
-        let view_id = ViewId(111);
+        let view = View::new().key("field");
 
         let attrs = AccessibilityAttrs::new()
             .role(Role::TextField)
@@ -673,7 +850,7 @@ mod tests {
             .editable(true);
 
         let text = "From Text Param";
-        let node = builder.build_text_field_node(view_id, &attrs, text, vec![], None, 1.0);
+        let node = builder.build_text_field_node(&view, &attrs, text, vec![], None, 1.0);
 
         // Value from attrs should take precedence
         assert_eq!(node.value(), Some("From Attrs"));
@@ -682,7 +859,7 @@ mod tests {
     #[test]
     fn text_field_builder_with_bounds() {
         let mut builder = AccessibilityTreeBuilder::new();
-        let view_id = ViewId(222);
+        let view = View::new().key("field");
 
         let attrs = AccessibilityAttrs::new()
             .role(Role::TextField)
@@ -690,7 +867,7 @@ mod tests {
             .editable(true);
 
         let rect = Rect::new(50.0, 100.0, 200.0, 30.0);
-        let node = builder.build_text_field_node(view_id, &attrs, "test", vec![], Some(&rect), 1.0);
+        let node = builder.build_text_field_node(&view, &attrs, "test", vec![], Some(&rect), 1.0);
 
         let bounds = node.bounds().expect("text field should have bounds");
         assert_eq!(bounds.x0, 50.0);

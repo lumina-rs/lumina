@@ -66,8 +66,8 @@ pub use bridge::AccessibilityBridge;
 pub use node::{AccessibilityAttrs, Live, Role};
 #[cfg(feature = "a11y")]
 pub use tree::{
-    AccessibilityAction, AccessibilityTreeBuilder, build_node, convert_action, convert_live,
-    convert_role, convert_text_field_role, view_id_to_node_id,
+    AccessibilityAction, AccessibilityTreeBuilder, advertise_actions, build_node, convert_live,
+    convert_role, convert_text_field_role, node_id_for,
 };
 
 #[cfg(target_arch = "wasm32")]
