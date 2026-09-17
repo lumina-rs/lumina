@@ -1,0 +1,184 @@
+# Event Dispatch
+
+How an input event finds the handlers that see it. The code is
+`src/layout/view_tree_events.rs`; the tests that pin each rule are named at the end.
+
+Every rule below is a walk along one of two paths:
+
+- **The hit path**: the deepest view under the pointer (`node_at`, which honours
+  `pointer_events(false)`, inert subtrees, transforms and scroll offsets), then its ancestors up to
+  the root (`hit_path`, `path_to_root`).
+- **The focus path**: the focused view, then its ancestors.
+
+An event reaches a view, and if that view has no handler for it or its handler returns
+`EventResult::Propagate`, the walk continues to the parent. Any other result stops it. A view's
+`event_filter` runs whenever the event reaches that view.
+
+Overlay layers are separate trees. Pointer and scroll events route to the frontmost layer under the
+pointer (or stop at a blocking one) before any walk begins, and keys go to the topmost
+focus-trapping layer first.
+
+## Pointer capture
+
+`EventResult::ConsumeAndCapture` gives one view every later move and release of the sequence, and
+none of them bubble, whatever the handler returns. Capture is an explicit claim: a drag's moves
+must not drive whatever sits behind the dragged thing. A press that arrives during capture (a
+second button) goes to the holder alone. A release always ends capture.
+
+## Presses
+
+A press walks the hit path from the deepest view up. The first view that either
+
+1. returns anything but `Propagate` from `on_pointer_down`, or
+2. has a click-family handler (`on_click`, `on_double_click`, `on_context_menu`) or is a drag
+   source
+
+becomes the **press owner** and the walk stops. A view with none of these is transparent to
+presses: a label, a tooltip trigger, a hover-styled box, a scroll viewport. A press nothing claims
+has no owner.
+
+The owner receives the release and the synthesized click, as the widget that accepts a press does
+in Qt and AppKit. That settles the two shapes single-view dispatch got wrong:
+
+- A text field consumes its press, so it owns the press and a click never reaches the row around
+  it.
+- A stepper inside a number field has `on_click`, so it claims its press before the field's
+  `on_pointer_down` sees it.
+
+While the press is held, every keyed view from the deepest view up to and including the owner is
+pressed, with its `pressed_delegates` and ripple, as `:active` applies along the DOM's chain; with
+no owner, the whole path is. A new press first clears what the last one left pressed, and a release
+anywhere, even outside every view, ends the press.
+
+## Releases and clicks
+
+`on_pointer_up` goes to the capture holder, else to the owner and then up the owner's ancestors,
+else (no owner) along the hit path at the release point.
+
+A click is synthesized only if the release lands inside the owner (its view is on the release's hit
+path). In order, the first that some handler consumes ends synthesis:
+
+1. **Context menu**: the secondary button, or Ctrl + primary on macOS.
+2. **Double-click**: `click_count >= 2`.
+3. **Click**: the primary button only. A right-click no context menu handled never climbs through
+   clickable rows.
+
+Each starts at the owner and bubbles up the owner's ancestors, **unless the owner consumed the
+press in `on_pointer_down`**: then the sequence is the owner's alone and its click does not bubble.
+Without that exception a text field, which has no `on_click`, would pass its click to the row it
+sits in. An owner that only claimed the press passes on what its click handlers propagate. The
+owner remembers which it is (`PressOwner::consumed_press`) across rebuilds.
+
+`ViewTree::dispatch_click`, the entry point for activating a view programmatically (accessibility
+actions, tests), bubbles from the view it is given the same way.
+
+## Moves
+
+A captured move goes to the holder alone. Otherwise it goes to the deepest view on the hit path with
+`on_pointer_move` and bubbles on `Propagate`.
+
+## Hover
+
+Hover is the hit path's **interactive** views (`View::is_interactive`), deepest first, stored on
+`InteractionContext` as a path of keys. `hovered()` is the deepest; `is_hovered(key)` is true for
+every view on the path, so `hover_style` and hover springs apply to all of them. A row keeps its
+highlight while the pointer is on its trailing button.
+
+`on_mouse_enter` fires when the pointer crosses into a view's subtree and `on_mouse_leave` when it
+crosses out, as DOM `mouseenter` does: moving from a container onto its child enters the child and
+leaves nothing. Their results are ignored; they never propagate. On each move, leaves fire before
+enters, leaves deepest first and enters outermost first, so a handler pair that schedules on leave
+and cancels on enter sees a crossing between two views as schedule-then-cancel.
+
+A move into another tree (an overlay) fires the leaves of the whole old path in whichever tree owns
+it, at any overlay depth, before the new tree enters. A blocking overlay clears hover without firing
+leaves.
+
+Every hovered view with `reveal_color` tracks the pointer.
+
+**The cursor** is `ViewTree::hovered_cursor`: the deepest cursor set on the path from the deepest
+hovered view to the root, as CSS `cursor` inherits. A non-interactive view below the deepest hovered
+view does not count. `platform_output` and the renderer both read it, and `platform_output` puts
+`InteractionContext::cursor_override` (set during a drag) ahead of it.
+
+## Focus on press
+
+A press focuses the first view on the hit path that `is_view_focusable` accepts (the predicate Tab
+traversal uses), independent of the press owner: pressing a non-focusable tile focuses the pane
+around it. With nothing focusable on the path, focus stays where it was, as in Qt, AppKit and GTK.
+Focus changes before any press handler runs, and a press hides the focus ring.
+
+## Drag and drop
+
+A drag arms only on the press owner, if it is a drag source, and only for the primary button: a
+button inside a draggable row clicks, and the row's label drags the row. The drop target is the
+first view on the hit path, outside the source's own subtree, whose `DropTarget` accepts the
+payload, so a drop on a label inside a drop zone reaches the zone.
+
+## Pan gestures
+
+A pan is not a press handler. On a primary press the engine arms the nearest pan on the hit path
+whose edge filter matches (`arm_pan`, from the deepest view), and the owner's press proceeds
+untouched. If the pan's `Begin` is accepted once its threshold is crossed, it steals the sequence:
+capture moves to the pan view and the owner's press is cancelled, so no click fires.
+
+## Scroll
+
+A scroll walks the scrollers (`on_scroll`) on the hit path from the deepest up until one consumes.
+The result is a `ScrollDelivery`: `Consumed`; `Declined` (some scroller saw it and propagated, so
+the touch layer keeps the sequence); or `NoTarget`.
+
+- **A gesture latches onto the scroller that takes it.** The first scroller to consume a finger's
+  `Started` or `Moved` becomes the tree's `scroll_latch`, held by key. The gesture's later moves,
+  its `Ended` or `Cancelled`, and the OS momentum after it go to that scroller alone, and a decline
+  there is final. A fling that runs a list out stops at the list; the next gesture can scroll the
+  page. A momentum `Ended` or a `Cancelled` releases the latch, a new gesture releases every tree's
+  latch before routing, and a gesture in flight routes to the tree holding its latch wherever the
+  pointer has gone.
+- **A wheel with no phases** (`ScrollPhase::Unknown`) never latches and walks on every event.
+- **The walk stops at a view with `Style::contain_scroll`** (CSS `overscroll-behavior: contain`),
+  scroller or not.
+- **The walk stops at the view of an armed pan.** A drag the scrollers below a sheet's body pan
+  declined belongs to that pan, not to a scroller behind the sheet.
+
+A scroller joins the chain by returning `Propagate` when it cannot move in the event's direction,
+judged on its clamped offset.
+
+## Magnify
+
+A pinch goes to the nearest view on the hit path with `on_magnify`.
+
+## Keys
+
+In order:
+
+1. Escape cancels an active pan or drag.
+2. Tab moves focus.
+3. Arrows move focus within a focus group.
+4. The key goes to the focused view's `on_key_down` (`on_key_up` for a release), then bubbles
+   through its ancestors until one consumes it, as DOM `keydown` does. A `Char` bubbles through
+   `on_key_down` like the key that typed it.
+5. A Space or Enter nothing consumed **activates** the focused view: a click that bubbles from it.
+
+Activation follows the handlers, as a DOM element's activation behaviour follows `keydown`. An
+ancestor that gives Enter or Space a meaning pre-empts a focused descendant's activation, so such a
+handler consumes only when it acts: a library pane opens its selection on Enter, and with nothing
+selected lets the focused tile's Space select it.
+
+IME events go to the focused view only; composition belongs to the editor.
+
+The tree's return value, which apps use to decide whether their own Escape and back should run, is
+true if any handler on the path consumed. A widget that gives a key no meaning must propagate it.
+Text editors are the other side of that: they consume the `Down` of a key that types a character
+(`Key::is_character`, without Ctrl or Cmd), whose text arrives as a separate `Char`, so a typed key
+never reaches a pane's shortcuts.
+
+## Tests
+
+- Presses, clicks, pressed state, focus, drag and drop: `src/layout/pointer_bubbling_tests.rs`
+- Scroll walk, latch, containment, pan stop: `src/layout/scroll_chaining_tests.rs`
+- Hover path, enter/leave order, reveal, cursor: `src/layout/hover_path_tests.rs`
+- Key bubbling, activation, IME: `src/layout/key_bubbling_tests.rs`
+
+The design record, with the prior art and the decisions behind each rule, is
+`POINTER_BUBBLING_PLAN.md`.

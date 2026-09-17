@@ -166,6 +166,31 @@ pub enum PointerType {
 /// This follows the API design standards (see `docs/API_DESIGN_STANDARDS.md`) of using
 /// a simple enum rather than a struct with booleans.
 ///
+/// # Propagation
+///
+/// An event a view does not handle — no handler, or [`Propagate`](Self::Propagate) —
+/// continues to the view's parent; any other result stops it.
+///
+/// - **Presses** walk up from the view under the pointer. The first view whose
+///   `on_pointer_down` handles the press, or that has a click handler or is a
+///   drag source, owns it: the owner gets the release, the click and the drag.
+///   Views with none of these (labels, tooltip triggers, hover-styled boxes)
+///   are transparent.
+/// - **Clicks** fire on the owner when the release lands inside it and bubble
+///   up from there — unless the owner consumed the press, in which case the
+///   click stays with it. Clicks are the primary button's alone.
+/// - **Releases and moves** bubble from the owner, or from the view under the
+///   pointer; a view holding capture receives them alone.
+/// - **Hover** covers every interactive view the pointer is inside;
+///   `on_mouse_enter` and `on_mouse_leave` fire per view and do not propagate.
+/// - **Scrolls** walk the scrollers under the pointer until one consumes, and a
+///   gesture stays with the scroller that took it.
+/// - **Keys** go to the focused view, then its ancestors. A Space or Enter
+///   nothing consumed activates the focused view with a click that bubbles.
+///   IME stays with the focused view.
+///
+/// `docs/reference/EVENT_DISPATCH.md` in the repository has the full rules.
+///
 /// # Example
 ///
 /// ```ignore

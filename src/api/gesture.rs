@@ -7,10 +7,11 @@
 //! [`ScreenTransition`](crate::layout::ScreenTransition), a sheet drag drives
 //! an overlay's interactive dismiss, and both hand off to a spring on `End`.
 //!
-//! The recognizer is engine-owned. Pointer-down dispatch targets only the
-//! topmost interactive view, so the engine arms the recognizer during dispatch
-//! by scanning the hit view's *ancestors* for a pan config whose filter
-//! matches, then lets the child's press proceed untouched. Once movement on
+//! The recognizer is engine-owned. A pan is not a press handler: the press
+//! belongs to whichever view on the hit path claims it, so the engine arms the
+//! recognizer during dispatch by scanning up from the view under the pointer
+//! for a pan config whose filter matches, then lets the owner's press proceed
+//! untouched. Once movement on
 //! the pan axis crosses the threshold the gesture fires
 //! [`Begin`](PanPhase::Begin); if the handler accepts, the pan steals the
 //! pointer sequence — capture moves to the pan view and the child's in-flight

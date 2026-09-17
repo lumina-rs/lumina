@@ -324,7 +324,8 @@ pub type EventFilterHandler = Box<dyn for<'a> Fn(&Event<'a>) -> FilterResult>;
 #[derive(Default)]
 pub struct EventHandlers {
     // Pointer events
-    /// Handler called when view is clicked (pointer down + up on same view).
+    /// Handler called when a press this view owns is released inside it, or a
+    /// descendant's click propagates to it. See [`EventResult`] for ownership.
     pub on_click: Option<PointerHandler>,
     /// Handler called on double-click (when click_count >= 2).
     pub on_double_click: Option<PointerHandler>,
@@ -332,19 +333,24 @@ pub struct EventHandlers {
     pub on_context_menu: Option<PointerHandler>,
     /// Handler called when pointer button is pressed down.
     pub on_pointer_down: Option<PointerHandler>,
-    /// Handler called when pointer button is released.
+    /// Handler called when a press this view owns (or captured) is released,
+    /// or a descendant owner's release propagates to it.
     pub on_pointer_up: Option<PointerHandler>,
-    /// Handler called when pointer moves over this view.
+    /// Handler called when pointer moves over this view or a descendant that
+    /// propagated the move, or anywhere while this view holds capture.
     pub on_pointer_move: Option<PointerHandler>,
 
     // Hover events (include position for directional effects)
-    /// Handler called when pointer enters this view's bounds.
+    /// Handler called when the pointer enters this view or any descendant from
+    /// outside it. Moving onto a child does not leave the parent.
     pub on_mouse_enter: Option<PointerHandler>,
-    /// Handler called when pointer leaves this view's bounds.
+    /// Handler called when the pointer leaves this view and every descendant.
     pub on_mouse_leave: Option<PointerHandler>,
 
     // Scroll
-    /// Handler called when scroll/wheel event occurs over this view.
+    /// Handler called when a scroll occurs over this view and no scroller
+    /// under the pointer consumed it first; return `Propagate` when the view
+    /// cannot move in the event's direction, so the scroll chains outward.
     pub on_scroll: Option<ScrollHandler>,
 
     // Magnify (pinch-to-zoom)
@@ -362,9 +368,11 @@ pub struct EventHandlers {
     pub on_blur: Option<FocusHandler>,
 
     // Keyboard
-    /// Handler called when a key is pressed while this view is focused.
+    /// Handler called when a key is pressed (or a character typed) while this
+    /// view or a descendant is focused, and nothing nearer the focus consumed it.
     pub on_key_down: Option<KeyHandler>,
-    /// Handler called when a key is released while this view is focused.
+    /// Handler called when a key is released while this view or a descendant
+    /// is focused, and nothing nearer the focus consumed it.
     pub on_key_up: Option<KeyHandler>,
 
     // IME
@@ -2054,8 +2062,9 @@ impl View {
 
     /// Registers a click handler with access to the [`PointerEvent`].
     ///
-    /// Click events fire when a pointer down and up occur on the same view.
-    /// The handler receives position, button, click count, and modifier information.
+    /// Click events fire when a primary-button press this view owns is released
+    /// inside it, and when a descendant's click propagates to it. The handler
+    /// receives position, button, click count, and modifier information.
     ///
     /// # Example
     ///
@@ -2123,8 +2132,11 @@ impl View {
 
     /// Registers a pointer down handler.
     ///
-    /// Return `EventResult::ConsumeAndCapture` to capture all future pointer
-    /// events to this view (for drag operations).
+    /// Returning anything but `Propagate` makes this view the press's owner, so
+    /// the release and the click stay with it — a text field consumes its
+    /// press so a click never reaches the row around it. Return
+    /// `EventResult::ConsumeAndCapture` to capture all future pointer events to
+    /// this view (for drag operations).
     ///
     /// # Example
     ///
@@ -2193,7 +2205,9 @@ impl View {
 
     /// Registers a mouse enter handler.
     ///
-    /// Position is the entry point, useful for directional effects.
+    /// Fires when the pointer enters this view or any descendant from outside
+    /// it; moving between its children does not fire it again. Position is the
+    /// entry point, useful for directional effects.
     ///
     /// # Example
     ///
@@ -2216,6 +2230,7 @@ impl View {
 
     /// Registers a mouse leave handler.
     ///
+    /// Fires when the pointer leaves this view and all of its descendants.
     /// Position is the exit point.
     ///
     /// # Example
@@ -2345,7 +2360,10 @@ impl View {
 
     /// Registers a key down handler.
     ///
-    /// Only receives events when this view is focused.
+    /// Receives keys, and typed characters, while this view or a descendant is
+    /// focused and nothing nearer the focus consumed them. Return `Propagate`
+    /// for a key this view gives no meaning, so its ancestors and the app get
+    /// it.
     ///
     /// # Example
     ///
@@ -2369,7 +2387,8 @@ impl View {
 
     /// Registers a key up handler.
     ///
-    /// Only receives events when this view is focused.
+    /// Receives releases while this view or a descendant is focused and nothing
+    /// nearer the focus consumed them.
     #[inline]
     pub fn on_key_up<F: Fn(&KeyEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
         self.ensure_handlers().on_key_up = Some(Box::new(handler));

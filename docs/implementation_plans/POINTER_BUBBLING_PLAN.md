@@ -1,7 +1,8 @@
 # Pointer Bubbling
 
-> **Status:** ACCEPTED. Decisions 1–5 settled 2026-09-16, 6–7 on 2026-09-17.
-> Stages 1–4 implemented; stage 5 not started.
+> **Status:** IMPLEMENTED, all five stages. Decisions 1–5 settled 2026-09-16, 6–7 on
+> 2026-09-17. The system as built is documented in `docs/reference/EVENT_DISPATCH.md`; this plan
+> moves to `docs/completed/` when the work merges.
 > **Goal:** an event the view under the pointer does not handle reaches the ancestors that do.
 > A tooltip, a hover style or a label never takes a click from the row it sits in. A press focuses
 > the nearest focusable view, not whatever it hit.
@@ -319,6 +320,8 @@ lumina `main` with their consumer changes in the sibling repos.
 3. **Hover path, cursor inheritance, and the menu hold-timer rework** (decision 3).
 4. **Key bubbling, with its consumer migrations** (decision 4).
 5. **Docs.**
+   - `docs/reference/EVENT_DISPATCH.md` describes dispatch as built, and `EventResult`'s rustdoc
+     summarises propagation for readers of the API docs.
    - `API_DESIGN_STANDARDS.md` stays true, finally.
    - lumina-ui `docs/reference/UX_PATTERNS.md:428` and `API_REFERENCE.md:152` are rewritten.
    - Completed plans are left as the history they are.
