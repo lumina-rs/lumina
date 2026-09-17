@@ -200,7 +200,6 @@ impl StyleBuffer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::api::Color;
     use crate::backend::buffers::InstanceStyle;
 
