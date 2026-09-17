@@ -186,6 +186,11 @@ content that frame. Scroll-driven views change only while their container scroll
 that container's content layer is already being re-blitted; the added cost is re-rendering
 the container's content rather than blitting it. Per-container dirtiness is a follow-up.
 
+> **D9 withdrawn during implementation (noted here 2026-09-17).** It was never built: every view is
+> auto-keyed, so a timeline never needed to count as interactive — see "D9 was unnecessary" under
+> the as-built notes. Since pointer bubbling, `is_interactive()` decides hover, so a timeline must
+> *not* count; `a_plain_unkeyed_view_carries_a_timeline` pins that.
+
 **D9 — A timeline makes a view keyed.** `is_interactive()` gains `|| self.scroll_timeline.is_some()`
 so auto-keys reach it. Hit-test bubbling treats it like `hit_testable`, which is harmless:
 it has no handlers.
@@ -355,7 +360,7 @@ timeline is evaluated after layout by design.
   `Contain` case, sub-ranges, and `timing`.
 - `View::scroll_timeline`, `scroll_keyframes`, `scroll_style`; fields
   `scroll_timeline: Option<ScrollTimeline>`, `scroll_keyframes: Vec<(f32, StyleOverride)>`
-  (sorted and validated at the builder). `is_interactive()` extended (D9).
+  (sorted and validated at the builder). ~~`is_interactive()` extended (D9).~~ Withdrawn: see D9.
 - Re-exports in `src/api/mod.rs` and `src/lib.rs`.
 
 ### Phase 2 — Evaluation in the tree

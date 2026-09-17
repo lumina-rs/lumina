@@ -301,9 +301,9 @@ blurs to the body instead. `set_focus_visible(false)` stays.
 
 ### Accessibility activation
 
-`dispatch_click` bubbles from the view it is given, like a synthesised click. AccessKit actions are
-queued, but nothing drains them (`drain_a11y_actions` has no caller). That is out of scope here and
-recorded under Found alongside.
+`dispatch_click` bubbles from the view it is given, like a synthesised click. When this plan was
+written AccessKit actions were queued and never drained; that was out of scope here, and was fixed
+afterwards (see Found alongside).
 
 ## Staging
 
@@ -431,13 +431,17 @@ All settled 2026-09-16, each asked separately.
 
 ## Found alongside
 
-Not part of this plan.
+Not part of this plan. All four were resolved on 2026-09-17, after it landed.
 
-- **`on_drag_start`'s return value is ignored** (`src/api/drag.rs:325`), although its doc says
-  `Propagate` cancels the drag (`src/api/view.rs:2928`).
-- **AccessKit actions are queued and never drained**, and no node advertises `Click`
-  (`src/a11y/tree.rs:202`). Screen-reader activation does not work.
-- **`is_interactive` does not include `scroll_timeline`**, although
-  `docs/completed/SCROLL_TIMELINE_PLAN.md` D9 says it does.
-- **A blocking overlay clears hover without firing `on_mouse_leave`**
-  (`view_tree_events.rs:465`).
+- **`on_drag_start`'s return value was ignored**, although its doc said `Propagate` cancels the
+  drag. *Resolved:* `Propagate` declines the drag at its threshold and the press carries on as an
+  ordinary press (`docs/reference/EVENT_DISPATCH.md`, Drag and drop).
+- **AccessKit actions were queued and never drained**, and no node advertised `Click`.
+  *Resolved:* actions are performed and the tree is published on both render paths
+  (`EVENT_DISPATCH.md`, Assistive technology actions).
+- ~~**`is_interactive` does not include `scroll_timeline`**, although
+  `SCROLL_TIMELINE_PLAN.md` D9 says it does.~~ *Not a defect:* that plan had already withdrawn D9
+  in its as-built notes, which this entry missed. A timeline must not count as interactive, since
+  interactivity decides hover.
+- **A blocking overlay cleared hover without firing `on_mouse_leave`.** *Resolved:* it fires the
+  leaves of what was hovered under it (`EVENT_DISPATCH.md`, Hover).
