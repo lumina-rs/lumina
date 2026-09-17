@@ -470,6 +470,17 @@ pub struct Style {
     /// Default is `false`.
     pub inert: bool,
 
+    /// Whether scrolls stay inside this view.
+    ///
+    /// A scroll that the scrollers under the pointer decline climbs to the
+    /// next scroller up the tree — an inner list pinned at its end hands the
+    /// gesture to the page. When `true`, that climb ends at this view: nothing
+    /// above it receives a scroll that began inside it. The equivalent of CSS
+    /// `overscroll-behavior: contain`, for a modal body, a map or a code editor.
+    ///
+    /// Default is `false` (scrolls chain).
+    pub contain_scroll: bool,
+
     // === Interaction Ripple & Reveal ===
     /// Ripple overlay color. When `Some`, enables Material Design-style ripple
     /// effects on pointer interaction. Typically `text_color.with_alpha(0.12)`.
@@ -676,6 +687,7 @@ impl Style {
             cursor: CursorStyle::Default,
             pointer_events: true,
             inert: false,
+            contain_scroll: false,
             // Ripple/reveal defaults
             ripple_color: None,
             reveal_color: None,
@@ -2536,6 +2548,33 @@ impl Style {
         self
     }
 
+    /// Keeps scrolls that begin inside this view from chaining to scrollers
+    /// above it.
+    ///
+    /// A scroll the scrollers under the pointer decline climbs to the next
+    /// scroller up the tree; this ends the climb here. The equivalent of CSS
+    /// `overscroll-behavior: contain`.
+    ///
+    /// ```ignore
+    /// // A dialog's list stops at its end instead of scrolling the page.
+    /// View::new()
+    ///     .style(Style::new().contain_scroll())
+    ///     .child(long_list)
+    /// ```
+    #[inline]
+    pub const fn contain_scroll(mut self) -> Self {
+        self.contain_scroll = true;
+        self
+    }
+
+    /// Sets whether scrolls stay inside this view. See
+    /// [`contain_scroll()`](Self::contain_scroll).
+    #[inline]
+    pub const fn set_contain_scroll(mut self, contain: bool) -> Self {
+        self.contain_scroll = contain;
+        self
+    }
+
     // === Ripple & Reveal Builders ===
 
     /// Enables a Material Design-style ripple effect on pointer interaction.
@@ -2892,7 +2931,7 @@ impl Style {
     /// has changed between rebuilds.
     ///
     /// Excludes behavior-only fields that don't affect rendering:
-    /// `cursor`, `pointer_events`, `inert`.
+    /// `cursor`, `pointer_events`, `inert`, `contain_scroll`.
     pub fn visual_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         use std::mem::discriminant;

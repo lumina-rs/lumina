@@ -284,8 +284,10 @@ flip beside `trailing_sign`).
 
 ## 7. Nested scroll chaining (continuation of §2)
 
-> **Moved:** built as stage 2 of [`POINTER_BUBBLING_PLAN.md`](POINTER_BUBBLING_PLAN.md), on its
-> hit-path walker. The direction below is unchanged.
+> **Built** as stage 2 of [`POINTER_BUBBLING_PLAN.md`](POINTER_BUBBLING_PLAN.md), on its hit-path
+> walker, with two refinements recorded there: a gesture latches onto the scroller that takes it
+> (chaining happens between gestures, not mid-fling), and `overscroll-behavior: contain` is
+> `Style::contain_scroll`. The problem statement below is kept as the reason.
 
 **Problem:** `deliver_scroll_internal` stops at the *first* scrollable
 ancestor. When that scroller declines — pinned at the edge the drag pushes

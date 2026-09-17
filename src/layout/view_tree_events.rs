@@ -8,7 +8,7 @@ use web_time::Instant;
 
 use crate::api::events::{
     Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent,
-    PointerEventKind, PointerType, ScrollEvent,
+    PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
 };
 use crate::api::shortcuts::Key;
 use crate::api::{View, ViewId};
@@ -57,6 +57,17 @@ fn claims_press(view: &View) -> bool {
         || view
             .drag_config()
             .is_some_and(|config| config.source.is_some())
+}
+
+/// Whether a scroll event continues a gesture already under way — a finger's
+/// moves, its lift or cancel, or the OS momentum after it — rather than
+/// starting one. These go to the scroller the gesture latched onto.
+fn continues_scroll_gesture(event: &ScrollEvent) -> bool {
+    event.momentum
+        || matches!(
+            event.phase,
+            ScrollPhase::Moved | ScrollPhase::Ended | ScrollPhase::Cancelled
+        )
 }
 
 /// Whether a handler's result ends a bubbling walk.
@@ -214,21 +225,85 @@ impl ViewTree {
         self.click_count
     }
 
-    /// Internal scroll event handling for the main tree.
+    /// Delivers a scroll event within this tree, overlays aside.
     ///
-    /// Uses `scrollable_view_at` to bubble scroll events up to the nearest
-    /// ancestor with a scroll handler. This allows scrolling over child
-    /// elements (like list items) to scroll the parent container.
+    /// A gesture **latches** onto the first scroller that consumes it, as
+    /// browsers and AppKit do: its later moves, its lift and the OS momentum
+    /// after it go to that scroller alone, and a decline there is final for
+    /// the gesture. A fling that reaches the end of a list stops at the list
+    /// instead of carrying on into the page behind it; the next gesture can
+    /// scroll the page.
+    ///
+    /// Until a gesture latches — its start, or any event with no phase such
+    /// as a mouse wheel — the event walks the scrollers on the hit path from
+    /// the deepest up, until one consumes. The walk ends early at a view that
+    /// [contains scrolls](crate::api::Style::contain_scroll) and at the view of
+    /// an armed pan: a drag the scrollers below a sheet's pan declined belongs
+    /// to the pan, not to a scroller behind the sheet.
     pub(super) fn deliver_scroll_internal(&mut self, event: ScrollEvent) -> ScrollDelivery {
-        let Some(view_id) = self.scrollable_view_at(event.x, event.y) else {
-            return ScrollDelivery::NoTarget;
-        };
-
-        match self.call_scroll_handler(view_id, &event) {
-            Some(EventResult::Consume | EventResult::ConsumeAndCapture) => ScrollDelivery::Consumed,
-            Some(_) => ScrollDelivery::Declined,
-            None => ScrollDelivery::NoTarget,
+        if continues_scroll_gesture(&event)
+            && let Some(latched) = self
+                .scroll_latch
+                .as_deref()
+                .and_then(|key| self.find_view_by_key(key))
+        {
+            let delivery = match self.call_scroll_handler(latched, &event) {
+                Some(result) if handled(result) => ScrollDelivery::Consumed,
+                Some(_) => ScrollDelivery::Declined,
+                None => ScrollDelivery::NoTarget,
+            };
+            if event.phase == ScrollPhase::Cancelled
+                || (event.momentum && event.phase == ScrollPhase::Ended)
+            {
+                self.scroll_latch = None;
+            }
+            return delivery;
         }
+
+        // Only a finger's own events latch; a wheel has no gesture to hold.
+        let latches =
+            !event.momentum && matches!(event.phase, ScrollPhase::Started | ScrollPhase::Moved);
+        let pan_view = self.pan_interaction.as_ref().map(|pan| pan.pan_view());
+
+        let mut delivery = ScrollDelivery::NoTarget;
+        for id in hit_path(self, event.x, event.y) {
+            let Some(view) = self.view_at(id) else {
+                continue;
+            };
+            let contains = view.style.contain_scroll;
+            if view.has_scroll_handler() {
+                match self.call_scroll_handler(id, &event) {
+                    Some(result) if handled(result) => {
+                        if latches {
+                            self.scroll_latch = self
+                                .view_at(id)
+                                .and_then(|v| v.get_key())
+                                .map(|key| std::borrow::Cow::Owned(key.to_owned()));
+                        }
+                        return ScrollDelivery::Consumed;
+                    }
+                    Some(_) => delivery = ScrollDelivery::Declined,
+                    None => {}
+                }
+            }
+            if contains || pan_view == Some(id) {
+                break;
+            }
+        }
+        delivery
+    }
+
+    /// Drops the scroll latch of this tree and every overlay within it.
+    fn release_scroll_latches(&mut self) {
+        self.scroll_latch = None;
+        for overlay in &mut self.overlays {
+            overlay.tree.release_scroll_latches();
+        }
+    }
+
+    /// Whether this tree or an overlay within it holds a scroll gesture's latch.
+    fn holds_scroll_latch(&self) -> bool {
+        self.scroll_latch.is_some() || self.overlays.iter().any(|o| o.tree.holds_scroll_latch())
     }
 
     /// Internal magnify event handling for the main tree.
@@ -1154,6 +1229,28 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: ScrollEvent,
     ) -> ScrollDelivery {
+        // A lift with no momentum after it leaves its latch behind, so a new
+        // gesture forgets every tree's before routing, or its moves would go
+        // to wherever the last gesture ended.
+        if event.phase == ScrollPhase::Started && !event.momentum {
+            self.release_scroll_latches();
+        }
+
+        // A gesture in flight belongs to the tree its scroller lives in,
+        // wherever the pointer has since wandered — over a popover, or off a
+        // sheet's edge mid-fling.
+        if continues_scroll_gesture(&event) {
+            if let Some(i) = (0..self.overlays.len())
+                .rev()
+                .find(|&i| self.overlays[i].tree.holds_scroll_latch())
+            {
+                return self.overlays[i].tree.deliver_scroll(state, event);
+            }
+            if self.scroll_latch.is_some() {
+                return self.deliver_scroll_internal(event);
+            }
+        }
+
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
             let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
@@ -2380,6 +2477,10 @@ impl ViewTree {
 #[cfg(test)]
 #[path = "pointer_bubbling_tests.rs"]
 mod pointer_bubbling_tests;
+
+#[cfg(test)]
+#[path = "scroll_chaining_tests.rs"]
+mod scroll_chaining_tests;
 
 #[cfg(test)]
 mod tests {

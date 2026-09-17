@@ -244,6 +244,9 @@ pub struct ViewTree {
     pub(super) press_feedback: super::view_tree_events::PressFeedback,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
+    /// The key of the scroller the current scroll gesture latched onto. Held
+    /// by key so it survives the rebuilds scrolling causes.
+    pub(super) scroll_latch: Option<Cow<'static, str>>,
     /// Active drag-and-drop interaction, if any.
     pub(super) drag_interaction: Option<super::drag::DragInteraction>,
     /// The armed or active pan gesture, if any. Armed on pointer-down by the
@@ -490,6 +493,7 @@ impl ViewTree {
             press_owner: None,
             press_feedback: Default::default(),
             captured_view: None,
+            scroll_latch: None,
             drag_interaction: None,
             pan_interaction: None,
             buttons_down: 0,
@@ -3759,6 +3763,7 @@ impl ViewTree {
                     Some(super::view_tree_events::PressOwner { view, ..owner });
             }
             layer.tree.press_feedback = old_tree.press_feedback.clone();
+            layer.tree.scroll_latch = old_tree.scroll_latch.clone();
             if let Some(old_id) = old_tree.captured_view
                 && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
                 && let Some(&new_id) = layer.tree.key_to_id.get(&key)

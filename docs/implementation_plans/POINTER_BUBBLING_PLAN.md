@@ -1,7 +1,7 @@
 # Pointer Bubbling
 
-> **Status:** ACCEPTED. All five decisions settled 2026-09-16. Stage 1 implemented; stages 2–5
-> not started.
+> **Status:** ACCEPTED. Decisions 1–5 settled 2026-09-16, 6–7 on 2026-09-17. Stages 1–2
+> implemented; stages 3–5 not started.
 > **Goal:** an event the view under the pointer does not handle reaches the ancestors that do.
 > A tooltip, a hover style or a label never takes a click from the row it sits in. A press focuses
 > the nearest focusable view, not whatever it hit.
@@ -212,10 +212,30 @@ blurs to the body instead. `set_focus_visible(false)` stays.
 
 - **Pan.** `arm_pan` already walks ancestors. It starts from the deepest hit view instead of the
   interactive one, and nothing else changes.
-- **Scroll and magnify** keep their nearest-handler rule, built on the hit path. On
-  `ScrollDelivery::Declined`, the walk resumes at the next scrollable ancestor
-  (`INTERACTIVE_GESTURE_FOLLOWUPS_PLAN.md` §7, decision 5). That section already chose this; with
-  one walker it is a loop, not a feature.
+- **Magnify** keeps its nearest-handler rule, built on the hit path.
+- **Scroll walks the hit path** (`INTERACTIVE_GESTURE_FOLLOWUPS_PLAN.md` §7, decision 5): the
+  event goes to each scroller from the deepest up until one consumes. Only a scroller that
+  declines passes it on, so the result is still `Consumed`, `Declined` (some scroller saw it) or
+  `NoTarget` (none did), which the touch layer arbitrates on.
+- **A gesture latches onto the scroller that took it** (decision 6). The walk runs for a gesture's
+  `Started`, for any event with no phase (a mouse wheel), and for moves while nothing has taken
+  the gesture yet. The first scroller to consume a finger's `Started` or `Moved` becomes the latch.
+  The gesture's later moves, its `Ended` or `Cancelled`, and the OS momentum after it go to the
+  latch alone, and a decline there is final. So a fling that runs a list out stops at the list, and
+  the next gesture scrolls the page. The latch is held by key on the tree (`scroll_latch`), so it
+  survives rebuilds. A gesture in flight routes to the tree that holds its latch, wherever the
+  pointer has gone. A new gesture releases every tree's latch before routing, and a momentum
+  `Ended` releases it too. §2's sheet hand-off is untouched: a latched list pinned at its edge
+  still declines, and the waiting pan takes the drag.
+- **The walk ends at an armed pan's view.** A drag the scrollers below a sheet's body pan declined
+  belongs to that pan, not to a scroller behind the sheet (the runner's root wrapper included).
+- **`Style::contain_scroll`** ends the walk at its view (decision 7): CSS `overscroll-behavior:
+  contain`, for a modal body, a map or an editor. It works on any view, not only a scroller, so a
+  container can contain the scrollers inside it.
+- **Consumers.** A scroller joins the chain by returning `Propagate` when it cannot move in the
+  event's direction, as lumina-ui's `scroll_view`, `table`, `tree_view` and the runner's root
+  wrapper do. Canvases and zoomable panes consume everything, which leaves them
+  contained without a flag.
 
 ### Hover (decision 3)
 
@@ -309,7 +329,10 @@ lumina `main` with their consumer changes in the sibling repos.
 - a drag source row with a tooltip label: a press on the label and a move past the threshold start
   the row's drag; a button child inside a drag source row: clicks, no drag
 - a drop on a label inside an accepting zone: the zone receives it
-- stage 2: a nested same-axis scroller pinned at its edge hands the delta to the outer one
+- stage 2 (`src/layout/scroll_chaining_tests.rs`): a scroller pinned at its edge hands a new
+  gesture to the outer one; a latched gesture, its momentum and its end stay with its scroller; a
+  wheel chains per event; containment and an armed pan end the walk; the latch follows its tree
+  under an overlay, is released by a new gesture in another tree, and survives a rebuild
 - stage 3: container → child fires child enter and no container leave, and the container's
   `hover_style` holds; the cursor inherits
 - stage 4: an ancestor `on_key_down` receives a key the focused child propagates; a consumed key
@@ -325,6 +348,9 @@ plain root and pass unchanged. The ones that change meaning:
 - `find_interactive_ancestor_*` and `interactive_view_at_*`: kept, now documented as hover-only
 
 **lumina-ui:**
+- runtime shape (`app.rs`, real touch through the runner's root wrapper): a drag on a list at its
+  end scrolls the page; a drag that runs a list out does not
+- `table`, `tree_view`: pinned at the top, an upward scroll declines and a downward one scrolls
 - `checkbox`: a press on the box toggles
 - `number_input`: a stepper click steps without starting an edit
 - menu: the submenu stays open while the pointer crosses from row to padding (stage 3)
@@ -359,6 +385,13 @@ All settled 2026-09-16, each asked separately.
    today.
 5. **Scroll chaining on `Declined` folds in.** **Decided 2026-09-16: yes, as stage 2.** The follow-ups plan
    already chose this, and with a hit-path walker it is a loop.
+6. **Scroll chains per event, or latches per gesture.** **Decided 2026-09-17: latches.** Browsers
+   and AppKit latch: a fling that reaches the end of an inner list stops there. Handing off
+   mid-gesture (Android nested scrolling) would have to reroute `Ended` and momentum to the outer
+   scroller, and it contends with §2's hand-off to a sheet's pan. A wheel with no phases still
+   chains per event.
+7. **The containment knob lands with chaining.** **Decided 2026-09-17: yes.**
+   `Style::contain_scroll`, default chaining.
 
 ## Found alongside
 
