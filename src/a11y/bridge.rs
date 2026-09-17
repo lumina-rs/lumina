@@ -12,11 +12,11 @@
 //! [`from_arc_window`](crate::backend::Renderer::from_arc_window) and updated
 //! every frame via [`animated_view_tree`](crate::backend::Frame::animated_view_tree).
 
-use accesskit::{ActionRequest, Node, NodeId, Tree, TreeId, TreeUpdate};
+use accesskit::{ActionRequest, Node, NodeId, Role, Tree, TreeId, TreeUpdate};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::a11y::tree::{
-    AccessibilityAction, AccessibilityTreeBuilder, advertise_actions, build_node,
+    AccessibilityAction, AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node,
 };
 use crate::api::{View, ViewId};
 use crate::layout::ViewTree;
@@ -32,10 +32,21 @@ pub struct AccessibilityBridge {
     pending_actions: Arc<Mutex<Vec<ActionRequest>>>,
     /// Whether the tree needs to be re-sent.
     dirty: bool,
-    /// The view tree's rebuild counter when the tree was last sent. A rebuild
-    /// the app makes on its own (a timer, data arriving) changes what the
-    /// screen reader should see without any input event to mark it dirty.
-    sent_rebuild: Option<u64>,
+    /// What was last sent, to tell whether it can have changed since.
+    sent: Option<SentTrees>,
+}
+
+/// What the last update was built from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SentTrees {
+    /// The main tree's rebuild counter. A rebuild the app makes on its own (a
+    /// timer, data arriving) changes what the screen reader should see without
+    /// any input event to mark it dirty.
+    rebuild: u64,
+    /// How many overlay layers were published. A resolver builds its layers'
+    /// trees afresh every frame, so no counter tells whether their content
+    /// changed; while any are published, every frame re-sends.
+    layers: usize,
 }
 
 /// Activation handler that returns `None` — the first real tree is sent
@@ -105,7 +116,7 @@ impl AccessibilityBridge {
             tree_builder: AccessibilityTreeBuilder::new(),
             pending_actions,
             dirty: true,
-            sent_rebuild: None,
+            sent: None,
         }
     }
 
@@ -125,13 +136,23 @@ impl AccessibilityBridge {
         self.dirty = true;
     }
 
-    /// Pushes the current accessibility tree to the OS if active and dirty.
+    /// Pushes the accessibility tree of `tree` and its reachable overlay
+    /// layers to the OS, if a screen reader is listening and it can have
+    /// changed. `focused_view_id` is the view to report focused, as
+    /// [`ViewTree::accessibility_focus`] finds it.
     pub fn update(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
-        if !self.dirty && self.sent_rebuild == Some(tree.rebuild_counter()) {
+        let now = SentTrees {
+            rebuild: tree.rebuild_counter(),
+            layers: tree
+                .accessible_trees()
+                .filter(|t| t.layer.is_some())
+                .count(),
+        };
+        if !self.dirty && self.sent == Some(now) && now.layers == 0 {
             return;
         }
         self.dirty = false;
-        self.sent_rebuild = Some(tree.rebuild_counter());
+        self.sent = Some(now);
 
         let builder = &mut self.tree_builder;
 
@@ -158,9 +179,13 @@ impl AccessibilityBridge {
     }
 }
 
-/// Builds a full [`TreeUpdate`] by walking the view tree.
+/// Builds a full [`TreeUpdate`] by walking every tree assistive technology can
+/// reach ([`ViewTree::accessible_trees`]).
 ///
-/// Element bounds are computed from the layout and set on each node so that
+/// Each tree hangs from one window node, in paint order: the main tree, then
+/// its overlay layers from back to front. A layer is not a child of the view
+/// that opened it — like a document's popups, it is laid out and painted above
+/// the whole window. Element bounds come from the layout, in window space, so
 /// assistive technology (VoiceOver, NVDA, Orca) can draw focus highlights.
 fn build_tree_update(
     builder: &mut AccessibilityTreeBuilder,
@@ -168,48 +193,65 @@ fn build_tree_update(
     focused_view_id: Option<ViewId>,
 ) -> TreeUpdate {
     let mut nodes = Vec::new();
-    let root = tree.root();
-    build_nodes_recursive(builder, tree, root, 0.0, 0.0, &mut nodes);
+    let mut tree_roots = Vec::new();
+    for reachable in tree.accessible_trees() {
+        let root = reachable.tree.root();
+        tree_roots.push(builder.get_or_create_node_id(reachable.layer, root));
+        build_nodes_recursive(
+            builder,
+            reachable.layer,
+            reachable.tree,
+            root,
+            0.0,
+            0.0,
+            &mut nodes,
+        );
+    }
 
-    let root_node_id = builder.get_or_create_node_id(root);
+    let mut window = Node::new(Role::Window);
+    window.set_children(tree_roots);
+    nodes.push((WINDOW_NODE_ID, window));
 
     let focus = focused_view_id
         .and_then(|id| builder.node_id(id))
-        .unwrap_or(root_node_id);
+        .unwrap_or(WINDOW_NODE_ID);
 
     TreeUpdate {
         nodes,
-        tree: Some(Tree::new(root_node_id)),
+        tree: Some(Tree::new(WINDOW_NODE_ID)),
         tree_id: TreeId::ROOT,
         focus,
     }
 }
 
-/// Recursively builds AccessKit nodes from the view tree, computing bounds
-/// from the layout engine as it traverses.
+/// Recursively builds AccessKit nodes from one tree — the main tree, or the
+/// overlay layer keyed `layer` — computing bounds from the layout as it
+/// traverses.
 ///
-/// `parent_x` and `parent_y` accumulate ancestor positions so each node's
-/// bounds are in window-local coordinates (matching the coordinate space
-/// used by hit testing and rendering).
+/// `parent_x` and `parent_y` accumulate ancestor positions in the tree's own
+/// layout space; each node's bounds are then mapped to where the tree is
+/// placed in the window (an overlay layer's transform), matching the
+/// coordinate space of hit testing and rendering.
 fn build_nodes_recursive(
     builder: &mut AccessibilityTreeBuilder,
+    layer: Option<&str>,
     tree: &ViewTree,
     view: &View,
     parent_x: f32,
     parent_y: f32,
     nodes: &mut Vec<(NodeId, Node)>,
 ) {
-    let node_id = builder.get_or_create_node_id(view);
+    let node_id = builder.get_or_create_node_id(layer, view);
 
     let child_ids: Vec<NodeId> = view
         .child_views()
         .iter()
         .filter(|c| !c.a11y().hidden)
-        .map(|c| builder.get_or_create_node_id(c))
+        .map(|c| builder.get_or_create_node_id(layer, c))
         .collect();
 
     // Compute bounds from layout data. The position accumulates parent offsets
-    // so we get window-local coordinates in a single O(N) pass.
+    // so we get tree-local coordinates in a single O(N) pass.
     let layout_info = tree
         .get_node_for_view(view.id())
         .and_then(|taffy_node| tree.get_layout(taffy_node).ok())
@@ -220,7 +262,11 @@ fn build_nodes_recursive(
         });
 
     let scale_factor = tree.scale_factor() as f64;
-    let bounds = layout_info.map(|(x, y, w, h)| crate::layout::Rect::new(x, y, w, h));
+    let bounds = layout_info.map(|(x, y, w, h)| {
+        let (x0, y0) = tree.tree_to_window(x, y);
+        let (x1, y1) = tree.tree_to_window(x + w, y + h);
+        crate::layout::Rect::new(x0, y0, x1 - x0, y1 - y0)
+    });
     let mut node = build_node(view.a11y(), child_ids, bounds.as_ref(), scale_factor);
     advertise_actions(&mut node, view, tree);
     nodes.push((node_id, node));
@@ -238,7 +284,7 @@ fn build_nodes_recursive(
 
     for child in view.child_views() {
         if !child.a11y().hidden {
-            build_nodes_recursive(builder, tree, child, child_x, child_y, nodes);
+            build_nodes_recursive(builder, layer, tree, child, child_x, child_y, nodes);
         }
     }
 }
@@ -248,6 +294,7 @@ mod tests {
     use super::*;
     use crate::a11y::node::Role;
     use crate::api::Style;
+    use crate::layout::{OverlayLayer, RenderTransform};
 
     fn make_view() -> View {
         View::new()
@@ -264,26 +311,218 @@ mod tests {
         tree
     }
 
+    /// What AccessKit's consumer asserts of every update, which it enforces
+    /// by panicking: unique ids, every child and the root and focus present,
+    /// and no node the child of two parents.
+    fn assert_well_formed(update: &TreeUpdate) {
+        let ids: std::collections::HashSet<NodeId> =
+            update.nodes.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids.len(), update.nodes.len(), "duplicate node ids");
+        let root = update.tree.as_ref().expect("full update").root;
+        assert!(ids.contains(&root), "root missing");
+        assert!(ids.contains(&update.focus), "focus missing");
+        let mut children = std::collections::HashSet::new();
+        for (_, node) in &update.nodes {
+            for child in node.children() {
+                assert!(ids.contains(child), "child {child:?} missing");
+                assert!(children.insert(*child), "child {child:?} of two parents");
+            }
+        }
+        assert_eq!(children.len() + 1, ids.len(), "a node outside the tree");
+    }
+
+    fn published(update: &TreeUpdate, id: NodeId) -> &Node {
+        update
+            .nodes
+            .iter()
+            .find(|(node_id, _)| *node_id == id)
+            .map(|(_, node)| node)
+            .expect("published node")
+    }
+
+    fn window(update: &TreeUpdate) -> &Node {
+        published(update, update.tree.as_ref().expect("full update").root)
+    }
+
+    /// A main tree and a layer that each hold a `save` button; the layer is
+    /// placed at (100, 50) in the window.
+    fn tree_with_layer(layer: OverlayLayer) -> ViewTree {
+        let mut tree = make_view_tree(
+            View::new()
+                .key("app")
+                .style(Style::new().width(400.0).height(300.0))
+                .child(save_button()),
+            400.0,
+            300.0,
+        );
+        tree.set_overlay(layer);
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        tree
+    }
+
+    fn save_button() -> View {
+        View::new()
+            .key("save")
+            .label("Save")
+            .role(Role::Button)
+            .style(Style::new().width(80.0).height(30.0))
+            .on_click(|| {})
+    }
+
+    fn layer(key: &str) -> OverlayLayer {
+        let mut tree = ViewTree::new(
+            View::new()
+                .key("sheet")
+                .role(Role::Dialog)
+                .style(Style::new().padding_left(10.0).padding_top(5.0))
+                .child(save_button()),
+        )
+        .expect("layer tree");
+        // The text-free layout path lays out only the main tree.
+        tree.compute_layout(200.0, 100.0).expect("layer layout");
+        tree.set_transform(RenderTransform::with_offset(100.0, 50.0));
+        OverlayLayer::new(key, tree)
+    }
+
+    fn layer_view(tree: &ViewTree, layer: &str, key: &str) -> ViewId {
+        tree.overlay(layer)
+            .and_then(|l| l.tree.find_view_by_key(key))
+            .expect("layer view")
+    }
+
+    #[test]
+    fn layers_are_published_beside_the_main_tree_at_their_window_position() {
+        let tree = tree_with_layer(layer("dialog"));
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&update);
+
+        let main_root = builder.node_id(tree.root().id()).expect("main root");
+        let sheet = builder
+            .node_id(layer_view(&tree, "dialog", "sheet"))
+            .expect("layer root");
+        assert_eq!(window(&update).role(), accesskit::Role::Window);
+        assert_eq!(window(&update).children(), [main_root, sheet]);
+
+        let save = builder
+            .node_id(layer_view(&tree, "dialog", "save"))
+            .expect("layer button");
+        let bounds = published(&update, save).bounds().expect("bounds");
+        assert_eq!(
+            (bounds.x0, bounds.y0),
+            (110.0, 55.0),
+            "layer offset + padding"
+        );
+        assert_eq!((bounds.x1, bounds.y1), (190.0, 85.0));
+        assert!(published(&update, save).supports_action(accesskit::Action::Click));
+    }
+
+    #[test]
+    fn a_key_a_layer_repeats_gets_its_own_node() {
+        let tree = tree_with_layer(layer("dialog"));
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        let main_save = builder.node_id(tree.find_view_by_key("save").expect("save"));
+        let layer_save = builder.node_id(layer_view(&tree, "dialog", "save"));
+        assert!(main_save.is_some() && layer_save.is_some());
+        assert_ne!(main_save, layer_save);
+        assert_well_formed(&update);
+    }
+
+    /// Everything beneath the topmost focus trap is out of the keyboard's
+    /// reach, so it is out of the screen reader's too; layers above it stay.
+    #[test]
+    fn a_focus_trap_hides_everything_beneath_it() {
+        let mut tree = tree_with_layer(layer("toast"));
+        tree.set_overlay(layer("dialog").traps_focus(true));
+        tree.set_overlay(layer("tooltip"));
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&update);
+
+        let root_of = |layer: &str| builder.node_id(layer_view(&tree, layer, "sheet"));
+        let children: Vec<Option<NodeId>> = window(&update)
+            .children()
+            .iter()
+            .copied()
+            .map(Some)
+            .collect();
+        assert_eq!(children, [root_of("dialog"), root_of("tooltip")]);
+        assert_eq!(
+            builder.node_id(tree.root().id()),
+            None,
+            "main tree unpublished"
+        );
+    }
+
+    #[test]
+    fn focus_inside_a_layer_is_published() {
+        let tree = tree_with_layer(layer("dialog").traps_focus(true));
+        let mut state = crate::layout::InteractionContext::new();
+        state.set_focused(Some(std::borrow::Cow::Borrowed("save")));
+        let focused = tree.accessibility_focus(&state);
+
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, focused);
+
+        assert_eq!(
+            Some(update.focus),
+            builder.node_id(layer_view(&tree, "dialog", "save"))
+        );
+        assert_well_formed(&update);
+    }
+
+    /// Resolver-managed layers are rebuilt from scratch every frame; a request
+    /// made against one frame's tree still reaches the next frame's view.
+    #[test]
+    fn an_action_on_a_layer_node_reaches_the_rebuilt_layer() {
+        let mut tree = tree_with_layer(layer("dialog"));
+        let mut builder = AccessibilityTreeBuilder::new();
+        build_tree_update(&mut builder, &tree, None);
+        let old_save = layer_view(&tree, "dialog", "save");
+        let request = ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: builder.node_id(old_save).expect("published"),
+            data: None,
+        };
+
+        tree.set_overlay(layer("dialog"));
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let new_save = layer_view(&tree, "dialog", "save");
+        assert_ne!(old_save, new_save);
+
+        assert_eq!(
+            builder.resolve_action(&tree, &request),
+            Some(AccessibilityAction::Click(new_save))
+        );
+    }
+
     #[test]
     fn tree_update_node_count() {
         let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
-        // Root + 2 children = 3 nodes
-        assert_eq!(update.nodes.len(), 3);
+        // Window + root + 2 children = 4 nodes
+        assert_eq!(update.nodes.len(), 4);
+        assert_well_formed(&update);
     }
 
+    /// The published root is the window; the main tree is its first child, so
+    /// an overlay layer can be another.
     #[test]
-    fn tree_update_has_root() {
+    fn tree_update_hangs_the_main_tree_from_the_window() {
         let root = make_view();
         let root_id_before = root.id();
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
-        assert!(update.tree.is_some());
-        let ak_tree = update.tree.unwrap();
+        let ak_tree = update.tree.as_ref().expect("full update");
+        assert_eq!(ak_tree.root, WINDOW_NODE_ID);
         let root_id = builder.node_id(root_id_before).expect("root node");
-        assert_eq!(ak_tree.root, root_id);
+        assert_eq!(window(&update).children(), [root_id]);
     }
 
     #[test]
@@ -301,8 +540,8 @@ mod tests {
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
-        // Root + 1 visible child = 2 nodes (hidden child excluded)
-        assert_eq!(update.nodes.len(), 2);
+        // Window + root + 1 visible child (hidden child excluded)
+        assert_eq!(update.nodes.len(), 3);
     }
 
     #[test]
@@ -317,14 +556,11 @@ mod tests {
     }
 
     #[test]
-    fn focus_defaults_to_root() {
-        let root = make_view();
-        let root_id_before = root.id();
-        let tree = make_view_tree(root, 800.0, 600.0);
+    fn focus_defaults_to_the_window() {
+        let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
-        let root_id = builder.node_id(root_id_before).expect("root node");
-        assert_eq!(update.focus, root_id);
+        assert_eq!(update.focus, WINDOW_NODE_ID);
     }
 
     #[test]
@@ -333,9 +569,8 @@ mod tests {
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
 
-        // First node should be root, with 2 children
-        let (_, root_node) = &update.nodes[0];
-        assert_eq!(root_node.children().len(), 2);
+        let root = builder.node_id(tree.root().id()).expect("root node");
+        assert_eq!(published(&update, root).children().len(), 2);
     }
 
     /// A screen reader offers only what a node advertises: activation for a
@@ -375,8 +610,8 @@ mod tests {
         let tree = make_view_tree(View::new().label("Empty"), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
-        assert_eq!(update.nodes.len(), 1);
-        assert!(update.tree.is_some());
+        assert_eq!(update.nodes.len(), 2, "window + empty root");
+        assert_well_formed(&update);
     }
 
     // =========================================================================
@@ -453,8 +688,8 @@ mod tests {
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
 
-        // nodes[0] = root, nodes[1] = container, nodes[2] = button
-        assert_eq!(update.nodes.len(), 3);
+        // root, container, button, window
+        assert_eq!(update.nodes.len(), 4);
 
         // Container should be offset by root's padding (20, 10)
         let (_, container_node) = &update.nodes[1];
@@ -496,8 +731,8 @@ mod tests {
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
 
-        // Only root + visible child
-        assert_eq!(update.nodes.len(), 2);
+        // Window + root + visible child
+        assert_eq!(update.nodes.len(), 3);
 
         // Visible child should have bounds
         let (_, visible_node) = &update.nodes[1];

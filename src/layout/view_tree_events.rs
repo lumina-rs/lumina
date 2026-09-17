@@ -71,7 +71,7 @@ fn continues_scroll_gesture(event: &ScrollEvent) -> bool {
 }
 
 /// Whether a handler's result ends a bubbling walk.
-fn handled(result: EventResult) -> bool {
+pub(super) fn handled(result: EventResult) -> bool {
     result != EventResult::Propagate
 }
 
@@ -163,58 +163,6 @@ impl ViewTree {
             PointerEventKind::Click,
         )
         .is_some()
-    }
-
-    /// Performs an action an assistive technology requested, resolved to a
-    /// view by [`AccessibilityBridge::drain_actions`](crate::a11y::AccessibilityBridge::drain_actions).
-    /// Returns whether it did anything.
-    ///
-    /// - **Click** activates the view as Space or Enter would: a click that
-    ///   bubbles from it ([`dispatch_click`](Self::dispatch_click)).
-    /// - **Focus** moves keyboard focus to the view, with the focus ring shown,
-    ///   if the view takes focus.
-    /// - **SetValue** replaces the text of an editable view through its IME
-    ///   handler, as an [`ImeEvent::ReplaceRange`](crate::api::ImeEvent::ReplaceRange)
-    ///   over the whole value its accessibility attributes report — the same
-    ///   channel platform text edits use.
-    #[cfg(feature = "a11y")]
-    pub fn perform_accessibility_action(
-        &mut self,
-        state: &mut super::InteractionContext,
-        action: crate::a11y::AccessibilityAction,
-    ) -> bool {
-        use crate::a11y::AccessibilityAction;
-
-        match action {
-            AccessibilityAction::Click(view) => self.dispatch_click(view),
-            AccessibilityAction::Focus(view) => {
-                let Some(key) = self
-                    .view_at(view)
-                    .filter(|v| self.is_view_focusable(v))
-                    .and_then(|v| v.get_key())
-                    .map(|key| std::borrow::Cow::Owned(key.to_owned()))
-                else {
-                    return false;
-                };
-                self.change_focus(state, Some(key));
-                state.set_focus_visible(true);
-                true
-            }
-            AccessibilityAction::SetValue { view, value } => {
-                let Some(target) = self.view_at(view).filter(|v| v.a11y().editable) else {
-                    return false;
-                };
-                let Some(on_ime) = target.handlers().and_then(|h| h.on_ime.as_ref()) else {
-                    return false;
-                };
-                let current = target.a11y().value.as_deref().unwrap_or_default().len();
-                let event = crate::api::ImeEvent::ReplaceRange {
-                    range: (0, current),
-                    text: value,
-                };
-                handled(on_ime(&event))
-            }
-        }
     }
 
     /// Offers a pointer event to each view of `path` in order, until one
@@ -519,7 +467,7 @@ impl ViewTree {
     }
 
     /// Update focus, firing `on_blur` on the old view and `on_focus` on the new.
-    fn change_focus(
+    pub(super) fn change_focus(
         &self,
         state: &mut super::InteractionContext,
         new_key: Option<std::borrow::Cow<'static, str>>,
@@ -1455,22 +1403,20 @@ impl ViewTree {
             }
         );
 
-        // Route to the topmost focus-trapping overlay (front to back). Its own
-        // ViewTree — the focused view and any overlay nested within it — gets
-        // first crack at the event; only if that declines does Escape fall back
-        // to dismissing the overlay itself.
-        for i in (0..self.overlays.len()).rev() {
-            if self.overlays[i].traps_focus {
-                // Overlays share the external InteractionContext
-                if self.overlays[i].tree.handle_key_event(state, event) {
-                    return true;
-                }
-                // The trapped overlay's subtree didn't consume the event. Escape
-                // dismisses this tree's topmost dismissible overlay; any other key
-                // is swallowed, because focus is trapped and must not leak to the
-                // main tree below.
-                return is_escape_down && self.dismiss_topmost_overlay();
+        // The topmost focus-trapping overlay's own ViewTree — the focused view
+        // and any overlay nested within it — gets first crack at the event;
+        // only if that declines does Escape fall back to dismissing the
+        // overlay itself.
+        if let Some(i) = self.focus_trap_layer() {
+            // Overlays share the external InteractionContext
+            if self.overlays[i].tree.handle_key_event(state, event) {
+                return true;
             }
+            // The trapped overlay's subtree didn't consume the event. Escape
+            // dismisses this tree's topmost dismissible overlay; any other key
+            // is swallowed, because focus is trapped and must not leak to the
+            // main tree below.
+            return is_escape_down && self.dismiss_topmost_overlay();
         }
 
         if self.handle_key_event_internal(state, event) {
@@ -1481,6 +1427,13 @@ impl ViewTree {
         // non-trapping blocker (e.g. a context menu) once the focused view has had
         // its chance and declined.
         is_escape_down && self.dismiss_topmost_overlay()
+    }
+
+    /// The index of the topmost overlay that traps focus. Every key goes to
+    /// that layer alone, so nothing beneath it — lower layers, the main tree —
+    /// can be reached from the keyboard.
+    pub(super) fn focus_trap_layer(&self) -> Option<usize> {
+        self.overlays.iter().rposition(|layer| layer.traps_focus)
     }
 
     fn handle_key_event_internal(
@@ -2587,10 +2540,6 @@ impl ViewTree {
 #[cfg(test)]
 #[path = "pointer_bubbling_tests.rs"]
 mod pointer_bubbling_tests;
-
-#[cfg(all(test, feature = "a11y"))]
-#[path = "a11y_action_tests.rs"]
-mod a11y_action_tests;
 
 #[cfg(test)]
 #[path = "hover_path_tests.rs"]

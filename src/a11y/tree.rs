@@ -16,18 +16,29 @@ use crate::layout::{Rect, ViewTree};
 /// `ViewId`-derived ids of unkeyed views (`ViewId`s count up from zero).
 const KEYED_NODE_BIT: u64 = 1 << 63;
 
-/// The AccessKit node id for a view.
+/// The node of the window every published tree hangs from. Clear of both id
+/// families: keyed ids carry [`KEYED_NODE_BIT`], and `ViewId`s count up from
+/// zero and never reach it.
+pub const WINDOW_NODE_ID: NodeId = NodeId(!KEYED_NODE_BIT);
+
+/// The AccessKit node id for a view of the main tree (`layer: None`) or of the
+/// overlay layer with that key.
 ///
 /// A keyed view's id comes from its key, so it is the same across rebuilds:
 /// a rebuild replaces every `ViewId`, and ids derived from those would renumber
 /// the whole tree each time — the screen reader would lose its place, and an
-/// action it sent for the old id would find nothing. Every view in a laid-out
-/// tree carries a key (explicit or positional), so the `ViewId` fallback only
-/// covers a view that was never added to a tree.
-pub fn node_id_for(view: &View) -> NodeId {
+/// action it sent for the old id would find nothing. The layer is part of the
+/// id because each tree scopes its own keys, and two nodes sharing an id make
+/// an update AccessKit rejects. Every view in a laid-out tree carries a key
+/// (explicit or positional), so the `ViewId` fallback only covers a view that
+/// was never added to a tree.
+pub fn node_id_for(layer: Option<&str>, view: &View) -> NodeId {
     match view.get_key() {
         Some(key) => {
             let mut hasher = crate::hash::FastHasher::default();
+            if let Some(layer) = layer {
+                layer.hash(&mut hasher);
+            }
             key.hash(&mut hasher);
             NodeId(hasher.finish() | KEYED_NODE_BIT)
         }
@@ -161,6 +172,14 @@ pub fn build_node(
     // Set value properties
     if let Some(value) = &attrs.value {
         node.set_value(value.clone());
+    } else if matches!(attrs.role, Role::Label | Role::StaticText) {
+        // A label's own text is its *value* to AccessKit, whose `label` means
+        // "what this node labels". Platforms read a label node's name from
+        // there (`label_comes_from_value`), so text published only as a label
+        // reaches a screen reader as an empty string.
+        if let Some(label) = &attrs.label {
+            node.set_value(label.clone());
+        }
     }
 
     if let Some(min) = attrs.value_min {
@@ -235,9 +254,17 @@ pub fn build_node(
 pub struct AccessibilityTreeBuilder {
     /// Mapping from ViewId to generated NodeId
     node_map: HashMap<ViewId, NodeId>,
-    /// The key each keyed node was built from, so an action request can be
-    /// resolved against whatever tree is current when it arrives.
-    node_keys: HashMap<NodeId, Cow<'static, str>>,
+    /// The layer and key each keyed node was built from, so an action request
+    /// can be resolved against whatever trees are current when it arrives.
+    node_keys: HashMap<NodeId, NodeKey>,
+}
+
+/// Where a keyed node's view is found again: its layer (`None` for the main
+/// tree) and its key within that layer's tree.
+#[derive(Debug, Clone)]
+struct NodeKey {
+    layer: Option<Cow<'static, str>>,
+    key: Cow<'static, str>,
 }
 
 impl AccessibilityTreeBuilder {
@@ -255,14 +282,16 @@ impl AccessibilityTreeBuilder {
         self.node_keys.clear();
     }
 
-    /// Gets the NodeId for a view, recording it (see [`node_id_for`]).
-    pub fn get_or_create_node_id(&mut self, view: &View) -> NodeId {
-        let node_id = node_id_for(view);
+    /// Gets the NodeId for a view of the main tree (`layer: None`) or of an
+    /// overlay layer, recording it (see [`node_id_for`]).
+    pub fn get_or_create_node_id(&mut self, layer: Option<&str>, view: &View) -> NodeId {
+        let node_id = node_id_for(layer, view);
         self.node_map.insert(view.id(), node_id);
         if let Some(key) = view.get_key() {
-            self.node_keys
-                .entry(node_id)
-                .or_insert_with(|| Cow::Owned(key.to_owned()));
+            self.node_keys.entry(node_id).or_insert_with(|| NodeKey {
+                layer: layer.map(|layer| Cow::Owned(layer.to_owned())),
+                key: Cow::Owned(key.to_owned()),
+            });
         }
         node_id
     }
@@ -277,12 +306,16 @@ impl AccessibilityTreeBuilder {
         &self.node_map
     }
 
-    /// Resolves an assistive technology's action request against `tree`.
+    /// Resolves an assistive technology's action request against `tree` and
+    /// its overlay layers.
     ///
-    /// The target is found by the key its node was built from, so a request
-    /// made against a tree that has since been rebuilt still reaches the view
-    /// that took the node's place. Returns `None` for another tree, a node no
-    /// longer present, or an action Lumina does not perform.
+    /// The target is found by the layer and key its node was built from, so a
+    /// request made against a tree that has since been rebuilt — as a
+    /// resolver's layers are every frame — still reaches the view that took the
+    /// node's place. Returns `None` for another tree, a node no longer present,
+    /// or an action Lumina does not perform. Whether the view is still within
+    /// reach is decided when the action is performed
+    /// ([`ViewTree::perform_accessibility_action`]).
     pub fn resolve_action(
         &self,
         tree: &ViewTree,
@@ -292,13 +325,22 @@ impl AccessibilityTreeBuilder {
             return None;
         }
         let view = match self.node_keys.get(&request.target_node) {
-            Some(key) => tree.find_view_by_key(key)?,
+            Some(NodeKey { layer, key }) => match layer {
+                Some(layer) => tree.overlay(layer)?.tree.find_view_by_key(key)?,
+                None => tree.find_view_by_key(key)?,
+            },
+            // Unkeyed views keep their ViewId, which no other tree shares.
             None => self
                 .node_map
                 .iter()
                 .find(|(_, node)| **node == request.target_node)
                 .map(|(view, _)| *view)
-                .filter(|view| tree.view_at(*view).is_some())?,
+                .filter(|view| {
+                    tree.view_at(*view).is_some()
+                        || tree
+                            .overlays()
+                            .any(|layer| layer.tree.view_at(*view).is_some())
+                })?,
         };
         match (request.action, &request.data) {
             (accesskit::Action::Click, _) => Some(AccessibilityAction::Click(view)),
@@ -349,7 +391,7 @@ impl AccessibilityTreeBuilder {
         bounds: Option<&Rect>,
         scale_factor: f64,
     ) -> Node {
-        let node_id = self.get_or_create_node_id(view);
+        let node_id = self.get_or_create_node_id(None, view);
         let mut node = build_node(attrs, children, bounds, scale_factor);
 
         if attrs.value.is_none() && !text.is_empty() {
@@ -386,7 +428,7 @@ impl Default for AccessibilityTreeBuilder {
 }
 
 /// Action requested by assistive technology, resolved to a view in the
-/// current tree. Performed by
+/// current tree or one of its overlay layers. Performed by
 /// [`ViewTree::perform_accessibility_action`](crate::layout::ViewTree::perform_accessibility_action).
 #[derive(Debug, Clone, PartialEq)]
 pub enum AccessibilityAction {
@@ -401,6 +443,15 @@ pub enum AccessibilityAction {
         /// New value
         value: String,
     },
+}
+
+impl AccessibilityAction {
+    /// The view the action is for.
+    pub fn target(&self) -> ViewId {
+        match self {
+            Self::Focus(view) | Self::Click(view) | Self::SetValue { view, .. } => *view,
+        }
+    }
 }
 
 /// Advertises the actions a view answers, which the node's attributes alone do
@@ -433,6 +484,30 @@ mod tests {
         );
     }
 
+    /// Static text reaches a screen reader through the node's value: AccessKit
+    /// reads a label node's platform name from there, not from `label`.
+    #[test]
+    fn a_labels_text_is_published_as_its_value() {
+        for role in [Role::Label, Role::StaticText] {
+            let attrs = AccessibilityAttrs::new().label("Status: Ready").role(role);
+            let node = build_node(&attrs, vec![], None, 1.0);
+            assert_eq!(node.value(), Some("Status: Ready"), "{role:?}");
+            assert_eq!(node.label(), Some("Status: Ready"), "{role:?}");
+        }
+
+        let described = AccessibilityAttrs::new()
+            .label("Volume")
+            .role(Role::Label)
+            .value("60%");
+        assert_eq!(
+            build_node(&described, vec![], None, 1.0).value(),
+            Some("60%")
+        );
+
+        let button = AccessibilityAttrs::new().label("Save").role(Role::Button);
+        assert_eq!(build_node(&button, vec![], None, 1.0).value(), None);
+    }
+
     #[test]
     fn node_builder_expanded_state() {
         let attrs = AccessibilityAttrs::new()
@@ -452,15 +527,38 @@ mod tests {
         let first = View::new().key("save");
         let second = View::new().key("save");
         assert_ne!(first.id(), second.id());
-        assert_eq!(node_id_for(&first), node_id_for(&second));
-        assert_ne!(node_id_for(&first), node_id_for(&View::new().key("open")));
+        assert_eq!(node_id_for(None, &first), node_id_for(None, &second));
+        assert_ne!(
+            node_id_for(None, &first),
+            node_id_for(None, &View::new().key("open"))
+        );
+    }
+
+    /// Each tree scopes its own keys, so the same key in an overlay layer is
+    /// another node — two nodes sharing an id make an update AccessKit rejects.
+    #[test]
+    fn a_layer_scopes_the_keys_it_repeats() {
+        let save = View::new().key("save");
+        assert_ne!(node_id_for(None, &save), node_id_for(Some("dialog"), &save));
+        assert_ne!(
+            node_id_for(Some("dialog"), &save),
+            node_id_for(Some("menu"), &save)
+        );
+        assert_eq!(
+            node_id_for(Some("dialog"), &save),
+            node_id_for(Some("dialog"), &View::new().key("save")),
+            "stable across the layer's rebuilds"
+        );
     }
 
     #[test]
     fn keyed_and_unkeyed_node_ids_never_meet() {
         let unkeyed = View::new();
-        assert_eq!(node_id_for(&unkeyed).0 & KEYED_NODE_BIT, 0);
-        assert_ne!(node_id_for(&View::new().key("a")).0 & KEYED_NODE_BIT, 0);
+        assert_eq!(node_id_for(None, &unkeyed).0 & KEYED_NODE_BIT, 0);
+        assert_ne!(
+            node_id_for(None, &View::new().key("a")).0 & KEYED_NODE_BIT,
+            0
+        );
     }
 
     #[test]
@@ -505,7 +603,7 @@ mod tests {
     fn builder_for(tree: &ViewTree) -> AccessibilityTreeBuilder {
         let mut builder = AccessibilityTreeBuilder::new();
         tree.for_each_view(|view| {
-            builder.get_or_create_node_id(view);
+            builder.get_or_create_node_id(None, view);
         });
         builder
     }
@@ -610,10 +708,10 @@ mod tests {
         let first = View::new().key("one");
         let second = View::new().key("two");
 
-        let node_id1 = builder.get_or_create_node_id(&first);
-        let node_id2 = builder.get_or_create_node_id(&second);
+        let node_id1 = builder.get_or_create_node_id(None, &first);
+        let node_id2 = builder.get_or_create_node_id(None, &second);
 
-        assert_eq!(builder.get_or_create_node_id(&first), node_id1);
+        assert_eq!(builder.get_or_create_node_id(None, &first), node_id1);
         assert_eq!(builder.node_id(first.id()), Some(node_id1));
         assert_ne!(node_id1, node_id2);
     }

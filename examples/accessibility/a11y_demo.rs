@@ -7,18 +7,25 @@
 //! 2. Use `Renderer::from_arc_window()` (it creates the adapter and shows the window)
 //! 3. Call `renderer.dispatch_event()` and `frame.animated_view_tree()` as usual
 //!
-//! Screen readers (VoiceOver, NVDA, Orca) will see labeled buttons and text.
+//! Screen readers (VoiceOver, NVDA, Orca) will see labeled buttons and text,
+//! including those of the overlay layer the Preferences button opens: a layer
+//! is published beside the main tree, and while it traps focus the tree
+//! beneath it is out of reach for the screen reader as it is for the keyboard.
 //!
 //! Controls:
 //! - Tab: Move focus between buttons
+//! - Space/Enter, or a screen reader's activation: press the focused button
 //! - Q/Escape: Quit
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use web_time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::{RenderError, SurfaceFailure};
+use lumina::layout::{OverlayLayer, RenderTransform};
 use lumina::{DecideInputs, FramePacer, Pace, Renderer, Role, Style, View, ViewTree};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -26,7 +33,30 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-fn build_ui() -> View {
+/// Whether the preferences dialog is open. The buttons write it; the frame
+/// loop turns it into an overlay layer.
+type DialogOpen = Rc<Cell<bool>>;
+
+fn button(label: &'static str, key: &'static str, background: Color) -> View {
+    View::new()
+        .text(label)
+        .font_size(16.0)
+        .text_color(Color::WHITE)
+        .label(label)
+        .role(Role::Button)
+        .key(key)
+        .focusable(true)
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(44.0)
+                .padding(12.0)
+                .background(background)
+                .corner_radius(8.0),
+        )
+}
+
+fn build_ui(dialog: &DialogOpen) -> View {
     View::new()
         .label("Accessibility Demo")
         .role(Role::Main)
@@ -55,41 +85,26 @@ fn build_ui() -> View {
                         .corner_radius(8.0),
                 ),
         )
+        .child(button(
+            "Submit Form",
+            "submit-btn",
+            Color::srgba(0.3, 0.6, 0.9, 1.0),
+        ))
+        .child(button(
+            "Cancel",
+            "cancel-btn",
+            Color::srgba(0.5, 0.5, 0.5, 1.0),
+        ))
         .child(
-            View::new()
-                .text("Submit Form")
-                .font_size(16.0)
-                .text_color(Color::WHITE)
-                .label("Submit Form")
-                .role(Role::Button)
-                .key("submit-btn")
-                .focusable(true)
-                .style(
-                    Style::new()
-                        .width(200.0)
-                        .height(44.0)
-                        .padding(12.0)
-                        .background(Color::srgba(0.3, 0.6, 0.9, 1.0))
-                        .corner_radius(8.0),
-                ),
-        )
-        .child(
-            View::new()
-                .text("Cancel")
-                .font_size(16.0)
-                .text_color(Color::WHITE)
-                .label("Cancel")
-                .role(Role::Button)
-                .key("cancel-btn")
-                .focusable(true)
-                .style(
-                    Style::new()
-                        .width(200.0)
-                        .height(44.0)
-                        .padding(12.0)
-                        .background(Color::srgba(0.5, 0.5, 0.5, 1.0))
-                        .corner_radius(8.0),
-                ),
+            button(
+                "Preferences",
+                "preferences-btn",
+                Color::srgba(0.35, 0.35, 0.45, 1.0),
+            )
+            .on_click({
+                let dialog = dialog.clone();
+                move || dialog.set(true)
+            }),
         )
         .child(
             View::new()
@@ -109,6 +124,76 @@ fn build_ui() -> View {
         )
 }
 
+/// The preferences dialog, laid out in its own tree as an overlay layer's
+/// content. Its own key scope: `close-btn` here is a different node from any
+/// key of the main tree.
+fn build_dialog(dialog: &DialogOpen) -> View {
+    View::new()
+        .label("Preferences")
+        .role(Role::Dialog)
+        .key("preferences-dialog")
+        .style(
+            Style::new()
+                .width_fraction(1.0)
+                .height_fraction(1.0)
+                .padding(20.0)
+                .gap(16.0)
+                .column()
+                .background(Color::srgba(0.18, 0.18, 0.24, 1.0))
+                .corner_radius(12.0),
+        )
+        .child(
+            View::new()
+                .text("Preferences")
+                .font_size(20.0)
+                .text_color(Color::WHITE)
+                .label("Preferences")
+                .role(Role::Heading { level: 2 })
+                .key("dialog-heading")
+                .style(Style::new().height(32.0)),
+        )
+        .child(
+            button("Close", "close-btn", Color::srgba(0.3, 0.6, 0.9, 1.0)).on_click({
+                let dialog = dialog.clone();
+                move || dialog.set(false)
+            }),
+        )
+}
+
+/// Opens or closes the preferences layer to match the flag the buttons write,
+/// returning whether it changed anything.
+///
+/// A manually-managed layer: it is laid out at its own box and placed by its
+/// tree transform, which is where its published bounds come from too.
+fn sync_dialog(tree: &mut ViewTree, dialog: &DialogOpen, viewport: (f32, f32)) -> bool {
+    const SIZE: (f32, f32) = (320.0, 180.0);
+    let live = tree
+        .overlay("preferences")
+        .is_some_and(|layer| !layer.is_closing);
+    match (dialog.get(), live) {
+        (true, false) => {
+            let Ok(mut content) = ViewTree::new(build_dialog(dialog)) else {
+                return false;
+            };
+            content.set_transform(RenderTransform::with_offset(
+                (viewport.0 - SIZE.0) / 2.0,
+                (viewport.1 - SIZE.1) / 2.0,
+            ));
+            tree.set_overlay(
+                OverlayLayer::new("preferences", content)
+                    .layout_size(SIZE.0, SIZE.1)
+                    .as_modal(0.5),
+            );
+            true
+        }
+        (false, true) => {
+            tree.close_overlay("preferences");
+            true
+        }
+        _ => false,
+    }
+}
+
 struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
@@ -118,6 +203,12 @@ struct App {
     /// which `AppLoop` cannot do — so it drives `FramePacer` directly to get
     /// the same idle suppression and hidden-window gating.
     pacer: Option<FramePacer>,
+    dialog: DialogOpen,
+    /// The visible-time stamp of the last frame, for the overlay spring's dt.
+    last_frame: f32,
+    /// Whether an overlay's entry or exit spring is still running, so the
+    /// pacer keeps frames coming until it settles.
+    animating: bool,
 }
 
 impl App {
@@ -127,6 +218,9 @@ impl App {
             renderer: None,
             view_tree: None,
             pacer: None,
+            dialog: Rc::new(Cell::new(false)),
+            last_frame: 0.0,
+            animating: false,
         }
     }
 }
@@ -159,7 +253,7 @@ impl ApplicationHandler for App {
         ))
         .expect("Failed to create renderer");
 
-        let view_tree = ViewTree::new(build_ui()).expect("Failed to create ViewTree");
+        let view_tree = ViewTree::new(build_ui(&self.dialog)).expect("Failed to create ViewTree");
 
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -168,7 +262,8 @@ impl ApplicationHandler for App {
 
         println!("Lumina A11y Demo");
         println!("Open Accessibility Inspector or a screen reader to see the view tree.");
-        println!("Press Tab to move focus, Q/Escape to quit.");
+        println!("Press Tab to move focus, Space to press, Q/Escape to quit.");
+        println!("Preferences opens an overlay layer that traps focus.");
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -203,6 +298,10 @@ impl ApplicationHandler for App {
             // Visible-time clock: frozen across any interval the window was
             // hidden, so nothing lurches on reveal.
             let time = pacer.time(now);
+            let dt = (time - self.last_frame).clamp(0.0, 0.1);
+            self.last_frame = time;
+            // Entry and exit springs: a settled exit drops the layer here.
+            self.animating = tree.update_overlay_animations(dt);
 
             let acquire = renderer.frame(
                 wgpu::Color {
@@ -235,20 +334,33 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(window), Some(pacer)) = (&self.window, &mut self.pacer) else {
+        let (Some(window), Some(pacer), Some(renderer), Some(tree)) = (
+            &self.window,
+            &mut self.pacer,
+            &self.renderer,
+            &mut self.view_tree,
+        ) else {
             return;
         };
-        // Input-driven demo: no continuous animation. The pacer renders on
-        // latched input/resize/reveal and otherwise sleeps.
+
+        // Buttons only write the flag; the layer is opened here, after the
+        // pass that wrote it — whether that was an input event or a screen
+        // reader's activation, which is performed inside the frame itself.
+        let opened_or_closed = sync_dialog(tree, &self.dialog, renderer.size());
+
+        // Input-driven demo apart from the overlay springs: the pacer renders
+        // on latched input/resize/reveal, and while a layer animates, and
+        // otherwise sleeps.
         let pace = pacer.decide(
             Instant::now(),
             DecideInputs {
-                animations_active: false,
+                animations_active: self.animating,
                 has_continuous: false,
                 external_deadline: None,
             },
         );
         match pace {
+            _ if opened_or_closed => window.request_redraw(),
             Pace::Render => window.request_redraw(),
             Pace::WakeAt(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
             Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),

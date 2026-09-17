@@ -54,6 +54,8 @@ mod timer;
 pub(crate) mod tree_helpers;
 mod types;
 mod view_tree;
+#[cfg(feature = "a11y")]
+mod view_tree_accessibility;
 mod view_tree_events;
 mod view_tree_hit_test;
 mod view_tree_render;

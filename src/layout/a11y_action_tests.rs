@@ -112,3 +112,110 @@ fn a_new_value_for_a_view_that_is_not_editable_does_nothing() {
     };
     assert!(!tree.perform_accessibility_action(&mut state, set));
 }
+
+/// A main tree with a `save` button, under an overlay layer `key` holding its
+/// own button of the same key — keys are scoped to their tree, so a layer can
+/// repeat one.
+fn with_overlay(clicks: &Rc<RefCell<Vec<&'static str>>>, traps_focus: bool) -> ViewTree {
+    let button = |name: &'static str| {
+        let clicks = clicks.clone();
+        View::new()
+            .key("save")
+            .role(Role::Button)
+            .style(Style::new().width(80.0).height(30.0))
+            .on_click(move || clicks.borrow_mut().push(name))
+    };
+    let mut tree = laid_out(button("main"));
+    let mut layer =
+        ViewTree::new(View::new().key("sheet").child(button("dialog"))).expect("layer tree");
+    layer.set_transform(crate::layout::RenderTransform::with_offset(100.0, 50.0));
+    tree.set_overlay(crate::layout::OverlayLayer::new("dialog", layer).traps_focus(traps_focus));
+    tree.compute_layout(400.0, 300.0).expect("layout");
+    tree
+}
+
+fn overlay_view(tree: &ViewTree, layer: &str, key: &str) -> crate::api::ViewId {
+    tree.overlay(layer)
+        .and_then(|layer| layer.tree.find_view_by_key(key))
+        .expect("overlay view")
+}
+
+#[test]
+fn activation_reaches_a_view_inside_an_overlay() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = with_overlay(&clicks, false);
+    let mut state = InteractionContext::new();
+
+    let save = overlay_view(&tree, "dialog", "save");
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Click(save)));
+
+    assert_eq!(*clicks.borrow(), ["dialog"]);
+}
+
+#[test]
+fn focus_moves_into_an_overlay_and_is_found_there() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = with_overlay(&clicks, true);
+    let mut state = InteractionContext::new();
+
+    let save = overlay_view(&tree, "dialog", "save");
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Focus(save)));
+
+    assert_eq!(state.focused(), Some("save"));
+    assert_eq!(
+        tree.accessibility_focus(&state),
+        Some(save),
+        "the focused key names the overlay's view, not the main tree's"
+    );
+}
+
+/// A focus-trapping layer takes every key, so nothing beneath it is reachable
+/// by keyboard; a screen reader acting there would reach what the user
+/// cannot.
+#[test]
+fn nothing_beneath_a_focus_trap_can_be_acted_on() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = with_overlay(&clicks, true);
+    let mut state = InteractionContext::new();
+    let main_save = tree.find_view_by_key("save").expect("main save");
+
+    assert!(!tree.perform_accessibility_action(&mut state, AccessibilityAction::Click(main_save)));
+    assert!(!tree.perform_accessibility_action(&mut state, AccessibilityAction::Focus(main_save)));
+
+    assert!(clicks.borrow().is_empty());
+    assert_eq!(state.focused(), None);
+}
+
+#[test]
+fn without_a_focus_trap_the_main_tree_stays_reachable() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = with_overlay(&clicks, false);
+    let mut state = InteractionContext::new();
+    let main_save = tree.find_view_by_key("save").expect("main save");
+
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Click(main_save)));
+    assert_eq!(*clicks.borrow(), ["main"]);
+
+    state.set_focused(Some(std::borrow::Cow::Borrowed("save")));
+    assert_eq!(
+        tree.accessibility_focus(&state),
+        Some(main_save),
+        "keys go to the main tree, so its view is the one focused"
+    );
+}
+
+/// Focus a press gave a view in a layer that does not trap it is still that
+/// view's, when the tree keys go to holds no such key.
+#[test]
+fn focus_in_a_layer_without_a_trap_is_found_there() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let tree = with_overlay(&clicks, false);
+    let mut state = InteractionContext::new();
+
+    state.set_focused(Some(std::borrow::Cow::Borrowed("sheet")));
+
+    assert_eq!(
+        tree.accessibility_focus(&state),
+        Some(overlay_view(&tree, "dialog", "sheet"))
+    );
+}

@@ -187,10 +187,13 @@ queues each one and asks the window for a redraw. The next animated frame, on ei
 (`animated_view_tree`, `animated_clipped_view_tree`), drains the queue after layout, performs each
 action, and then publishes the tree (`Frame::sync_accessibility`).
 
-- **Node ids come from view keys** (`node_id_for`), so they survive the rebuilds that replace every
-  `ViewId`. A request resolves by that key against the current tree, so a request sent against a
-  tree that has since rebuilt still reaches the view in its place. A request for a node no longer
-  present is dropped. The tree is re-sent after input and after any rebuild.
+- **Node ids come from view keys** (`node_id_for`), scoped by the layer the view belongs to, so they
+  survive the rebuilds that replace every `ViewId` and two trees can repeat a key without colliding
+  (AccessKit rejects an update whose nodes share an id). A request resolves by that layer and key
+  against the current trees, so a request sent against a tree that has since rebuilt — as a
+  resolver's layers are every frame — still reaches the view in its place. A request for a node no
+  longer present is dropped. The tree is re-sent after input, after any rebuild, and every frame a
+  layer is open (a resolver builds its layers afresh, so no counter can say whether they changed).
 - **Nodes advertise what they answer** (`advertise_actions`): Click for a view with `on_click`,
   Focus for a view `is_view_focusable` accepts, and SetValue for editable attributes. Screen
   readers offer only advertised actions.
@@ -198,8 +201,21 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
   (`dispatch_click`, bubbling); Focus moves focus with the ring shown, only to a view that takes
   focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the view's attributes report.
 
-Overlay trees are not part of the published tree yet, so their views can be neither read nor
-activated by a screen reader.
+**Overlay layers are published beside the main tree** (`ViewTree::accessible_trees`). One window
+node is the published root; the main tree and each layer hang from it in paint order, each at its
+window position (a layer's own bounds come through its tree transform). A layer is not a child of
+the view that opened it, as a document's popups are not children of their trigger.
+
+A screen reader stands in for the keyboard, so it reaches what the keyboard reaches: every key goes
+to the topmost focus-trapping layer, so that layer and those above it are published and everything
+beneath — lower layers, the main tree — is left out and refuses actions. Without a trap in play,
+every layer and the main tree are reachable. The focused view is reported by
+`ViewTree::accessibility_focus`, which looks the focused key up where keys go first, then in the
+other reachable layers, where a press can also have put focus.
+
+A view's static text is published as the node's **value**, not only its label: AccessKit reads a
+label node's platform name from the value (`label_comes_from_value`), so text carried only as a
+label reaches Orca as an empty string.
 
 ## Tests
 
@@ -207,8 +223,9 @@ activated by a screen reader.
 - Scroll walk, latch, containment, pan stop: `src/layout/scroll_chaining_tests.rs`
 - Hover path, enter/leave order, reveal, cursor: `src/layout/hover_path_tests.rs`
 - Key bubbling, activation, IME: `src/layout/key_bubbling_tests.rs`
-- Assistive technology actions: `src/layout/a11y_action_tests.rs`; node ids, resolution and
-  advertising in `src/a11y/tree.rs` and `src/a11y/bridge.rs`
+- Assistive technology actions, including into and beneath overlay layers:
+  `src/layout/a11y_action_tests.rs`; node ids, resolution, advertising and what each layer publishes
+  in `src/a11y/tree.rs` and `src/a11y/bridge.rs`
 
 The design record, with the prior art and the decisions behind each rule, is
 `docs/completed/POINTER_BUBBLING_PLAN.md`.

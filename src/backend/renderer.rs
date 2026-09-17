@@ -3239,11 +3239,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 }
                 bridge.mark_dirty();
             }
-            let focused = self
-                .renderer
-                .interaction_state
-                .focused()
-                .and_then(|key| tree.find_view_by_key(key));
+            let focused = tree.accessibility_focus(&self.renderer.interaction_state);
             bridge.update(tree, focused);
         }
     }
