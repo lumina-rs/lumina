@@ -85,6 +85,26 @@ pub enum Live {
     Assertive,
 }
 
+/// What a control opens when it is activated, announced with its label so a
+/// reader knows a menu is coming rather than an action being taken.
+///
+/// Mirrors [`accesskit::HasPopup`] and ARIA's `aria-haspopup`, whose values
+/// are the same: a trigger says what *kind* of thing appears, not merely that
+/// something does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HasPopup {
+    /// A menu of commands or choices — a menu button, a select's trigger.
+    Menu,
+    /// A list of options to pick from.
+    Listbox,
+    /// A tree of options.
+    Tree,
+    /// A grid of options.
+    Grid,
+    /// A dialog.
+    Dialog,
+}
+
 /// Accessibility attributes for a view.
 ///
 /// These attributes provide semantic information for screen readers
@@ -173,6 +193,10 @@ pub struct AccessibilityAttrs {
     ///
     /// Screen readers announce this when the field has no value.
     pub placeholder: Option<String>,
+
+    /// What opens when this control is activated, if anything — see
+    /// [`HasPopup`].
+    pub has_popup: Option<HasPopup>,
 
     /// Whether the field's text is obscured — a password.
     ///
@@ -332,6 +356,12 @@ impl AccessibilityAttrs {
     /// Screen readers announce this when the field is empty.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Declares what opens when this control is activated — see [`HasPopup`].
+    pub fn has_popup(mut self, popup: HasPopup) -> Self {
+        self.has_popup = Some(popup);
         self
     }
 

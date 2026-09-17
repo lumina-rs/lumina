@@ -28,7 +28,7 @@
 
 use web_sys::{Document, Element};
 
-use crate::a11y::node::{AccessibilityAttrs, Live, Role};
+use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role};
 
 /// Error type for web accessibility operations.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -110,6 +110,18 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         Role::ColorWell => "button",
         // The ARIA disclosure pattern is a button carrying aria-expanded.
         Role::DisclosureTriangle => "button",
+    }
+}
+
+/// Converts a Lumina [`HasPopup`] to its `aria-haspopup` value, which takes
+/// the same set of kinds.
+pub fn has_popup_to_aria_string(popup: HasPopup) -> &'static str {
+    match popup {
+        HasPopup::Menu => "menu",
+        HasPopup::Listbox => "listbox",
+        HasPopup::Tree => "tree",
+        HasPopup::Grid => "grid",
+        HasPopup::Dialog => "dialog",
     }
 }
 
@@ -393,6 +405,11 @@ impl WebAccessibilityBridge {
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-required".to_string()))?;
         }
 
+        if let Some(popup) = attrs.has_popup {
+            elem.set_attribute("aria-haspopup", has_popup_to_aria_string(popup))
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-haspopup".to_string()))?;
+        }
+
         if let Some(shortcut) = &attrs.keyboard_shortcut {
             elem.set_attribute("aria-keyshortcuts", shortcut)
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-keyshortcuts".to_string()))?;
@@ -586,6 +603,38 @@ mod tests {
                 role
             );
         }
+    }
+
+    /// `aria-haspopup` takes the same kinds AccessKit does, so a trigger says
+    /// the same thing on both targets.
+    #[wasm_bindgen_test]
+    fn has_popup_to_aria_string_all_values() {
+        assert_eq!(has_popup_to_aria_string(HasPopup::Menu), "menu");
+        assert_eq!(has_popup_to_aria_string(HasPopup::Listbox), "listbox");
+        assert_eq!(has_popup_to_aria_string(HasPopup::Tree), "tree");
+        assert_eq!(has_popup_to_aria_string(HasPopup::Grid), "grid");
+        assert_eq!(has_popup_to_aria_string(HasPopup::Dialog), "dialog");
+    }
+
+    /// A trigger's popup kind reaches the DOM as `aria-haspopup`.
+    #[wasm_bindgen_test]
+    fn bridge_sets_has_popup() {
+        let container = create_test_container("haspopup-test");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::Button)
+            .label("Theme")
+            .has_popup(HasPopup::Menu);
+        bridge.sync(&[attrs]).unwrap();
+
+        let element = container.first_element_child().expect("one node");
+        assert_eq!(
+            element.get_attribute("aria-haspopup").as_deref(),
+            Some("menu")
+        );
+
+        cleanup_container(&container);
     }
 
     #[wasm_bindgen_test]

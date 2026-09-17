@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use crate::a11y::node::{AccessibilityAttrs, Live, Role};
+use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role};
 use crate::api::{View, ViewId};
 use crate::layout::{Rect, ViewTree};
 
@@ -19,6 +19,9 @@ const KEYED_NODE_BIT: u64 = 1 << 63;
 /// The node of the window every published tree hangs from. Clear of both id
 /// families: keyed ids carry [`KEYED_NODE_BIT`], and `ViewId`s count up from
 /// zero and never reach it.
+// Read by the AccessKit bridge, which is native-only; the web ARIA bridge
+// takes a flat attribute list and publishes no layers yet.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const WINDOW_NODE_ID: NodeId = NodeId(!KEYED_NODE_BIT);
 
 /// The AccessKit node id for a view of the main tree (`layer: None`) or of the
@@ -92,6 +95,17 @@ pub fn convert_text_field_role(multiline: bool, password: bool) -> AkRole {
         (true, _) => AkRole::PasswordInput,
         (false, true) => AkRole::MultilineTextInput,
         (false, false) => AkRole::TextInput,
+    }
+}
+
+/// Converts a Lumina popup kind to AccessKit's.
+pub fn convert_has_popup(popup: HasPopup) -> accesskit::HasPopup {
+    match popup {
+        HasPopup::Menu => accesskit::HasPopup::Menu,
+        HasPopup::Listbox => accesskit::HasPopup::Listbox,
+        HasPopup::Tree => accesskit::HasPopup::Tree,
+        HasPopup::Grid => accesskit::HasPopup::Grid,
+        HasPopup::Dialog => accesskit::HasPopup::Dialog,
     }
 }
 
@@ -217,6 +231,10 @@ pub fn build_node(
 
     if attrs.required {
         node.set_required();
+    }
+
+    if let Some(popup) = attrs.has_popup {
+        node.set_has_popup(convert_has_popup(popup));
     }
 
     if let Some(shortcut) = &attrs.keyboard_shortcut {
@@ -518,6 +536,24 @@ mod tests {
         assert_eq!(
             convert_role(Role::DisclosureTriangle),
             AkRole::DisclosureTriangle
+        );
+    }
+
+    /// A trigger says what kind of thing it opens, so a reader hears "menu
+    /// button" rather than "button".
+    #[test]
+    fn a_trigger_publishes_what_it_opens() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::Button)
+            .label("Theme")
+            .has_popup(HasPopup::Menu);
+
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.has_popup(), Some(accesskit::HasPopup::Menu));
+        assert_eq!(
+            build_node(&AccessibilityAttrs::new(), vec![], None, 1.0).has_popup(),
+            None
         );
     }
 

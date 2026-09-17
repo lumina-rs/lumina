@@ -2091,6 +2091,18 @@ impl View {
         self
     }
 
+    /// Declares what opens when this control is activated — a menu button or
+    /// a select trigger opens a [`Menu`](crate::a11y::HasPopup::Menu).
+    ///
+    /// Maps to AccessKit's has-popup property and `aria-haspopup` on web.
+    /// Without it a screen reader announces a menu button as a plain button,
+    /// so a reader cannot tell an action from a list of choices.
+    #[inline]
+    pub fn a11y_has_popup(mut self, popup: crate::a11y::HasPopup) -> Self {
+        self.a11y.has_popup = Some(popup);
+        self
+    }
+
     /// Reports the keyboard shortcut that performs this control's action, so
     /// assistive technologies can announce it with the label.
     #[inline]

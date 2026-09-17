@@ -63,7 +63,7 @@ mod web;
 pub use announcer::TextAnnouncer;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use bridge::AccessibilityBridge;
-pub use node::{AccessibilityAttrs, Live, Role};
+pub use node::{AccessibilityAttrs, HasPopup, Live, Role};
 #[cfg(feature = "a11y")]
 pub use tree::{
     AccessibilityAction, AccessibilityTreeBuilder, advertise_actions, build_node, convert_live,
@@ -72,5 +72,6 @@ pub use tree::{
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
+    WebA11yError, WebA11yResult, WebAccessibilityBridge, has_popup_to_aria_string,
+    live_to_aria_string, role_to_aria_string,
 };
