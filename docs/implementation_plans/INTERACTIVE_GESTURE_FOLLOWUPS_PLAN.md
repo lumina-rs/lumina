@@ -284,6 +284,9 @@ flip beside `trailing_sign`).
 
 ## 7. Nested scroll chaining (continuation of §2)
 
+> **Moved:** built as stage 2 of [`POINTER_BUBBLING_PLAN.md`](POINTER_BUBBLING_PLAN.md), on its
+> hit-path walker. The direction below is unchanged.
+
 **Problem:** `deliver_scroll_internal` stops at the *first* scrollable
 ancestor. When that scroller declines — pinned at the edge the drag pushes
 toward — the event goes nowhere, so an inner list at its top cannot scroll
