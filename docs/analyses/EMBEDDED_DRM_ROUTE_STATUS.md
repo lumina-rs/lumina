@@ -75,6 +75,8 @@ GLES 2.
 
 ## Related documents
 
+- `docs/implementation_plans/DRM_SESSION_HOTPLUG_KEYMAP_PLAN.md` — the plan for
+  open items 5, 7 and 8, and a deadline for `wait_for_flip`.
 - `docs/analyses/USER_STORY_API_AUDIT.md` — Story 5 rows link back here.
 - `docs/reference/CROSS_COMPILATION.md` — build and deploy steps.
 - `docs/reference/BUILDROOT_INTEGRATION.md` — Pi 4 image configuration.
