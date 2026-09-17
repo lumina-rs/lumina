@@ -181,4 +181,4 @@ never reaches a pane's shortcuts.
 - Key bubbling, activation, IME: `src/layout/key_bubbling_tests.rs`
 
 The design record, with the prior art and the decisions behind each rule, is
-`POINTER_BUBBLING_PLAN.md`.
+`docs/completed/POINTER_BUBBLING_PLAN.md`.

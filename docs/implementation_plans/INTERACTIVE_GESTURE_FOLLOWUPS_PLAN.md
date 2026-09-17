@@ -284,7 +284,7 @@ flip beside `trailing_sign`).
 
 ## 7. Nested scroll chaining (continuation of §2)
 
-> **Built** as stage 2 of [`POINTER_BUBBLING_PLAN.md`](POINTER_BUBBLING_PLAN.md), on its hit-path
+> **Built** as stage 2 of [`POINTER_BUBBLING_PLAN.md`](../completed/POINTER_BUBBLING_PLAN.md), on its hit-path
 > walker, with two refinements recorded there: a gesture latches onto the scroller that takes it
 > (chaining happens between gestures, not mid-fling), and `overscroll-behavior: contain` is
 > `Style::contain_scroll`. The problem statement below is kept as the reason.

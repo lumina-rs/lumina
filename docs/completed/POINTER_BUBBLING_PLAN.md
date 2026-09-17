@@ -1,8 +1,8 @@
 # Pointer Bubbling
 
-> **Status:** IMPLEMENTED, all five stages. Decisions 1–5 settled 2026-09-16, 6–7 on
-> 2026-09-17. The system as built is documented in `docs/reference/EVENT_DISPATCH.md`; this plan
-> moves to `docs/completed/` when the work merges.
+> **Status:** COMPLETE — landed on `main` 2026-09-17 (branch `pointer-bubbling`, with its
+> lumina-ui and lumina-builder counterparts). Decisions 1–5 settled 2026-09-16, 6–7 on 2026-09-17.
+> The system as built is documented in `docs/reference/EVENT_DISPATCH.md`.
 > **Goal:** an event the view under the pointer does not handle reaches the ancestors that do.
 > A tooltip, a hover style or a label never takes a click from the row it sits in. A press focuses
 > the nearest focusable view, not whatever it hit.
