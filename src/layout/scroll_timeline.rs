@@ -309,6 +309,36 @@ mod tests {
             .unwrap_or_else(|| panic!("{key} has no progress"))
     }
 
+    /// A timeline needs no key and no interactivity: every view in a tree is
+    /// auto-keyed, and progress is kept by that key. (The plan's D9 made a
+    /// timeline count as interactive so auto-keys would reach it; they reach
+    /// every view regardless, and interactivity now decides hover.)
+    #[test]
+    fn a_plain_unkeyed_view_carries_a_timeline() {
+        let mut tree = page(&|k, view| {
+            if k == "box1" {
+                // Drop the fixture's key so only the auto-key remains.
+                let mut view = view.scroll_timeline(ScrollTimeline::scroll());
+                view.key = None;
+                view
+            } else {
+                view
+            }
+        });
+        let mut state = InteractionContext::new();
+        let mut timeline_key = None;
+        tree.for_each_view(|v| {
+            if v.has_scroll_timeline() {
+                assert!(!v.is_interactive(), "a timeline alone is not interactive");
+                timeline_key = v.get_key().map(str::to_owned);
+            }
+        });
+        let key = timeline_key.expect("the timeline view is auto-keyed");
+        assert!(key.starts_with("__"), "an auto-key, got {key}");
+
+        assert!(near(progress_at(&mut tree, &mut state, &key, 350.0), 0.5));
+    }
+
     #[test]
     fn entry_progress_follows_the_content_translate() {
         let mut tree = page(&only("box2", ScrollTimeline::view(ViewRange::Entry)));

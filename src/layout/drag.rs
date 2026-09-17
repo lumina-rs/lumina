@@ -42,6 +42,9 @@ pub(crate) struct DragInteraction {
     phase: Phase,
     /// The drop target currently under the cursor (if any, and if it accepts the payload).
     current_target: Option<ViewId>,
+    /// Whether arming the drag is what captured the pointer. A source that
+    /// captured on its own press keeps that capture if the drag is declined.
+    took_capture: bool,
 }
 
 /// Internal phase — not exposed publicly. [`DragState`] is the public enum.
@@ -61,9 +64,10 @@ enum Phase {
 #[derive(Debug)]
 pub(crate) enum DragAction {
     /// Drag just activated (threshold exceeded). ViewTree should:
-    /// - Fire the source's `on_drag_start` callback (if any)
+    /// - Ask the source's `on_drag_start` (if any) whether the drag may start,
+    ///   before executing the rest of the batch, and drop the drag if not
     /// - Set the cursor to `Grabbing`
-    Activated { source_id: ViewId },
+    Activated,
     /// Cursor moved during an active drag. ViewTree should update cursor.
     Moved {
         /// Current drop target (None if not over a valid target).
@@ -98,6 +102,18 @@ pub(crate) enum DragAction {
 
 impl DragInteraction {
     /// Creates a new drag interaction in the Pending phase.
+    /// Records that arming this drag captured the pointer.
+    pub(crate) fn taking_capture(mut self, took: bool) -> Self {
+        self.took_capture = took;
+        self
+    }
+
+    /// Whether arming this drag captured the pointer (see
+    /// [`taking_capture`](Self::taking_capture)).
+    pub(crate) fn took_capture(&self) -> bool {
+        self.took_capture
+    }
+
     pub(crate) fn new(
         source_id: ViewId,
         data: DragData,
@@ -121,6 +137,7 @@ impl DragInteraction {
             threshold,
             phase: Phase::Pending,
             current_target: None,
+            took_capture: false,
         }
     }
 
@@ -204,9 +221,7 @@ impl DragInteraction {
                         "DragInteraction — threshold exceeded, activating"
                     );
                     self.phase = Phase::Active;
-                    actions.push(DragAction::Activated {
-                        source_id: self.source_id,
-                    });
+                    actions.push(DragAction::Activated);
                     // Fall through to target tracking below
                 } else {
                     return actions;
@@ -332,7 +347,7 @@ mod tests {
 
         // Should have Activated + Moved
         assert!(actions.len() >= 2);
-        assert!(matches!(actions[0], DragAction::Activated { .. }));
+        assert!(matches!(actions[0], DragAction::Activated));
         assert!(matches!(actions.last().unwrap(), DragAction::Moved { .. }));
     }
 
@@ -533,9 +548,7 @@ mod tests {
         let actions = di.handle_move(106.0, 100.0, Some(ViewId(5)));
         assert_eq!(di.phase(), DragState::Active);
 
-        let has_activated = actions
-            .iter()
-            .any(|a| matches!(a, DragAction::Activated { .. }));
+        let has_activated = actions.iter().any(|a| matches!(a, DragAction::Activated));
         let has_entered = actions.iter().any(
             |a| matches!(a, DragAction::EnteredTarget { target_id } if *target_id == ViewId(5)),
         );

@@ -91,8 +91,8 @@ enters, leaves deepest first and enters outermost first, so a handler pair that 
 and cancels on enter sees a crossing between two views as schedule-then-cancel.
 
 A move into another tree (an overlay) fires the leaves of the whole old path in whichever tree owns
-it, at any overlay depth, before the new tree enters. A blocking overlay clears hover without firing
-leaves.
+it, at any overlay depth, before the new tree enters. A blocking overlay fires the leaves of what was
+hovered under it, on the move that reaches it or on a press or release that arrives without one.
 
 Every hovered view with `reveal_color` tracks the pointer.
 
@@ -114,6 +114,13 @@ A drag arms only on the press owner, if it is a drag source, and only for the pr
 button inside a draggable row clicks, and the row's label drags the row. The drop target is the
 first view on the hit path, outside the source's own subtree, whose `DropTarget` accepts the
 payload, so a drop on a label inside a drop zone reaches the zone.
+
+`on_drag_start` runs when the pointer crosses the drag threshold, before that move enters any target.
+Returning `Propagate` declines the drag, as cancelling DOM `dragstart` does: there is no drag, the
+capture the drag took is released (a capture the source took on its own press stays), the move is
+dispatched as an ordinary move, and the release clicks as usual. On touch, a pending drag has
+already claimed the gesture from the scroll and pan arbitration, so a declined drag continues as a
+press there too.
 
 ## Pan gestures
 

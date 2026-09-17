@@ -224,6 +224,51 @@ fn the_cursor_inherits_from_the_nearest_ancestor_that_sets_one() {
     assert_eq!(tree.hovered_cursor(&state), CursorStyle::Default);
 }
 
+/// A modal that blocks the pointer: a small blocking layer, so the point
+/// the tests use (inside the row, outside the layer) is swallowed by it.
+fn blocking_modal() -> OverlayLayer {
+    let content = View::new().style(sized(10.0, 10.0));
+    let mut overlay_tree = ViewTree::new(content).expect("overlay tree");
+    overlay_tree
+        .compute_layout(10.0, 10.0)
+        .expect("overlay layout");
+    OverlayLayer::new("modal", overlay_tree).blocks_pointer(true)
+}
+
+#[test]
+fn a_blocking_overlay_leaves_what_was_hovered_under_it() {
+    let log = Log::default();
+    let mut tree = row_with_buttons(&log);
+    let mut state = InteractionContext::new();
+    move_to(&mut tree, &mut state, 75.0, 25.0);
+    tree.set_overlay(blocking_modal());
+    log.clear();
+
+    move_to(&mut tree, &mut state, 80.0, 25.0);
+
+    assert_eq!(log.entries(), ["leave b", "leave row"]);
+    assert_eq!(state.hovered(), None);
+}
+
+#[test]
+fn a_press_on_a_blocking_overlay_leaves_what_was_hovered_without_a_move() {
+    let log = Log::default();
+    let mut tree = row_with_buttons(&log);
+    let mut state = InteractionContext::new();
+    move_to(&mut tree, &mut state, 75.0, 25.0);
+    tree.set_overlay(blocking_modal());
+    log.clear();
+
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(75.0, 25.0),
+        PointerEventKind::Down,
+    );
+
+    assert_eq!(log.entries(), ["leave b", "leave row"]);
+    assert_eq!(state.hovered(), None);
+}
+
 #[test]
 fn moving_into_an_overlay_leaves_the_whole_path_behind() {
     let log = Log::default();

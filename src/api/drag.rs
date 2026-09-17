@@ -313,16 +313,17 @@ impl DragConfig {
         }
     }
 
-    /// Fires the `on_drag_start` handler with this config's source data.
+    /// Fires the `on_drag_start` handler with this config's source data and
+    /// returns whether the drag may start: `false` only when the handler
+    /// returns [`EventResult::Propagate`].
     ///
-    /// No-op if either `on_drag_start` is unset or no `source` is present
-    /// (an empty handler slot on a view that isn't a drag source is a
-    /// malformed-but-tolerated state).
-    pub(crate) fn fire_on_drag_start(&self) {
-        if let Some(ref handler) = self.on_drag_start
-            && let Some(source) = &self.source
-        {
-            let _ = handler(&source.data);
+    /// Without a handler, or without a `source` (an empty handler slot on a
+    /// view that isn't a drag source is a malformed-but-tolerated state), the
+    /// drag starts.
+    pub(crate) fn fire_on_drag_start(&self) -> bool {
+        match (&self.on_drag_start, &self.source) {
+            (Some(handler), Some(source)) => handler(&source.data) != EventResult::Propagate,
+            _ => true,
         }
     }
 

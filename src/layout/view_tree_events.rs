@@ -658,7 +658,11 @@ impl ViewTree {
             }
 
             if blocks_pointer {
-                // Clear hover in external state
+                // Nothing under a blocking layer stays hovered. A move has
+                // already released it above; a press or release that arrives
+                // without one (a touch tap) releases it here.
+                let path = state.hover_path().to_vec();
+                self.leave_hover_path(state, &path, &event);
                 state.set_hovered(None::<&str>);
                 return true;
             }
@@ -721,22 +725,28 @@ impl ViewTree {
 
         // The tree this move routes to resolves its own transitions, leave
         // included, so hand it over untouched.
+        enum Keeper {
+            Layer(usize),
+            Main,
+            /// Swallowed by a blocking layer: no tree keeps the hover.
+            Blocked,
+        }
         let keeper = (0..self.overlays.len())
             .rev()
             .find_map(|i| {
                 if self.layer_takes_pointer(i, event.x, event.y) {
-                    Some(Some(i))
+                    Some(Keeper::Layer(i))
                 } else if self.overlays[i].blocks_pointer {
-                    // Swallowed by a blocking layer: no tree keeps the hover.
-                    Some(None)
+                    Some(Keeper::Blocked)
                 } else {
                     None
                 }
             })
-            .unwrap_or(None);
+            .unwrap_or(Keeper::Main);
         let keeper_owns = match keeper {
-            Some(i) => self.overlays[i].tree.find_view_by_key(&old_key).is_some(),
-            None => self.find_view_by_key(&old_key).is_some(),
+            Keeper::Layer(i) => self.overlays[i].tree.find_view_by_key(&old_key).is_some(),
+            Keeper::Main => self.find_view_by_key(&old_key).is_some(),
+            Keeper::Blocked => false,
         };
         if keeper_owns {
             return;
@@ -897,9 +907,11 @@ impl ViewTree {
             let data = source.data.clone();
             let threshold = source.threshold;
 
-            self.drag_interaction = Some(super::drag::DragInteraction::new(
-                owner, data, event.x, event.y, threshold,
-            ));
+            let took_capture = self.captured_view != Some(owner);
+            self.drag_interaction = Some(
+                super::drag::DragInteraction::new(owner, data, event.x, event.y, threshold)
+                    .taking_capture(took_capture),
+            );
             self.captured_view = Some(owner);
         }
 
@@ -1199,9 +1211,12 @@ impl ViewTree {
             return handled;
         }
 
-        // If a drag interaction is active, drive the state machine instead of normal move handling
-        if self.drag_interaction.is_some() {
-            return self.handle_drag_move(state, event.x, event.y);
+        // A drag in flight drives its state machine instead of normal move
+        // handling; one its source declined falls through to it.
+        if self.drag_interaction.is_some()
+            && let Some(handled) = self.handle_drag_move(state, event.x, event.y)
+        {
+            return handled;
         }
 
         let hit = hit_path(self, event.x, event.y);
@@ -2028,18 +2043,40 @@ impl ViewTree {
     }
 
     /// Handle pointer move during a drag operation.
-    fn handle_drag_move(&mut self, state: &mut super::InteractionContext, x: f32, y: f32) -> bool {
+    ///
+    /// Returns `None` when the move crossed the threshold and the source's
+    /// `on_drag_start` declined: there is no drag, the press goes on as an
+    /// ordinary press (as a cancelled DOM `dragstart` does), and the move is
+    /// the caller's to dispatch normally.
+    fn handle_drag_move(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+    ) -> Option<bool> {
         let target = self.find_drop_target_at(x, y);
 
         // Drive the state machine (take and put back to satisfy borrow checker)
-        let Some(mut drag) = self.drag_interaction.take() else {
-            return false;
-        };
+        let mut drag = self.drag_interaction.take()?;
         let actions = drag.handle_move(x, y, target);
-        self.drag_interaction = Some(drag);
 
+        // The start is decided before any of this move's actions run, so a
+        // declined drag never enters a target or changes the cursor.
+        if matches!(actions.first(), Some(super::drag::DragAction::Activated))
+            && !self
+                .view_at(drag.source_id())
+                .and_then(|v| v.drag_config())
+                .is_none_or(|dc| dc.fire_on_drag_start())
+        {
+            if drag.took_capture() {
+                self.captured_view = None;
+            }
+            return None;
+        }
+
+        self.drag_interaction = Some(drag);
         self.execute_drag_actions(state, actions);
-        true
+        Some(true)
     }
 
     /// Handle pointer up during a drag operation.
@@ -2111,13 +2148,9 @@ impl ViewTree {
 
         for action in actions {
             match action {
-                DragAction::Activated { source_id, .. } => {
-                    // Fire on_drag_start callback on the source view
-                    if let Some(view) = self.view_at(source_id)
-                        && let Some(dc) = view.drag_config()
-                    {
-                        dc.fire_on_drag_start();
-                    }
+                DragAction::Activated => {
+                    // `on_drag_start` already ran and accepted, in
+                    // `handle_drag_move`, before any action executed.
                     // Cursor change to Grabbing is handled by the cursor system
                     // via the interaction state — the source view's cursor will
                     // remain as set, but the framework can override via CursorStyle.

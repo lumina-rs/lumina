@@ -581,6 +581,70 @@ fn a_drag_over_its_own_subtree_finds_no_target_in_it() {
     assert!(!log.contains("source"));
 }
 
+/// A source whose `on_drag_start` returns `Propagate` declines the drag at
+/// its threshold: nothing is dragged, no zone is entered, and the press goes
+/// on as an ordinary press that clicks on release.
+#[test]
+fn a_declined_drag_start_leaves_an_ordinary_press() {
+    let log = Log::default();
+    let start_log = log.clone();
+    let click_log = log.clone();
+    let enter_log = log.clone();
+    let move_log = log.clone();
+    let source = View::new()
+        .key("source")
+        .style(sized(200.0, 50.0))
+        .draggable(DragData::new("payload"))
+        .on_drag_start(move |_| {
+            start_log.push("start");
+            EventResult::Propagate
+        })
+        .on_pointer_move(move |_| {
+            move_log.push("move");
+            EventResult::Propagate
+        })
+        .on_click(move || click_log.push("click"));
+    let zone = View::new()
+        .key("zone")
+        .style(sized(200.0, 50.0))
+        .drop_target(|_| true)
+        .on_drag_enter(move |_| {
+            enter_log.push("enter");
+            EventResult::Consume
+        });
+    let mut tree = tree_of(vec![source, zone]);
+    let mut state = InteractionContext::new();
+
+    press(&mut tree, &mut state, 10.0, 10.0);
+    move_to(&mut tree, &mut state, 40.0, 10.0);
+    assert_eq!(tree.drag_phase(), DragState::Idle);
+    assert_eq!(tree.captured(), None, "the drag's capture is released");
+    release(&mut tree, &mut state, 40.0, 10.0);
+
+    assert_eq!(log.entries(), ["start", "move", "click"]);
+}
+
+/// A source that captured on its own press keeps that capture when it
+/// declines the drag: the capture was never the drag's.
+#[test]
+fn a_declined_drag_start_keeps_a_capture_the_source_took() {
+    let source = View::new()
+        .key("source")
+        .style(sized(200.0, 50.0))
+        .draggable(DragData::new("payload"))
+        .on_pointer_down(|_| EventResult::ConsumeAndCapture)
+        .on_drag_start(|_| EventResult::Propagate);
+    let source_id = source.id();
+    let mut tree = tree_of(vec![source]);
+    let mut state = InteractionContext::new();
+
+    press(&mut tree, &mut state, 10.0, 10.0);
+    move_to(&mut tree, &mut state, 40.0, 10.0);
+
+    assert_eq!(tree.drag_phase(), DragState::Idle);
+    assert_eq!(tree.captured(), Some(source_id));
+}
+
 #[test]
 fn a_new_press_clears_what_the_last_one_left_pressed() {
     let button = View::new()
